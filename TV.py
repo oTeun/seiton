@@ -2,34 +2,34 @@ import requests
 
 
 class Show:
-    def __init__(self, query):
-        self.query = query
-        self.data = None
-        self.search_by_query()
-        if self.data:  # only if there were search results
-            self.data = self.data[0]  # take first search result
-            self.ID = self.data["mal_id"]  # set an ID
+    def __init__(self, ID):
+        query = query
+        data = None
+        search_by_query()
+        if data:  # only if there were search results
+            data = data[0]  # take first search result
+            ID = data["mal_id"]  # set an ID
 
-            self.title = None
-            for title in self.data["titles"]:  # check through each title to find an english one
+            title = None
+            for title in data["titles"]:  # check through each title to find an english one
                 if title["type"] == "English":
-                    self.title = title["title"]
-            if self.title is None:  # If no english one was found, use the default one
-                self.title = self.data["titles"][0]["title"]
+                    title = title["title"]
+            if title is None:  # If no english one was found, use the default one
+                title = data["titles"][0]["title"]
 
-            self.episodesAmt = self.data["episodes"]
-            self.animeType = self.data["type"]
-            self.description = self.data["synopsis"]
-            self.episodes = self.get_episodes_by_id()
+            episodesAmt = data["episodes"]
+            animeType = data["type"]
+            description = data["synopsis"]
+            episodes = get_episodes_by_id()
         else:
             print("show not found")
 
     def search_by_query(self):
-        r = requests.get(f"https://api.jikan.moe/v4/anime?q={self.query}")
-        self.data = r.json()["data"]
+        r = requests.get(f"https://api.jikan.moe/v4/anime?q={query}")
+        data = r.json()["data"]
 
     def get_episodes_by_id(self):
-        r = requests.get(f"https://api.jikan.moe/v4/anime/{self.ID}/episodes")
+        r = requests.get(f"https://api.jikan.moe/v4/anime/{ID}/episodes")
         data = r.json()["data"]
         episodes = []
         if data:
@@ -46,3 +46,38 @@ class Show:
         else:
             print("no eps found")
             return []
+
+
+class search_by_query:
+    def __init__(self, query, epnum, file):
+        r = requests.get(f"https://api.jikan.moe/v4/anime?q={query}")
+        data = r.json()["data"]
+        self.found = False
+        if data:  # only if there were search results
+            self.found = True
+            data = data[0]  # take first search result
+            self.ID = data["mal_id"]  # set an ID
+
+            self.title = None
+            for title in data["titles"]:  # check through each title to find an english one
+                if title["type"] == "English":
+                    self.title = title["title"]
+            if title is None:  # If no english one was found, use the default one
+                self.title = data["titles"][0]["title"]
+
+            self.episodesAmt = data["episodes"]
+            if self.episodesAmt is None:
+                self.episodesAmt = 0
+            self.animeType = data["type"]
+            self.description = data["synopsis"]
+            self.episodes = [None] * self.episodesAmt
+            try:
+                self.episodes[epnum - 1] = file
+            except Exception:
+                for i in range(epnum - len(self.episodes)):
+                    self.episodes.append(None)
+                self.episodes[epnum - 1] = file
+        else:
+            self.title = query
+            self.episodes = [] * epnum
+            self.episodes[epnum - 1] = file

@@ -6,8 +6,11 @@
 //! cargo run -p seiton-sync --example seed -- <data-dir>
 //! cargo run -p seiton -- --data-dir <data-dir>
 //! ```
+//!
+//! `seed -- <data-dir> --bulk 1000` adds the 1000 most popular anime with mixed statuses
+//! (for the performance budget: startup time and memory with a large list).
 
-use seiton_anilist::{Client, ClientConfig, SearchParams};
+use seiton_anilist::{Client, ClientConfig, SearchParams, Sort, SortKey};
 use seiton_core::{FuzzyDate, ListEntry, ListStatus};
 use seiton_store::{DataDirs, Store};
 
@@ -33,7 +36,16 @@ const TITLES: &[(&str, ListStatus, u32, u8)] = &[
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let dir = std::env::args().nth(1).expect("usage: seed <data-dir>");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let dir = args
+        .first()
+        .cloned()
+        .expect("usage: seed <data-dir> [--bulk N]");
+    let bulk: Option<usize> = args
+        .iter()
+        .position(|a| a == "--bulk")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|n| n.parse().ok());
     let dirs = DataDirs::at(dir);
     dirs.ensure().expect("data dir");
     let store = Store::open(dirs.db_path()).expect("store");
@@ -42,6 +54,11 @@ async fn main() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
+    if let Some(n) = bulk {
+        seed_bulk(&client, &store, n, now).await;
+        println!("queued edits: {}", store.queue_len().unwrap());
+        return;
+    }
     for (i, (title, status, progress, score)) in TITLES.iter().enumerate() {
         let page = match client
             .search(&SearchParams {
@@ -77,4 +94,65 @@ async fn main() {
         println!("{} -> {}", title, anime.title_safe());
     }
     println!("queued edits: {}", store.queue_len().unwrap());
+}
+
+async fn seed_bulk(client: &Client, store: &Store, n: usize, now: i64) {
+    const STATUSES: [ListStatus; 6] = [
+        ListStatus::Completed,
+        ListStatus::Completed,
+        ListStatus::Completed,
+        ListStatus::Planning,
+        ListStatus::Current,
+        ListStatus::Dropped,
+    ];
+    let mut added = 0;
+    for page in 1.. {
+        if added >= n {
+            break;
+        }
+        let result = client
+            .search(&SearchParams {
+                sort: Some(Sort::new(SortKey::Popularity, true)),
+                page,
+                per_page: 50,
+                ..Default::default()
+            })
+            .await;
+        let items = match result {
+            Ok(p) if !p.items.is_empty() => p.items,
+            Ok(_) => break,
+            Err(e) => {
+                eprintln!("page {page}: {e}; retrying in 30 s");
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                continue;
+            }
+        };
+        for anime in items {
+            if added >= n {
+                break;
+            }
+            store.upsert_anime(&anime, now).expect("upsert");
+            let status = STATUSES[added % STATUSES.len()];
+            let mut e = ListEntry::new(anime.id);
+            e.status = status;
+            let total = anime.total_episodes().unwrap_or(12);
+            e.progress = match status {
+                ListStatus::Completed => total,
+                ListStatus::Planning => 0,
+                _ => (added as u32 % total.max(1)).min(total),
+            };
+            e.score = if status == ListStatus::Completed {
+                50 + (added % 50) as u8
+            } else {
+                0
+            };
+            store
+                .apply_edit(anime.id, &e, now - added as i64 * 60)
+                .expect("edit");
+            added += 1;
+        }
+        println!("{added} entries");
+        // Stay well under AniList's rate limit.
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    }
 }

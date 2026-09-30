@@ -27,7 +27,11 @@ use crate::actions::Quit;
 use crate::shell::Shell;
 use crate::state::AppState;
 
+/// Process start, for the cold-start budget (first frame logged by the shell).
+pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
     let dirs = match services::data_dirs() {
         Ok(d) => d,
         Err(e) => {

@@ -41,6 +41,7 @@ pub struct Shell {
     message_timer: bool,
     /// Bumped on every bounds change; only the newest pending save writes (SHELL-02).
     pub(crate) geometry_generation: u64,
+    first_frame: bool,
 }
 
 /// Right-click menu for an anime (MEDIA-01).
@@ -107,6 +108,7 @@ impl Shell {
             pages: crate::pages::PageState::new(window, cx),
             message_timer: false,
             geometry_generation: 0,
+            first_frame: true,
         }
     }
 
@@ -131,6 +133,14 @@ fn list_target(expanded: bool) -> f32 {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
+        if std::mem::take(&mut self.first_frame)
+            && let Some(start) = crate::STARTED.get()
+        {
+            let start = *start;
+            window.on_next_frame(move |_, _| {
+                tracing::info!("first frame after {} ms", start.elapsed().as_millis());
+            });
+        }
         let frame = Frame::resolve(window);
         let reduced = cx.reduce_motion();
         // Posters are decoded at the display's pixel density; re-decode when it changes.

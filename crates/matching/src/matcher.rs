@@ -1,0 +1,691 @@
+// Port of Seanime (https://github.com/5rahim/seanime), Copyright (c) 5rahim, GPL-3.0.
+// This file is a derivative work and is licensed under the GNU GPL v3 or later.
+
+//! Media container (token index) and the scoring matcher (port of
+//! `scanner/media_container.go` and `scanner/matcher.go`).
+
+use crate::comparison::extract_season_number;
+use crate::dice::dice;
+use crate::local_file::{FormatHint, LocalFile};
+use crate::media::MatchMedia;
+use crate::normalize::{
+    NormalizedTitle, contains_all_tokens, has_strong_match, normalize_title, significant_tokens,
+    weighted_token_match_ratio,
+};
+use crate::text::is_mostly_latin;
+use seiton_core::{AnimeId, MediaFormat};
+use std::collections::{HashMap, HashSet};
+
+// Title scores (highest priority).
+const SCORE_TITLE_EXACT: f64 = 15.0;
+const SCORE_TITLE_DECAY: f64 = 5.0;
+const SCORE_TITLE_NORMALIZED_EQ: f64 = 14.0;
+const SCORE_TITLE_TOKEN_PERFECT: f64 = 12.0;
+const SCORE_TITLE_TOKEN_COMPLETE: f64 = 10.0;
+const SCORE_TITLE_TOKEN_HIGH: f64 = 8.0;
+const SCORE_TITLE_TOKEN_MEDIUM: f64 = 5.0;
+const SCORE_TITLE_FUZZY_HIGH: f64 = 6.0;
+const SCORE_TITLE_FUZZY_MEDIUM: f64 = 3.0;
+const SCORE_TITLE_BASE_MATCH: f64 = 4.0;
+const SCORE_TITLE_MAIN_BONUS: f64 = 2.0;
+// Season/part.
+const SCORE_SEASON_EXACT: f64 = 5.0;
+const SCORE_SEASON_MISMATCH: f64 = -8.0;
+const SCORE_SEASON_IMPLICIT_PENALTY: f64 = -3.0;
+const SCORE_PART_EXACT: f64 = 3.0;
+const SCORE_PART_MISMATCH: f64 = -5.0;
+// Format.
+const SCORE_FORMAT_MATCH: f64 = 5.0;
+const SCORE_FORMAT_MISMATCH: f64 = -5.0;
+// Year.
+const SCORE_YEAR_EXACT: f64 = 4.0;
+const SCORE_YEAR_CLOSE: f64 = 2.0;
+const SCORE_YEAR_MISMATCH: f64 = -10.0;
+// Thresholds.
+/// Minimum total score for a match.
+pub const THRESHOLD_MATCH: f64 = 6.0;
+const THRESHOLD_TOKEN_HIGH: f64 = 0.9;
+const THRESHOLD_TOKEN_MEDIUM: f64 = 0.7;
+const THRESHOLD_FUZZY_HIGH: f64 = 0.90;
+const THRESHOLD_FUZZY_MEDIUM: f64 = 0.80;
+const THRESHOLD_BASE_TITLE_FUZZY: f64 = 0.85;
+const THRESHOLD_NORMAL_TITLE_LENGTH: usize = 4;
+/// Candidates whose best title score is below this are skipped.
+const MIN_TITLE_SCORE: f64 = 2.0;
+
+/// All candidate media with pre-normalized titles and an inverted token index.
+#[derive(Clone, Debug, Default)]
+pub struct MediaContainer {
+    media: Vec<MatchMedia>,
+    titles: Vec<Vec<NormalizedTitle>>,
+    by_id: HashMap<AnimeId, usize>,
+    /// token -> indices of media having it in a title (insertion order).
+    token_index: HashMap<String, Vec<usize>>,
+    /// Normalized user synonym -> media index (first media wins).
+    user_synonyms: HashMap<String, usize>,
+}
+
+impl MediaContainer {
+    /// Build the container. Order matters: on equal scores the earlier media wins, so pass the
+    /// user's collection first and relation nodes after (see [`crate::candidate_ids`]).
+    /// Duplicate ids are dropped (first occurrence kept).
+    pub fn new(media: impl IntoIterator<Item = MatchMedia>) -> Self {
+        let mut c = MediaContainer::default();
+        for m in media {
+            if c.by_id.contains_key(&m.id) {
+                continue;
+            }
+            let idx = c.media.len();
+            let mut titles = Vec::new();
+            let mut seen_tokens = HashSet::new();
+            let mut add = |t: &str, is_main: bool| {
+                if t.is_empty() {
+                    return;
+                }
+                let mut nt = normalize_title(t);
+                nt.is_main = is_main;
+                let tokens = significant_tokens(&nt.tokens);
+                for tok in &tokens {
+                    if seen_tokens.insert(tok.to_string()) {
+                        c.token_index.entry(tok.to_string()).or_default().push(idx);
+                    }
+                }
+                // Compound tokens of short neighbours: "re" + "zero" -> "rezero".
+                for w in tokens.windows(2) {
+                    if w[0].len() <= 5 && w[1].len() <= 5 {
+                        let compound = format!("{}{}", w[0], w[1]);
+                        if seen_tokens.insert(compound.clone()) {
+                            c.token_index.entry(compound).or_default().push(idx);
+                        }
+                    }
+                }
+                titles.push(nt);
+            };
+            add(&m.romaji, true);
+            add(&m.english, true);
+            add(&m.native, false);
+            add(&m.user_preferred, true);
+            for s in &m.synonyms {
+                if is_mostly_latin(s) {
+                    add(s, false);
+                }
+            }
+            for s in &m.user_synonyms {
+                add(s, false);
+            }
+            for s in &m.user_synonyms {
+                let n = normalize_title(s).normalized;
+                if !n.is_empty() {
+                    c.user_synonyms.entry(n).or_insert(idx);
+                }
+            }
+            c.by_id.insert(m.id, idx);
+            c.titles.push(titles);
+            c.media.push(m);
+        }
+        c
+    }
+
+    pub fn media(&self) -> &[MatchMedia] {
+        &self.media
+    }
+
+    pub fn get(&self, id: AnimeId) -> Option<&MatchMedia> {
+        self.by_id.get(&id).map(|&i| &self.media[i])
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.media.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.media.len()
+    }
+}
+
+/// Why a file did (not) match.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MatchReason {
+    /// Best candidate scored at least [`THRESHOLD_MATCH`].
+    Scored,
+    /// A title variation equals one of the user's synonyms for the media.
+    UserSynonym,
+    /// The file was already matched (or locked) and was left alone.
+    AlreadyMatched,
+    NoParsedTitle,
+    NoTitleVariations,
+    /// Best score below the threshold (the best candidate, if any, is still reported).
+    ScoreTooLow,
+    NoMedia,
+}
+
+/// Result of matching one file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchOutcome {
+    /// Matched media (only set when accepted).
+    pub media_id: Option<AnimeId>,
+    /// Best candidate even when rejected (for "did you mean" UIs and logs).
+    pub best: Option<AnimeId>,
+    pub score: f64,
+    pub reason: MatchReason,
+}
+
+impl MatchOutcome {
+    fn rejected(reason: MatchReason) -> Self {
+        MatchOutcome {
+            media_id: None,
+            best: None,
+            score: 0.0,
+            reason,
+        }
+    }
+}
+
+/// Scoring matcher (Seanime's default, non-legacy algorithm).
+#[derive(Clone, Copy, Debug)]
+pub struct Matcher<'a> {
+    container: &'a MediaContainer,
+}
+
+impl<'a> Matcher<'a> {
+    pub fn new(container: &'a MediaContainer) -> Self {
+        Matcher { container }
+    }
+
+    /// Match every file whose `media_id` is unset, writing the result into it.
+    pub fn match_files(&self, files: &mut [LocalFile]) -> Vec<MatchOutcome> {
+        files
+            .iter_mut()
+            .map(|f| {
+                if f.media_id.is_some() {
+                    return MatchOutcome {
+                        media_id: f.media_id,
+                        best: f.media_id,
+                        score: 0.0,
+                        reason: MatchReason::AlreadyMatched,
+                    };
+                }
+                let o = self.match_file(f);
+                f.media_id = o.media_id;
+                o
+            })
+            .collect()
+    }
+
+    /// Score one file against every candidate and return the best match.
+    pub fn match_file(&self, lf: &LocalFile) -> MatchOutcome {
+        if self.container.is_empty() {
+            return MatchOutcome::rejected(MatchReason::NoMedia);
+        }
+        if lf.parsed_title().is_empty() {
+            return MatchOutcome::rejected(MatchReason::NoParsedTitle);
+        }
+        let variations = lf.title_variations();
+        if variations.is_empty() {
+            return MatchOutcome::rejected(MatchReason::NoTitleVariations);
+        }
+
+        // Parent-folder titles (not the file's or the closest folder's) are penalized so a
+        // generic root such as "Monogatari Series" cannot outscore the specific title.
+        let mut primary: HashSet<&str> = HashSet::new();
+        if !lf.parsed.title.is_empty() {
+            primary.insert(&lf.parsed.title);
+        }
+        let ft = lf.folder_title();
+        if !ft.is_empty() && ft != lf.parsed.title {
+            primary.insert(ft);
+        }
+        let extra: HashSet<&str> = lf
+            .all_folder_titles()
+            .into_iter()
+            .filter(|t| !primary.contains(t))
+            .collect();
+
+        let file_titles: Vec<NormalizedTitle> = variations
+            .iter()
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                let mut nt = normalize_title(t);
+                nt.is_extra = extra.contains(t.as_str());
+                nt
+            })
+            .collect();
+
+        // User synonyms take priority over scoring (MATCH-11).
+        for ft in &file_titles {
+            if let Some(&idx) = self.container.user_synonyms.get(&ft.normalized) {
+                let id = self.container.media[idx].id;
+                return MatchOutcome {
+                    media_id: Some(id),
+                    best: Some(id),
+                    score: f64::INFINITY,
+                    reason: MatchReason::UserSynonym,
+                };
+            }
+        }
+
+        let mut file_season = lf.season_signal();
+        let mut file_part = lf.part_signal();
+        let mut file_year = lf.year_signal();
+        let file_format = lf.format_hint();
+        for nv in &file_titles {
+            if file_season == -1 && nv.season > 0 {
+                file_season = nv.season;
+            }
+            if file_part == -1 && nv.part > 0 {
+                file_part = nv.part;
+            }
+            if file_year == -1 && nv.year > 0 {
+                file_year = nv.year;
+            }
+        }
+
+        // Candidates sharing a significant token with any variation; all media if none.
+        let mut seen = HashSet::new();
+        let mut candidates: Vec<usize> = Vec::new();
+        for nv in &file_titles {
+            for tok in significant_tokens(&nv.tokens) {
+                if let Some(ids) = self.container.token_index.get(tok) {
+                    for &i in ids {
+                        if seen.insert(i) {
+                            candidates.push(i);
+                        }
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            candidates = (0..self.container.media.len()).collect();
+        }
+        // Deterministic tie-break: equal scores go to the media listed first in the container.
+        candidates.sort_unstable();
+
+        let mut best: Option<(usize, f64)> = None;
+        for idx in candidates {
+            let media = &self.container.media[idx];
+            let titles = &self.container.titles[idx];
+            if titles.is_empty() {
+                continue;
+            }
+            let title_score = title_score(&file_titles, titles);
+            if title_score < MIN_TITLE_SCORE {
+                continue;
+            }
+            let (m_season, m_season_explicit, m_season_conf) = media_season(media, titles);
+            let (m_part, m_part_explicit) = media_part(titles);
+            let season_part = season_part_score(
+                file_season,
+                file_part,
+                m_season,
+                m_season_explicit,
+                m_season_conf,
+                m_part,
+                m_part_explicit,
+            );
+            let mut score = title_score + season_part;
+            score += year_score(file_year, media, title_score);
+            let base = base_title_score(&file_titles, titles);
+            if base > 0.0 && season_part >= 0.0 {
+                score += base;
+            }
+            score += format_score(file_format, media.format);
+            if best.is_none_or(|(_, b)| score > b) {
+                best = Some((idx, score));
+            }
+        }
+
+        match best {
+            Some((idx, score)) => {
+                let id = self.container.media[idx].id;
+                let accepted = score >= THRESHOLD_MATCH;
+                MatchOutcome {
+                    media_id: accepted.then_some(id),
+                    best: Some(id),
+                    score,
+                    reason: if accepted {
+                        MatchReason::Scored
+                    } else {
+                        MatchReason::ScoreTooLow
+                    },
+                }
+            }
+            None => MatchOutcome::rejected(MatchReason::ScoreTooLow),
+        }
+    }
+}
+
+fn format_score(hint: FormatHint, format: Option<MediaFormat>) -> f64 {
+    use MediaFormat::*;
+    let Some(f) = format else { return 0.0 };
+    let tv = matches!(f, Tv | TvShort);
+    match hint {
+        FormatHint::Ova | FormatHint::Special if matches!(f, Ova | Special) => SCORE_FORMAT_MATCH,
+        FormatHint::Ova | FormatHint::Special if tv => SCORE_FORMAT_MISMATCH,
+        FormatHint::Movie if f == Movie => SCORE_FORMAT_MATCH,
+        FormatHint::Movie if tv => SCORE_FORMAT_MISMATCH,
+        _ => 0.0,
+    }
+}
+
+/// `(season, explicit, confidence)` of a media (Seanime `getMediaSeason`).
+fn media_season(media: &MatchMedia, titles: &[NormalizedTitle]) -> (i32, bool, f64) {
+    let s = media.possible_season_number();
+    if s > 0 {
+        return (s, true, 1.0);
+    }
+    if let Some(t) = titles.iter().find(|t| t.is_main && t.season > 0) {
+        return (t.season, true, 1.0);
+    }
+    // Non-main synonyms: confidence = share of synonyms naming a season (e.g. FMA Brotherhood
+    // has "FMA 2" among 35+ synonyms, so a mismatch barely counts).
+    let non_main: Vec<&NormalizedTitle> = titles.iter().filter(|t| !t.is_main).collect();
+    let with_season: Vec<&&NormalizedTitle> = non_main.iter().filter(|t| t.season > 0).collect();
+    if let Some(first) = with_season.first() {
+        return (
+            first.season,
+            false,
+            with_season.len() as f64 / non_main.len() as f64,
+        );
+    }
+    let all: Vec<&str> = media.all_titles().collect();
+    let seasons: Vec<i32> = all
+        .iter()
+        .map(|t| extract_season_number(t))
+        .filter(|&s| s > 0)
+        .collect();
+    if let Some(&first) = seasons.first() {
+        return (first, false, seasons.len() as f64 / all.len() as f64);
+    }
+    (-1, false, 0.0)
+}
+
+fn media_part(titles: &[NormalizedTitle]) -> (i32, bool) {
+    if let Some(t) = titles.iter().find(|t| t.is_main && t.part > 0) {
+        return (t.part, true);
+    }
+    if let Some(t) = titles.iter().find(|t| !t.is_main && t.part > 0) {
+        return (t.part, false);
+    }
+    (-1, false)
+}
+
+fn title_score(file: &[NormalizedTitle], media: &[NormalizedTitle]) -> f64 {
+    let mut best = 0.0;
+    for fv in file {
+        for mt in media {
+            let mut s = compare_titles(fv, mt);
+            if fv.is_extra {
+                s -= 2.0;
+            }
+            if s > best {
+                best = s;
+            }
+        }
+    }
+    best
+}
+
+fn eq_fold(a: &str, b: &str) -> bool {
+    // Go strings.EqualFold: Unicode simple case folding.
+    a.len() == b.len() && a.eq_ignore_ascii_case(b)
+        || a.chars().count() == b.chars().count()
+            && a.chars().zip(b.chars()).all(|(x, y)| {
+                x == y
+                    || x.to_lowercase().eq(y.to_lowercase())
+                    || x.to_uppercase().eq(y.to_uppercase())
+            })
+}
+
+fn compare_titles(file: &NormalizedTitle, media: &NormalizedTitle) -> f64 {
+    let main = if media.is_main {
+        SCORE_TITLE_MAIN_BONUS
+    } else {
+        0.0
+    };
+    if eq_fold(&file.original, &media.original) {
+        let mut s = SCORE_TITLE_EXACT;
+        if file.original.len() < THRESHOLD_NORMAL_TITLE_LENGTH {
+            s -= SCORE_TITLE_DECAY;
+        } else {
+            s += complexity_bonus(significant_tokens(&file.tokens).len());
+        }
+        return s + main;
+    }
+    if file.normalized == media.normalized {
+        let mut s = SCORE_TITLE_NORMALIZED_EQ;
+        if file.normalized.len() < THRESHOLD_NORMAL_TITLE_LENGTH {
+            s -= SCORE_TITLE_DECAY;
+        } else {
+            s += complexity_bonus(significant_tokens(&file.tokens).len());
+        }
+        return s + main;
+    }
+    let token = compare_tokens(&file.tokens, &media.tokens);
+    if token >= SCORE_TITLE_TOKEN_PERFECT {
+        return token + main;
+    }
+    let fuzzy = dice(&file.normalized, &media.normalized);
+    if fuzzy >= THRESHOLD_FUZZY_HIGH {
+        return SCORE_TITLE_FUZZY_HIGH + (fuzzy - THRESHOLD_FUZZY_HIGH) * 5.0 + main;
+    }
+    if fuzzy >= THRESHOLD_FUZZY_MEDIUM {
+        return SCORE_TITLE_FUZZY_MEDIUM + (fuzzy - THRESHOLD_FUZZY_MEDIUM) * 5.0 + main;
+    }
+    let scaled = fuzzy * 5.0;
+    if token > scaled {
+        return token + main;
+    }
+    // Main-title bonus only for a decent fuzzy score or a strong token hit, so random words
+    // plus the bonus cannot look like a match.
+    if media.is_main {
+        let ft: Vec<&str> = file.tokens.iter().map(String::as_str).collect();
+        let mt: Vec<&str> = media.tokens.iter().map(String::as_str).collect();
+        if scaled > 2.5 || has_strong_match(&ft, &mt) {
+            return scaled + SCORE_TITLE_MAIN_BONUS;
+        }
+    }
+    scaled
+}
+
+fn compare_tokens(file_tokens: &[String], media_tokens: &[String]) -> f64 {
+    if file_tokens.is_empty() || media_tokens.is_empty() {
+        return 0.0;
+    }
+    fn all(t: &[String]) -> Vec<&str> {
+        t.iter().map(String::as_str).collect()
+    }
+    let mut fs = significant_tokens(file_tokens);
+    let mut ms = significant_tokens(media_tokens);
+    if fs.is_empty() {
+        fs = all(file_tokens);
+    }
+    if ms.is_empty() {
+        ms = all(media_tokens);
+    }
+
+    if contains_all_tokens(&fs, &ms) && contains_all_tokens(&ms, &fs) {
+        let mut s = SCORE_TITLE_TOKEN_PERFECT;
+        if fs.len() == 1 && fs[0].len() < 4 {
+            s -= SCORE_TITLE_DECAY;
+        } else {
+            s += complexity_bonus(fs.len());
+        }
+        return s;
+    }
+    if fs.len().min(ms.len()) >= 2
+        && (contains_all_tokens(&fs, &ms) || contains_all_tokens(&ms, &fs))
+    {
+        return SCORE_TITLE_TOKEN_COMPLETE;
+    }
+    let ratio = weighted_token_match_ratio(&fs, &ms);
+    // A match made only of years/noise words is no match.
+    if ratio > 0.0 && !has_strong_match(&fs, &ms) {
+        return 0.0;
+    }
+    if ratio >= THRESHOLD_TOKEN_HIGH {
+        SCORE_TITLE_TOKEN_HIGH
+    } else if ratio >= THRESHOLD_TOKEN_MEDIUM {
+        SCORE_TITLE_TOKEN_MEDIUM
+    } else {
+        ratio * SCORE_TITLE_TOKEN_MEDIUM
+    }
+}
+
+fn complexity_bonus(significant: usize) -> f64 {
+    match significant {
+        0 | 1 => 0.0,
+        2 => 1.0,
+        _ => 3.0,
+    }
+}
+
+fn season_part_score(
+    file_season: i32,
+    file_part: i32,
+    media_season: i32,
+    media_season_explicit: bool,
+    media_season_conf: f64,
+    media_part: i32,
+    media_part_explicit: bool,
+) -> f64 {
+    let mut s = 0.0;
+    if file_season > 0 && media_season > 0 {
+        if file_season == media_season {
+            s += SCORE_SEASON_EXACT;
+        } else if media_season_explicit {
+            s += SCORE_SEASON_MISMATCH;
+        } else {
+            s += SCORE_SEASON_MISMATCH * media_season_conf;
+        }
+    } else if file_season > 1 && media_season <= 0 {
+        s += SCORE_SEASON_IMPLICIT_PENALTY;
+    } else if file_season == 1 && media_season <= 0 {
+        s += 1.0;
+    } else if file_season <= 0 && media_season > 1 && media_season_explicit {
+        s += SCORE_SEASON_IMPLICIT_PENALTY;
+    }
+
+    if file_part > 0 && media_part > 0 {
+        if file_part == media_part {
+            s += SCORE_PART_EXACT;
+        } else if media_part_explicit {
+            s += SCORE_PART_MISMATCH;
+        } else {
+            s += SCORE_PART_MISMATCH / 2.0;
+        }
+    } else if file_part > 0 && media_part <= 0 {
+        s -= 1.0;
+    } else if file_part <= 0 && media_part > 0 {
+        // Prefer the media without an explicit part when the file names none, so "Title S2"
+        // does not match "Title II Part 2" over "Title II".
+        s -= if media_part_explicit { 2.0 } else { 1.0 };
+    }
+    s
+}
+
+fn year_score(file_year: i32, media: &MatchMedia, title_score: f64) -> f64 {
+    if file_year <= 0 || media.start_year == 0 {
+        return 0.0;
+    }
+    let my = i32::from(media.start_year);
+    let scale = (title_score / THRESHOLD_MATCH).min(1.0);
+    if file_year == my {
+        SCORE_YEAR_EXACT * scale
+    } else if (file_year - my).abs() <= 1 {
+        SCORE_YEAR_CLOSE * scale
+    } else {
+        SCORE_YEAR_MISMATCH
+    }
+}
+
+/// Seanime compares the full normalized titles here (despite the "base title" name).
+fn base_title_score(file: &[NormalizedTitle], media: &[NormalizedTitle]) -> f64 {
+    let mut best = 0.0;
+    for fv in file.iter().filter(|t| !t.normalized.is_empty()) {
+        for mt in media.iter().filter(|t| !t.normalized.is_empty()) {
+            if fv.normalized == mt.normalized {
+                return SCORE_TITLE_BASE_MATCH;
+            }
+            let d = dice(&fv.normalized, &mt.normalized);
+            if d >= THRESHOLD_BASE_TITLE_FUZZY {
+                let s = SCORE_TITLE_BASE_MATCH * d;
+                if s > best {
+                    best = s;
+                }
+            }
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn media(id: u32, romaji: &str) -> MatchMedia {
+        MatchMedia {
+            id: AnimeId(id),
+            romaji: romaji.into(),
+            ..Default::default()
+        }
+    }
+
+    // matcher_test.go TestSeasonSignalsIgnoreQualifiedRomanNumerals
+    #[test]
+    fn qualified_roman_numerals_are_not_seasons() {
+        let f = LocalFile::new(
+            "E:/Anime/Diamond no Ace/[SomeSubs] Diamond no Ace - Act II Second Season - 03 [1080p].mkv",
+            &["E:/Anime"],
+        );
+        assert_eq!(f.season_signal(), 2);
+
+        let act = media(1, "Diamond no Ace act II");
+        let mut act_t = normalize_title(&act.romaji);
+        act_t.is_main = true;
+        assert_eq!(media_season(&act, &[act_t]).0, -1);
+
+        let second = media(2, "Diamond no Ace act II Second Season");
+        let mut second_t = normalize_title(&second.romaji);
+        second_t.is_main = true;
+        let (s, explicit, _) = media_season(&second, &[second_t]);
+        assert_eq!((s, explicit), (2, true));
+    }
+
+    #[test]
+    fn ties_go_to_the_first_media() {
+        let c = MediaContainer::new([media(20, "Same Title"), media(10, "Same Title")]);
+        let f = LocalFile::new("E:/A/Same Title - 01.mkv", &["E:/A"]);
+        assert_eq!(Matcher::new(&c).match_file(&f).media_id, Some(AnimeId(20)));
+    }
+
+    #[test]
+    fn user_synonyms_win() {
+        let mut a = media(
+            1,
+            "Seishun Buta Yarou wa Bunny Girl Senpai no Yume wo Minai",
+        );
+        a.user_synonyms = vec!["Rascal".into()];
+        let b = media(2, "Rascal Does Not Dream");
+        let c = MediaContainer::new([b, a]);
+        let f = LocalFile::new("E:/A/Rascal - 03.mkv", &["E:/A"]);
+        let o = Matcher::new(&c).match_file(&f);
+        assert_eq!(o.media_id, Some(AnimeId(1)));
+        assert_eq!(o.reason, MatchReason::UserSynonym);
+    }
+
+    #[test]
+    fn low_scores_are_rejected() {
+        let c = MediaContainer::new([media(1, "Completely Different")]);
+        let f = LocalFile::new("E:/A/Some Show - 01.mkv", &["E:/A"]);
+        let o = Matcher::new(&c).match_file(&f);
+        assert_eq!(o.media_id, None);
+        assert_eq!(o.reason, MatchReason::ScoreTooLow);
+    }
+
+    #[test]
+    fn eq_fold_is_unicode() {
+        assert!(eq_fold("Élan", "élan"));
+        assert!(eq_fold("ABC", "abc"));
+        assert!(!eq_fold("abc", "abd"));
+    }
+}

@@ -5322,6 +5322,14 @@ dependencies = [
 [[package]]
 name = "seiton-matching"
 version = "0.1.0"
+dependencies = [
+ "regex",
+ "seiton-core",
+ "seiton-parse",
+ "serde",
+ "serde_json",
+ "unicode-script",
+]
 
 [[package]]
 name = "seiton-parse"

@@ -1,8 +1,10 @@
 # Seiton master feature index
 
-Seiton = Rust + GPUI, cross-platform (Linux/macOS/Windows) reimplementation of Taiga. AniList only. Zeron look (frosted dark glass, Geist, Solar icons, sidebar + inset card). Seanime matching (habari port, scanner matcher, hydrator). Everything else follows Taiga.
+Seiton = Rust + GPUI, offline-first reimplementation (MVP Windows; Linux/macOS later) of Taiga. AniList only. Zeron look (frosted dark glass, Geist, Solar icons, sidebar + inset card). Seanime matching (habari port, scanner matcher, hydrator). Everything else follows Taiga.
 
 Legend: `[CORE]` MVP, `[LATER]` keep after MVP, `[SKIP]` drop. `v1` = legacy Win32 Taiga (full feature set), `Qt` = Taiga Qt rewrite, `SEA` = Seanime, `ZER` = Zeron. `-> repl:` marks the cross-platform replacement of a Windows mechanism. Reasons (LATER/SKIP) are terse by design.
+
+Principles: offline-first (everything works offline, DATA-09), MPV-only playback detection (DET), AniList only, Windows MVP with platform modules.
 
 Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_design.md, menu.xml.
 
@@ -16,8 +18,8 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-04 [CORE] Native OS notifications (replace v1 balloons/Qt tray balloon): confirm-update, unrecognized media, update failed, new torrents; click focuses window/page.
 - SHELL-05 [CORE] File logging to daily log in data dir; warn threshold, debug with `--debug`.
 - SHELL-06 [LATER] CLI flags `--debug`, `--verbose` (v1 also `allowmultipleinstances`) — diagnostics only, not MVP.
-- SHELL-07 [LATER] Tray icon: Open / Settings / Exit menu, click restores window, green/red recognized badge (Qt), tooltip "Watching: title #ep" (v1) -> repl: tray-icon crate; Linux SNI varies.
-- SHELL-08 [LATER] Close-to-tray, minimize-to-tray, start minimized — depends on tray.
+- SHELL-07 [CORE] Tray icon: Open / Settings / Exit menu, click restores window, green/red recognized badge (Qt), tooltip "Watching: title #ep" (v1) -> repl: tray-icon crate (Windows first; Linux SNI varies, later). Promoted by decision.
+- SHELL-08 [CORE] Close-to-tray, minimize-to-tray, start minimized — depends on SHELL-07; promoted by decision.
 - SHELL-09 [LATER] Autostart at login (v1 registry) -> repl: XDG autostart / LaunchAgent / Run key — polish.
 - SHELL-10 [LATER] Window title shows playing anime "#ep (out of range)" (v1) — polish.
 - SHELL-11 [LATER] About dialog: version, links, author, contributors, third-party licenses (Seiton-specific credits + required OFL/CC BY/Apache notices).
@@ -33,6 +35,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-21 [SKIP] Windows taskbar progress/list, `WM_TASKBARCREATED`, TaskDialog/Rebar/SysLink/RichEdit controls — Win32 widget toolkit.
 - SHELL-22 [SKIP] Taiga-specific Donate and Support links (taiga.moe) — replace with Seiton links in About.
 - SHELL-23 [SKIP] v1 housekeeping timers (60 s list redraw, 10 min image-cache free, 10 s stats) — reactive GPUI state replaces.
+- SHELL-24 [CORE] Platform layering: MVP target Windows; Windows-only APIs (pipes, tray, registry) only inside platform modules behind traits so Linux/macOS follow; Linux opaque window accepted, macOS later.
 
 ## UI: Zeron design system and visual shell
 
@@ -68,18 +71,28 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NAV-01 [CORE] Sidebar: Search; Anime List with 5 status children and live counts (Watching, Completed, Paused, Dropped, Planning); History with pending-queue badge; Library; separators; sidebar toggle.
 - NAV-02 [CORE] Startup page: Anime List > Watching if non-empty, else Anime List; pages lazily constructed on first visit.
 - NAV-03 [CORE] Back/Forward history (Alt+Left/Right, mouse buttons XBUTTON1/2); duplicates moved to end; switching clears selection message.
-- NAV-04 [CORE] Titlebar/toolbar actions: main menu button (toggle detection/sharing/sync, Help, Exit), Synchronize (Ctrl+S, disables window while syncing), Settings; ZER titlebar cluster hosts them.
+- NAV-04 [CORE] Titlebar/toolbar actions: main menu button (toggle detection/sync, Help, Exit), Synchronize (Ctrl+S, disables window while syncing), Settings; ZER titlebar cluster hosts them.
 - NAV-05 [CORE] Global search box: context placeholder ("Filter list or search AniList" etc.), per-page remembered text, clear button, Ctrl+F / F3 focus, Esc clears, Enter runs remote search.
 - NAV-06 [CORE] Status bar messages by priority (Sync, Export, Playback, Selection) + spinner: "Logged in as", "Synchronizing... (45%)", "Authenticating...", "Updating list entry...", queued-for-update, "Anime removed from database", export result, "Could not find episode #N", selection summary "N items · N episodes · avg".
 - NAV-07 [CORE] Core global shortcuts: Ctrl+S sync, Ctrl+N play next, Ctrl+R play random, F5 refresh per page (list=scan episodes, history, search, seasons, torrents, info), F1 help/support.
 - NAV-08 [LATER] Alt+1..9 opens library folder N; Ctrl+Tab / Ctrl+Shift+Tab cycles status tabs — power-user shortcuts.
 - NAV-09 [LATER] Toolbar "Library folders" and "External links" dropdowns (whole-button menus) — duplicate of menus/settings.
-- NAV-10 [LATER] Home page (Qt stub "TODO") — realised as dashboard, see NP-11.
+- NAV-10 [CORE] Home page as dashboard (Qt stub "TODO"), see NP-11; promoted by decision.
 - NAV-11 [LATER] Profile page/toolbar button (Qt stub) plus "Go to my profile / stats" AniList links — AniList web links suffice initially.
 - NAV-12 [LATER] Now Playing as a top-level sidebar page (v1 ViewContent 0) — collapsible into NP bar + Home.
 - NAV-13 [SKIP] Drag anime onto status tabs / search box / sidebar Torrents (v1) — context menu covers; drag-drop bloat.
 - NAV-14 [SKIP] Tray menu submenus Folders / Services / External links — redundant clutter.
 - NAV-15 [SKIP] Services menu with MyAnimeList/Kitsu submenus; View radio menu duplicating sidebar; File menu duplicates.
+- NAV-16 [CORE] Sidebar "Schedule" entry opening the airing schedule page (AIR-*).
+
+## AIR: airing schedule page
+
+- AIR-01 [CORE] Schedule page: weekly calendar (7 day columns, local timezone, today highlighted, prev/next week) of airing times for list entries (Watching/Planning by default, status filter).
+- AIR-02 [CORE] Toggle to show all currently airing anime (AniList AiringSchedule, paginated), with "in my list" marker and text filter.
+- AIR-03 [CORE] Per-entry episode number, air time, countdown (d/h/m, ticks locally), aired/upcoming state, watched-behind indicator.
+- AIR-04 [CORE] Cached offline (DATA-11): last schedule shown with "as of" stamp and offline banner; refresh per DATA-10 policy.
+- AIR-05 [CORE] Click opens details, context menu (MEDIA-01), poster tiles reuse UI-13.
+- AIR-06 [LATER] Notify when a list entry's new episode airs (local timer from cached schedule).
 
 ## LIST: anime list page (status pages)
 
@@ -127,6 +140,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SRCH-03 [CORE] Results carry list state (in list/not) and support full context menu; "No results found" empty state.
 - SRCH-04 [LATER] Additional AniList filters: genre, tag, minimum average score, adult toggle (SEA `ListAnime`) — new; cheap after MVP.
 - SRCH-05 [LATER] Ctrl+Enter local-only title search (v1) — LIST-08 filter suffices.
+- SRCH-06 [CORE] Offline search: show cached results for previously run queries; otherwise filter local list and cached metadata with an "offline" notice.
 
 ## SEAS: seasons browser (v1)
 
@@ -156,12 +170,12 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - LIBR-01 [CORE] Multiple library folders: add (picker) / remove / dedupe, case-insensitive prefix check, tolerate missing (unmounted) folders.
 - LIBR-02 [CORE] Recursive video discovery (`walkdir`): extension list, skip `._*`, follow symlinks with visited set, skip hidden, min file size (default 10 MiB).
 - LIBR-03 [CORE] On-demand `findEpisode` / `findFolder` via matcher (Qt scanner); per-anime folder assigned when identified/played, cleared when missing.
-- LIBR-04 [CORE] Play next episode (watched+1, wraps to 1 when complete) opening default player; "Could not find episode" message; open folder (`xdg-open`/`open`/`explorer`).
+- LIBR-04 [CORE] Play next episode (watched+1, wraps to 1 when complete) by launching mpv with `--input-ipc-server` (DET-17); "Could not find episode" message; open folder (`explorer`/`xdg-open`/`open`).
 - LIBR-05 [LATER] Persistent available-episodes index (per-anime bitmap, next-episode path cache), scan menu, startup scan, periodic 30 min rescan.
 - LIBR-06 [LATER] Play last episode, random episode (no spoilers: <= watched+1 unless completed), episode picker submenu, random anime (list, next available, not completed/dropped), next of last watched, Start new rewatch.
 - LIBR-07 [LATER] Folder watching for library changes (v1 `ReadDirectoryChangesW`) -> repl: `notify` crate with debounce; assign/clear folders, update index.
 - LIBR-08 [LATER] Library page (Qt): location combo, file tree with Anime/Episode columns, rename (F2), delete to trash, refuse executables, Details — Library folders + list cover MVP.
-- LIBR-09 [LATER] Launch with custom media player path instead of OS default (`recognition/mediaplayers/launchpath`) — niche.
+- LIBR-09 [CORE] Launch mpv from configured path with extra args instead of OS default (`recognition/mediaplayers/launchpath` in Taiga) — see SET-MPV-01.
 - LIBR-10 [LATER] Folder name -> anime assignment on scan (`OnDirectory` identifies dirs without episode checks) — needs persistent scan.
 - LIBR-11 [SKIP] Win32 `FindFirstFile` search and `FileSearch` class — walkdir replaces.
 
@@ -170,37 +184,40 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NP-01 [CORE] Now Playing bar: 64 px poster, title (click = details, right-click = menu), "Watching · Episode N/M · title", status row with icon, tooltip (player, episode title, group); hidden when idle.
 - NP-02 [CORE] Update session state machine: Idle, Denied, Countdown (mm:ss), WaitingForClose, Confirming, Committed, Cancelled; resets per new media; delay 10-3600 s default 120; immediate when delay 0.
 - NP-03 [CORE] Update decision: Deny (outside library, invalid episode, already watched), Confirm (skips ahead), else Allow; status texts per reason.
-- NP-04 [CORE] Triggers: after delay or on player close (after delay); no percent-watched logic in Taiga.
+- NP-04 [CORE] Triggers: after delay, on player close (after delay), or percent watched (NP-09). Taiga has no percent logic; Seiton adds it.
 - NP-05 [CORE] Buttons: Update now / Cancel; Update to N / Ignore; Update (after cancel); v1 status-bar countdown with Cancel.
 - NP-06 [CORE] Entry mutation on commit: watched=n, start date at ep 1, completion date at last ep, rewatch finish increments count, status Completed/Watching; StartWatching adds absent anime and fetches metadata.
 - NP-07 [CORE] Confirm-required update raises notification when window inactive (Qt "Confirm list update").
-- NP-08 [LATER] Pause countdown while player unfocused (`pauseWhenUnfocused`, v1 `checkplayer`) — needs cross-platform focus detection.
-- NP-09 [LATER] Percent-watched trigger from playback position/duration (MPRIS, mpv IPC) — new, Taiga lacks; Seanime uses 80% completion.
+- NP-08 [CORE] Pause countdown while mpv is paused (mpv `pause` property) — replaces Taiga `pauseWhenUnfocused`/focus detection.
+- NP-09 [CORE] Percent-watched trigger from mpv `time-pos`/`duration`; configurable threshold, default 80% (Seanime value, strict `> 0.8`; first tick after a file change never fires), alongside delay / on-close triggers.
 - NP-10 [LATER] "Ask for confirmation" mode with keep-status / change-status choices and "don't ask again" (v1 dialog).
-- NP-11 [LATER] Home/idle dashboard: Continue Watching (up to 20), watched last week, new episodes in library, Recently Started / Finished / Upcoming airing (AniList airing schedule).
+- NP-11 [CORE] Home dashboard: Continue Watching (up to 20), watched last week, Recently Started / Finished, Upcoming airing (from cached schedule, AIR-*); "new episodes in library" once LIBR-05 exists. Renders offline from cache.
 - NP-12 [LATER] Unrecognized-media candidate picker with scores and "Not in the list? Search for more" (v1 Now Playing page).
 - NP-13 [LATER] Recognition notifications: notify on recognized/not recognized, go-to-Now-Playing options, format string with title/episode/group.
-- NP-14 [LATER] Tray badge and tooltip reflect playing state — needs tray (SHELL-07).
+- NP-14 [CORE] Tray badge and tooltip reflect playing state — tray is CORE (SHELL-07).
 - NP-15 [SKIP] Seanime AutoPlayNext player-queue append and manual streaming tracking — SEA torrent-streaming features, out of scope.
 
 ## DET: media detection
 
-- DET-01 [CORE] Detector trait + poll loop (interval 1-60 s, default 3), enable toggle, reset on no media; prefer previously tracked window.
-- DET-02 [CORE] Linux backend: MPRIS over D-Bus (`xesam:url/title`, PlaybackStatus, Position/Length) plus `/proc/<pid>/fd` open-file scan -> repl of anisthesia `open_files`.
-- DET-03 [CORE] Windows backend: enumerate windows/handles with `players.anisthesia` data (window class, exe, open_files, window_title regex), UI Automation for browsers.
-- DET-04 [LATER] macOS backend: AppleScript/MediaRemote/Accessibility + `lsof -p` for open files — after Linux/Windows validated.
-- DET-05 [CORE] Media-info extraction: File first non-empty, Url last, Title first (window title overrides page title), Tab ignored; discard non-video files; parse file name then parent dirs.
+- DET-01 [CORE] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 1-60 s (default 3), reconnect on close, enable toggle, reset on no media.
+- DET-02 [SKIP] Linux MPRIS over D-Bus and `/proc/<pid>/fd` scan — MPV only by decision.
+- DET-03 [SKIP] Windows window/handle enumeration with `players.anisthesia`, UI Automation — MPV only by decision.
+- DET-04 [SKIP] macOS backend (AppleScript/MediaRemote/`lsof`) — MPV only by decision (macOS mpv IPC works via DET-01 later).
+- DET-05 [CORE] Media-info extraction from mpv `path` (full file path) and `media-title` fallback; parse file name then parent dirs; discard non-video.
 - DET-06 [CORE] Title validation: video extension required, audio extensions rejected, OP/ED/PV/preview types rejected, library-only check.
-- DET-07 [CORE] Player list: enable/disable per player name; Default vs web-browser type; data file with 43 players (5KPlayer ... Windows Media Player) as shipped defaults.
-- DET-08 [CORE] Streaming detection (default off): browsers via MPRIS/UIA, junk-title cleanup ("New Tab", "Private Browsing", " - Audio playing"), reuse previous title across background-tab changes, URL+title regex provider table as data file, delimiter " " only.
-- DET-09 [LATER] Streaming providers to ship: YouTube, Plex, Jellyfin, Bilibili, ADN, ANN, Tubi, Roku, VIZ — keep as data-file entries.
-- DET-10 [LATER] Add current services (Crunchyroll, HIDIVE, Netflix, etc.); v1 has keys but no patterns — new data.
-- DET-11 [SKIP] Defunct providers: AnimeLab, Funimation, VRV, Wakanim, Veoh, Yahoo View.
-- DET-12 [LATER] User override of players/providers data file (v1 `data/players.anisthesia` merge) — power users.
-- DET-13 [LATER] Player backends with real playback state: mpv IPC socket, VLC HTTP, MPC-HC HTTP, IINA — SEA; enables percent trigger.
-- DET-14 [LATER] Player focus detection (only Windows in Qt; others return true) — pairs with NP-08.
-- DET-15 [SKIP] Windows-only player entries with no Linux/macOS analog (window class names, Windows Media Player, Winamp) kept only in Windows data.
+- DET-07 [SKIP] Player list (43 players in `players.anisthesia`, per-player enable, Default vs browser type) — MPV only by decision.
+- DET-08 [SKIP] Streaming detection (browsers, junk-title cleanup, provider regex table) — skipped entirely by decision.
+- DET-09 [SKIP] Streaming providers to ship (YouTube, Plex, Jellyfin, ...) — streaming skipped by decision.
+- DET-10 [SKIP] Add current streaming services (Crunchyroll, HIDIVE, Netflix) — streaming skipped by decision.
+- DET-11 [SKIP] Defunct providers AnimeLab, Funimation, VRV, Wakanim, Veoh, Yahoo View — streaming skipped.
+- DET-12 [SKIP] User override of players/providers data file — no player list exists.
+- DET-13 [CORE] mpv playback state via `observe_property`: `path`, `media-title`, `time-pos`, `duration`, `pause`, `eof-reached`; feeds NP-08/NP-09.
+- DET-14 [SKIP] Player focus detection — replaced by mpv pause state (NP-08).
+- DET-15 [SKIP] Windows-only player entries (window classes, Windows Media Player, Winamp) — no player list.
 - DET-16 [SKIP] v1 Anitomy-specific ignored-strings and delimiter options — habari has no such options.
+- DET-17 [CORE] Seiton launches mpv itself with `--input-ipc-server=<pipe/socket>` when playing library files (LIBR-04), so detection is guaranteed for Seiton-started playback.
+- DET-18 [CORE] Externally started mpv: user sets `input-ipc-server` in `mpv.conf`; Seiton offers to add it (locate mpv config dir, back up, append line, show result).
+- DET-19 [SKIP] Other player backends (VLC HTTP, MPC-HC HTTP, IINA, MPRIS players) — MPV only by decision.
 
 ## MATCH: recognition, parsing, scanner matcher, hydrator (Seanime replaces Taiga)
 
@@ -217,28 +234,29 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - MATCH-11 [CORE] Manual match/unmatch on unrecognized files and playing media; user synonyms saved (highest priority, non-main titles), display-title override, service synonyms.
 - MATCH-12 [CORE] Now-playing matching: run habari + matcher against collection on the detected file/title (no prior scan needed); falls back to scanned local-file lookup by path.
 - MATCH-13 [CORE] Episode validation vs episode count: unknown count passes; batch/no-episode rules; number 0 handling; AniList airing count used for currently-airing shows.
-- MATCH-14 [LATER] Absolute -> relative episode numbering via media tree (prequel/sequel walk) and mapping data (Animap offset, part-relative normalization) — external mapping dependency.
-- MATCH-15 [LATER] Taiga anime-relations.txt redirection (rules keyed by AniList id column, `!` dual rules, updater from GitHub) — alternative to Animap; see Open questions.
+- MATCH-14 [CORE] Absolute -> relative episode numbering via media tree (prequel/sequel walk) and mapping data from the MappingProvider (MATCH-23; offset = first absolute number - 1, part-relative normalization), cached offline (DATA-11). Without mapping: prequel-chain sums, else special `S{diff}`.
+- MATCH-15 [SKIP] Taiga anime-relations.txt redirection — outdated; MappingProvider replaces.
 - MATCH-16 [LATER] Lock / ignore / unmatch actions, persistent LocalFile store, scan summary and progress events, shelving of unmounted drives.
 - MATCH-17 [LATER] Config regex matching rules (path -> media id) and hydration rules (episode calc expressions) — power-user overrides.
 - MATCH-18 [LATER] Auto-scanner: watcher-triggered rescan with debounce, skip locked/ignored — needs persistent scan.
-- MATCH-19 [LATER] Discrepancy handling (AniList vs AniDB episode counts: episode-0, specials) — pairs with MATCH-14.
+- MATCH-19 [CORE] Discrepancy handling (AniList vs AniDB main count: AniDBHasMore, AniListCountsEpisodeZero, specials) — pairs with MATCH-14, uses mapping data.
 - MATCH-20 [SKIP] Taiga Anitomy-based recognition (v1 trigram/Jaro-Winkler score, v2 exact normalized lookup, ExtendAnimeTitle) — Seanime matcher replaces.
 - MATCH-21 [SKIP] Seanime enhanced scan (MAL search, offline DB), legacy Levenshtein/Jaccard matcher, plugin hooks.
 - MATCH-22 [SKIP] Auto-adding unmatched media to AniList Planning after scan — surprising list mutation.
+- MATCH-23 [CORE] `MappingProvider` trait (AniList id -> episodes map, AniDB ids, offsets, special counts); default AniZip (`https://api.ani.zip`) with configurable base URL; responses cached offline; see Decisions 12.
 
 ## SYNC: AniList service and sync engine
 
 - SYNC-01 [CORE] AniList GraphQL client: Viewer, Media, MediaListCollection (full list), MediaSearch (Page, season/year/format/status/sort), SaveMediaListEntry (dirty fields only), DeleteMediaListEntry (404 = success).
-- SYNC-02 [CORE] Auth: OAuth implicit grant with Seiton's own client id; token stored in OS keyring; Viewer name and score format read; expiry message asks re-authorize.
-- SYNC-03 [CORE] Local-first dirty-field queue: per-anime bitmask, merged pushes, 10 s settle, 5 min retry, oldest first, add/update/delete, reconcile with in-flight edits, retry count/last error.
+- SYNC-02 [CORE] Auth: owner registers own AniList client id; login by local loopback redirect (preferred; tiny local server reads implicit-grant token) or token paste; token in OS keyring; Viewer name and score format read; expiry asks re-authorize.
+- SYNC-03 [CORE] Offline-first dirty-field queue (persisted in SQLite, survives restarts): per-anime bitmask, merged pushes, 10 s settle, 5 min retry, oldest first, add/update/delete, reconcile with in-flight edits, retry count/last error; auto-drains when online (DATA-09).
 - SYNC-04 [CORE] Synchronize: push queue before pull; pull whole list only when queue empty; prune server-missing entries not queued; public-list read by username when unauthenticated.
 - SYNC-05 [CORE] Status/enum mapping (CURRENT/REPEATING, PLANNING, PAUSED...; formats, media status), 0-100 internal score, fuzzy dates, HTML description strip, main-studio split, non-JP native title as synonym.
-- SYNC-06 [CORE] Metadata staleness (1 week finished / 1 hour otherwise) and refetch; 404 invalidates anime unless queued.
+- SYNC-06 [CORE] Metadata staleness and refetch per DATA-10 TTL policy (1 week finished / 1 hour otherwise); 404 invalidates anime unless queued; never refetch while offline.
 - SYNC-07 [CORE] HTTP layer (reqwest): User-Agent, timeouts, proxy (HTTP/SOCKS5), Cloudflare/DDoS-guard error text, GraphQL error and validation message rewriting.
 - SYNC-08 [CORE] Client-side rate limiting and 429 backoff (Taiga has none; SEA uses 5 req/10 s) — required for AniList.
 - SYNC-09 [CORE] Auto-sync toggle (`sync.enabled`), sync at startup, "queued for update" when unauthenticated.
-- SYNC-10 [LATER] Airing schedule queries (previous/upcoming episodes, recently aired) for dashboard and estimates.
+- SYNC-10 [CORE] Airing schedule queries (AiringSchedule: upcoming/recent for list entries and all airing anime) for AIR-*, dashboard and estimates; cached (DATA-11).
 - SYNC-11 [LATER] Failed-update notification with click-to-retry (v1 "Update failed" balloon).
 - SYNC-12 [LATER] Adult-content handling: isAdult flag, NSFW hide/show setting.
 - SYNC-13 [SKIP] MyAnimeList service: OAuth2 PKCE, REST v2, client id, rating names, `Authorize...`, PIN dialogs, upcoming link, not-approved balloon.
@@ -250,13 +268,18 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - DATA-01 [CORE] SQLite (`rusqlite`) store: anime cache, list entries, per-anime settings (display title, folder, synonyms), history, queue; version meta; in-memory maps; change signals.
 - DATA-02 [CORE] Model: Anime details, list entry, enums (Status, Type, AgeRating, list Status), FuzzyDate with partial parts, kMaxEpisodeCount 1900, unknown count -1.
 - DATA-03 [CORE] Derived helpers: airing status (JST), estimate episode count/length/last aired, isNsfw, preferredTitle (romaji/english/native fallbacks), progress ratio.
-- DATA-04 [CORE] Image cache: disk + memory, async load, `If-Modified-Since` revalidation, retry cooldown, 404 clears URL; AniList `coverImage.extraLarge`.
+- DATA-04 [CORE] Image cache: disk + memory, async load, `If-Modified-Since` revalidation (skipped offline), retry cooldown, 404 clears URL; AniList `coverImage.extraLarge`.
 - DATA-05 [CORE] Config files: settings, accounts (tokens to keyring), session (UI state) as JSON; per-OS data dir (`dirs` crate).
 - DATA-06 [LATER] Portable mode (data next to exe) — packaging option.
-- DATA-07 [LATER] Cache management: clear history, images, torrent files, torrent history with sizes (v1 Cache page).
+- DATA-07 [CORE] Cache management: sizes, clear images / metadata / search / schedule / mapping / history (v1 Cache page); queue never cleared silently.
 - DATA-08 [SKIP] v1 XML databases (`anime.xml`, `history.xml`, per-user folders) and `.new` write-swap — SQLite/JSON replace.
+- DATA-09 [CORE] Offline mode: detect connectivity (request failures + OS hint), banner/status chip, every page renders from cache, queued edits survive restarts, sync resumes automatically on reconnect. Offline-first is a core principle.
+- DATA-10 [CORE] Cache TTL / refresh policy: per-kind TTLs (metadata, list, schedule, search, mapping, images), stale-while-revalidate, manual refresh (F5), never evict while offline.
+- DATA-11 [CORE] Persistent caches beyond metadata/list/images: search results, airing schedule, mapping data (SQLite).
 
 ## TOR: torrents and RSS (v1 only; Qt stub)
+
+All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 - TOR-01 [LATER] Feed fetching + RSS 2.0 parse (namespace elements), per-source extraction (size, seeders, magnet, info link) for Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex.
 - TOR-02 [LATER] Examine pipeline: habari parse, matcher identify, category Anime/Batch/Other, mark new episodes (episode > watched), then filters, archive filter, state sort.
@@ -269,15 +292,17 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - TOR-09 [LATER] Per-anime torrent search (feed search URL with `%title%`, context "Search for more torrents"), SEA smart-query builders (season/part queries).
 - TOR-10 [LATER] Fansub group preference per anime (v1) and resolution filters.
 - TOR-11 [SKIP] Defunct or dead feeds: nyaa.net, Pantsu, minglong, ShanaProject, acgnx, AnimeBytes title hack.
-- TOR-12 [SKIP] SEA provider-extension runtime (goja), auto-select scoring profiles, auto-downloader rules, torrent file analyzer — duplicates Taiga filters; heavy.
+- TOR-12 [SKIP] SEA provider-extension runtime (goja), auto-select scoring profiles, torrent file analyzer — heavy; duplicates Taiga filters.
 - TOR-13 [SKIP] Default qBittorrent Windows path and Windows default `.torrent` handler lookup.
+- TOR-14 [LATER] Auto-downloader: Seanime-style rules (per-anime/rule feed match, resolution/group/episode criteria, Sorensen-Dice title compare 0.8, queue to client) built on TOR-01..08.
+- TOR-15 [LATER] Format script language (`%vars%`, `$functions()`) reused for notification format (SET-ADV-02) and filter/save-path templates; only kept if TOR needs it (see SHARE-03).
 
 ## SHARE: sharing / announce (v1 only)
 
-- SHARE-01 [LATER] Discord Rich Presence (title, episode, elapsed, service icon, "View Anime" button; toggles for username/group/time) -> repl: `discord-rich-presence` crate; needs own app id.
-- SHARE-02 [LATER] HTTP announce: POST url-encoded format string on start/update/stop (`playstatus`), fire-and-forget.
-- SHARE-03 [LATER] Format script language: `%vars%` (title, episode, total, score, image, group, ...) and `$functions()` (if, equal, pad, replace, ...), Add/preview editor; also used by filters and notify format.
-- SHARE-04 [LATER] Sharing master toggle, per-provider enable; private entries never announced.
+- SHARE-01 [SKIP] Discord Rich Presence — skipped by decision.
+- SHARE-02 [SKIP] HTTP announce (POST format string on start/update/stop) — skipped by decision.
+- SHARE-03 [SKIP] Format script language (`%vars%`, `$functions()`) as used by announce — skipped; if torrent filters/notification format need it, see TOR-15 (LATER).
+- SHARE-04 [SKIP] Sharing master toggle and per-provider enable — skipped by decision.
 - SHARE-05 [SKIP] mIRC via DDE (`FindWindow`, channels, /me action, test connection) — Windows DDE, niche.
 - SHARE-06 [SKIP] Twitter announce (keys and menu item only, no code path) — dead service.
 - SHARE-07 [SKIP] Manual Announce submenu items and IRC colour-code helper menus — mIRC-only.
@@ -285,71 +310,79 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 ## SET: settings dialog pages (Zeron-styled settings)
 
 - SET-GEN-01 [CORE] Settings shell: page tree, title, sections/cards (ZER `settings/widgets`), OK/Cancel apply-all; persisted in JSON.
-- SET-ACC-01 [CORE] Accounts: AniList username, authorize/re-authorize (token), create-account link, score-format display.
+- SET-ACC-01 [CORE] Accounts: AniList login (loopback redirect or token paste, own client id), re-authorize, create-account link, score-format display.
 - SET-ACC-02 [CORE] Enable automatic synchronization; sync at startup.
 - SET-ACC-03 [SKIP] Service selector plus Kitsu (email, username, password, tokens) and MAL (username, tokens) groups.
 - SET-APP-01 [CORE] Title language (Romaji default / English / Native).
 - SET-APP-02 [LATER] Appearance: colour scheme (System/Light/Dark), accent, surface, font — maps UI-16..19.
 - SET-APP-03 [LATER] List actions: double-click and middle-click (nothing, edit, open folder, play next, info, page); default info / play next.
 - SET-APP-04 [LATER] List appearance: highlight next-episode-available, float highlighted on top; progress shows aired estimate and library-available.
-- SET-APP-05 [LATER] Startup: autostart, start minimized, check for updates, scan library at startup; tray: close/minimize to tray.
+- SET-APP-05 [CORE] Tray: close-to-tray, minimize-to-tray, start minimized (SHELL-07/08).
 - SET-APP-06 [LATER] External links editor (`Name|URL`, `-` separator) with curated defaults (AniChart, trace.moe, etc.).
 - SET-APP-07 [SKIP] Qt Style factory (`app.style`), "restart to apply" scheme note; MALgraph/Senpai/Monthly.moe default links.
 - SET-LIB-01 [CORE] Library folders list: add/remove, drag-and-drop hint.
 - SET-LIB-02 [LATER] Detect new files/folders under library (watch) — see LIBR-07.
-- SET-REC-01 [CORE] Enable media detection; detection interval 1-60 s.
+- SET-REC-01 [CORE] Enable media detection (mpv); mpv IPC poll interval 1-60 s.
 - SET-REC-02 [CORE] Validation: ignore files outside library; ignore/confirm episode ahead of next.
-- SET-REC-03 [CORE] List update: delay, wait-for-close trigger, pause when unfocused, ask for confirmation.
+- SET-REC-03 [CORE] List update: delay, wait-for-close trigger, percent-watched threshold (default 80%), pause countdown while mpv paused, ask for confirmation.
 - SET-REC-04 [LATER] Behavior on recognized / not recognized: notify me, go to Now Playing.
-- SET-REC-05 [CORE] Media players page: checkable list with select-all.
-- SET-REC-06 [CORE] Streaming page: enable, browsers list (Chrome/Firefox/Opera + others), provider checklist.
-- SET-SHARE-01 [LATER] Discord: update rich presence, show username, show group, show elapsed; HTTP: enable, URL, edit format.
+- SET-REC-05 [SKIP] Media players checklist page — MPV only by decision.
+- SET-REC-06 [SKIP] Streaming page (browsers, providers) — streaming skipped by decision.
+- SET-SHARE-01 [SKIP] Discord and HTTP announce settings — sharing skipped by decision.
 - SET-SHARE-02 [SKIP] mIRC page (service name, channels, /me, multiserver) and Twitter keys.
 - SET-TOR-01 [LATER] Discovery: feed picker/presets, search feed, auto-check, interval, new-item action.
 - SET-TOR-02 [LATER] Downloads: sort, use anime folder, fallback folder, subfolder, open client (default/custom), magnet.
 - SET-TOR-03 [LATER] Filters list: enable, per-filter toggle, add/delete/move/import/export/reset.
 - SET-ADV-01 [CORE] Proxy: type (HTTP/SOCKS5), host, port, username, password (masked).
-- SET-ADV-02 [LATER] Advanced list: episode notification format, library file-size threshold, media player launch path, torrent archive limit, download path, use magnet links.
+- SET-ADV-02 [LATER] Advanced list: episode notification format, library file-size threshold, torrent archive limit, download path, use magnet links.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.
+- SET-APP-08 [LATER] Startup: autostart, check for updates, scan library at startup (SHELL-09/12).
+- SET-MPV-01 [CORE] MPV group: mpv executable path, IPC pipe/socket name, extra args, "Add input-ipc-server to mpv.conf" action (DET-18).
+- SET-CAC-01 [CORE] Cache page: sizes per kind, clear buttons, TTL/refresh options, offline status (DATA-07/09/10).
+
 
 ---
 
-## Open questions (product owner)
+## Decisions (product owner)
 
-1. Platforms at MVP: Linux + Windows detection only, or macOS too (DET-04)? MPRIS covers Linux browsers; Windows/macOS browsers need UIA/AppleScript or an extension.
-2. AniList OAuth: register a Seiton client id; implicit token paste (Taiga) vs loopback redirect capture. Which UX?
-3. Absolute/season-relative episode numbers: depend on external mapping service (SEA's Animap), use anime-relations.txt (MATCH-15), or defer entirely?
-4. Torrents in scope for v1.0? Recommendation LATER; if kept, filter engine (Taiga) vs rules (Seanime) and which client API.
-5. Persistent scanned-file store (SEA LocalFile with lock/ignore) vs on-demand Taiga-style lookup: acceptable MVP cost?
-6. Frosted glass forces the zeronsh/zui gpui fork; accept fork dependency and opaque Linux window?
-7. Light theme, accent presets, command palette: all after MVP, or one promoted?
-8. Percent-watched update trigger (new vs Taiga's time delay) — promote from LATER?
-9. Import path from existing Taiga installs (SHELL-14): needed for launch audience?
-10. Adult content default (show/hide) and "Private" list flag exposure.
-11. Streaming provider set to ship and who maintains the data file; browser extension as later alternative.
-12. Licence check for ported code (Taiga, Seanime, habari, Zeron assets) before copying; Solar Icons attribution page.
-13. Discord Rich Presence: register own Discord application and assets.
+1. Player detection: MPV only, via JSON IPC (DET-01, 05, 13, 17, 18); other players and MPRIS/window enumeration SKIP; MPV settings group (SET-MPV-01).
+2. Streaming-site detection: skipped entirely.
+3. Percent-watched trigger CORE (default 80%), pause countdown while mpv paused (NP-08/09).
+4. Offline-first is a core principle: caches, offline queue, offline banner, TTL policy (DATA-04/07/09/10/11, SYNC-03).
+5. Home dashboard and a dedicated airing schedule page (AIR-*) CORE; SYNC-10 CORE.
+6. Episode mapping (MATCH-14/19/23) CORE via external provider, cached offline; anime-relations.txt SKIP (outdated).
+7. Torrents stay LATER but are important (spec: docs/specs/TORRENTS.md); auto-downloader TOR-14 LATER; SEA extension runtime SKIP.
+8. Discord RPC, HTTP announce and the announce-only format language: SKIP (SHARE-*); the language survives only as TOR-15 (LATER) if torrents need it.
+9. Tray icon, close/minimize-to-tray, start minimized CORE (SHELL-07/08).
+10. MVP platform Windows; no Windows-only APIs outside platform modules (SHELL-24); Linux opaque window accepted; macOS later.
+11. AniList: owner registers own client id; loopback redirect login preferred, token paste fallback (SYNC-02).
+
+### Open question
+
+12. Mapping provider: Seanime uses its own private undocumented server (URL base64-obscured in constants) and falls back to public AniZip (`https://api.ani.zip`). Recommendation: AniZip behind a `MappingProvider` trait with configurable base URL (MATCH-23). Confirm.
+
 
 ## Counts
 
 | Area | CORE | LATER | SKIP | Total |
 |---|---|---|---|---|
-| SHELL | 5 | 9 | 9 | 23 |
+| SHELL | 8 | 7 | 9 | 24 |
 | UI | 15 | 7 | 4 | 26 |
-| NAV | 7 | 5 | 3 | 15 |
+| NAV | 9 | 4 | 3 | 16 |
+| AIR | 5 | 1 | 0 | 6 |
 | LIST | 10 | 7 | 2 | 19 |
 | MEDIA | 8 | 4 | 2 | 14 |
-| SRCH | 3 | 2 | 0 | 5 |
+| SRCH | 4 | 2 | 0 | 6 |
 | SEAS | 1 | 4 | 1 | 6 |
 | HIST | 2 | 2 | 0 | 4 |
 | STAT | 0 | 3 | 1 | 4 |
-| LIBR | 4 | 6 | 1 | 11 |
-| NP | 7 | 7 | 1 | 15 |
-| DET | 7 | 6 | 3 | 16 |
-| MATCH | 13 | 6 | 3 | 22 |
-| SYNC | 9 | 3 | 3 | 15 |
-| DATA | 5 | 2 | 1 | 8 |
-| TOR | 0 | 10 | 3 | 13 |
-| SHARE | 0 | 4 | 3 | 7 |
-| SET | 11 | 12 | 4 | 27 |
-| **Total** | 107 | 99 | 44 | 250 |
+| LIBR | 5 | 5 | 1 | 11 |
+| NP | 11 | 3 | 1 | 15 |
+| DET | 6 | 0 | 13 | 19 |
+| MATCH | 16 | 3 | 4 | 23 |
+| SYNC | 10 | 2 | 3 | 15 |
+| DATA | 9 | 1 | 1 | 11 |
+| TOR | 0 | 12 | 3 | 15 |
+| SHARE | 0 | 0 | 7 | 7 |
+| SET | 12 | 11 | 7 | 30 |
+| **Total** | 131 | 78 | 62 | 271 |

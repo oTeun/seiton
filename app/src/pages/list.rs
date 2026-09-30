@@ -85,6 +85,100 @@ impl SortKey {
     }
 }
 
+/// Optional table columns (LIST-02); Title is always shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Progress,
+    Score,
+    Average,
+    Type,
+    Season,
+    Started,
+    Completed,
+    Updated,
+}
+
+impl Column {
+    pub const ALL: [Column; 8] = [
+        Column::Progress,
+        Column::Score,
+        Column::Average,
+        Column::Type,
+        Column::Season,
+        Column::Started,
+        Column::Completed,
+        Column::Updated,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Column::Progress => "progress",
+            Column::Score => "score",
+            Column::Average => "average",
+            Column::Type => "type",
+            Column::Season => "season",
+            Column::Started => "started",
+            Column::Completed => "completed",
+            Column::Updated => "updated",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Column::Progress => "Progress",
+            Column::Score => "Score",
+            Column::Average => "Average",
+            Column::Type => "Type",
+            Column::Season => "Season",
+            Column::Started => "Started",
+            Column::Completed => "Completed",
+            Column::Updated => "Last updated",
+        }
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            Column::Progress => 170.0,
+            Column::Score | Column::Average => 60.0,
+            Column::Type => 64.0,
+            Column::Season | Column::Started | Column::Completed => 110.0,
+            Column::Updated => 96.0,
+        }
+    }
+
+    fn sort_key(self) -> Option<SortKey> {
+        match self {
+            Column::Progress => Some(SortKey::Progress),
+            Column::Score => Some(SortKey::Score),
+            Column::Average => Some(SortKey::Average),
+            Column::Type => Some(SortKey::Type),
+            Column::Season => Some(SortKey::Season),
+            Column::Updated => Some(SortKey::Updated),
+            Column::Started | Column::Completed => None,
+        }
+    }
+
+    fn default_visible(self) -> bool {
+        !matches!(self, Column::Average | Column::Started | Column::Completed)
+    }
+}
+
+/// Visible columns in display order, per the session (defaults for unknown ids).
+pub fn visible_columns(state: &AppState) -> Vec<Column> {
+    Column::ALL
+        .into_iter()
+        .filter(|c| {
+            state
+                .session
+                .list
+                .columns
+                .iter()
+                .find(|s| s.id == c.id())
+                .map_or(c.default_visible(), |s| s.visible)
+        })
+        .collect()
+}
+
 /// Case-insensitive match on the display title, every AniList title and the user's synonyms
 /// (LIST-08).
 pub fn matches_filter(state: &AppState, row: &Row, filter: &str) -> bool {
@@ -342,6 +436,7 @@ impl Shell {
             let l = &self.state.read(cx).session.list;
             (SortKey::from_id(&l.sort_column), l.sort_ascending)
         };
+        let columns = visible_columns(self.state.read(cx));
         let header_cell = |k: SortKey, width: Option<f32>, cx: &mut Context<Self>| {
             let active = k == key;
             div()
@@ -383,12 +478,26 @@ impl Shell {
             .border_b_1()
             .border_color(hairline(0.08))
             .text_size(px(layout::TEXT_SMALL))
+            .id("table-header")
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    this.pages.column_menu = Some(ev.position);
+                    cx.notify();
+                }),
+            )
             .child(header_cell(SortKey::Title, None, cx))
-            .child(header_cell(SortKey::Progress, Some(170.0), cx))
-            .child(header_cell(SortKey::Score, Some(60.0), cx))
-            .child(header_cell(SortKey::Type, Some(64.0), cx))
-            .child(header_cell(SortKey::Season, Some(110.0), cx))
-            .child(header_cell(SortKey::Updated, Some(96.0), cx));
+            .children(columns.iter().map(|c| {
+                match c.sort_key() {
+                    Some(k) => header_cell(k, Some(c.width()), cx).into_any_element(),
+                    None => div()
+                        .w(px(c.width()))
+                        .flex_none()
+                        .text_color(theme.text_faint)
+                        .child(c.label())
+                        .into_any_element(),
+                }
+            }));
 
         let count = rows.len();
         let rows = Arc::new(rows);
@@ -397,8 +506,9 @@ impl Shell {
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                 let theme = Theme::of(cx).clone();
+                let columns = visible_columns(this.state.read(cx));
                 range
-                    .map(|i| this.table_row(&theme, &rows[i], cx))
+                    .map(|i| this.table_row(&theme, &rows[i], &columns, cx))
                     .collect::<Vec<_>>()
             }),
         )
@@ -414,7 +524,13 @@ impl Shell {
             .into_any_element()
     }
 
-    fn table_row(&mut self, theme: &Theme, row: &Arc<Row>, cx: &mut Context<Self>) -> AnyElement {
+    fn table_row(
+        &mut self,
+        theme: &Theme,
+        row: &Arc<Row>,
+        columns: &[Column],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = row.anime.id;
         let selected = self.selected == Some(id);
         let score_open = self.pages.score_open == Some(id);
@@ -544,37 +660,117 @@ impl Shell {
                     .when(rewatch, |el| {
                         el.child(seiton_ui::badge::badge(theme, "Rewatching"))
                     }),
-            )
-            .child(progress)
-            .child(score)
-            .child(
-                div()
-                    .w(px(64.0))
-                    .flex_none()
-                    .text_color(theme.text_muted)
-                    .child(format_name(row.anime.format)),
-            )
-            .child(
-                div()
-                    .w(px(110.0))
-                    .flex_none()
-                    .truncate()
-                    .text_color(theme.text_muted)
-                    .child(format_season(&row.anime.season_info(), "-")),
-            )
-            .child(
-                div()
-                    .w(px(96.0))
-                    .flex_none()
-                    .truncate()
-                    .text_color(theme.text_muted)
-                    .child(seiton_core::format::format_relative_time(
-                        row.entry.updated_at,
-                        now,
-                        "-",
-                    )),
             );
+        let mut progress = Some(progress);
+        let mut score = Some(score);
+        let mut el = el;
+        for c in columns {
+            let text = |t: String| {
+                div()
+                    .w(px(c.width()))
+                    .flex_none()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child(t)
+                    .into_any_element()
+            };
+            let cell = match c {
+                Column::Progress => progress.take().map(|p| p.into_any_element()),
+                Column::Score => score.take().map(|s| s.into_any_element()),
+                Column::Average => Some(text(seiton_core::score::format_average(
+                    row.anime.average_score,
+                    "-",
+                ))),
+                Column::Type => Some(text(format_name(row.anime.format).to_string())),
+                Column::Season => Some(text(format_season(&row.anime.season_info(), "-"))),
+                Column::Started => Some(text(row.entry.started_at.display("-"))),
+                Column::Completed => Some(text(row.entry.completed_at.display("-"))),
+                Column::Updated => Some(text(seiton_core::format::format_relative_time(
+                    row.entry.updated_at,
+                    now,
+                    "-",
+                ))),
+            };
+            if let Some(cell) = cell {
+                el = el.child(cell);
+            }
+        }
         Self::row_events(el, id, cx).into_any_element()
+    }
+
+    /// Header right-click menu: show/hide columns, reset (LIST-02).
+    pub(crate) fn render_column_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let position = self.pages.column_menu?;
+        let theme = Theme::of(cx).clone();
+        let visible = visible_columns(self.state.read(cx));
+        let mut card = popover_card(&theme).w(px(190.0));
+        for c in Column::ALL {
+            let on = visible.contains(&c);
+            card = card.child(
+                seiton_ui::menu::menu_row(&theme, false)
+                    .id(ElementId::from(SharedString::from(format!(
+                        "colvis-{}",
+                        c.id()
+                    ))))
+                    .child(if on {
+                        icon(Icon::Check)
+                            .size(px(14.0))
+                            .text_color(theme.text)
+                            .into_any_element()
+                    } else {
+                        div().w(px(14.0)).into_any_element()
+                    })
+                    .child(c.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.update(cx, |s, cx| {
+                            let cols = &mut s.session.list.columns;
+                            match cols.iter_mut().find(|x| x.id == c.id()) {
+                                Some(x) => x.visible = !on,
+                                None => cols.push(seiton_store::settings::ColumnState {
+                                    id: c.id().into(),
+                                    width: 0,
+                                    visible: !on,
+                                }),
+                            }
+                            s.save_session();
+                            cx.notify();
+                        })
+                    })),
+            );
+        }
+        card = card.child(seiton_ui::menu::menu_separator()).child(
+            seiton_ui::menu::menu_row(&theme, false)
+                .id("colvis-reset")
+                .child(div().w(px(14.0)))
+                .child("Reset to defaults")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pages.column_menu = None;
+                    this.state.update(cx, |s, cx| {
+                        s.session.list.columns.clear();
+                        s.save_session();
+                        cx.notify();
+                    })
+                })),
+        );
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(
+                        div()
+                            .id("column-menu")
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.pages.column_menu = None;
+                                cx.notify();
+                            }))
+                            .child(seiton_ui::frost::frosted(layout::CARD_RADIUS, card)),
+                    ),
+            )
+            .priority(1)
+            .into_any_element(),
+        )
     }
 
     fn cards(

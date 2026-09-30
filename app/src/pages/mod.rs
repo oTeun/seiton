@@ -439,7 +439,41 @@ impl Shell {
                     })),
             );
         }
-        card = card.child(menu_separator()).child(
+        // LIBR-04 / MEDIA-01 / MEDIA-04: playback entries.
+        let unrecognized = state.now.unrecognized.is_some();
+        card = card.child(menu_separator());
+        if in_list {
+            card = card.child(
+                item("play-next", Some(Icon::Play), "Play next episode".into()).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.play_next(id, cx));
+                    }),
+                ),
+            );
+        }
+        card = card.child(
+            item("open-folder", Some(Icon::Folder), "Open folder".into()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.menu = None;
+                    this.state.update(cx, |s, cx| s.open_folder(id, cx));
+                },
+            )),
+        );
+        if unrecognized {
+            card = card.child(
+                item(
+                    "now-playing",
+                    Some(Icon::Check),
+                    "This is what's playing".into(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
+                })),
+            );
+        }
+        card = card.child(
             item("anilist", Some(Icon::ArrowRight), "Open on AniList".into()).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.menu = None;

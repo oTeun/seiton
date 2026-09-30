@@ -67,6 +67,13 @@ impl Shell {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter your list or search AniList")
         });
+        // Track focus for notifications (NP-07) and minimize-to-tray (SHELL-08).
+        cx.observe_window_activation(window, |this, window, cx| {
+            let active = window.is_window_active();
+            this.state.update(cx, |s, _| s.window_active = active);
+            crate::desktop::after_activation_change(&this.state, window, cx);
+        })
+        .detach();
         cx.subscribe_in(
             &search,
             window,
@@ -200,6 +207,7 @@ impl Render for Shell {
             .pr(px(8.0))
             .when(collapsed, |el| el.pl(px(8.0)))
             .child(card)
+            .children(self.render_now_playing(cx))
             .child(crate::status::status_strip(&theme, self.state.read(cx)));
 
         div()

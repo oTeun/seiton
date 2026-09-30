@@ -13,10 +13,12 @@ tracing.workspace = true
 async-channel = "2"
 notify-rust = "4"
 tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "time"] }
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 tray-icon = "0.21"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

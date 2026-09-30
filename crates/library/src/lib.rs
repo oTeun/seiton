@@ -208,34 +208,54 @@ pub struct LibraryIndex {
     unmatched: Vec<PathBuf>,
 }
 
+/// Parse and match `paths` (first phase of indexing; see [`missing_data`] and
+/// [`LibraryIndex::hydrate`]).
+pub fn prepare<P: AsRef<Path>>(
+    paths: &[PathBuf],
+    folders: &[P],
+    container: &MediaContainer,
+) -> Vec<LocalFile> {
+    let roots: Vec<String> = folders
+        .iter()
+        .map(|f| f.as_ref().to_string_lossy().into_owned())
+        .collect();
+    let mut files: Vec<LocalFile> = paths
+        .iter()
+        .map(|p| LocalFile::new(&p.to_string_lossy(), &roots))
+        .collect();
+    Matcher::new(container).match_files(&mut files);
+    files
+}
+
 impl LibraryIndex {
-    /// Parse, match and hydrate `paths`.
+    /// Parse, match and hydrate `paths` in one go.
     pub fn build<P: AsRef<Path>>(
         paths: &[PathBuf],
         folders: &[P],
         container: &MediaContainer,
         data: &dyn EpisodeData,
     ) -> Self {
-        let roots: Vec<String> = folders
-            .iter()
-            .map(|f| f.as_ref().to_string_lossy().into_owned())
-            .collect();
-        let mut files: Vec<LocalFile> = paths
-            .iter()
-            .map(|p| LocalFile::new(&p.to_string_lossy(), &roots))
-            .collect();
-        Matcher::new(container).match_files(&mut files);
+        Self::hydrate(prepare(paths, folders, container), container, data)
+    }
+
+    /// Assign episodes to matched files (second phase).
+    pub fn hydrate(
+        mut files: Vec<LocalFile>,
+        container: &MediaContainer,
+        data: &dyn EpisodeData,
+    ) -> Self {
         Hydrator::new(container, data).hydrate(&mut files);
         let mut idx = LibraryIndex::default();
-        for (f, p) in files.into_iter().zip(paths) {
+        for f in files {
+            let path = PathBuf::from(&f.path);
             match (f.media_id, f.metadata.kind) {
                 (Some(id), Some(kind)) => idx.files.push(IndexedFile {
-                    path: p.clone(),
+                    path,
                     anime_id: id,
                     episode: f.metadata.episode,
                     kind,
                 }),
-                _ => idx.unmatched.push(p.clone()),
+                _ => idx.unmatched.push(path),
             }
         }
         idx

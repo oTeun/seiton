@@ -189,6 +189,7 @@ impl Shell {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                this.state.update(cx, |s, _| s.library = None);
                 this.update_settings(cx, |s| {
                     for p in paths {
                         // LIBR-01: dedupe case-insensitively.
@@ -254,6 +255,39 @@ impl Shell {
         });
         self.state
             .update(cx, |s, _| s.flash("mpv settings saved.", false));
+    }
+
+    /// DET-18: add input-ipc-server to mpv.conf (backup first) so mpv started elsewhere is seen.
+    fn add_to_mpv_conf(&mut self, cx: &mut Context<Self>) {
+        let (exe, name) = {
+            let m = &self.state.read(cx).settings.mpv;
+            (m.path.clone(), m.ipc_name.clone())
+        };
+        let msg = match seiton_player::launch::config_path(exe.as_deref()) {
+            None => ("Could not find the mpv config folder.".to_string(), true),
+            Some(path) => match seiton_player::launch::ensure_ipc_server(&path, &name) {
+                Ok(seiton_player::ConfResult::AlreadyConfigured) => (
+                    format!("{} already has input-ipc-server.", path.display()),
+                    false,
+                ),
+                Ok(seiton_player::ConfResult::Added { backup }) => (
+                    match backup {
+                        Some(b) => format!(
+                            "Added input-ipc-server to {} (backup: {}).",
+                            path.display(),
+                            b.display()
+                        ),
+                        None => format!("Created {} with input-ipc-server.", path.display()),
+                    },
+                    false,
+                ),
+                Err(e) => (format!("Could not edit {}: {e}", path.display()), true),
+            },
+        };
+        self.state.update(cx, |s, cx| {
+            s.flash(msg.0, msg.1);
+            cx.notify();
+        });
     }
 
     fn save_proxy(&mut self, cx: &mut Context<Self>) {
@@ -418,6 +452,16 @@ impl Shell {
                 .flex()
                 .flex_row()
                 .justify_end()
+                .gap(px(8.0))
+                .when(!s.library.folders.is_empty(), |el| {
+                    el.child(
+                        btn_ghost(theme, "Scan now")
+                            .id("lib-scan")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.rebuild_library(cx))
+                            })),
+                    )
+                })
                 .child(
                     btn_ghost(theme, "Add folder...")
                         .id("lib-add")
@@ -568,6 +612,12 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        btn_ghost(theme, "Add to mpv.conf")
+                            .id("mpv-conf")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_to_mpv_conf(cx))),
+                    )
                     .child(
                         btn_ghost(theme, "Save mpv settings")
                             .id("mpv-save")

@@ -83,6 +83,13 @@ pub struct AppState {
     /// Bumped when cached data other than the list changes (schedule, metadata).
     pub data_version: u64,
     poster_slots: Arc<tokio::sync::Semaphore>,
+    /// Now playing (M4).
+    pub now: crate::playing::NowPlaying,
+    pub recognition_cache: Option<Arc<crate::playing::Recognition>>,
+    pub library: Option<Arc<seiton_library::LibraryIndex>>,
+    pub library_busy: bool,
+    pub tray: Option<seiton_platform::tray::Tray>,
+    pub window_active: bool,
 }
 
 impl AppState {
@@ -107,6 +114,12 @@ impl AppState {
             posters: HashMap::new(),
             data_version: 0,
             poster_slots: Arc::new(tokio::sync::Semaphore::new(6)),
+            now: crate::playing::NowPlaying::default(),
+            recognition_cache: None,
+            library: None,
+            library_busy: false,
+            tray: None,
+            window_active: true,
         };
         s.reload_list();
         s.queue_len = s.services.store.queue_len().unwrap_or(0);
@@ -188,6 +201,7 @@ impl AppState {
         }
         self.rows = rows;
         self.list_counts = counts;
+        self.recognition_cache = None;
     }
 
     pub fn rows_in(&self, group: ListGroup) -> impl Iterator<Item = &Arc<Row>> {
@@ -300,15 +314,6 @@ impl AppState {
         };
         e.pending_delete = true;
         self.save_entry(id, e, cx);
-    }
-
-    /// LIST-09 middle click / Ctrl+N: play the next episode (library and mpv arrive in M4).
-    pub fn play_next(&mut self, _id: AnimeId, cx: &mut Context<Self>) {
-        self.flash(
-            "Playing episodes needs library folders (coming in M4).",
-            false,
-        );
-        cx.notify();
     }
 
     // ---- sync events ----------------------------------------------------------------------

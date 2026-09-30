@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, Context, ImageSource, RenderImage};
@@ -20,6 +20,8 @@ pub const MAX_POSTER_W: f32 = 150.0;
 /// (~180 fit), at 2x ~540 KB (100 kept, 54 MB).
 const BUDGET_BYTES: usize = 24 * 1024 * 1024;
 const MIN_POSTERS: usize = 100;
+/// Posters fetched and decoded at once.
+const WORKERS: usize = 6;
 
 enum Entry {
     Loading,
@@ -34,6 +36,10 @@ enum Entry {
 
 pub struct PosterCache {
     entries: HashMap<String, Entry>,
+    /// Requested but not started: url and the cached file if there is one. Taken newest
+    /// first.
+    queue: Vec<(String, Option<PathBuf>)>,
+    running: usize,
     bytes: usize,
     tick: Cell<u64>,
     scale: f32,
@@ -43,6 +49,8 @@ impl Default for PosterCache {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            queue: Vec::new(),
+            running: 0,
             bytes: 0,
             tick: Cell::new(0),
             scale: 1.0,
@@ -77,8 +85,24 @@ impl PosterCache {
         )
     }
 
-    pub fn set_loading(&mut self, url: String) {
-        self.entries.insert(url, Entry::Loading);
+    /// Mark `url` loading and queue its fetch/decode.
+    pub fn enqueue(&mut self, url: String, cached: Option<PathBuf>) {
+        self.entries.insert(url.clone(), Entry::Loading);
+        self.queue.push((url, cached));
+    }
+
+    /// The newest queued job when a worker is free.
+    pub fn next_job(&mut self) -> Option<(String, Option<PathBuf>)> {
+        if self.running >= WORKERS {
+            return None;
+        }
+        let job = self.queue.pop()?;
+        self.running += 1;
+        Some(job)
+    }
+
+    pub fn job_done(&mut self) {
+        self.running = self.running.saturating_sub(1);
     }
 
     pub fn set_missing(&mut self, url: String) {
@@ -137,6 +161,7 @@ impl PosterCache {
 
     /// Drop everything (cache cleared, display scale changed).
     pub fn clear(&mut self, cx: &mut App) {
+        self.queue.clear();
         for (_, e) in self.entries.drain() {
             if let Entry::Ready { image, .. } = e {
                 cx.drop_image(image, None);
@@ -213,6 +238,21 @@ pub fn decode_thumbnail(path: &Path, width: u32) -> Option<Arc<RenderImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_requests_start_first_with_six_workers() {
+        let mut c = PosterCache::default();
+        for i in 0..10 {
+            c.enqueue(format!("u{i}"), None);
+        }
+        assert!(c.is_pending_or_ready("u0"));
+        let started: Vec<String> = std::iter::from_fn(|| c.next_job().map(|j| j.0)).collect();
+        assert_eq!(started, ["u9", "u8", "u7", "u6", "u5", "u4"]);
+        c.job_done();
+        c.enqueue("fresh".into(), None);
+        assert_eq!(c.next_job().unwrap().0, "fresh");
+        assert!(c.next_job().is_none());
+    }
 
     #[test]
     fn thumbnails_are_downscaled_bgra() {

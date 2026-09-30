@@ -1,0 +1,192 @@
+//! Cached anime metadata and per-anime user settings.
+
+use crate::cache::CacheTtls;
+use crate::db::{Store, opt};
+use crate::error::Result;
+use rusqlite::{Connection, params};
+use seiton_core::{Anime, AnimeId, AnimeUserSettings};
+use serde::Serialize;
+
+fn enum_str<T: Serialize>(v: &Option<T>) -> Option<String> {
+    v.as_ref()
+        .and_then(|v| serde_json::to_value(v).ok())
+        .and_then(|v| v.as_str().map(str::to_owned))
+}
+
+fn parse(data: String, fetched_at: i64) -> Result<Anime> {
+    let mut a: Anime = serde_json::from_str(&data)?;
+    a.fetched_at = fetched_at;
+    Ok(a)
+}
+
+fn get_one(conn: &Connection, id: AnimeId) -> Result<Option<Anime>> {
+    let row = opt(conn.query_row(
+        "SELECT data, fetched_at FROM anime WHERE id = ?1",
+        [id.0],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    ))?;
+    row.map(|(d, f)| parse(d, f)).transpose()
+}
+
+impl Store {
+    /// Insert/replace metadata, stamping `fetched_at = now`.
+    pub fn upsert_anime(&self, anime: &Anime, now: i64) -> Result<()> {
+        self.upsert_animes(std::slice::from_ref(anime), now)
+    }
+
+    pub fn upsert_animes(&self, animes: &[Anime], now: i64) -> Result<()> {
+        self.write(|tx| {
+            let mut st = tx.prepare_cached(
+                "INSERT OR REPLACE INTO anime(id, title_romaji, title_english, title_native,
+                    format, status, episodes, season, season_year, start_year, mean_score,
+                    popularity, is_adult, data, fetched_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            )?;
+            for a in animes {
+                let mut a = a.clone();
+                a.fetched_at = now;
+                st.execute(params![
+                    a.id.0,
+                    a.titles.romaji,
+                    a.titles.english,
+                    a.titles.native,
+                    enum_str(&a.format),
+                    enum_str(&a.status),
+                    a.episodes,
+                    enum_str(&a.season),
+                    a.season_year,
+                    (a.start_date.year != 0).then_some(a.start_date.year),
+                    a.mean_score,
+                    a.popularity,
+                    a.is_adult,
+                    serde_json::to_string(&a)?,
+                    now,
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn get_anime(&self, id: AnimeId) -> Result<Option<Anime>> {
+        self.read(|c| get_one(c, id))
+    }
+
+    /// Cached anime for `ids` (missing ids are skipped), in the order requested.
+    pub fn get_animes(&self, ids: &[AnimeId]) -> Result<Vec<Anime>> {
+        self.read(|c| {
+            let mut out = Vec::with_capacity(ids.len());
+            for &id in ids {
+                if let Some(a) = get_one(c, id)? {
+                    out.push(a);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn all_anime(&self) -> Result<Vec<Anime>> {
+        self.read(|c| {
+            let mut st = c.prepare("SELECT data, fetched_at FROM anime ORDER BY id")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (d, f) = row?;
+                out.push(parse(d, f)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Ids whose metadata is past its TTL (DATA-10: airing 1 h, finished 7 d). Callers must
+    /// not refetch while offline.
+    pub fn stale_anime_ids(&self, now: i64, ttls: &CacheTtls) -> Result<Vec<AnimeId>> {
+        self.read(|c| {
+            let mut st = c.prepare(
+                "SELECT id FROM anime WHERE fetched_at <= ?1 - CASE
+                     WHEN status IN ('FINISHED','CANCELLED') THEN ?2 ELSE ?3 END
+                 ORDER BY fetched_at, id",
+            )?;
+            let rows = st.query_map(
+                params![now, ttls.metadata_finished_secs, ttls.metadata_airing_secs],
+                |r| Ok(AnimeId(r.get(0)?)),
+            )?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    // ---- per-anime user settings --------------------------------------------------------
+
+    pub fn get_anime_user(&self, id: AnimeId) -> Result<Option<AnimeUserSettings>> {
+        self.read(|c| {
+            let row = opt(c.query_row(
+                "SELECT display_title, synonyms, folder FROM anime_user WHERE anime_id = ?1",
+                [id.0],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            ))?;
+            row.map(|(display_title, syn, folder)| {
+                Ok(AnimeUserSettings {
+                    display_title,
+                    synonyms: serde_json::from_str(&syn)?,
+                    folder,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    /// Save settings; an all-default value removes the row.
+    pub fn set_anime_user(&self, id: AnimeId, s: &AnimeUserSettings) -> Result<()> {
+        self.write(|tx| {
+            if *s == AnimeUserSettings::default() {
+                tx.execute("DELETE FROM anime_user WHERE anime_id = ?1", [id.0])?;
+            } else {
+                tx.execute(
+                    "INSERT OR REPLACE INTO anime_user(anime_id, display_title, synonyms, folder)
+                     VALUES (?1,?2,?3,?4)",
+                    params![
+                        id.0,
+                        s.display_title,
+                        serde_json::to_string(&s.synonyms)?,
+                        s.folder
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn all_anime_user(&self) -> Result<Vec<(AnimeId, AnimeUserSettings)>> {
+        self.read(|c| {
+            let mut st = c.prepare(
+                "SELECT anime_id, display_title, synonyms, folder FROM anime_user ORDER BY anime_id",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (id, display_title, syn, folder) = row?;
+                out.push((
+                    AnimeId(id),
+                    AnimeUserSettings {
+                        display_title,
+                        synonyms: serde_json::from_str(&syn)?,
+                        folder,
+                    },
+                ));
+            }
+            Ok(out)
+        })
+    }
+}

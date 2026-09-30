@@ -6,6 +6,7 @@
 mod actions;
 mod chrome;
 mod desktop;
+mod geometry;
 mod nav;
 mod nowbar;
 mod pages;
@@ -17,8 +18,7 @@ mod state;
 mod status;
 
 use gpui::{
-    App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
-    point, px, size,
+    App, AppContext as _, TitlebarOptions, WindowDecorations, WindowOptions, point, px, size,
 };
 use seiton_ui::theme::{Theme, layout};
 
@@ -89,13 +89,10 @@ fn main() {
 }
 
 fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
-    // TODO(SHELL-02): restore saved geometry and maximized state from
-    // session.json; until the store exists every launch is centred at default size.
-    let (w, h) = layout::WINDOW_SIZE;
-    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    let window_bounds = geometry::initial_bounds(&state.read(cx).session.window, cx);
     let (min_w, min_h) = layout::WINDOW_MIN_SIZE;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(window_bounds),
         window_min_size: Some(size(px(min_w), px(min_h))),
         titlebar: Some(TitlebarOptions {
             title: Some("Seiton".into()),
@@ -114,7 +111,10 @@ fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
     };
     cx.open_window(options, move |window, cx| {
         let shell = cx.new(|cx| Shell::new(state, window, cx));
-        shell.update(cx, |shell, cx| shell.focus(window, cx));
+        shell.update(cx, |shell, cx| {
+            shell.focus(window, cx);
+            shell.track_geometry(window, cx);
+        });
         shell
     })
     .expect("failed to open the main window");

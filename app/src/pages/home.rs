@@ -20,10 +20,7 @@ const CARD_W: f32 = 132.0;
 
 impl Shell {
     pub(crate) fn load_home(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| {
-            let anime: Vec<_> = s.rows.iter().map(|r| r.anime.clone()).collect();
-            s.request_posters(anime.iter(), cx);
-        });
+        self.state.update(cx, |s, _| s.posters.forget_missing());
         self.refresh_schedule(false, cx);
     }
 
@@ -36,17 +33,13 @@ impl Shell {
         caption: SharedString,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let source = self
+        let anime = self
             .state
             .read(cx)
             .row(id)
-            .and_then(|r| self.state.read(cx).poster(&r.anime))
-            .or_else(|| {
-                self.pages
-                    .search
-                    .anime(id)
-                    .and_then(|a| self.state.read(cx).poster(&a))
-            });
+            .map(|r| r.anime.clone())
+            .or_else(|| self.pages.search.anime(id));
+        let source = anime.and_then(|a| self.poster_of(&a, cx));
         div()
             .id(ElementId::from(SharedString::from(format!(
                 "{key}-{}",

@@ -824,7 +824,7 @@ impl Shell {
     fn card_item(&mut self, theme: &Theme, row: &Arc<Row>, cx: &mut Context<Self>) -> AnyElement {
         let id = row.anime.id;
         let selected = self.selected == Some(id);
-        let source = self.state.read(cx).poster(&row.anime);
+        let source = self.poster_of(&row.anime, cx);
         let el = div()
             .id(ElementId::from(SharedString::from(format!(
                 "card-{}",

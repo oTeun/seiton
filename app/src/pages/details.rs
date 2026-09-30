@@ -181,10 +181,10 @@ impl Shell {
             self.state
                 .update(cx, |s, cx| s.request_posters(std::iter::once(&anime), cx));
         }
+        let source = self.poster_of(&anime, cx);
         let state = self.state.read(cx);
         let title = state.title_of(&anime);
         let row = state.row(id).cloned();
-        let source = state.poster(&anime);
         let fmt = state.score_format();
 
         let t = &anime.titles;

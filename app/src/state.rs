@@ -2,10 +2,9 @@
 //! sync events. One entity, mutated with `cx.notify()`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{Context, ImageSource, SharedString};
+use gpui::{Context, SharedString};
 use seiton_anilist::Viewer;
 use seiton_core::edit::entry_with_episode_watched;
 use seiton_core::{
@@ -32,14 +31,6 @@ pub struct Row {
     pub entry: ListEntry,
     pub anime: Anime,
     pub title: SharedString,
-}
-
-/// Poster download state per URL.
-#[derive(Clone, Debug)]
-pub enum Poster {
-    Loading,
-    Ready(PathBuf),
-    Missing,
 }
 
 /// A transient status-bar message (NAV-06).
@@ -79,7 +70,7 @@ pub struct AppState {
     pub activity: Activity,
     pub viewer: Option<Viewer>,
     pub message: Option<Message>,
-    pub posters: HashMap<String, Poster>,
+    pub posters: crate::posters::PosterCache,
     /// Bumped when cached data other than the list changes (schedule, metadata).
     pub data_version: u64,
     poster_slots: Arc<tokio::sync::Semaphore>,
@@ -111,7 +102,7 @@ impl AppState {
             activity: Activity::Idle,
             viewer: sync.viewer(),
             message: None,
-            posters: HashMap::new(),
+            posters: Default::default(),
             data_version: 0,
             poster_slots: Arc::new(tokio::sync::Semaphore::new(6)),
             now: crate::playing::NowPlaying::default(),
@@ -322,7 +313,12 @@ impl AppState {
 
     pub fn on_sync_event(&mut self, ev: SyncEvent, cx: &mut Context<Self>) {
         match ev {
-            SyncEvent::Connectivity(c) => self.connectivity = c,
+            SyncEvent::Connectivity(c) => {
+                if c != Connectivity::Offline && self.connectivity == Connectivity::Offline {
+                    self.posters.forget_missing();
+                }
+                self.connectivity = c;
+            }
             SyncEvent::Auth(a) => {
                 self.auth = a;
                 self.viewer = self.services.sync.viewer();
@@ -369,60 +365,58 @@ impl AppState {
 
     // ---- posters ---------------------------------------------------------------------------
 
-    /// Image source for an anime's cover, fetching it in the background on first use.
-    pub fn poster(&self, anime: &Anime) -> Option<ImageSource> {
-        let url = anime.cover_url.as_deref()?;
-        match self.posters.get(url) {
-            Some(Poster::Ready(p)) => Some(ImageSource::from(p.clone())),
-            _ => None,
-        }
-    }
-
     /// Start downloads for covers not yet known (six at a time).
     pub fn request_posters<'a>(
         &mut self,
         anime: impl IntoIterator<Item = &'a Anime>,
         cx: &mut Context<Self>,
     ) {
+        let urls: Vec<String> = anime
+            .into_iter()
+            .filter_map(|a| a.cover_url.clone())
+            .collect();
+        self.request_poster_urls(urls, cx);
+    }
+
+    /// Fetch (when needed) and decode covers not decoded or loading yet.
+    pub fn request_poster_urls(
+        &mut self,
+        urls: impl IntoIterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
         let online = self.connectivity != Connectivity::Offline;
-        for a in anime {
-            let Some(url) = a.cover_url.clone() else {
-                continue;
-            };
-            if matches!(
-                self.posters.get(&url),
-                Some(Poster::Ready(_) | Poster::Loading)
-            ) {
+        for url in urls {
+            if self.posters.is_pending_or_ready(&url) {
                 continue;
             }
-            if let Some(p) = self.services.images.cached(&url) {
-                self.posters.insert(url, Poster::Ready(p));
+            let cached = self.services.images.cached(&url);
+            if cached.is_none() && !online {
+                self.posters.set_missing(url);
                 continue;
             }
-            if !online {
-                continue;
-            }
-            self.posters.insert(url.clone(), Poster::Loading);
+            self.posters.set_loading(url.clone());
             let images = self.services.images.clone();
-            let failed_url = url.clone();
             let slots = self.poster_slots.clone();
+            let width = self.posters.thumb_width();
+            let key = url.clone();
             let fetch = gpui_tokio::Tokio::spawn(cx, async move {
                 let _permit = slots.acquire_owned().await.ok();
-                images.get(&url, true).await.map(|p| (url, p))
+                let path = match cached {
+                    Some(p) => p,
+                    None => images.get(&url, true).await?,
+                };
+                tokio::task::spawn_blocking(move || crate::posters::decode_thumbnail(&path, width))
+                    .await
+                    .ok()
+                    .flatten()
             });
             cx.spawn(async move |this, cx| {
                 let result = fetch.await.ok().flatten();
                 let _ = this.update(cx, |s, cx| {
                     match result {
-                        Some((url, path)) => {
-                            s.posters.insert(url, Poster::Ready(path));
-                        }
-                        None => {
-                            // Failed or offline: allow a retry on a later request.
-                            if let Some(p) = s.posters.get_mut(&failed_url) {
-                                *p = Poster::Missing;
-                            }
-                        }
+                        Some(image) => s.posters.insert(key, image, cx),
+                        // Failed or offline: allow a retry on a later request.
+                        None => s.posters.set_missing(key),
                     }
                     cx.notify();
                 });

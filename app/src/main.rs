@@ -11,6 +11,7 @@ mod nav;
 mod nowbar;
 mod pages;
 mod playing;
+mod posters;
 mod services;
 mod shell;
 mod sidebar;

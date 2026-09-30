@@ -96,6 +96,12 @@ pub fn utc_today(now_unix: i64) -> FuzzyDate {
     FuzzyDate::from_days(now_unix.div_euclid(86_400))
 }
 
+/// "Today" for a clock `utc_offset_secs` east of UTC (the user's local date, which is what
+/// "started/finished today" means).
+pub fn local_today(now_unix: i64, utc_offset_secs: i32) -> FuzzyDate {
+    utc_today(now_unix + i64::from(utc_offset_secs))
+}
+
 impl FuzzyDate {
     pub const EMPTY: FuzzyDate = FuzzyDate {
         year: 0,
@@ -216,6 +222,10 @@ mod tests {
         );
         assert_eq!(jst_today(base + 15 * 3600), FuzzyDate::new(2024, 2, 1));
         assert_eq!(utc_today(base + 15 * 3600), FuzzyDate::new(2024, 1, 31));
+        // 23:30 UTC on 31 Jan is already 1 Feb in Amsterdam (UTC+1), still 31 Jan in New York.
+        let late = base + 23 * 3600 + 1800;
+        assert_eq!(local_today(late, 3600), FuzzyDate::new(2024, 2, 1));
+        assert_eq!(local_today(late, -5 * 3600), FuzzyDate::new(2024, 1, 31));
     }
 
     #[test]

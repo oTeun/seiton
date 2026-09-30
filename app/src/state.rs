@@ -216,8 +216,10 @@ impl AppState {
 
     // ---- edits (local first; the sync engine pushes the queue) -----------------------------
 
-    fn today() -> FuzzyDate {
-        seiton_core::date::utc_today(Self::now())
+    /// The user's local date.
+    pub fn today() -> FuzzyDate {
+        let offset = chrono::Local::now().offset().local_minus_utc();
+        seiton_core::date::local_today(Self::now(), offset)
     }
 
     /// Apply `f` to the entry (a fresh Planning entry if absent) and queue the change.

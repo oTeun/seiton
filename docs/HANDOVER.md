@@ -43,11 +43,12 @@ All of the following are committed. On Linux, fmt, clippy with `-D warnings`, an
 | `seiton-mapping` | done | `MappingProvider` trait and `AniZipProvider`; keeps the raw JSON so the store can cache it verbatim |
 | `seiton-ui` | M0 done | Zeron Dark theme global, motion, Geist, 36 Solar icons, component recipes, frost and edge-fade elements |
 | `seiton` (app) | M0 shell | titlebar and caption buttons, animated sidebar with all nav entries, inset card, status strip, placeholder pages, back/forward; Settings currently doubles as a component gallery; sample data only in `app/src/demo.rs` |
-| `seiton-matching`, `seiton-sync`, `seiton-library`, `seiton-player`, `seiton-platform`, `seiton-torrent` | **stubs** | next work |
+| `seiton-matching` | done (session 2) | Seanime matcher/hydrator port: normalization, `MediaContainer` token index, scoring `Matcher` (user synonyms first, deterministic ties), `Hydrator` over the `EpisodeData` trait (AniZip mappings + prequel/sequel trees from `walk_media_tree`), `MediaTreeAnalysis`, `find_discrepancy`, `identify` for now playing. Seanime's matcher/hydrator/tree tables pass against live-data fixtures (`tests/fixtures`, regenerate with `fetch.py`); deviations listed in the crate docs |
+| `seiton-sync`, `seiton-library`, `seiton-player`, `seiton-platform`, `seiton-torrent` | **stubs** | next work |
 
 ## Known open issues
 
-1. **Nobody has seen the UI yet.** The app runs without panicking under Xvfb with lavapipe, but screenshots are solid black. Get the owner to run `cargo run -p seiton` on Windows, or find a working headless capture.
+1. **UI seen on Windows (session 2).** The debug build renders the M0 shell correctly, frosted titlebar/sidebar included. On Windows a window capture works (launch, `GetWindowRect` + `CopyFromScreen`). Nit: it opens on Paused, while NAV-02 says Watching.
 2. **CI is green on Linux and Windows** (run 36726483922). The zui fork builds and the workspace tests pass on `windows-latest`. A cold Windows build takes about 24 min.
 3. **The zui gpui fork needs Rust ≥ 1.95.** Workspace `rust-version = "1.95"`; the toolchain file is `stable`. In a fresh container, run `rustup update stable`.
 4. **Linux build deps:** `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev`. For running headless you also need `mesa-vulkan-drivers` (lavapipe), `xvfb`, and `XDG_RUNTIME_DIR` set.
@@ -73,17 +74,7 @@ Taiga's `res/menu.xml` is missing from the shallow clone; a copy is in `docs/rec
 
 ## Next steps (docs/PLAN.md)
 
-1. **`seiton-matching`:** Seanime's matching, from `docs/recon/seanime_matching.md` §2–3, 7–8. Test-first, porting Seanime's test tables. It covers:
-   - title normalization and title variations;
-   - the MediaContainer token index;
-   - the matcher (threshold 6.0, deterministic tie-break);
-   - file-format detection;
-   - the hydrator;
-   - media-tree analysis with AniZip offsets;
-   - discrepancy handling;
-   - now-playing matching.
-
-   Seanime's AniList fixtures are gitignored, so build the media objects by hand; `internal/testmocks/media_builders.go` is the model.
+1. ~~`seiton-matching`~~ done. Integration notes for `seiton-library`: build the container from `candidate_ids(collection)` (collection first), fetch relation nodes and tree nodes that are missing (`MediaTreeWalk::missing`, `needs_episode_data`), and back `EpisodeData` with the store's `mapping` cache (convert `seiton_mapping::AnimeMapping` to `EpisodeMapping`).
 2. **`seiton-sync`:** the engine that joins store, anilist and mapping.
    - Queue drain: 10 s settle, oldest first, 5 min retry, push before pull.
    - Connectivity state with a backoff probe, TTL refresh, and image cache.

@@ -1,0 +1,131 @@
+# Seiton architecture
+
+Seiton is a lightweight, offline-first anime tracker: Taiga's feature set, AniList as the only
+service, Zeron's frosted-dark GPUI frontend, and Seanime's title/episode matching.
+
+Companion docs: `docs/FEATURES.md` (feature index, IDs referenced below), `docs/PLAN.md`
+(milestones), `docs/specs/*` (subsystem specs), `docs/recon/*` (source inventories).
+
+## Principles
+
+1. **Offline-first.** SQLite is the source of truth. Every page renders from local data. Network
+   work (AniList, AniZip, images, schedule) only refreshes caches or drains the update queue.
+   A missing connection is a normal state, not an error.
+2. **Lightweight.** Idle CPU ~0 (no polling timers in the UI; the only periodic work is the mpv
+   pipe probe and queue retry). Targets: cold start < 400 ms to first paint, < 120 MB RSS with a
+   1000-entry list, release binary < 30 MB. Virtualized lists everywhere; posters decoded at
+   display size.
+3. **Pure core, thin shell.** Parsing, matching, episode mapping, the now-playing state machine,
+   sync merging and torrent filters are pure Rust with no IO and no gpui, so they are unit-tested
+   headlessly. IO lives in service crates; gpui only in `seiton-ui` and the app binary.
+4. **Windows first, portable always.** OS-specific code (named pipes, tray, notifications,
+   autostart, keyring, single instance) lives only in `seiton-platform` behind traits, with
+   Windows and Linux implementations from day one (Linux is also what CI and the dev container
+   run). macOS comes later.
+5. **One way to do things.** No plugin runtimes, no multi-service abstraction, no theme library.
+
+## Workspace
+
+```
+crates/
+  core/       seiton-core      model: Anime, ListEntry, enums, FuzzyDate, Season, formatting (DATA-02/03, UI-14, SEAS-01)
+  parse/      seiton-parse     habari port: filename -> ParsedName (MATCH-01/02)
+  matching/   seiton-matching  normalization, title variations, MediaContainer, matcher, hydrator,
+                               media-tree analysis, discrepancies (MATCH-03..19)
+  store/      seiton-store     SQLite schema + migrations, repositories, caches, update queue,
+                               history, settings/session JSON (DATA-*, SYNC-03 storage)
+  anilist/    seiton-anilist   GraphQL client, queries, auth (loopback), rate limiter (SYNC-01/02/05/07/08)
+  mapping/    seiton-mapping   MappingProvider trait + AniZip impl (MATCH-23)
+  sync/       seiton-sync      sync engine: queue drain, pull/merge, staleness, connectivity (SYNC-03/04/06/09, DATA-09/10)
+  library/    seiton-library   folder discovery, local-file index, play next/random (LIBR-*)
+  player/     seiton-player    mpv IPC client + launcher, now-playing session state machine (DET-*, NP-*)
+  platform/   seiton-platform  tray, notifications, single instance, keyring, autostart, open path (SHELL-*)
+  torrent/    seiton-torrent   LATER: feeds, filters, auto-downloader (docs/specs/TORRENTS.md)
+  ui/         seiton-ui        theme tokens, motion, fonts/icons, component recipes (UI-*)
+app/          seiton           binary: AppState, pages, dialogs, wiring of services to UI
+```
+
+Dependency direction: `core` <- `parse` <- `matching`; `core` <- `store`, `anilist`, `mapping`;
+`sync` uses `store` + `anilist` + `mapping`; `library` and `player` use `matching` + `store`;
+`ui` depends only on gpui; `app` depends on everything. No crate below `app` depends on gpui.
+
+## Key technology choices
+
+| Concern | Choice | Why |
+|---|---|---|
+| UI | `gpui` from `zeronsh/zui` rev `18a89af` (+ `gpui_platform`, `gpui_tokio`), `gpui-base` from `zeronsh/gpui-component` rev `103f13d` for text input + scrollbars | Only way to get Zeron's BackdropBlur/EdgeFade frosted glass; same versions Zeron ships |
+| Async | tokio via `gpui_tokio` | Zeron's pattern; reqwest needs tokio |
+| HTTP | reqwest (rustls, json, gzip, socks) | proxy support (SET-ADV-01) |
+| DB | rusqlite (bundled), WAL, one writer thread | offline source of truth; no ORM |
+| Config | serde_json files in the per-OS data dir (`directories`) | settings.json, session.json |
+| Secrets | `keyring` crate | AniList token never on disk in plain text |
+| Logging | `tracing` + `tracing-appender` daily file | SHELL-05 |
+| Tray | `tray-icon` + `muda` | Windows/Linux/macOS |
+| Notifications | `notify-rust` (Linux/macOS), `winrt-notification`/`tauri-winrt-notification` (Windows) | SHELL-04 |
+| Strings | `strsim` for Levenshtein; own Sorensen-Dice as in Seanime | parity with Seanime |
+| Images | gpui image loading from our disk cache; `image` for downscaling thumbnails | DATA-04 |
+
+## Runtime model
+
+- **AppState** (`Entity<AppState>` in `app`) holds UI-facing snapshots: list entries by status,
+  current page + nav history, now-playing view model, sync/connectivity status, toasts/status bar.
+- **Services** run on tokio and own IO: `SyncService`, `LibraryService`, `PlayerService`,
+  `ImageService`, `ScheduleService`, (later) `TorrentService`. They talk to the UI through
+  `async_channel` event streams that the app pumps into `AppState` with `cx.spawn`, and receive
+  commands through handles. Services never hold gpui types.
+- **Store** is accessed through a single `Store` handle (connection pool of 1 writer + N readers,
+  WAL). Every user edit goes: UI action -> `Store::apply_edit` (updates entry, appends history,
+  merges into queue) -> event -> UI refresh, then `SyncService` drains the queue when online.
+
+## Offline and caching (DATA-09/10/11, SYNC-03)
+
+- Tables: `anime` (metadata JSON + typed columns used for sort/filter, `fetched_at`),
+  `list_entry`, `anime_user` (display title, synonyms, folder), `update_queue` (anime id, dirty
+  field mask, merged values, attempts, last_error), `history`, `search_cache` (query key ->
+  ids, `fetched_at`), `airing` (schedule rows), `mapping` (AniZip JSON by AniList id),
+  `image_meta` (url, etag/last-modified, path, size), `local_file` (path, parsed data, media id,
+  episode, locked/ignored), later `torrent_*`.
+- Queue semantics follow Taiga: per-anime dirty-field bitmask, edits merged, 10 s settle before
+  sending, oldest first, 5 min retry after failure, pushed before any list pull, an in-flight
+  request never overwrites newer local edits. The queue survives restarts and is only cleared
+  by an explicit user action.
+- Connectivity: a `Connectivity` state (Online / Offline / Degraded) fed by request outcomes;
+  while offline, services back off and a cheap probe (HEAD to graphql.anilist.co) runs with
+  exponential backoff (15 s -> 5 min). On recovery the queue drains, then stale caches refresh.
+- TTLs (stale-while-revalidate, never evict to satisfy offline use): metadata 1 h airing /
+  7 d finished; list pull on startup + manual; schedule 1 h; search 1 d; mapping 7 d;
+  images revalidated with If-Modified-Since after 7 d.
+
+## Matching pipeline (Seanime port)
+
+`path -> seiton_parse::parse (habari) -> LocalFile{parsed, folder titles} -> Matcher over
+MediaContainer(user list + one-hop relations) -> media id -> Hydrator(episode, type) ->
+MediaTreeAnalysis + MappingProvider for absolute numbering -> (media id, relative episode)`.
+Constants, thresholds and tie-breaks follow `docs/recon/seanime_matching.md` exactly; the 218
+habari golden cases and Seanime's table tests are ported as Rust tests. User synonyms and manual
+matches (MATCH-11) take priority.
+
+## Player (mpv only)
+
+`seiton-player` connects to mpv's JSON IPC (`\\.\pipe\seiton-mpv` on Windows, a socket in the
+runtime dir on Unix; name configurable), `observe_property` on `path`, `media-title`,
+`time-pos`, `duration`, `pause`, `eof-reached`. Seiton launches mpv itself with
+`--input-ipc-server` when playing; for mpv started elsewhere the user adds the line to
+`mpv.conf` (Seiton offers to do it). The `NowPlayingSession` state machine (NP-02) is pure and
+driven by player events + a clock, with triggers: delay, on close, percent watched (default
+80 %), countdown paused while mpv is paused.
+
+## UI
+
+`seiton-ui` re-implements Zeron's design system (Zeron's `crates/ui` is app-coupled and cannot be
+reused wholesale): Theme global with Zeron Dark tokens, motion presets, popover/dialog/menu
+recipes, Geist fonts and Solar icons embedded with `include_bytes!`/`rust-embed`. Shell: 38 px
+custom titlebar, animated sidebar, inset rounded content card over frosted glass (opaque on
+Linux). Pages: Home, Anime List (per status; table + cards), Schedule, Search, History, Library,
+Settings, plus the modeless anime details dialog and the now-playing bar.
+
+## Licensing
+
+Seiton is GPL-3.0 (compatible with Taiga, Seanime and habari, all GPL-3.0, from which logic is
+ported). Zeron (MIT) design values, Geist (OFL-1.1), Solar icons (CC BY 4.0, attribution
+required) and gpui (Apache-2.0) are credited in `THIRD_PARTY_NOTICES.md` and the About dialog.

@@ -42,10 +42,11 @@ All of the following are committed. On Linux, fmt, clippy with `-D warnings`, an
 | `seiton-anilist` | done | reqwest client, rate limiter (30/min default, 429 backoff), typed errors including `Offline`, all queries and mutations, `LoopbackServer` auth, `parse_pasted_token` |
 | `seiton-mapping` | done | `MappingProvider` trait and `AniZipProvider`; keeps the raw JSON so the store can cache it verbatim |
 | `seiton-ui` | M0 done | Zeron Dark theme global, motion, Geist, 36 Solar icons, component recipes, frost and edge-fade elements |
-| `seiton` (app) | M0 shell | titlebar and caption buttons, animated sidebar with all nav entries, inset card, status strip, placeholder pages, back/forward; Settings currently doubles as a component gallery; sample data only in `app/src/demo.rs` |
+| `seiton` (app) | M3 done (session 2) | `services.rs` starts store/AniList/sync/images (token from the keyring, `--data-dir`, `--debug`, daily log); `AppState` renders from the store and pumps `SyncEvent`s. Pages in `app/src/pages/`: Anime List (virtualized table + cards, sort, filter from the titlebar search box, inline progress/score, context menu, column show/hide), details dialog (edit status/progress/score/dates/rewatch, display title/synonyms/folder/notes), Search (filters, cached/local offline), History (queue + log, clear), Home dashboard, Schedule (week in local time, list or all airing), Settings (account login/paste/public list, sync, app, library folders, recognition, mpv, cache, proxy), first-run welcome; keyboard shortcuts in `actions.rs`; NAV-06 status strip in `status.rs` |
+| `seiton-platform` | secrets done | `secrets::{load,save,delete}_token` in the OS credential store; tray/notifications/single instance are M4 |
 | `seiton-matching` | done (session 2) | Seanime matcher/hydrator port: normalization, `MediaContainer` token index, scoring `Matcher` (user synonyms first, deterministic ties), `Hydrator` over the `EpisodeData` trait (AniZip mappings + prequel/sequel trees from `walk_media_tree`), `MediaTreeAnalysis`, `find_discrepancy`, `identify` for now playing. Seanime's matcher/hydrator/tree tables pass against live-data fixtures (`tests/fixtures`, regenerate with `fetch.py`); deviations listed in the crate docs |
 | `seiton-sync` | done (session 2) | `SyncService`: account (`restore_session`/`login`/`logout`, viewer cached in store kv), background `run()` loop (sleeps until next queue due / probe / command), queue drain (settle, oldest first, 5 min retry, global hold on 429/5xx, pause on expired token), push-before-pull list sync (public list by username without an account), connectivity tracker with 15 s -> 5 min probe backoff, stale metadata + 404 invalidation, schedule cache, search with cached/local offline fallback, AniZip mapping cache (misses remembered), `ImageCache` (conditional revalidation, cooldown, offline hits only). Events over `async_channel`. Network behind `AniListApi`/`MappingProvider`/`ImageTransport`, time behind `Clock`; tests use a scripted fake with tokio's paused clock |
-| `seiton-library`, `seiton-player`, `seiton-platform`, `seiton-torrent` | **stubs** | next work |
+| `seiton-library`, `seiton-player`, `seiton-torrent` | **stubs** | next work (M4; torrents LATER) |
 
 ## Known open issues
 
@@ -77,11 +78,8 @@ Taiga's `res/menu.xml` is missing from the shallow clone; a copy is in `docs/rec
 
 1. ~~`seiton-matching`~~ done. Integration notes for `seiton-library`: build the container from `candidate_ids(collection)` (collection first), fetch relation nodes and tree nodes that are missing (`MediaTreeWalk::missing`, `needs_episode_data`), and back `EpisodeData` with the store's `mapping` cache (convert `seiton_mapping::AnimeMapping` to `EpisodeMapping`).
 2. ~~`seiton-sync`~~ done. Wiring notes for M3: build one `seiton_anilist::Client` (and share its `HttpConfig::build_client()` for AniZip and `HttpImages`), spawn `SyncService::run` on the gpui_tokio runtime, pump the event receiver into `AppState`, call `queue_changed` after every `Store::apply_edit`, `refresh_schedule(false)` when the Schedule/Home page opens, `refresh_anime` for the details dialog. The token itself lives in the keyring (`seiton-platform`).
-3. **M3 pages:** wire services into `AppState`, then build:
-   - Anime List (table and cards; virtualized) and the details dialog;
-   - Search (with its offline fallback);
-   - History/queue, the Home dashboard and the Schedule page;
-   - Settings (all CORE `SET-*` items), and the first-run flow.
+3. ~~M3 pages~~ done. Known gaps, left for M5 polish: column resize/reorder (LIST-02), search "load more" pagination (SRCH-01), per-page remembered search text (NAV-05), multiple modeless details dialogs and persisted dialog geometry (MEDIA-12), window geometry (SHELL-02), posters are cached at full size (downscale in the image cache for the RSS budget), dates use UTC "today" (use the local date).
+   - Dev tools: `cargo run -p seiton-sync --example seed -- <dir>` fills a data dir from AniList search; `cargo run -p seiton -- --data-dir <dir>` runs on it; `--example live_check` runs every read query against AniList (caught the invalid `userPreferred(stylised:)` argument).
 4. **M4:** `seiton-library` (walkdir discovery, play next), `seiton-player` (mpv IPC, the pure `NowPlayingSession` state machine), and `seiton-platform` (tray, notifications, single instance, keyring).
 5. **M5:** hardening, the performance budget (see ARCHITECTURE "Principles"), and Windows packaging.
 

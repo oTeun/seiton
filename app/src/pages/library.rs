@@ -1,31 +1,159 @@
-//! Library page: folders and what the episode index recognized (the full file browser,
-//! LIBR-08, is LATER).
+//! Library page: manage library folders (LIBR-01) and see what the episode index recognized
+//! (the full file browser, LIBR-08, comes later).
+
+use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, Div, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, px,
+    Context, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use seiton_core::format::format_episode_range;
-use seiton_ui::button::btn_ghost;
+use seiton_library::LibraryIndex;
+use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::icons::Icon;
 use seiton_ui::theme::{Theme, hairline, layout};
 
+use super::settings::settings_card;
 use super::{empty_state, section_title};
 use crate::shell::Shell;
 
+/// Per-folder counts from the index: (episode files, distinct anime, unrecognized files).
+fn folder_counts(index: &LibraryIndex, folder: &Path) -> (usize, usize, usize) {
+    let mut anime: Vec<_> = index
+        .files()
+        .iter()
+        .filter(|f| f.path.starts_with(folder))
+        .map(|f| f.anime_id)
+        .collect();
+    let files = anime.len();
+    anime.sort();
+    anime.dedup();
+    let unmatched = index
+        .unmatched()
+        .iter()
+        .filter(|p| p.starts_with(folder))
+        .count();
+    (files, anime.len(), unmatched)
+}
+
 impl Shell {
+    fn folder_row(
+        &mut self,
+        theme: &Theme,
+        i: usize,
+        folder: PathBuf,
+        index: Option<&LibraryIndex>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let missing = !folder.exists();
+        let detail = if missing {
+            "Not available right now (unplugged or unmounted?)".to_string()
+        } else {
+            match index.map(|ix| folder_counts(ix, &folder)) {
+                Some((files, anime, unmatched)) => {
+                    let mut t = format!(
+                        "{files} episode{} of {anime} anime",
+                        if files == 1 { "" } else { "s" }
+                    );
+                    if unmatched > 0 {
+                        t.push_str(&format!(" · {unmatched} not recognized"));
+                    }
+                    t
+                }
+                None => "Not scanned yet".to_string(),
+            }
+        };
+        let open = folder.clone();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(16.0))
+            .py(px(10.0))
+            .border_b_1()
+            .border_color(hairline(0.06))
+            .child(
+                seiton_ui::icons::icon(Icon::Folder)
+                    .size(px(18.0))
+                    .text_color(if missing {
+                        theme.warning
+                    } else {
+                        theme.text_muted
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(layout::TEXT_BODY))
+                            .child(folder.display().to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(layout::TEXT_SMALL))
+                            .text_color(if missing {
+                                theme.warning
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(detail),
+                    ),
+            )
+            .child(
+                btn_ghost(theme, "Open")
+                    .id(ElementId::from(SharedString::from(format!("lib-open-{i}"))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(e) = seiton_platform::shell::open_path(&open) {
+                            this.state.update(cx, |s, cx| {
+                                s.flash(format!("Could not open the folder: {e}"), true);
+                                cx.notify();
+                            });
+                        }
+                    })),
+            )
+            .child(
+                icon_button(theme, Icon::Trash, true)
+                    .id(ElementId::from(SharedString::from(format!("lib-del-{i}"))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state
+                            .update(cx, |s, cx| s.remove_library_folder(&folder, cx))
+                    })),
+            )
+    }
+
     pub(crate) fn library_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let state = self.state.read(cx);
-        let folders = state.settings.library.folders.clone();
+        let (folders, busy, index) = {
+            let state = self.state.read(cx);
+            (
+                state.settings.library.folders.clone(),
+                state.library_busy,
+                state.library.clone(),
+            )
+        };
         if folders.is_empty() {
-            return div().child(empty_state(
+            return div().flex().flex_col().items_center().child(empty_state(
                 theme,
                 Icon::Folder,
                 "No library folders",
-                "Add a folder in Settings and Seiton will match episodes to your list.",
-            ));
+                "Add the folders where your anime episodes are. Seiton matches the files to your                  list, plays the next episode and updates your progress.",
+            ))
+            .child(
+                btn_primary(theme, "Add folder...")
+                    .id("library-add-empty")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_library_folder(cx))),
+            );
         }
-        let busy = state.library_busy;
+        let mut card = settings_card(theme).max_w_full();
+        for (i, f) in folders.iter().cloned().enumerate() {
+            card = card.child(self.folder_row(theme, i, f, index.as_deref(), cx));
+        }
         let mut body = div()
             .flex()
             .flex_col()
@@ -35,6 +163,7 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
+                    .gap(px(8.0))
                     .child(section_title(theme, "Library folders"))
                     .child(div().flex_1())
                     .child(
@@ -43,18 +172,15 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.rebuild_library(cx))
                             })),
+                    )
+                    .child(
+                        btn_ghost(theme, "Add folder...")
+                            .id("library-add")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_library_folder(cx))),
                     ),
             )
-            .children(folders.iter().map(|f| {
-                div()
-                    .text_size(px(layout::TEXT_BODY))
-                    .text_color(if f.exists() {
-                        theme.text_muted
-                    } else {
-                        theme.warning
-                    })
-                    .child(f.display().to_string())
-            }));
+            .child(card);
+        let state = self.state.read(cx);
         let Some(index) = state.library.clone() else {
             return body.child(div().text_color(theme.text_muted).child(if busy {
                 "Scanning..."

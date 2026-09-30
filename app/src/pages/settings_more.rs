@@ -177,7 +177,8 @@ impl Shell {
         });
     }
 
-    fn add_library_folder(&mut self, cx: &mut Context<Self>) {
+    /// Pick folders and add them to the library (Settings and the Library page).
+    pub(crate) fn add_library_folder(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -189,21 +190,8 @@ impl Shell {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.state.update(cx, |s, _| s.library = None);
-                this.update_settings(cx, |s| {
-                    for p in paths {
-                        // LIBR-01: dedupe case-insensitively.
-                        let key = p.to_string_lossy().to_lowercase();
-                        if !s
-                            .library
-                            .folders
-                            .iter()
-                            .any(|f| f.to_string_lossy().to_lowercase() == key)
-                        {
-                            s.library.folders.push(p);
-                        }
-                    }
-                });
+                this.state
+                    .update(cx, |s, cx| s.add_library_folders(paths, cx));
             });
         })
         .detach();
@@ -421,7 +409,7 @@ impl Shell {
                     .child("No folders yet. Seiton finds and plays episodes from these folders."),
             );
         }
-        for (i, f) in s.library.folders.iter().enumerate() {
+        for (i, f) in s.library.folders.iter().cloned().enumerate() {
             let missing = !f.exists();
             library = library.child(setting_row(
                 theme,
@@ -436,11 +424,8 @@ impl Shell {
                         "lib-remove-{i}"
                     ))))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_settings(cx, |s| {
-                            if i < s.library.folders.len() {
-                                s.library.folders.remove(i);
-                            }
-                        })
+                        this.state
+                            .update(cx, |s, cx| s.remove_library_folder(&f, cx))
                     }))
                     .into_any_element(),
             ));

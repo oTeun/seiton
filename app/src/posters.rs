@@ -15,8 +15,11 @@ use crate::shell::Shell;
 
 /// Widest poster the UI draws, in logical pixels (the details page).
 pub const MAX_POSTER_W: f32 = 150.0;
-/// Decoded thumbnails kept in memory. At 1x a poster is ~135 KB (~350 fit), at 2x ~540 KB.
-const BUDGET_BYTES: usize = 48 * 1024 * 1024;
+/// Decoded thumbnails kept in memory: 24 MB, but never fewer than `MIN_POSTERS` so a large
+/// high-DPI window never evicts cards it is still showing. At 1x a poster is ~135 KB
+/// (~180 fit), at 2x ~540 KB (100 kept, 54 MB).
+const BUDGET_BYTES: usize = 24 * 1024 * 1024;
+const MIN_POSTERS: usize = 100;
 
 enum Entry {
     Loading,
@@ -112,7 +115,8 @@ impl PosterCache {
     }
 
     fn evict(&mut self, cx: &mut App) {
-        while self.bytes > BUDGET_BYTES {
+        let budget = self.budget();
+        while self.bytes > budget {
             let oldest = self
                 .entries
                 .iter()
@@ -139,6 +143,12 @@ impl PosterCache {
             }
         }
         self.bytes = 0;
+    }
+
+    fn budget(&self) -> usize {
+        let w = self.thumb_width() as usize;
+        let poster = w * (w * 3 / 2) * 4;
+        BUDGET_BYTES.max(MIN_POSTERS * poster)
     }
 
     /// Thumbnail width in device pixels for the current display scale.

@@ -1,0 +1,53 @@
+name: Release build
+
+# Windows release binary and portable zip. Runs on version tags, on main, on demand, and on
+# pull requests that change this workflow (fat LTO makes it too slow for every PR).
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64 portable zip
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      # gpui compiles its HLSL shaders with fxc.exe from the Windows SDK in release builds.
+      - run: cargo build --release -p seiton --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object name -eq 'seiton').version
+          $name = "seiton-$version-windows-x64"
+          $dir = "dist/$name"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/seiton.exe $dir/
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, README.md $dir/
+          # Portable mode: settings, database and logs live in a `data` folder next to the exe.
+          New-Item -ItemType File "$dir/portable" | Out-Null
+          $size = (Get-Item "$dir/seiton.exe").Length / 1MB
+          "seiton.exe: {0:N1} MB" -f $size
+          if ($size -gt 30) { throw "release binary is over the 30 MB budget" }
+          Compress-Archive -Path $dir -DestinationPath "dist/$name.zip"
+          "NAME=$name" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.zip
+          if-no-files-found: error

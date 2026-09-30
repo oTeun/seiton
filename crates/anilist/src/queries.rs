@@ -7,7 +7,7 @@ macro_rules! media_fields {
         r#"
 id
 idMal
-title { romaji(stylised: true) english(stylised: true) native(stylised: true) userPreferred(stylised: true) }
+title { romaji(stylised: true) english(stylised: true) native(stylised: true) userPreferred }
 synonyms
 format
 status
@@ -43,7 +43,7 @@ macro_rules! media_card_fields {
         r#"
 id
 idMal
-title { romaji(stylised: true) english(stylised: true) native(stylised: true) userPreferred(stylised: true) }
+title { romaji(stylised: true) english(stylised: true) native(stylised: true) userPreferred }
 synonyms
 format
 status

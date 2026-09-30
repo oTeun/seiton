@@ -1,0 +1,21 @@
+{
+  "titles": {"en": "Frieren: Beyond Journey's End", "x-jat": "Sousou no Frieren", "ja": "葬送のフリーレン"},
+  "episodes": {
+    "1": {"tvdbEid": 9482301, "airdate": "2023-09-29", "seasonNumber": 1, "episodeNumber": 1, "absoluteEpisodeNumber": 1,
+          "title": {"en": "The Journey's End", "ja": "冒険の終わり", "x-jat": "Bouken no Owari"},
+          "image": "https://artworks.thetvdb.com/banners/episodes/424536/9482301.jpg", "summary": "Frieren reflects.",
+          "overview": "Frieren reflects on the decade-long journey.", "runtime": 24, "length": 24, "episode": "1", "anidbEid": 269135, "rating": "8.5"},
+    "2": {"tvdbEid": 9482302, "airdate": "2023-09-29", "seasonNumber": 1, "episodeNumber": 2, "absoluteEpisodeNumber": 2,
+          "title": {"en": "It Didn't Have to Be Magic"}, "runtime": 24, "length": 24, "episode": "2", "anidbEid": 269136},
+    "10": {"seasonNumber": 1, "episodeNumber": 10, "absoluteEpisodeNumber": 10, "title": {"en": "Ten"}, "length": 24, "episode": "10", "anidbEid": 269144},
+    "S1": {"airdate": "2024-01-10", "seasonNumber": 0, "episodeNumber": 1, "absoluteEpisodeNumber": 0,
+           "title": {"en": "Recap"}, "length": 5, "episode": "S1", "anidbEid": 300001}
+  },
+  "episodeCount": 28,
+  "specialCount": 1,
+  "mappings": {
+    "animeplanet_id": "frieren-beyond-journeys-end", "kitsu_id": 46474, "mal_id": 52991, "type": "TV",
+    "anilist_id": 154587, "anisearch_id": 18298, "anidb_id": 17617, "notifymoe_id": "Ac1CDcWSR",
+    "livechart_id": 11448, "thetvdb_id": 424536, "imdb_id": "tt22248376", "themoviedb_id": "209867"
+  }
+}

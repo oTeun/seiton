@@ -25,7 +25,11 @@ Branch: `claude/loving-pascal-ot3aez`. Draft PR: [oTeun/seiton#1](https://github
 - **Episode mapping** (absolute → season-relative numbers) is CORE and part of matching.
   - Provider: **AniZip** (`https://api.ani.zip/v1/episodes?anilist_id=`), with a configurable base URL, cached offline.
   - Do NOT use Seanime's private Animap server. Taiga's `anime-relations.txt` is dropped as outdated.
-- **Torrents and Seanime's auto-downloader:** LATER, but important. The complete spec is `docs/specs/TORRENTS.md`; implement from it, and review its §25 deviations with the owner first.
+- **Torrents and Seanime's auto-downloader:** the complete spec is `docs/specs/TORRENTS.md`. The owner reviewed §25 on 2026-09-30:
+  - build **everything** in the spec (feed page + filters, auto-downloader with rules/profiles, OS handler, qBittorrent, Transmission);
+  - default feed **Nyaa** (D-2); auto-downloader `download_automatically` defaults to **true** (U-5), the auto-downloader itself defaults off;
+  - all deviations D-1..D-42 are **accepted as written**.
+- **Scope after the MVP (2026-09-30):** the owner wants every CORE *and* LATER feature built, not just the MVP ("keep going, implement everything"). SKIP stays skipped.
 - **Dropped:** Discord Rich Presence, HTTP announce, mIRC, Twitter, and every MAL/Kitsu feature.
 - **Tray:** the tray icon, minimize-to-tray and close-to-tray are CORE.
 - **AniList client ID:** the owner registers it. Login uses a loopback redirect, with token paste as a fallback. Never hardcode a client ID.
@@ -83,7 +87,11 @@ Taiga's `res/menu.xml` is missing from the shallow clone; a copy is in `docs/rec
 3. ~~M3 pages~~ done. Known gaps, left for M5 polish: column resize/reorder (LIST-02), search "load more" pagination (SRCH-01), per-page remembered search text (NAV-05), multiple modeless details dialogs and persisted dialog geometry (MEDIA-12), window geometry (SHELL-02), posters are cached at full size (downscale in the image cache for the RSS budget), dates use UTC "today" (use the local date).
    - Dev tools: `cargo run -p seiton-sync --example seed -- <dir>` fills a data dir from AniList search; `cargo run -p seiton -- --data-dir <dir>` runs on it; `--example live_check` runs every read query against AniList (caught the invalid `userPreferred(stylised:)` argument).
 4. ~~M4~~ done: `app/src/playing.rs` (mpv events -> identify -> session -> list edits; library index, play next, open folder, manual match), `nowbar.rs` (NP-01/05), `desktop.rs` (tray, close/minimize-to-tray, start minimized, single-instance show). Verified end to end with a real mpv and a generated episode file: Ctrl+N launched mpv, the bar counted down and the entry moved to Completed. Gaps: notifications use notify-rust's default Windows app id (shows as PowerShell) and clicking them does nothing yet; library index is in memory only (persistent index/folder watching are LATER).
-5. **M5:** hardening, the performance budget (see ARCHITECTURE "Principles"), and Windows packaging.
+5. **M5 (session 3, in progress):**
+   - Done: window geometry (SHELL-02, fits small screens), local-date "today" and DST-safe schedule days, posters decoded as display-size thumbnails in a 24 MB LRU (at least 100) loaded lazily newest-first, startup work overlapped with gpui's platform init, per-data-dir single instance, About section + generated crate notices (`scripts/crate_notices.py`), notifications as "Seiton" with click-to-show and an unrecognized-media notice, library folder manager on the Library page, CI `release.yml` (portable zip artifact, 30 MB check).
+   - Budget, measured with `seed --bulk 1000` (`%TEMP%\seiton-refulk`): release exe 16 MB; first frame 376-396 ms from `main` (about 310 ms is gpui's D3D/DirectWrite init and native window creation; `--debug` logs `startup:` stages); working set ~75 MB idle, levels off ~105 MB after scrolling all 501 cards.
+   - Remaining: offline soak, keyboard accessibility pass, FEATURES.md re-audit, a UI polish pass over every page (owner: "the UI has some bugs / ugly parts").
+6. **Parallel feature work (session 3):** agents in worktrees are building seasons + statistics, list power features (columns, filter syntax, batch edit, export, links), search + navigation, appearance/command palette/keybindings, library index/browser/recognition, shell/sync/history extras, and the torrent core crate; the torrent UI follows. The lead merges each branch.
 
 ## Working method that worked
 

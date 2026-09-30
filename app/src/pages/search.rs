@@ -30,12 +30,27 @@ pub struct SearchState {
     pub format: Option<MediaFormat>,
     pub status: Option<AiringStatus>,
     pub schedule_week: i32,
+    /// AIR-02: show every airing anime instead of the list only.
+    pub show_all_airing: bool,
+    /// Week offset the `all_airing` rows belong to.
+    pub all_airing_week: Option<i32>,
+    pub all_airing: Vec<seiton_anilist::AiringEntry>,
+    pub all_airing_busy: bool,
     generation: u64,
 }
 
 impl SearchState {
     pub fn anime(&self, id: AnimeId) -> Option<Anime> {
-        self.results.iter().find(|a| a.id == id).cloned()
+        self.results
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .or_else(|| {
+                self.all_airing
+                    .iter()
+                    .find(|e| e.media_id == id)
+                    .and_then(|e| e.anime.clone())
+            })
     }
 
     fn params(&self) -> SearchParams {

@@ -297,6 +297,7 @@ impl Render for Shell {
             .child(main)
             .child(self.render_titlebar(frame, window, cx))
             .children(self.render_menu(window, cx))
+            .children(self.render_column_menu(cx))
             .children(self.render_dialog(window, cx))
             .children(Self::render_resize_borders(frame))
     }

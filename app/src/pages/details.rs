@@ -18,8 +18,49 @@ use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, layout};
 
-use super::section_title;
+use super::{section_title, text_field};
 use crate::shell::{Confirm, Shell};
+use crate::state::AppState;
+use gpui::Entity;
+use gpui_base::input::InputState;
+use seiton_core::AnimeUserSettings;
+use seiton_ui::input::text_input;
+
+/// Editable fields of the dialog (MEDIA-10/11).
+pub struct DetailsForm {
+    pub display_title: Entity<InputState>,
+    pub synonyms: Entity<InputState>,
+    pub folder: Entity<InputState>,
+    pub notes: Entity<InputState>,
+}
+
+impl DetailsForm {
+    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        Self {
+            display_title: text_field(window, cx, "Use the AniList title"),
+            synonyms: text_field(window, cx, "Other names, separated by ;"),
+            folder: text_field(window, cx, "Folder with the episodes"),
+            notes: text_field(window, cx, "Notes"),
+        }
+    }
+
+    fn fill(
+        &self,
+        user: &AnimeUserSettings,
+        notes: String,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        let set =
+            |e: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Shell>| {
+                e.update(cx, |i, cx| i.set_value(v, window, cx))
+            };
+        set(&self.display_title, user.display_title.clone(), window, cx);
+        set(&self.synonyms, user.synonyms.join("; "), window, cx);
+        set(&self.folder, user.folder.clone(), window, cx);
+        set(&self.notes, notes, window, cx);
+    }
+}
 
 fn info_line(theme: &Theme, label: &str, value: String) -> Div {
     div()
@@ -75,6 +116,40 @@ impl Shell {
         .detach();
     }
 
+    /// MEDIA-11: display title, recognition synonyms, folder; plus the entry notes.
+    fn save_personal(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        let f = &self.pages.details_form;
+        let display_title = f.display_title.read(cx).value().trim().to_string();
+        let synonyms: Vec<String> = f
+            .synonyms
+            .read(cx)
+            .value()
+            .split([';', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let folder = f.folder.read(cx).value().trim().to_string();
+        let notes = f.notes.read(cx).value().to_string();
+        self.state.update(cx, |s, cx| {
+            let settings = AnimeUserSettings {
+                display_title,
+                synonyms,
+                folder,
+            };
+            if let Err(e) = s.services.store.set_anime_user(id, &settings) {
+                s.flash(format!("Could not save: {e}"), true);
+            }
+            if s.row(id).is_some_and(|r| r.entry.notes != notes) {
+                s.edit_entry(id, |e| e.notes = notes, cx);
+            } else {
+                s.reload_list();
+            }
+            s.flash("Saved.", false);
+            cx.notify();
+        });
+    }
+
     fn close_details(&mut self, cx: &mut Context<Self>) {
         self.pages.details = None;
         self.select_open = None;
@@ -94,6 +169,14 @@ impl Shell {
         };
         if self.pages.details_loaded != Some(id) {
             self.pages.details_loaded = Some(id);
+            let (user, notes) = {
+                let s = self.state.read(cx);
+                (
+                    s.user.get(&id).cloned().unwrap_or_default(),
+                    s.row(id).map(|r| r.entry.notes.clone()).unwrap_or_default(),
+                )
+            };
+            self.pages.details_form.fill(&user, notes, window, cx);
             self.refresh_details(id, cx);
             self.state
                 .update(cx, |s, cx| s.request_posters(std::iter::once(&anime), cx));
@@ -311,6 +394,49 @@ impl Shell {
                     row.entry.completed_at.display("-"),
                     row.entry.repeat
                 );
+                let date_button = |key: &'static str,
+                                   label: &'static str,
+                                   start: bool,
+                                   clear: bool,
+                                   cx: &mut Context<Self>| {
+                    btn_ghost(&theme, label)
+                        .id(key)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let today = seiton_core::date::utc_today(AppState::now());
+                            let v = if clear {
+                                seiton_core::FuzzyDate::EMPTY
+                            } else {
+                                today
+                            };
+                            this.state.update(cx, |s, cx| {
+                                s.edit_entry(
+                                    id,
+                                    |e| {
+                                        if start {
+                                            e.started_at = v;
+                                        } else {
+                                            e.completed_at = v;
+                                        }
+                                    },
+                                    cx,
+                                )
+                            })
+                        }))
+                };
+                let date_buttons = div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(date_button("start-today", "Started today", true, false, cx))
+                    .child(date_button("start-clear", "Clear start", true, true, cx))
+                    .child(date_button(
+                        "finish-today",
+                        "Finished today",
+                        false,
+                        false,
+                        cx,
+                    ))
+                    .child(date_button("finish-clear", "Clear finish", false, true, cx));
                 let title_for_remove = row.title.clone();
                 div()
                     .flex()
@@ -382,14 +508,7 @@ impl Shell {
                             .text_color(theme.text_muted)
                             .child(dates),
                     )
-                    .when(!row.entry.notes.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_size(px(layout::TEXT_SMALL))
-                                .text_color(theme.text_muted)
-                                .child(format!("Notes: {}", row.entry.notes)),
-                        )
-                    })
+                    .child(date_buttons)
                     .child(
                         div().flex().flex_row().justify_end().child(
                             btn_danger(&theme, "Remove from list...")
@@ -443,6 +562,44 @@ impl Shell {
             }
         };
 
+        let form = &self.pages.details_form;
+        let field = |label: &str, input: &Entity<InputState>| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .w(px(110.0))
+                        .flex_none()
+                        .text_size(px(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(label.to_string())),
+                )
+                .child(div().flex_1().child(text_input(&theme, input)))
+        };
+        let in_list = self.state.read(cx).row(id).is_some();
+        let personal = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .pt(px(12.0))
+            .border_t_1()
+            .border_color(hairline(0.08))
+            .child(section_title(&theme, "Recognition and notes"))
+            .child(field("Display title", &form.display_title))
+            .child(field("Synonyms", &form.synonyms))
+            .child(field("Folder", &form.folder))
+            .when(in_list, |el| el.child(field("Notes", &form.notes)))
+            .child(
+                div().flex().flex_row().justify_end().child(
+                    btn_ghost(&theme, "Save")
+                        .id("details-save-personal")
+                        .on_click(cx.listener(move |this, _, _, cx| this.save_personal(id, cx))),
+                ),
+            );
+
         let card = div()
             .id("details-card")
             .w(px(720.0))
@@ -481,6 +638,7 @@ impl Shell {
             )
             .child(header)
             .child(list)
+            .child(personal)
             .when(!synopsis.is_empty(), |el| {
                 el.child(
                     div()

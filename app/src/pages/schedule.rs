@@ -72,17 +72,94 @@ impl Shell {
         .detach();
     }
 
+    /// AIR-02: fetch every airing anime of the shown week.
+    fn load_all_airing(&mut self, cx: &mut Context<Self>) {
+        let offset = self.pages.search.schedule_week;
+        if self.pages.search.all_airing_week == Some(offset) || self.pages.search.all_airing_busy {
+            return;
+        }
+        let now = crate::state::AppState::now();
+        let start = week_start(now, offset);
+        let sync = self.state.read(cx).services.sync.clone();
+        self.pages.search.all_airing_busy = true;
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            sync.airing_all(start, start + 7 * 86_400).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let st = &mut this.pages.search;
+                st.all_airing_busy = false;
+                match result {
+                    Ok(Ok(entries)) => {
+                        st.all_airing = entries;
+                        st.all_airing_week = Some(offset);
+                    }
+                    Ok(Err(e)) => this.state.update(cx, |s, _| {
+                        s.flash(format!("Could not load airing anime: {e}"), true)
+                    }),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn schedule_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let now = crate::state::AppState::now();
         let offset = self.pages.search.schedule_week;
         let start = week_start(now, offset);
         let end = start + 7 * 86_400;
+        let show_all = self.pages.search.show_all_airing;
+        if show_all {
+            self.load_all_airing(cx);
+        }
+        let filter = self.filter.clone();
         let state = self.state.read(cx);
-        let rows = state
-            .services
-            .store
-            .airing_between(start, end)
-            .unwrap_or_default();
+        // (anime, title, episode, airing time, progress when on the list)
+        let rows: Vec<(seiton_core::AnimeId, SharedString, u32, i64, Option<u32>)> = if show_all {
+            self.pages
+                .search
+                .all_airing
+                .iter()
+                .filter(|e| e.airing_at >= start && e.airing_at < end)
+                .filter_map(|e| {
+                    let row = state.row(e.media_id);
+                    let title = row
+                        .map(|r| r.title.clone())
+                        .or_else(|| e.anime.as_ref().map(|a| state.title_of(a)))?;
+                    if !filter.is_empty() && !title.to_lowercase().contains(filter.as_ref()) {
+                        return None;
+                    }
+                    Some((
+                        e.media_id,
+                        title,
+                        e.episode,
+                        e.airing_at,
+                        row.map(|r| r.entry.progress),
+                    ))
+                })
+                .collect()
+        } else {
+            state
+                .services
+                .store
+                .airing_between(start, end)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|a| {
+                    let r = state.row(a.anime_id)?;
+                    Some((
+                        a.anime_id,
+                        r.title.clone(),
+                        a.episode,
+                        a.airing_at,
+                        Some(r.entry.progress),
+                    ))
+                })
+                .collect()
+        };
         let fetched = state.services.store.airing_fetched_at().ok().flatten();
         let offline = state.connectivity == Connectivity::Offline;
         let today =
@@ -132,6 +209,25 @@ impl Shell {
             })
             .child(div().flex_1())
             .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child("Show all airing")
+                    .child(
+                        seiton_ui::toggle::toggle_switch(theme, "all-airing", show_all)
+                            .id("all-airing-switch")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pages.search.show_all_airing =
+                                    !this.pages.search.show_all_airing;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
                 btn_ghost(theme, "Refresh")
                     .id("schedule-refresh")
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_schedule(true, cx))),
@@ -164,17 +260,8 @@ impl Shell {
             let is_today = d0 == today;
             let items: Vec<_> = rows
                 .iter()
-                .filter(|r| r.airing_at >= d0 && r.airing_at < d1)
-                .filter_map(|r| {
-                    let row = state.row(r.anime_id)?;
-                    Some((
-                        r.anime_id,
-                        row.title.clone(),
-                        r.episode,
-                        r.airing_at,
-                        row.entry.progress,
-                    ))
-                })
+                .filter(|r| r.3 >= d0 && r.3 < d1)
+                .cloned()
                 .collect();
             let mut col = div()
                 .flex_1()
@@ -202,13 +289,15 @@ impl Shell {
                         .child(label(d0)),
                 );
             for (id, title, ep, at, progress) in items {
+                let in_list = progress.is_some();
+                let progress = progress.unwrap_or(u32::MAX);
                 let time = Local
                     .timestamp_opt(at, 0)
                     .single()
                     .map_or(String::new(), |d| d.format("%H:%M").to_string());
                 let aired = at <= now;
                 // Watched-behind: an aired episode more than one past progress.
-                let behind = aired && ep > progress + 1;
+                let behind = in_list && aired && ep > progress.saturating_add(1);
                 col = col.child(
                     div()
                         .id(ElementId::from(SharedString::from(format!(
@@ -229,6 +318,9 @@ impl Shell {
                                 .max_h(px(30.0))
                                 .overflow_hidden()
                                 .text_color(if aired { theme.text_muted } else { theme.text })
+                                .when(show_all && in_list, |el| {
+                                    el.font_weight(gpui::FontWeight::SEMIBOLD)
+                                })
                                 .child(title),
                         )
                         .child(

@@ -38,6 +38,9 @@ pub struct PageState {
     pub details: Option<AnimeId>,
     /// The anime the dialog last refreshed (so it refreshes once per opening).
     pub details_loaded: Option<AnimeId>,
+    pub details_form: details::DetailsForm,
+    /// Position of the column show/hide menu (LIST-02), when open.
+    pub column_menu: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl PageState {
@@ -48,6 +51,8 @@ impl PageState {
             score_open: None,
             details: None,
             details_loaded: None,
+            details_form: details::DetailsForm::new(window, cx),
+            column_menu: None,
         }
     }
 }

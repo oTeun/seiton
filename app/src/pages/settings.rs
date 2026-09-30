@@ -33,6 +33,7 @@ pub struct SettingsForm {
     pub token: Entity<InputState>,
     pub login_busy: bool,
     pub login_error: Option<String>,
+    pub more: super::settings_more::MoreForm,
 }
 
 impl SettingsForm {
@@ -44,6 +45,7 @@ impl SettingsForm {
             token,
             login_busy: false,
             login_error: None,
+            more: super::settings_more::MoreForm::new(window, cx),
         }
     }
 
@@ -514,5 +516,6 @@ impl Shell {
             .child(sync)
             .child(section_title(theme, "Application"))
             .child(app)
+            .child(self.settings_more(theme, cx))
     }
 }

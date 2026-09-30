@@ -5,8 +5,11 @@
 
 mod actions;
 mod chrome;
+mod desktop;
 mod nav;
+mod nowbar;
 mod pages;
+mod playing;
 mod services;
 mod shell;
 mod sidebar;
@@ -42,6 +45,19 @@ fn main() {
     app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
         let runtime = gpui_tokio::Tokio::handle(cx);
+        // SHELL-01: a second launch shows the running window and exits.
+        let show_requests =
+            match runtime.block_on(seiton_platform::instance::claim("seiton-instance")) {
+                Ok(seiton_platform::instance::Claim::Secondary) => {
+                    cx.quit();
+                    return;
+                }
+                Ok(seiton_platform::instance::Claim::Primary(rx)) => Some(rx),
+                Err(e) => {
+                    tracing::warn!("single instance check failed: {e}");
+                    None
+                }
+            };
         let (services, events) = match services::start(dirs, &settings, &runtime) {
             Ok(s) => s,
             Err(e) => {
@@ -54,7 +70,7 @@ fn main() {
         seiton_ui::init(cx);
         actions::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        // Closing the last window ends the process; a tray (M4) will change this.
+        // Closing the last window ends the process (close-to-tray keeps the window alive).
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -64,7 +80,10 @@ fn main() {
 
         let state = cx.new(|_| AppState::new(services, settings, session));
         state::pump_events(&state, events, cx);
-        open_main_window(state, cx);
+        open_main_window(state.clone(), cx);
+        desktop::init(&state, show_requests, cx);
+        playing::start_player(&state, cx);
+        state.update(cx, |s, cx| s.rebuild_library(cx));
         cx.activate(true);
     });
 }

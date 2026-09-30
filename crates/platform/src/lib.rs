@@ -5,8 +5,10 @@
 //! * [`tray`]: tray icon, menu and recognized badge (Windows/macOS; no-op on Linux for now).
 //! * [`instance`]: single instance via a named pipe / Unix socket.
 //! * [`shell`]: desktop notifications and "open folder".
+//! * [`window`]: native hide/show for close/minimize-to-tray.
 
 pub mod instance;
 pub mod secrets;
 pub mod shell;
 pub mod tray;
+pub mod window;

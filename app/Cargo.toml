@@ -12,6 +12,10 @@ seiton-anilist.workspace = true
 seiton-mapping.workspace = true
 seiton-sync.workspace = true
 seiton-platform.workspace = true
+seiton-player.workspace = true
+seiton-library.workspace = true
+seiton-matching.workspace = true
+raw-window-handle = "0.6"
 async-channel = "2"
 chrono.workspace = true
 tokio = { version = "1", features = ["rt", "sync"] }

@@ -194,7 +194,7 @@ pub fn decode_thumbnail(path: &Path, width: u32) -> Option<Arc<RenderImage>> {
         img
     };
     let mut rgba = img.into_rgba8();
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))

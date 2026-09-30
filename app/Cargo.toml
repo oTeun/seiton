@@ -6,6 +6,18 @@ license.workspace = true
 
 [dependencies]
 seiton-ui.workspace = true
+seiton-core.workspace = true
+seiton-store.workspace = true
+seiton-anilist.workspace = true
+seiton-mapping.workspace = true
+seiton-sync.workspace = true
+seiton-platform.workspace = true
+async-channel = "2"
+chrono.workspace = true
+tokio = { version = "1", features = ["rt", "sync"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+tracing-appender = "0.2"
+
 gpui = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55275b111ac349d5640d9cda" }
 gpui_platform = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55275b111ac349d5640d9cda", features = [
     "wayland",

@@ -1,0 +1,526 @@
+//! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
+
+mod details;
+mod history;
+mod home;
+mod library;
+mod list;
+mod schedule;
+mod search;
+mod settings;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, anchored, deferred, div, px,
+};
+use gpui_base::input::InputState;
+use seiton_core::{Anime, AnimeId, ListGroup};
+use seiton_ui::button::{btn_danger, btn_ghost};
+use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
+use seiton_ui::frost::frosted;
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::poster::poster;
+use seiton_ui::theme::{Theme, ink, layout};
+
+use crate::nav::Page;
+use crate::shell::{Confirm, ContextMenu, Shell};
+
+/// Per-page UI state that is not shared through `AppState`.
+pub struct PageState {
+    pub settings: settings::SettingsForm,
+    pub search: search::SearchState,
+    /// Anime whose inline score popover is open (LIST-07).
+    pub score_open: Option<AnimeId>,
+    /// Anime shown in the details dialog (MEDIA-09).
+    pub details: Option<AnimeId>,
+    /// The anime the dialog last refreshed (so it refreshes once per opening).
+    pub details_loaded: Option<AnimeId>,
+}
+
+impl PageState {
+    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        Self {
+            settings: settings::SettingsForm::new(window, cx),
+            search: search::SearchState::default(),
+            score_open: None,
+            details: None,
+            details_loaded: None,
+        }
+    }
+}
+
+pub(crate) fn text_field(
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+    placeholder: &str,
+) -> Entity<InputState> {
+    let placeholder = placeholder.to_owned();
+    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+}
+
+/// Icon, headline and hint for a page with nothing to show.
+pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -> Div {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(10.0))
+        .py(px(48.0))
+        .child(
+            div()
+                .size(px(44.0))
+                .rounded_full()
+                .bg(ink(0.05))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(glyph).size(px(20.0)).text_color(theme.text_faint)),
+        )
+        .child(
+            div()
+                .text_size(px(layout::TEXT_TITLE))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(SharedString::from(title.to_string())),
+        )
+        .child(
+            div()
+                .max_w(px(360.0))
+                .text_size(px(layout::TEXT_BODY))
+                .text_color(theme.text_muted)
+                .child(SharedString::from(hint.to_string())),
+        )
+}
+
+/// Thin progress bar (LIST-05): unknown totals show a 0.8 ratio.
+pub(crate) fn progress_bar(theme: &Theme, progress: u32, total: Option<u32>) -> Div {
+    let ratio = match total {
+        Some(t) if t > 0 => (progress as f32 / t as f32).min(1.0),
+        _ if progress > 0 => 0.8,
+        _ => 0.0,
+    };
+    div()
+        .flex_1()
+        .h(px(4.0))
+        .rounded_full()
+        .bg(ink(0.08))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(ratio))
+                .rounded_full()
+                .bg(theme.accent_strong),
+        )
+}
+
+/// A poster card: 2:3 poster, title and a caption line.
+pub(crate) fn card(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    source: Option<gpui::ImageSource>,
+    width: f32,
+    title: SharedString,
+    caption: SharedString,
+) -> Div {
+    let id: ElementId = id.into();
+    div()
+        .w(px(width))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(poster(theme, id, source, width))
+        .child(
+            div()
+                .text_size(px(layout::TEXT_BODY))
+                .line_height(px(17.0))
+                .max_h(px(34.0))
+                .overflow_hidden()
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(caption),
+        )
+}
+
+pub(crate) fn section_title(theme: &Theme, title: &str) -> Div {
+    menu_heading(theme, title).px(px(0.0))
+}
+
+impl Shell {
+    /// Title row plus the body for the current page.
+    pub(crate) fn render_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let page = self.state.read(cx).page();
+        let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
+            Page::Home => (
+                "Welcome back".into(),
+                self.home_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::AnimeList(group) => {
+                let n = self.state.read(cx).list_counts[group as usize];
+                (
+                    format!("{n} entries").into(),
+                    self.list_body(&theme, group, window, cx),
+                    false,
+                )
+            }
+            Page::Schedule => (
+                "Airing times of your list".into(),
+                self.schedule_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Search => (
+                "Find anime on AniList".into(),
+                self.search_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::History => (
+                "Recent changes and queued updates".into(),
+                self.history_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Library => (
+                "Local files".into(),
+                self.library_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Settings => (
+                "Preferences".into(),
+                self.settings_body(&theme, window, cx).into_any_element(),
+                true,
+            ),
+        };
+        let header = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(24.0))
+            .pt(px(20.0))
+            .pb(px(12.0))
+            .child(
+                div()
+                    .text_size(px(layout::TEXT_PAGE_TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(page.title()),
+            )
+            .child(
+                div()
+                    .text_size(px(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child(subtitle),
+            );
+        let body = if scrolls {
+            seiton_ui::scroll::scroll_column(
+                "page-scroll",
+                &self.scroll,
+                div().px(px(24.0)).pb(px(24.0)).child(body),
+            )
+            .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .px(px(24.0))
+                .pb(px(8.0))
+                .child(body)
+                .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// Work to do when a page is shown (lazy loads, cache refreshes).
+    pub(crate) fn on_page_changed(
+        &mut self,
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pages.score_open = None;
+        match page {
+            Page::AnimeList(group) => self.state.update(cx, |s, cx| {
+                let anime: Vec<Anime> = s.rows_in(group).map(|r| r.anime.clone()).collect();
+                s.request_posters(anime.iter(), cx);
+            }),
+            Page::Home => self.load_home(cx),
+            Page::Schedule => self.load_schedule(cx),
+            Page::History => {}
+            Page::Search => {}
+            Page::Library => {}
+            Page::Settings => {
+                let a = self.state.read(cx).settings.account.clone();
+                self.pages
+                    .settings
+                    .sync_from(a.username, a.client_id, window, cx)
+            }
+        }
+    }
+
+    /// Enter in the global search box: on the Search page run the query, elsewhere switch
+    /// to Search with it (NAV-05).
+    pub(crate) fn on_search_enter(&mut self, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if !matches!(self.state.read(cx).page(), Page::Search) {
+            self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+        }
+        self.run_search(text, cx);
+    }
+
+    /// Select an anime row and remember it for keyboard actions.
+    pub(crate) fn select(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        self.pages.details = Some(id);
+        self.pages.details_loaded = None;
+        self.menu = None;
+        cx.notify();
+    }
+
+    pub(crate) fn open_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
+        self.selected = Some(menu.anime);
+        self.menu = Some(menu);
+        self.pages.score_open = None;
+        cx.notify();
+    }
+
+    /// The anime context menu (MEDIA-01/02/03).
+    pub(crate) fn render_menu(
+        &self,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.menu.clone()?;
+        let theme = Theme::of(cx).clone();
+        let state = self.state.read(cx);
+        let row = state.row(menu.anime).cloned();
+        let anime = row
+            .as_ref()
+            .map(|r| r.anime.clone())
+            .or_else(|| self.pages.search.anime(menu.anime));
+        let in_list = row.is_some();
+        let id = menu.anime;
+
+        let item = |key: &'static str, glyph: Option<Icon>, label: SharedString| {
+            menu_row(&theme, false)
+                .id(ElementId::from(SharedString::from(format!("menu-{key}"))))
+                .child(match glyph {
+                    Some(g) => icon(g)
+                        .size(px(14.0))
+                        .text_color(theme.text_muted)
+                        .into_any_element(),
+                    None => div().w(px(14.0)).into_any_element(),
+                })
+                .child(label)
+        };
+
+        let mut card = popover_card(&theme).w(px(220.0)).child(
+            item("details", Some(Icon::Info), "Details".into())
+                .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
+        );
+        if in_list {
+            card = card
+                .child(
+                    item("inc", Some(Icon::Plus), "Watched next episode".into()).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.state.update(cx, |s, cx| s.increment(id, 1, cx));
+                        }),
+                    ),
+                )
+                .child(
+                    item("dec", Some(Icon::Minus), "Undo last episode".into()).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.state.update(cx, |s, cx| s.increment(id, -1, cx));
+                        }),
+                    ),
+                );
+        }
+        card = card.child(menu_separator()).child(menu_heading(
+            &theme,
+            if in_list { "Move to" } else { "Add to list" },
+        ));
+        let current = row.as_ref().map(|r| r.entry.status.group());
+        for group in ListGroup::ALL {
+            let anime = anime.clone();
+            card = card.child(
+                menu_row(&theme, current == Some(group))
+                    .id(ElementId::from(SharedString::from(format!(
+                        "menu-group-{}",
+                        group.name()
+                    ))))
+                    .child(div().w(px(14.0)))
+                    .child(group.name())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        let status = group.status();
+                        this.state
+                            .update(cx, |s, cx| match (&anime, s.row(id).is_some()) {
+                                (_, true) => s.set_status(id, status, cx),
+                                (Some(a), false) => s.add_to_list(a, status, cx),
+                                (None, false) => {}
+                            });
+                    })),
+            );
+        }
+        card = card.child(menu_separator()).child(
+            item("anilist", Some(Icon::ArrowRight), "Open on AniList".into()).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    cx.open_url(&id.anilist_url());
+                    cx.notify();
+                }),
+            ),
+        );
+        if let Some(r) = row {
+            let title = r.title.clone();
+            card = card.child(
+                item("remove", Some(Icon::Trash), "Remove from list...".into())
+                    .text_color(theme.danger)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.confirm = Some(Confirm::Remove {
+                            anime: id,
+                            title: title.clone(),
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(
+                        div()
+                            .id("anime-menu")
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.menu = None;
+                                cx.notify();
+                            }))
+                            .child(seiton_ui::motion::menu_in(
+                                "anime-menu-in",
+                                div().child(frosted(layout::CARD_RADIUS, card)),
+                            )),
+                    ),
+            )
+            .priority(1)
+            .into_any_element(),
+        )
+    }
+
+    /// Confirmation dialogs and the details dialog, above everything.
+    pub(crate) fn render_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(id) = self.pages.details {
+            return Some(self.render_details(id, window, cx));
+        }
+        let confirm = self.confirm.clone()?;
+        let theme = Theme::of(cx).clone();
+        let (title, body, action): (SharedString, SharedString, SharedString) = match &confirm {
+            Confirm::Remove { title, .. } => (
+                "Remove from list?".into(),
+                format!("{title} will be removed from your AniList list.").into(),
+                "Remove".into(),
+            ),
+            Confirm::ClearQueue => (
+                "Clear the update queue?".into(),
+                "Changes that have not been sent to AniList will be lost.".into(),
+                "Clear queue".into(),
+            ),
+            Confirm::ClearHistory => (
+                "Clear history?".into(),
+                "The local history log is deleted. Your list is not affected.".into(),
+                "Clear history".into(),
+            ),
+        };
+        let card =
+            dialog_card(&theme)
+                .id("confirm-card")
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.confirm = None;
+                    cx.notify();
+                }))
+                .child(dialog_title(&theme, title))
+                .child(dialog_body(&theme, body))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(btn_ghost(&theme, "Cancel").id("confirm-cancel").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            btn_danger(&theme, action)
+                                .id("confirm-ok")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm = None;
+                                    this.run_confirm(confirm.clone(), cx);
+                                })),
+                        ),
+                );
+        Some(modal("confirm", window.viewport_size(), div().child(card)))
+    }
+
+    fn run_confirm(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
+        match confirm {
+            Confirm::Remove { anime, .. } => {
+                self.state.update(cx, |s, cx| s.remove(anime, cx));
+            }
+            Confirm::ClearQueue => self.state.update(cx, |s, cx| {
+                match s.services.store.queue_clear() {
+                    Ok(_) => {
+                        s.queue_len = 0;
+                        s.reload_list();
+                    }
+                    Err(e) => s.flash(format!("Could not clear the queue: {e}"), true),
+                }
+                cx.notify();
+            }),
+            Confirm::ClearHistory => self.state.update(cx, |s, cx| {
+                if let Err(e) = s.services.store.history_clear() {
+                    s.flash(format!("Could not clear history: {e}"), true);
+                }
+                s.data_version += 1;
+                cx.notify();
+            }),
+        }
+        cx.notify();
+    }
+}

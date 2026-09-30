@@ -1,0 +1,230 @@
+//! History page (HIST-01/02): the pending update queue, then the history log, with clear
+//! actions behind confirmations.
+
+use gpui::{
+    Context, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+};
+use seiton_core::{EntryPatch, ScoreFormat};
+use seiton_store::{HistoryKind, QueueAction};
+use seiton_ui::badge::badge;
+use seiton_ui::button::btn_ghost;
+use seiton_ui::icons::Icon;
+use seiton_ui::theme::{Theme, hairline, layout, wash};
+
+use super::{empty_state, section_title};
+use crate::shell::{Confirm, Shell};
+
+/// "Episode 5 · Score 8 · Completed · Started 2024-01-02".
+pub fn describe_patch(p: &EntryPatch, fmt: ScoreFormat) -> String {
+    let mut parts = Vec::new();
+    if let Some(n) = p.progress {
+        parts.push(format!("Episode {n}"));
+    }
+    if let Some(s) = p.status {
+        parts.push(seiton_core::format::list_status_name(s).to_string());
+    }
+    if let Some(s) = p.score {
+        parts.push(format!("Score {}", fmt.format_or(s, "cleared")));
+    }
+    if let Some(r) = p.repeat {
+        parts.push(format!("Rewatched {r}x"));
+    }
+    if let Some(d) = p.started_at {
+        parts.push(format!("Started {}", d.display("cleared")));
+    }
+    if let Some(d) = p.completed_at {
+        parts.push(format!("Completed {}", d.display("cleared")));
+    }
+    if p.notes.is_some() {
+        parts.push("Notes".into());
+    }
+    if let Some(v) = p.private {
+        parts.push(if v { "Private" } else { "Public" }.into());
+    }
+    parts.join(" · ")
+}
+
+fn line(
+    theme: &Theme,
+    key: String,
+    title: SharedString,
+    details: String,
+    right: String,
+    extra: Option<Div>,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(ElementId::from(SharedString::from(key)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .border_b_1()
+        .border_color(hairline(0.05))
+        .hover(|s| s.bg(wash(0.03)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(div().truncate().child(title))
+                .child(
+                    div()
+                        .text_size(px(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .truncate()
+                        .child(details),
+                ),
+        )
+        .children(extra)
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(layout::TEXT_SMALL))
+                .text_color(theme.text_faint)
+                .child(right),
+        )
+}
+
+impl Shell {
+    pub(crate) fn history_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let state = self.state.read(cx);
+        let store = &state.services.store;
+        let fmt = state.score_format();
+        let now = crate::state::AppState::now();
+        let queue = store.queue_list().unwrap_or_default();
+        let history = store.history_list(300).unwrap_or_default();
+        let title = |id| {
+            state.row(id).map(|r| r.title.clone()).unwrap_or_else(|| {
+                store
+                    .get_anime(id)
+                    .ok()
+                    .flatten()
+                    .map(|a| state.title_of(&a))
+                    .unwrap_or_else(|| format!("#{id}").into())
+            })
+        };
+
+        let queue_items: Vec<_> = queue
+            .iter()
+            .map(|q| {
+                let details = match q.action {
+                    QueueAction::Delete => "Remove from list".to_string(),
+                    QueueAction::Add => format!("Add · {}", describe_patch(&q.patch, fmt)),
+                    QueueAction::Update => describe_patch(&q.patch, fmt),
+                };
+                let extra = q.last_error.as_ref().map(|e| {
+                    div()
+                        .max_w(px(260.0))
+                        .truncate()
+                        .text_size(px(layout::TEXT_SMALL))
+                        .text_color(theme.warning)
+                        .child(format!("{} (try {})", e, q.attempts))
+                });
+                let right = if q.in_flight {
+                    "sending...".to_string()
+                } else {
+                    seiton_core::format::format_relative_time(q.updated_at, now, "")
+                };
+                line(
+                    theme,
+                    format!("q-{}", q.id),
+                    title(q.anime_id),
+                    details,
+                    right,
+                    extra,
+                )
+            })
+            .collect();
+        let history_items: Vec<_> = history
+            .iter()
+            .map(|h| {
+                let details = match h.kind {
+                    HistoryKind::Add => format!("Added · {}", describe_patch(&h.details, fmt)),
+                    HistoryKind::Remove => "Removed from list".to_string(),
+                    HistoryKind::Update => describe_patch(&h.details, fmt),
+                };
+                line(
+                    theme,
+                    format!("h-{}", h.id),
+                    title(h.anime_id),
+                    details,
+                    seiton_core::format::format_relative_time(h.time, now, ""),
+                    None,
+                )
+            })
+            .collect();
+        let queue_len = queue.len();
+        let (has_queue, has_history) = (!queue_items.is_empty(), !history_items.is_empty());
+
+        let mut body = div().flex().flex_col().gap(px(10.0));
+        body = body.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(section_title(theme, "Queued for update"))
+                .child(badge(theme, queue_len.to_string()))
+                .child(div().flex_1())
+                .when(has_queue, |el| {
+                    el.child(btn_ghost(theme, "Synchronize now").id("sync-now").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.state.read(cx).services.sync.synchronize();
+                        }),
+                    ))
+                    .child(
+                        btn_ghost(theme, "Clear queue...")
+                            .id("clear-queue")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm = Some(Confirm::ClearQueue);
+                                cx.notify();
+                            })),
+                    )
+                }),
+        );
+        body = if has_queue {
+            body.child(div().flex().flex_col().children(queue_items))
+        } else {
+            body.child(
+                div()
+                    .text_size(px(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child("Every change has been sent to AniList."),
+            )
+        };
+        body = body.child(
+            div()
+                .pt(px(12.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(section_title(theme, "History"))
+                .child(div().flex_1())
+                .when(has_history, |el| {
+                    el.child(
+                        btn_ghost(theme, "Clear history...")
+                            .id("clear-history")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm = Some(Confirm::ClearHistory);
+                                cx.notify();
+                            })),
+                    )
+                }),
+        );
+        if has_history {
+            body.child(div().flex().flex_col().children(history_items))
+        } else {
+            body.child(empty_state(
+                theme,
+                Icon::History,
+                "No history yet",
+                "Every change you make is recorded here.",
+            ))
+        }
+    }
+}

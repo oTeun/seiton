@@ -1,0 +1,193 @@
+//! Home dashboard (NAV-10, NP-11): continue watching, upcoming episodes from the cached
+//! schedule, recently completed. Renders offline from the store.
+
+use std::sync::Arc;
+
+use gpui::{
+    ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement as _, MouseButton,
+    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px,
+};
+use seiton_core::{AnimeId, ListGroup, ListStatus};
+use seiton_ui::icons::Icon;
+use seiton_ui::theme::{Theme, layout};
+
+use super::{card, empty_state, section_title};
+use crate::shell::{ContextMenu, Shell};
+use crate::state::Row;
+
+const CARD_W: f32 = 132.0;
+
+impl Shell {
+    pub(crate) fn load_home(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            let anime: Vec<_> = s.rows.iter().map(|r| r.anime.clone()).collect();
+            s.request_posters(anime.iter(), cx);
+        });
+        self.refresh_schedule(false, cx);
+    }
+
+    pub(crate) fn anime_card(
+        &mut self,
+        theme: &Theme,
+        key: &str,
+        id: AnimeId,
+        title: SharedString,
+        caption: SharedString,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let source = self
+            .state
+            .read(cx)
+            .row(id)
+            .and_then(|r| self.state.read(cx).poster(&r.anime))
+            .or_else(|| {
+                self.pages
+                    .search
+                    .anime(id)
+                    .and_then(|a| self.state.read(cx).poster(&a))
+            });
+        div()
+            .id(ElementId::from(SharedString::from(format!(
+                "{key}-{}",
+                id.0
+            ))))
+            .cursor_pointer()
+            .rounded(px(8.0))
+            .child(card(
+                theme,
+                ElementId::from(SharedString::from(format!("{key}-poster-{}", id.0))),
+                source,
+                CARD_W,
+                title,
+                caption,
+            ))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                this.select(id, cx);
+                if ev.click_count() >= 1 {
+                    this.open_details(id, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.open_menu(
+                        ContextMenu {
+                            anime: id,
+                            position: ev.position,
+                        },
+                        cx,
+                    )
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn card_strip(
+        &mut self,
+        theme: &Theme,
+        key: &str,
+        items: Vec<(AnimeId, SharedString, SharedString)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div().flex().flex_row().flex_wrap().gap(px(16.0)).children(
+            items
+                .into_iter()
+                .map(|(id, t, c)| self.anime_card(theme, key, id, t, c, cx)),
+        )
+    }
+
+    pub(crate) fn home_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let state = self.state.read(cx);
+        if state.rows.is_empty() {
+            return div().child(empty_state(
+                theme,
+                Icon::Home,
+                "Your list is empty",
+                "Connect your AniList account in Settings, or add anime from Search.",
+            ));
+        }
+        let mut watching: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
+        watching.sort_by_key(|r| std::cmp::Reverse(r.entry.updated_at));
+        let watching: Vec<_> = watching
+            .iter()
+            .take(20)
+            .map(|r| {
+                let next = r.entry.progress + 1;
+                let total = r.anime.total_episodes();
+                let caption = match total {
+                    Some(t) if r.entry.progress >= t => "Finished".to_string(),
+                    Some(t) => format!("Next: episode {next} of {t}"),
+                    None => format!("Next: episode {next}"),
+                };
+                (r.anime.id, r.title.clone(), caption.into())
+            })
+            .collect();
+
+        let now = crate::state::AppState::now();
+        let upcoming: Vec<_> = state
+            .services
+            .store
+            .airing_between(now, now + 7 * 86_400)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|a| {
+                let r = state.row(a.anime_id)?;
+                let when = super::schedule::relative_airing(a.airing_at, now);
+                Some((
+                    a.anime_id,
+                    r.title.clone(),
+                    SharedString::from(format!("Ep {} {when}", a.episode)),
+                ))
+            })
+            .take(12)
+            .collect();
+
+        let week_ago = now - 7 * 86_400;
+        let mut finished: Vec<Arc<Row>> = state
+            .rows_in(ListGroup::Completed)
+            .filter(|r| r.entry.updated_at >= week_ago || r.entry.status == ListStatus::Completed)
+            .cloned()
+            .collect();
+        finished.sort_by_key(|r| std::cmp::Reverse(r.entry.updated_at));
+        let finished: Vec<_> = finished
+            .iter()
+            .take(8)
+            .map(|r| {
+                let caption = state.score_format().format_or(r.entry.score, "Unscored");
+                (r.anime.id, r.title.clone(), caption.into())
+            })
+            .collect();
+
+        let watched_week = state
+            .services
+            .store
+            .history_list(500)
+            .unwrap_or_default()
+            .iter()
+            .filter(|h| h.time >= week_ago && h.episode.is_some())
+            .count();
+
+        let summary = div()
+            .text_size(px(layout::TEXT_BODY))
+            .text_color(theme.text_muted)
+            .child(format!(
+                "{} watching · {} episode updates in the last 7 days",
+                state.list_counts[0], watched_week
+            ));
+
+        let mut body = div().flex().flex_col().gap(px(14.0)).child(summary);
+        body = body
+            .child(section_title(theme, "Continue watching"))
+            .child(self.card_strip(theme, "cw", watching, cx));
+        if !upcoming.is_empty() {
+            body = body
+                .child(section_title(theme, "Airing this week"))
+                .child(self.card_strip(theme, "up", upcoming, cx));
+        }
+        body.when(!finished.is_empty(), |b| {
+            b.child(section_title(theme, "Recently completed"))
+                .child(self.card_strip(theme, "done", finished, cx))
+        })
+    }
+}

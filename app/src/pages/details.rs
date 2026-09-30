@@ -480,16 +480,17 @@ impl Shell {
                 ),
             )
             .child(header)
+            .child(list)
             .when(!synopsis.is_empty(), |el| {
                 el.child(
                     div()
+                        .pt(px(4.0))
                         .text_size(px(layout::TEXT_BODY))
                         .line_height(px(20.0))
                         .text_color(theme.text_muted)
                         .child(synopsis),
                 )
-            })
-            .child(list);
+            });
         modal("details", window.viewport_size(), div().child(card))
     }
 }

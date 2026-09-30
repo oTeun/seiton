@@ -44,11 +44,12 @@ All of the following are committed. On Linux, fmt, clippy with `-D warnings`, an
 | `seiton-ui` | M0 done | Zeron Dark theme global, motion, Geist, 36 Solar icons, component recipes, frost and edge-fade elements |
 | `seiton` (app) | M0 shell | titlebar and caption buttons, animated sidebar with all nav entries, inset card, status strip, placeholder pages, back/forward; Settings currently doubles as a component gallery; sample data only in `app/src/demo.rs` |
 | `seiton-matching` | done (session 2) | Seanime matcher/hydrator port: normalization, `MediaContainer` token index, scoring `Matcher` (user synonyms first, deterministic ties), `Hydrator` over the `EpisodeData` trait (AniZip mappings + prequel/sequel trees from `walk_media_tree`), `MediaTreeAnalysis`, `find_discrepancy`, `identify` for now playing. Seanime's matcher/hydrator/tree tables pass against live-data fixtures (`tests/fixtures`, regenerate with `fetch.py`); deviations listed in the crate docs |
-| `seiton-sync`, `seiton-library`, `seiton-player`, `seiton-platform`, `seiton-torrent` | **stubs** | next work |
+| `seiton-sync` | done (session 2) | `SyncService`: account (`restore_session`/`login`/`logout`, viewer cached in store kv), background `run()` loop (sleeps until next queue due / probe / command), queue drain (settle, oldest first, 5 min retry, global hold on 429/5xx, pause on expired token), push-before-pull list sync (public list by username without an account), connectivity tracker with 15 s -> 5 min probe backoff, stale metadata + 404 invalidation, schedule cache, search with cached/local offline fallback, AniZip mapping cache (misses remembered), `ImageCache` (conditional revalidation, cooldown, offline hits only). Events over `async_channel`. Network behind `AniListApi`/`MappingProvider`/`ImageTransport`, time behind `Clock`; tests use a scripted fake with tokio's paused clock |
+| `seiton-library`, `seiton-player`, `seiton-platform`, `seiton-torrent` | **stubs** | next work |
 
 ## Known open issues
 
-1. **UI seen on Windows (session 2).** The debug build renders the M0 shell correctly, frosted titlebar/sidebar included. On Windows a window capture works (launch, `GetWindowRect` + `CopyFromScreen`). Nit: it opens on Paused, while NAV-02 says Watching.
+1. **UI seen on Windows (session 2).** The debug build renders the M0 shell correctly, frosted titlebar/sidebar included. On Windows a window capture works (launch, `GetWindowRect` + `CopyFromScreen`).
 2. **CI is green on Linux and Windows** (run 36726483922). The zui fork builds and the workspace tests pass on `windows-latest`. A cold Windows build takes about 24 min.
 3. **The zui gpui fork needs Rust ≥ 1.95.** Workspace `rust-version = "1.95"`; the toolchain file is `stable`. In a fresh container, run `rustup update stable`.
 4. **Linux build deps:** `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev`. For running headless you also need `mesa-vulkan-drivers` (lavapipe), `xvfb`, and `XDG_RUNTIME_DIR` set.
@@ -75,10 +76,7 @@ Taiga's `res/menu.xml` is missing from the shallow clone; a copy is in `docs/rec
 ## Next steps (docs/PLAN.md)
 
 1. ~~`seiton-matching`~~ done. Integration notes for `seiton-library`: build the container from `candidate_ids(collection)` (collection first), fetch relation nodes and tree nodes that are missing (`MediaTreeWalk::missing`, `needs_episode_data`), and back `EpisodeData` with the store's `mapping` cache (convert `seiton_mapping::AnimeMapping` to `EpisodeMapping`).
-2. **`seiton-sync`:** the engine that joins store, anilist and mapping.
-   - Queue drain: 10 s settle, oldest first, 5 min retry, push before pull.
-   - Connectivity state with a backoff probe, TTL refresh, and image cache.
-   - Driven by tokio, with an injectable clock for tests.
+2. ~~`seiton-sync`~~ done. Wiring notes for M3: build one `seiton_anilist::Client` (and share its `HttpConfig::build_client()` for AniZip and `HttpImages`), spawn `SyncService::run` on the gpui_tokio runtime, pump the event receiver into `AppState`, call `queue_changed` after every `Store::apply_edit`, `refresh_schedule(false)` when the Schedule/Home page opens, `refresh_anime` for the details dialog. The token itself lives in the keyring (`seiton-platform`).
 3. **M3 pages:** wire services into `AppState`, then build:
    - Anime List (table and cards; virtualized) and the details dialog;
    - Search (with its offline fallback);

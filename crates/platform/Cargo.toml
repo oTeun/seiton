@@ -3,20 +3,26 @@ name = "seiton-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "OS integration: secrets (keyring), and later tray, notifications, single instance"
+description = "OS integration: secrets, tray, notifications, single instance, open folder"
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+async-channel = "2"
+notify-rust = "4"
+tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+tray-icon = "0.21"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+tray-icon = "0.21"
 
 # Linux: the kernel keyutils store (no D-Bus dependency). It does not persist across reboots;
-# Linux is not an MVP target, so re-login after a reboot is accepted for now.
+# Linux is not an MVP target, so re-login after a reboot is accepted for now. No tray yet.
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["linux-native"] }

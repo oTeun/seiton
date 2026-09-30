@@ -108,7 +108,6 @@ pub struct AppState {
     pub posters: crate::posters::PosterCache,
     /// Bumped when cached data other than the list changes (schedule, metadata).
     pub data_version: u64,
-    poster_slots: Arc<tokio::sync::Semaphore>,
     /// Now playing (M4).
     pub now: crate::playing::NowPlaying,
     pub recognition_cache: Option<Arc<crate::playing::Recognition>>,
@@ -144,7 +143,6 @@ impl AppState {
             message: None,
             posters: Default::default(),
             data_version: 0,
-            poster_slots: Arc::new(tokio::sync::Semaphore::new(6)),
             now: crate::playing::NowPlaying::default(),
             recognition_cache: None,
             library: None,
@@ -426,13 +424,19 @@ impl AppState {
                 self.posters.set_missing(url);
                 continue;
             }
-            self.posters.set_loading(url.clone());
+            self.posters.enqueue(url, cached);
+        }
+        self.pump_posters(cx);
+    }
+
+    /// Start queued poster jobs, newest request first, so the cards on screen load before
+    /// the ones scrolled past (those still finish later and land in the disk cache).
+    fn pump_posters(&mut self, cx: &mut Context<Self>) {
+        while let Some((url, cached)) = self.posters.next_job() {
             let images = self.services.images.clone();
-            let slots = self.poster_slots.clone();
             let width = self.posters.thumb_width();
             let key = url.clone();
             let fetch = gpui_tokio::Tokio::spawn(cx, async move {
-                let _permit = slots.acquire_owned().await.ok();
                 let path = match cached {
                     Some(p) => p,
                     None => images.get(&url, true).await?,
@@ -445,11 +449,13 @@ impl AppState {
             cx.spawn(async move |this, cx| {
                 let result = fetch.await.ok().flatten();
                 let _ = this.update(cx, |s, cx| {
+                    s.posters.job_done();
                     match result {
                         Some(image) => s.posters.insert(key, image, cx),
                         // Failed or offline: allow a retry on a later request.
                         None => s.posters.set_missing(key),
                     }
+                    s.pump_posters(cx);
                     cx.notify();
                 });
             })

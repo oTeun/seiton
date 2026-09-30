@@ -5794,6 +5794,7 @@ dependencies = [
  "gpui-base",
  "gpui_platform",
  "gpui_tokio",
+ "image",
  "raw-window-handle",
  "seiton-anilist",
  "seiton-core",

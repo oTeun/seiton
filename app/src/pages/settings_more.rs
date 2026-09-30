@@ -326,7 +326,7 @@ impl Shell {
                         let _ = std::fs::remove_file(f);
                     }
                     if kind == CacheKind::Images {
-                        s.posters.clear();
+                        s.posters.clear(cx);
                     }
                     s.data_version += 1;
                     s.flash(format!("{} cleared.", cache_label(kind)), false);

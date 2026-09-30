@@ -16,7 +16,7 @@ use gpui::{
     Styled as _, Window, anchored, deferred, div, px,
 };
 use gpui_base::input::InputState;
-use seiton_core::{Anime, AnimeId, ListGroup};
+use seiton_core::{AnimeId, ListGroup};
 use seiton_ui::button::{btn_danger, btn_ghost};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
 use seiton_ui::frost::frosted;
@@ -262,10 +262,8 @@ impl Shell {
     ) {
         self.pages.score_open = None;
         match page {
-            Page::AnimeList(group) => self.state.update(cx, |s, cx| {
-                let anime: Vec<Anime> = s.rows_in(group).map(|r| r.anime.clone()).collect();
-                s.request_posters(anime.iter(), cx);
-            }),
+            // Posters load lazily as cards are drawn; retry the ones that failed before.
+            Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
             Page::Home => self.load_home(cx),
             Page::Schedule => self.load_schedule(cx),
             Page::History => {}

@@ -133,6 +133,13 @@ impl Render for Shell {
         let theme = Theme::of(cx).clone();
         let frame = Frame::resolve(window);
         let reduced = cx.reduce_motion();
+        // Posters are decoded at the display's pixel density; re-decode when it changes.
+        let scale = window.scale_factor();
+        self.state.update(cx, |s, cx| {
+            if s.posters.set_scale(scale, cx) {
+                cx.notify();
+            }
+        });
 
         // Drive the tweens from state; keep frames coming while any is moving.
         let (collapsed, expanded, page) = {

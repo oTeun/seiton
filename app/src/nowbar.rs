@@ -48,7 +48,8 @@ impl Shell {
 
         let rec = now.recognized.clone()?;
         let phase = now.phase();
-        let source = state.row(rec.anime_id).and_then(|r| state.poster(&r.anime));
+        let anime = state.row(rec.anime_id).map(|r| r.anime.clone());
+        let source = anime.and_then(|a| self.poster_of(&a, cx));
         let total = rec.total.map_or("?".to_string(), |t| t.to_string());
         let id = rec.anime_id;
         let (status, problem): (SharedString, bool) = match phase {

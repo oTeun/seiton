@@ -197,8 +197,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
             }))
-            .on_action(cx.listener(|this, _: &OpenSearch, _, cx| {
-                this.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+            .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
+                this.search.update(cx, |i, cx| i.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.state

@@ -106,6 +106,15 @@ impl Shell {
                             },
                         ))
                     }),
+            )
+            // NAV-05: the global search box (filters the list, Enter searches AniList).
+            .child(
+                div()
+                    .id("titlebar-search")
+                    .occlude()
+                    .ml(px(12.0))
+                    .w(px(320.0))
+                    .child(seiton_ui::input::search_field(&theme, &self.search)),
             );
 
         div()

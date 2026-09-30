@@ -1,5 +1,6 @@
 //! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
 
+mod about;
 mod details;
 mod history;
 mod home;

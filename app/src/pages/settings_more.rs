@@ -736,5 +736,7 @@ impl Shell {
             .child(cache)
             .child(section_title(theme, "Network"))
             .child(proxy)
+            .child(section_title(theme, "About"))
+            .child(self.about_section(theme, cx))
     }
 }

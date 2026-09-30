@@ -5,12 +5,13 @@
 
 mod actions;
 mod chrome;
-mod demo;
 mod nav;
 mod pages;
+mod services;
 mod shell;
 mod sidebar;
 mod state;
+mod status;
 
 use gpui::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
@@ -23,9 +24,33 @@ use crate::shell::Shell;
 use crate::state::AppState;
 
 fn main() {
+    let dirs = match services::data_dirs() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("Seiton cannot create its data directory: {e}");
+            std::process::exit(1);
+        }
+    };
+    let _log_guard = services::init_logging(&dirs);
+    let settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
+        tracing::warn!("settings.json unreadable, using defaults: {e}");
+        seiton_store::Settings::default()
+    });
+    let session = seiton_store::Session::load(&dirs.session_path()).unwrap_or_default();
+
     let app = gpui_platform::application().with_assets(seiton_ui::Assets);
-    app.run(|cx: &mut App| {
+    app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
+        let runtime = gpui_tokio::Tokio::handle(cx);
+        let (services, events) = match services::start(dirs, &settings, &runtime) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("startup failed: {e}");
+                eprintln!("Seiton could not start: {e}");
+                cx.quit();
+                return;
+            }
+        };
         seiton_ui::init(cx);
         actions::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -37,7 +62,8 @@ fn main() {
         })
         .detach();
 
-        let state = cx.new(|_| AppState::new());
+        let state = cx.new(|_| AppState::new(services, settings, session));
+        state::pump_events(&state, events, cx);
         open_main_window(state, cx);
         cx.activate(true);
     });

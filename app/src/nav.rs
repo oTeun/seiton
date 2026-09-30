@@ -1,45 +1,12 @@
 //! Pages and browser-style navigation history (NAV-03).
 
-/// The per-status children of "Anime List".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ListStatus {
-    Watching,
-    Completed,
-    Paused,
-    Dropped,
-    Planning,
-}
-
-impl ListStatus {
-    pub const ALL: [ListStatus; 5] = [
-        ListStatus::Watching,
-        ListStatus::Completed,
-        ListStatus::Paused,
-        ListStatus::Dropped,
-        ListStatus::Planning,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ListStatus::Watching => "Watching",
-            ListStatus::Completed => "Completed",
-            ListStatus::Paused => "Paused",
-            ListStatus::Dropped => "Dropped",
-            ListStatus::Planning => "Planning",
-        }
-    }
-
-    /// Position in [`Self::ALL`], used to index count arrays.
-    pub fn index(self) -> usize {
-        self as usize
-    }
-}
+pub use seiton_core::ListGroup;
 
 /// A navigable page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
-    AnimeList(ListStatus),
+    AnimeList(ListGroup),
     Schedule,
     Search,
     History,
@@ -51,7 +18,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Home => "Home",
-            Page::AnimeList(status) => status.label(),
+            Page::AnimeList(group) => group.name(),
             Page::Schedule => "Schedule",
             Page::Search => "Search",
             Page::History => "History",

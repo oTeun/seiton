@@ -2,12 +2,12 @@
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, NavigationDirection, ParentElement as _, Render, ScrollHandle, SharedString,
-    Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
+    MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    SharedString, Styled as _, UniformListScrollHandle, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::InputState;
-use seiton_ui::badge::badge;
-use seiton_ui::icons::{Icon, icon};
+use gpui_base::input::{InputEvent, InputState};
+use seiton_core::AnimeId;
 use seiton_ui::motion::{Animated, COLLAPSE, RESIZE};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::UI_FONT;
@@ -23,36 +23,77 @@ pub struct Shell {
     focus: FocusHandle,
     sidebar_width: Animated,
     list_height: Animated,
-    last_page: Page,
+    /// Page seen by the last render (`None` before the first, so its load hook runs).
+    last_page: Option<Page>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) search: Entity<InputState>,
     pub(crate) titlebar_should_move: bool,
-    pub(crate) select_open: bool,
-    pub(crate) dialog_open: bool,
+    /// Which select popover is open (by id), if any.
+    pub(crate) select_open: Option<&'static str>,
+    /// Lowercased text of the global search box (LIST-08 filter / search query).
+    pub(crate) filter: SharedString,
+    pub(crate) list_scroll: UniformListScrollHandle,
+    pub(crate) selected: Option<AnimeId>,
+    pub(crate) menu: Option<ContextMenu>,
+    pub(crate) confirm: Option<Confirm>,
+    pub(crate) pages: crate::pages::PageState,
+}
+
+/// Right-click menu for an anime (MEDIA-01).
+#[derive(Clone, Debug)]
+pub struct ContextMenu {
+    pub anime: AnimeId,
+    pub position: Point<Pixels>,
+}
+
+/// A pending confirmation (UI-12).
+#[derive(Clone, Debug)]
+pub enum Confirm {
+    Remove { anime: AnimeId, title: SharedString },
+    ClearQueue,
+    ClearHistory,
 }
 
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Re-render whenever navigation or badges change.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        let (collapsed, expanded, page) = {
+        let (collapsed, expanded) = {
             let s = state.read(cx);
-            (s.sidebar_collapsed, s.list_expanded, s.page())
+            (s.sidebar_collapsed, s.list_expanded)
         };
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter your list or search AniList")
         });
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, input, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => {
+                    this.filter = input.read(cx).value().to_lowercase().into();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.on_search_enter(cx),
+                _ => {}
+            },
+        )
+        .detach();
         Self {
             state,
             focus: cx.focus_handle(),
             sidebar_width: Animated::new(sidebar_target(collapsed), RESIZE),
             list_height: Animated::new(list_target(expanded), COLLAPSE),
-            last_page: page,
+            last_page: None,
             scroll: ScrollHandle::new(),
             search,
             titlebar_should_move: false,
-            select_open: false,
-            dialog_open: false,
+            select_open: None,
+            filter: SharedString::default(),
+            list_scroll: UniformListScrollHandle::new(),
+            selected: None,
+            menu: None,
+            confirm: None,
+            pages: crate::pages::PageState::new(window, cx),
         }
     }
 
@@ -93,10 +134,12 @@ impl Render for Shell {
         if sidebar_moving || list_moving {
             window.request_animation_frame();
         }
-        if page != self.last_page {
-            self.last_page = page;
+        if Some(page) != self.last_page {
+            self.last_page = Some(page);
             self.scroll.set_offset(point(px(0.0), px(0.0)));
-            self.select_open = false;
+            self.select_open = None;
+            self.menu = None;
+            self.on_page_changed(page, window, cx);
         }
 
         let sidebar = div()
@@ -116,7 +159,7 @@ impl Render for Shell {
             .border_1()
             .border_color(theme.border)
             .bg(theme.bg)
-            .child(self.render_page(cx));
+            .child(self.render_page(window, cx));
 
         let main = div()
             .flex_1()
@@ -128,7 +171,7 @@ impl Render for Shell {
             .pr(px(8.0))
             .when(collapsed, |el| el.pl(px(8.0)))
             .child(card)
-            .child(status_strip(&theme, self.state.read(cx).queue_len));
+            .child(crate::status::status_strip(&theme, self.state.read(cx)));
 
         div()
             .id("shell-root")
@@ -173,44 +216,8 @@ impl Render for Shell {
             .child(sidebar)
             .child(main)
             .child(self.render_titlebar(frame, window, cx))
+            .children(self.render_menu(window, cx))
             .children(self.render_dialog(window, cx))
             .children(Self::render_resize_borders(frame))
     }
-}
-
-/// The 24 px strip under the content card: sync/connection messages on the
-/// left, queue state on the right (NAV-06 lands here in M3).
-fn status_strip(theme: &Theme, queue_len: usize) -> impl IntoElement {
-    div()
-        .h(px(layout::STATUS_STRIP_HEIGHT))
-        .flex_none()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px(px(12.0))
-        .text_size(px(11.0))
-        .text_color(theme.text_muted)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    icon(Icon::Offline)
-                        .size(px(12.0))
-                        .text_color(theme.text_faint),
-                )
-                .child("Not signed in to AniList"),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(SharedString::from("Queue"))
-                .child(badge(theme, queue_len.to_string())),
-        )
 }

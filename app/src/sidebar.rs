@@ -9,14 +9,14 @@ use seiton_ui::badge::{badge, badge_accent};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
 
-use crate::nav::{ListStatus, Page};
+use crate::nav::{ListGroup, Page};
 use crate::shell::Shell;
 
 const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 2.0;
 
 /// Full height of the expanded status-children block.
-pub const LIST_CHILDREN_HEIGHT: f32 = ListStatus::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
+pub const LIST_CHILDREN_HEIGHT: f32 = ListGroup::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
 
 /// A sidebar row: icon, label, optional trailing element. Active rows carry the
 /// selected wash; others wash on hover.
@@ -84,10 +84,10 @@ impl Shell {
             ))
         };
 
-        let list_children = ListStatus::ALL.map(|status| {
-            let target = Page::AnimeList(status);
-            nav_row(&theme, status.label(), None, status.label(), page == target)
-                .child(badge(&theme, counts[status.index()].to_string()))
+        let list_children = ListGroup::ALL.map(|group| {
+            let target = Page::AnimeList(group);
+            nav_row(&theme, group.name(), None, group.name(), page == target)
+                .child(badge(&theme, counts[group as usize].to_string()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.state.update(cx, |s, cx| s.navigate(target, cx))
                 }))
@@ -116,7 +116,7 @@ impl Shell {
                 if matches!(s.page(), Page::AnimeList(_)) {
                     s.toggle_list_expanded(cx);
                 } else {
-                    s.navigate(Page::AnimeList(ListStatus::Watching), cx);
+                    s.navigate(Page::AnimeList(ListGroup::Watching), cx);
                 }
             })
         }));

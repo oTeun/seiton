@@ -1,0 +1,192 @@
+//! Starting mpv (DET-17, LIBR-04/09) and adding `input-ipc-server` to `mpv.conf` for mpv
+//! started elsewhere (DET-18).
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::mpv::ipc_path;
+
+/// Launch options (from `MpvSettings`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchConfig {
+    /// mpv executable; `None` = `mpv` from PATH.
+    pub executable: Option<PathBuf>,
+    /// IPC pipe/socket name.
+    pub ipc_name: String,
+    pub extra_args: Vec<String>,
+}
+
+/// Command line for playing `file` (exposed for tests and logging).
+pub fn command_line(cfg: &LaunchConfig, file: &Path) -> (PathBuf, Vec<String>) {
+    let exe = cfg
+        .executable
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("mpv"));
+    let mut args = vec![format!("--input-ipc-server={}", ipc_path(&cfg.ipc_name))];
+    args.extend(cfg.extra_args.iter().cloned());
+    args.push("--".into());
+    args.push(file.to_string_lossy().into_owned());
+    (exe, args)
+}
+
+/// Start mpv on `file` without waiting for it.
+pub fn play(cfg: &LaunchConfig, file: &Path) -> io::Result<()> {
+    let (exe, args) = command_line(cfg, file);
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS: no console window for mpv's stdio.
+        cmd.creation_flags(0x0000_0008);
+    }
+    cmd.spawn().map(|_| ())
+}
+
+/// Candidate `mpv.conf` locations, most specific first: `portable_config` next to the executable,
+/// then the per-user config dir (`%APPDATA%\mpv` on Windows, `$XDG_CONFIG_HOME/mpv` or
+/// `~/.config/mpv` elsewhere).
+pub fn config_candidates(executable: Option<&Path>) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(dir) = executable.and_then(Path::parent) {
+        v.push(dir.join("portable_config").join("mpv.conf"));
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        v.push(PathBuf::from(appdata).join("mpv").join("mpv.conf"));
+    }
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        if let Some(b) = base {
+            v.push(b.join("mpv").join("mpv.conf"));
+        }
+    }
+    v
+}
+
+/// The config file to edit: an existing candidate, else the user config dir one.
+pub fn config_path(executable: Option<&Path>) -> Option<PathBuf> {
+    let c = config_candidates(executable);
+    c.iter()
+        .find(|p| p.exists())
+        .cloned()
+        .or_else(|| c.last().cloned())
+}
+
+/// Result of [`ensure_ipc_server`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfResult {
+    /// The line was already there.
+    AlreadyConfigured,
+    /// Added; the previous file (if any) was copied to `backup`.
+    Added { backup: Option<PathBuf> },
+}
+
+/// Pure: `mpv.conf` text with `input-ipc-server=<path>`; `None` when an active
+/// `input-ipc-server` line already exists (any value is respected).
+pub fn with_ipc_server(conf: &str, path: &str) -> Option<String> {
+    let has = conf.lines().any(|l| {
+        let l = l.trim();
+        !l.starts_with('#')
+            && l.split('=')
+                .next()
+                .is_some_and(|k| k.trim() == "input-ipc-server")
+    });
+    if has {
+        return None;
+    }
+    let mut out = conf.to_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("# Added by Seiton: lets Seiton see what mpv is playing.\n");
+    out.push_str(&format!("input-ipc-server={path}\n"));
+    Some(out)
+}
+
+/// Add `input-ipc-server` to `mpv.conf` at `conf_path` (backup first, create if missing).
+pub fn ensure_ipc_server(conf_path: &Path, ipc_name: &str) -> io::Result<ConfResult> {
+    let current = match std::fs::read_to_string(conf_path) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let Some(new) = with_ipc_server(current.as_deref().unwrap_or(""), &ipc_path(ipc_name)) else {
+        return Ok(ConfResult::AlreadyConfigured);
+    };
+    if let Some(dir) = conf_path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let backup = if current.is_some() {
+        let b = conf_path.with_extension("conf.seiton-backup");
+        std::fs::copy(conf_path, &b)?;
+        Some(b)
+    } else {
+        None
+    };
+    std::fs::write(conf_path, new)?;
+    Ok(ConfResult::Added { backup })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command() {
+        let (exe, args) = command_line(
+            &LaunchConfig {
+                executable: None,
+                ipc_name: "seiton-mpv".into(),
+                extra_args: vec!["--fs".into()],
+            },
+            Path::new("E:/Anime/a.mkv"),
+        );
+        assert_eq!(exe, PathBuf::from("mpv"));
+        assert!(args[0].starts_with("--input-ipc-server="));
+        assert!(args[0].ends_with("seiton-mpv"));
+        assert_eq!(&args[1..], ["--fs", "--", "E:/Anime/a.mkv"]);
+    }
+
+    #[test]
+    fn conf_text() {
+        assert_eq!(
+            with_ipc_server("", "P").unwrap(),
+            "# Added by Seiton: lets Seiton see what mpv is playing.\ninput-ipc-server=P\n"
+        );
+        assert!(with_ipc_server("vo=gpu\ninput-ipc-server=/tmp/x\n", "P").is_none());
+        // Commented-out lines do not count.
+        assert!(with_ipc_server("#input-ipc-server=/tmp/x", "P").is_some());
+        assert!(
+            with_ipc_server("vo=gpu", "P")
+                .unwrap()
+                .starts_with("vo=gpu\n#")
+        );
+    }
+
+    #[test]
+    fn conf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("mpv").join("mpv.conf");
+        assert_eq!(
+            ensure_ipc_server(&conf, "seiton-mpv").unwrap(),
+            ConfResult::Added { backup: None }
+        );
+        assert_eq!(
+            ensure_ipc_server(&conf, "seiton-mpv").unwrap(),
+            ConfResult::AlreadyConfigured
+        );
+        std::fs::write(&conf, "vo=gpu\n").unwrap();
+        let ConfResult::Added { backup: Some(b) } = ensure_ipc_server(&conf, "x").unwrap() else {
+            panic!("expected a backup");
+        };
+        assert_eq!(std::fs::read_to_string(b).unwrap(), "vo=gpu\n");
+    }
+}

@@ -47,6 +47,16 @@ pub enum Poster {
 pub struct Message {
     pub text: SharedString,
     pub error: bool,
+    pub at: std::time::Instant,
+}
+
+/// How long a status message stays visible.
+pub const MESSAGE_SECS: u64 = 8;
+
+impl Message {
+    pub fn visible(&self) -> bool {
+        self.at.elapsed().as_secs() < MESSAGE_SECS
+    }
 }
 
 pub struct AppState {
@@ -346,6 +356,7 @@ impl AppState {
         self.message = Some(Message {
             text: text.into(),
             error,
+            at: std::time::Instant::now(),
         });
     }
 

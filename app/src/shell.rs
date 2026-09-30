@@ -12,7 +12,7 @@ use seiton_ui::motion::{Animated, COLLAPSE, RESIZE};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::UI_FONT;
 
-use crate::actions::{GoBack, GoForward, OpenSearch, OpenSettings, SHELL_CONTEXT, ToggleSidebar};
+use crate::actions::*;
 use crate::chrome::Frame;
 use crate::nav::Page;
 use crate::sidebar::LIST_CHILDREN_HEIGHT;
@@ -37,6 +37,8 @@ pub struct Shell {
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) confirm: Option<Confirm>,
     pub(crate) pages: crate::pages::PageState,
+    /// A re-render is scheduled for when the status message expires.
+    message_timer: bool,
 }
 
 /// Right-click menu for an anime (MEDIA-01).
@@ -94,6 +96,7 @@ impl Shell {
             menu: None,
             confirm: None,
             pages: crate::pages::PageState::new(window, cx),
+            message_timer: false,
         }
     }
 
@@ -129,6 +132,32 @@ impl Render for Shell {
         self.sidebar_width
             .set_target(sidebar_target(collapsed), reduced);
         self.list_height.set_target(list_target(expanded), reduced);
+        // Re-render when the status message expires so it disappears (NAV-06).
+        let message_left = self
+            .state
+            .read(cx)
+            .message
+            .as_ref()
+            .filter(|m| m.visible())
+            .map(|m| {
+                std::time::Duration::from_secs(crate::state::MESSAGE_SECS)
+                    .saturating_sub(m.at.elapsed())
+            });
+        if let Some(left) = message_left
+            && !self.message_timer
+        {
+            self.message_timer = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(left + std::time::Duration::from_millis(50))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.message_timer = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let (sidebar_w, sidebar_moving) = self.sidebar_width.value(reduced);
         let (list_h, list_moving) = self.list_height.value(reduced);
         if sidebar_moving || list_moving {
@@ -200,6 +229,57 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
                 this.search.update(cx, |i, cx| i.focus(window, cx));
             }))
+            .on_action(cx.listener(|this, _: &Synchronize, _, cx| {
+                this.state.read(cx).services.sync.synchronize();
+            }))
+            .on_action(cx.listener(|this, _: &PlayNext, _, cx| {
+                if let Some(id) = this.selected {
+                    this.state.update(cx, |s, cx| s.play_next(id, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
+            .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
+                if this.menu.take().is_some() || this.select_open.take().is_some() {
+                    cx.notify();
+                    return;
+                }
+                this.search.update(cx, |i, cx| i.set_value("", window, cx));
+                this.filter = SharedString::default();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &IncrementEpisode, _, cx| this.step_selected(1, cx)))
+            .on_action(cx.listener(|this, _: &DecrementEpisode, _, cx| this.step_selected(-1, cx)))
+            .on_action(cx.listener(|this, _: &OpenDetails, _, cx| {
+                if let Some(id) = this.selected {
+                    this.open_details(id, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RemoveSelected, _, cx| {
+                let Some(id) = this.selected else { return };
+                let title = this.state.read(cx).row(id).map(|r| r.title.clone());
+                if let Some(title) = title {
+                    this.confirm = Some(Confirm::Remove { anime: id, title });
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyTitle, _, cx| {
+                let title = this
+                    .selected
+                    .and_then(|id| this.state.read(cx).row(id).map(|r| r.title.to_string()));
+                if let Some(t) = title {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Score0, _, cx| this.score_selected(0, cx)))
+            .on_action(cx.listener(|this, _: &Score1, _, cx| this.score_selected(1, cx)))
+            .on_action(cx.listener(|this, _: &Score2, _, cx| this.score_selected(2, cx)))
+            .on_action(cx.listener(|this, _: &Score3, _, cx| this.score_selected(3, cx)))
+            .on_action(cx.listener(|this, _: &Score4, _, cx| this.score_selected(4, cx)))
+            .on_action(cx.listener(|this, _: &Score5, _, cx| this.score_selected(5, cx)))
+            .on_action(cx.listener(|this, _: &Score6, _, cx| this.score_selected(6, cx)))
+            .on_action(cx.listener(|this, _: &Score7, _, cx| this.score_selected(7, cx)))
+            .on_action(cx.listener(|this, _: &Score8, _, cx| this.score_selected(8, cx)))
+            .on_action(cx.listener(|this, _: &Score9, _, cx| this.score_selected(9, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.state
                     .update(cx, |s, cx| s.navigate(Page::Settings, cx));

@@ -100,12 +100,29 @@ impl Shell {
     pub(crate) fn home_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let state = self.state.read(cx);
         if state.rows.is_empty() {
-            return div().child(empty_state(
+            // SHELL-03: first run offers the account setup.
+            let no_account = state.viewer.is_none() && state.settings.account.username.is_empty();
+            let mut el = div().flex().flex_col().items_center().child(empty_state(
                 theme,
                 Icon::Home,
-                "Your list is empty",
-                "Connect your AniList account in Settings, or add anime from Search.",
+                if no_account { "Welcome to Seiton" } else { "Your list is empty" },
+                if no_account {
+                    "Set up your AniList account now? You can also add anime from Search and sync later."
+                } else {
+                    "Add anime from Search; they are saved locally and synced to AniList."
+                },
             ));
+            if no_account {
+                el = el.child(
+                    seiton_ui::button::btn_primary(theme, "Set up account")
+                        .id("first-run-setup")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state
+                                .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx))
+                        })),
+                );
+            }
+            return el;
         }
         let mut watching: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
         watching.sort_by_key(|r| std::cmp::Reverse(r.entry.updated_at));

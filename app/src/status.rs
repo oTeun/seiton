@@ -23,7 +23,7 @@ pub fn status_line(s: &AppState) -> (Icon, SharedString, bool) {
         Activity::Refreshing => return (Icon::Sync, "Refreshing...".into(), false),
         Activity::Idle => {}
     }
-    if let Some(m) = &s.message {
+    if let Some(m) = s.message.as_ref().filter(|m| m.visible()) {
         return (
             if m.error { Icon::Warning } else { Icon::Info },
             m.text.clone(),

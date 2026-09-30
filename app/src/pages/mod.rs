@@ -287,6 +287,46 @@ impl Shell {
         self.run_search(text, cx);
     }
 
+    /// F5 (NAV-07): refresh what the page shows.
+    pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.pages.details {
+            self.refresh_details(id, cx);
+            return;
+        }
+        match self.state.read(cx).page() {
+            Page::Schedule | Page::Home => self.refresh_schedule(true, cx),
+            Page::Search => {
+                let q = self.pages.search.query.clone();
+                self.run_search(q, cx);
+            }
+            // Episode availability scanning arrives with the library (M4); until then F5 on
+            // the list synchronizes.
+            Page::AnimeList(_) | Page::History | Page::Library | Page::Settings => {
+                self.state.read(cx).services.sync.synchronize();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+= / Ctrl+- on the selected entry (LIST-06).
+    pub(crate) fn step_selected(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            self.state.update(cx, |s, cx| s.increment(id, delta, cx));
+        }
+    }
+
+    /// Ctrl+0..9 sets the selected entry's score in tens (LIST-07).
+    pub(crate) fn score_selected(&mut self, digit: u8, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        self.state.update(cx, |s, cx| {
+            if s.row(id).is_some()
+                && let Some(v) = s.score_format().score_from_digit(digit)
+            {
+                s.set_score(id, v, cx);
+            }
+        });
+    }
+
     /// Select an anime row and remember it for keyboard actions.
     pub(crate) fn select(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         if self.selected != Some(id) {

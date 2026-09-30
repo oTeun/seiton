@@ -8,6 +8,7 @@ mod list;
 mod schedule;
 mod search;
 mod settings;
+mod settings_more;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
@@ -266,10 +267,14 @@ impl Shell {
             Page::Search => {}
             Page::Library => {}
             Page::Settings => {
-                let a = self.state.read(cx).settings.account.clone();
-                self.pages
-                    .settings
-                    .sync_from(a.username, a.client_id, window, cx)
+                let s = self.state.read(cx).settings.clone();
+                self.pages.settings.sync_from(
+                    s.account.username.clone(),
+                    s.account.client_id.clone(),
+                    window,
+                    cx,
+                );
+                self.pages.settings.more.sync_from(&s, window, cx);
             }
         }
     }

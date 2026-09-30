@@ -377,6 +377,7 @@ impl AppState {
             return;
         }
         if self.library_busy {
+            self.library_rescan = true;
             return;
         }
         self.library_busy = true;
@@ -438,10 +439,46 @@ impl AppState {
                     s.library = Some(Arc::new(index));
                     s.recognition_cache = None;
                 }
+                if std::mem::take(&mut s.library_rescan) {
+                    s.rebuild_library(cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// LIBR-01: add folders (deduplicated case-insensitively) and rescan.
+    pub fn add_library_folders(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let folders = &mut self.settings.library.folders;
+        let before = folders.len();
+        for p in paths {
+            let key = p.to_string_lossy().to_lowercase();
+            if !folders
+                .iter()
+                .any(|f| f.to_string_lossy().to_lowercase() == key)
+            {
+                folders.push(p);
+            }
+        }
+        if folders.len() != before {
+            self.save_settings();
+            self.rebuild_library(cx);
+        }
+        cx.notify();
+    }
+
+    /// Remove a library folder and rescan (clears the index when none are left).
+    pub fn remove_library_folder(&mut self, folder: &std::path::Path, cx: &mut Context<Self>) {
+        self.settings.library.folders.retain(|f| f != folder);
+        self.save_settings();
+        if self.settings.library.folders.is_empty() {
+            self.library = None;
+            self.recognition_cache = None;
+        } else {
+            self.rebuild_library(cx);
+        }
+        cx.notify();
     }
 
     /// LIBR-04: play the next episode with mpv.

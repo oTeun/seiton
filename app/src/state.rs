@@ -113,6 +113,8 @@ pub struct AppState {
     pub recognition_cache: Option<Arc<crate::playing::Recognition>>,
     pub library: Option<Arc<seiton_library::LibraryIndex>>,
     pub library_busy: bool,
+    /// A scan was requested while one was running; run again when it finishes.
+    pub(crate) library_rescan: bool,
     pub tray: Option<seiton_platform::tray::Tray>,
     pub window_active: bool,
 }
@@ -147,6 +149,7 @@ impl AppState {
             recognition_cache: None,
             library: None,
             library_busy: false,
+            library_rescan: false,
             tray: None,
             window_active: true,
         };

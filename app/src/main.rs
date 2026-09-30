@@ -116,6 +116,14 @@ fn main() {
         open_main_window(state.clone(), cx);
         startup_mark("window open");
         desktop::init(&state, show_requests, cx);
+        // SHELL-04: clicking one of our notifications brings the window back.
+        let clicks = seiton_platform::shell::notification_clicks();
+        cx.spawn(async move |cx| {
+            while clicks.recv().await.is_ok() {
+                cx.update(desktop::show_main_window);
+            }
+        })
+        .detach();
         startup_mark("tray ready");
         playing::start_player(&state, cx);
         startup_mark("player watching");

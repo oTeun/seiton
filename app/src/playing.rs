@@ -242,6 +242,13 @@ impl AppState {
                     .map(|n| n.to_string_lossy().into_owned())
                     .or(title)
                     .unwrap_or_default();
+                // SHELL-04: tell the user once per file when they are not looking at Seiton.
+                if !self.window_active && self.now.unrecognized.as_deref() != Some(name.as_str()) {
+                    seiton_platform::shell::notify(
+                        "Not recognized",
+                        &format!("{name} is not matched to an anime on your list."),
+                    );
+                }
                 self.now.unrecognized = Some(name.into());
             }
             Err(_) => {

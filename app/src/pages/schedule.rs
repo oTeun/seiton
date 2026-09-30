@@ -34,19 +34,36 @@ pub fn relative_airing(at: i64, now: i64) -> String {
     }
 }
 
-/// Unix seconds of local midnight starting the week (Monday) `offset` weeks from now.
-fn week_start(now: i64, offset: i32) -> i64 {
-    let today = Local
-        .timestamp_opt(now, 0)
+fn local_date(t: i64) -> chrono::NaiveDate {
+    Local
+        .timestamp_opt(t, 0)
         .single()
         .unwrap_or_else(Local::now)
-        .date_naive();
+        .date_naive()
+}
+
+/// Unix seconds of local midnight on `date` (days are 23 or 25 hours around DST changes,
+/// so day boundaries are never `start + n * 86_400`).
+fn local_midnight(date: chrono::NaiveDate) -> i64 {
+    // Zones that switch DST at midnight skip 00:00; the day then starts at 01:00.
+    let midnight = date.and_time(chrono::NaiveTime::MIN);
+    Local
+        .from_local_datetime(&midnight)
+        .earliest()
+        .or_else(|| {
+            Local
+                .from_local_datetime(&(midnight + Duration::hours(1)))
+                .earliest()
+        })
+        .map_or_else(|| midnight.and_utc().timestamp(), |t| t.timestamp())
+}
+
+/// Local midnights Monday through the next Monday of the week `offset` weeks from now.
+fn week_bounds(now: i64, offset: i32) -> [i64; 8] {
+    let today = local_date(now);
     let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64)
         + Duration::weeks(offset as i64);
-    monday
-        .and_hms_opt(0, 0, 0)
-        .and_then(|t| Local.from_local_datetime(&t).earliest())
-        .map_or(now, |t| t.timestamp())
+    std::array::from_fn(|i| local_midnight(monday + Duration::days(i as i64)))
 }
 
 impl Shell {
@@ -79,12 +96,14 @@ impl Shell {
             return;
         }
         let now = crate::state::AppState::now();
-        let start = week_start(now, offset);
+        let bounds = week_bounds(now, offset);
         let sync = self.state.read(cx).services.sync.clone();
         self.pages.search.all_airing_busy = true;
-        let task = gpui_tokio::Tokio::spawn(cx, async move {
-            sync.airing_all(start, start + 7 * 86_400).await
-        });
+        let task =
+            gpui_tokio::Tokio::spawn(
+                cx,
+                async move { sync.airing_all(bounds[0], bounds[7]).await },
+            );
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -109,8 +128,8 @@ impl Shell {
     pub(crate) fn schedule_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let now = crate::state::AppState::now();
         let offset = self.pages.search.schedule_week;
-        let start = week_start(now, offset);
-        let end = start + 7 * 86_400;
+        let bounds = week_bounds(now, offset);
+        let (start, end) = (bounds[0], bounds[7]);
         let show_all = self.pages.search.show_all_airing;
         if show_all {
             self.load_all_airing(cx);
@@ -162,8 +181,7 @@ impl Shell {
         };
         let fetched = state.services.store.airing_fetched_at().ok().flatten();
         let offline = state.connectivity == Connectivity::Offline;
-        let today =
-            week_start(now, 0) + (Local::now().weekday().num_days_from_monday() as i64) * 86_400;
+        let today = local_midnight(local_date(now));
 
         let label = |t: i64| {
             Local
@@ -255,8 +273,7 @@ impl Shell {
 
         let mut columns = Vec::new();
         for day in 0..7 {
-            let d0 = start + day * 86_400;
-            let d1 = d0 + 86_400;
+            let (d0, d1) = (bounds[day], bounds[day + 1]);
             let is_today = d0 == today;
             let items: Vec<_> = rows
                 .iter()
@@ -356,7 +373,21 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::relative_airing;
+    use super::{local_date, relative_airing, week_bounds};
+    use chrono::Datelike as _;
+
+    #[test]
+    fn week_is_seven_local_days_from_monday() {
+        let now = 1_727_700_000; // late September 2024
+        let b = week_bounds(now, 0);
+        assert!(b[0] <= now && now < b[7]);
+        for w in b.windows(2) {
+            let len = w[1] - w[0];
+            assert!((82_800..=90_000).contains(&len), "day of {len} s");
+        }
+        assert_eq!(local_date(b[0]).weekday(), chrono::Weekday::Mon);
+        assert_eq!(week_bounds(now, 1)[0], b[7]);
+    }
 
     #[test]
     fn relative() {

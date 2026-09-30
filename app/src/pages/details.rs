@@ -402,7 +402,7 @@ impl Shell {
                     btn_ghost(&theme, label)
                         .id(key)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let today = seiton_core::date::utc_today(AppState::now());
+                            let today = AppState::today();
                             let v = if clear {
                                 seiton_core::FuzzyDate::EMPTY
                             } else {

@@ -48,7 +48,7 @@ All of the following are committed. On Linux, fmt, clippy with `-D warnings`, an
 ## Known open issues
 
 1. **Nobody has seen the UI yet.** The app runs without panicking under Xvfb with lavapipe, but screenshots are solid black. Get the owner to run `cargo run -p seiton` on Windows, or find a working headless capture.
-2. **The first CI run was still going at handover**, and it is the first Windows build of the zui fork. Check it first: Actions run 36725887868, or the PR checks.
+2. **CI is green on Linux and Windows** (run 36726483922). The zui fork builds and the workspace tests pass on `windows-latest`. A cold Windows build takes about 24 min.
 3. **The zui gpui fork needs Rust ≥ 1.95.** Workspace `rust-version = "1.95"`; the toolchain file is `stable`. In a fresh container, run `rustup update stable`.
 4. **Linux build deps:** `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev`. For running headless you also need `mesa-vulkan-drivers` (lavapipe), `xvfb`, and `XDG_RUNTIME_DIR` set.
 5. **Remaining M0 TODOs:**

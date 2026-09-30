@@ -33,6 +33,41 @@ pub struct Row {
     pub title: SharedString,
 }
 
+/// The list as read from the store, before rows are titled and sorted. Read on a worker
+/// thread at startup while the platform initializes.
+pub struct ListSnapshot {
+    user: HashMap<AnimeId, AnimeUserSettings>,
+    entries: Vec<ListEntry>,
+    anime: HashMap<AnimeId, Anime>,
+}
+
+impl ListSnapshot {
+    pub fn read(store: &seiton_store::Store) -> Self {
+        let user = store
+            .all_anime_user()
+            .map(|v| v.into_iter().collect())
+            .unwrap_or_default();
+        let entries: Vec<ListEntry> = store
+            .list_entries()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.pending_delete)
+            .collect();
+        let ids: Vec<AnimeId> = entries.iter().map(|e| e.anime_id).collect();
+        let anime = store
+            .get_animes(&ids)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a.id, a))
+            .collect();
+        Self {
+            user,
+            entries,
+            anime,
+        }
+    }
+}
+
 /// A transient status-bar message (NAV-06).
 #[derive(Clone, Debug)]
 pub struct Message {
@@ -84,7 +119,12 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(services: Services, settings: Settings, session: Session) -> Self {
+    pub fn new(
+        services: Services,
+        settings: Settings,
+        session: Session,
+        list: ListSnapshot,
+    ) -> Self {
         let sync = services.sync.clone();
         let mut s = Self {
             nav: NavHistory::new(Page::Home),
@@ -112,7 +152,7 @@ impl AppState {
             tray: None,
             window_active: true,
         };
-        s.reload_list();
+        s.apply_list(list);
         s.queue_len = s.services.store.queue_len().unwrap_or(0);
         // NAV-02: Anime List > Watching when non-empty.
         if s.list_counts[0] > 0 {
@@ -149,30 +189,22 @@ impl AppState {
 
     /// Re-read the list from the store.
     pub fn reload_list(&mut self) {
-        let store = &self.services.store;
-        self.user = store
-            .all_anime_user()
-            .map(|v| v.into_iter().collect())
-            .unwrap_or_default();
-        let entries: Vec<ListEntry> = store
-            .list_entries()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| !e.pending_delete)
-            .collect();
-        let ids: Vec<AnimeId> = entries.iter().map(|e| e.anime_id).collect();
-        let anime: HashMap<AnimeId, Anime> = store
-            .get_animes(&ids)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| (a.id, a))
-            .collect();
+        let snapshot = ListSnapshot::read(&self.services.store);
+        self.apply_list(snapshot);
+    }
+
+    fn apply_list(&mut self, snapshot: ListSnapshot) {
+        let ListSnapshot {
+            user,
+            entries,
+            mut anime,
+        } = snapshot;
+        self.user = user;
         let mut rows: Vec<Arc<Row>> = entries
             .into_iter()
             .map(|entry| {
                 let anime = anime
-                    .get(&entry.anime_id)
-                    .cloned()
+                    .remove(&entry.anime_id)
                     .unwrap_or_else(|| Anime::new(entry.anime_id));
                 let mut title = self.title_of(&anime);
                 if title.is_empty() {

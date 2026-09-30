@@ -133,13 +133,8 @@ fn list_target(expanded: bool) -> f32 {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
-        if std::mem::take(&mut self.first_frame)
-            && let Some(start) = crate::STARTED.get()
-        {
-            let start = *start;
-            window.on_next_frame(move |_, _| {
-                tracing::info!("first frame after {} ms", start.elapsed().as_millis());
-            });
+        if std::mem::take(&mut self.first_frame) {
+            window.on_next_frame(|_, _| crate::startup_mark("first frame"));
         }
         let frame = Frame::resolve(window);
         let reduced = cx.reduce_motion();

@@ -357,9 +357,8 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 10. MVP platform Windows; no Windows-only APIs outside platform modules (SHELL-24); Linux opaque window accepted; macOS later.
 11. AniList: owner registers own client id; loopback redirect login preferred, token paste fallback (SYNC-02).
 
-### Open question
+12. Mapping provider (decided): AniZip. Seanime uses its own private undocumented server (URL base64-obscured in constants) and falls back to public AniZip (`https://api.ani.zip`). Recommendation: AniZip behind a `MappingProvider` trait with configurable base URL (MATCH-23). Confirm.
 
-12. Mapping provider: Seanime uses its own private undocumented server (URL base64-obscured in constants) and falls back to public AniZip (`https://api.ani.zip`). Recommendation: AniZip behind a `MappingProvider` trait with configurable base URL (MATCH-23). Confirm.
 
 
 ## Counts

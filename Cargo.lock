@@ -5406,6 +5406,15 @@ dependencies = [
 [[package]]
 name = "seiton-library"
 version = "0.1.0"
+dependencies = [
+ "seiton-core",
+ "seiton-mapping",
+ "seiton-matching",
+ "seiton-store",
+ "serde_json",
+ "tempfile",
+ "walkdir",
+]
 
 [[package]]
 name = "seiton-mapping"

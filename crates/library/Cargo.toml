@@ -3,5 +3,15 @@ name = "seiton-library"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Library folders, file discovery, episode index, play next"
 
 [dependencies]
+seiton-core.workspace = true
+seiton-matching.workspace = true
+seiton-mapping.workspace = true
+seiton-store.workspace = true
+serde_json.workspace = true
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"

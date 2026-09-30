@@ -39,6 +39,8 @@ pub struct Shell {
     pub(crate) pages: crate::pages::PageState,
     /// A re-render is scheduled for when the status message expires.
     message_timer: bool,
+    /// Bumped on every bounds change; only the newest pending save writes (SHELL-02).
+    pub(crate) geometry_generation: u64,
 }
 
 /// Right-click menu for an anime (MEDIA-01).
@@ -104,6 +106,7 @@ impl Shell {
             confirm: None,
             pages: crate::pages::PageState::new(window, cx),
             message_timer: false,
+            geometry_generation: 0,
         }
     }
 

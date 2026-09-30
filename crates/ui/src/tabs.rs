@@ -1,0 +1,34 @@
+//! Segmented tabs (settings sections, list view switcher).
+
+use gpui::{
+    Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use crate::theme::{Theme, layout, wash};
+
+/// The tab strip container.
+pub fn tab_bar() -> Div {
+    div().flex().flex_row().items_center().gap(px(2.0))
+}
+
+/// One tab: active tabs carry the selected wash and bright text. The caller adds
+/// `.id(..)` and click.
+pub fn tab(theme: &Theme, label: impl Into<SharedString>, active: bool) -> Div {
+    let text = theme.text;
+    div()
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(layout::CONTROL_RADIUS + 2.0))
+        .text_size(px(layout::TEXT_BODY))
+        .cursor_pointer()
+        .text_color(if active { text } else { theme.text_muted })
+        .when(active, |el| {
+            el.bg(theme.selected_bg())
+                .font_weight(gpui::FontWeight::MEDIUM)
+        })
+        .when(!active, |el| {
+            el.hover(move |s| s.bg(wash(0.06)).text_color(text))
+        })
+        .child(label.into())
+}

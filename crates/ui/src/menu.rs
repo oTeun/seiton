@@ -1,0 +1,140 @@
+//! Popover cards, menu rows and the select/dropdown recipes.
+
+use gpui::{
+    Anchor, AnyElement, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+};
+
+use crate::frost::frosted;
+use crate::icons::{Icon, icon};
+use crate::theme::{Theme, hairline, layout, wash};
+
+/// The floating-menu surface: 1 px border, radius 12, inset 4, frosted.
+/// Pass the result through [`float`] (or [`crate::frost::frosted`]) when mounting.
+pub fn popover_card(theme: &Theme) -> Div {
+    div()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(layout::CARD_RADIUS))
+        .bg(theme.float_bg())
+        .p(px(layout::CARD_INSET))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .overflow_hidden()
+        .text_size(px(layout::TEXT_BODY))
+        .text_color(theme.text)
+}
+
+/// Mount `card` as a floating layer whose top-left sits `offset_y` px below the
+/// top-left of its parent (pass the trigger's height plus a gap), above everything
+/// else, with the frosted backdrop and menu entrance.
+pub fn float(id: impl Into<gpui::ElementId>, card: Div, offset_y: f32) -> AnyElement {
+    deferred(
+        anchored()
+            .anchor(Anchor::TopLeft)
+            .offset(point(px(0.0), px(offset_y)))
+            .snap_to_window_with_margin(px(8.0))
+            .child(crate::motion::menu_in(
+                id,
+                div().child(frosted(layout::CARD_RADIUS, card)),
+            )),
+    )
+    .priority(1)
+    .into_any_element()
+}
+
+/// One menu row (gap 10, px 8, py 6, radius 7, 13 px). `active` paints the
+/// selected wash; otherwise hover does. The caller adds `.id(..)` and click.
+pub fn menu_row(theme: &Theme, active: bool) -> Div {
+    let text = theme.text;
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(px(layout::MENU_ITEM_RADIUS))
+        .text_size(px(layout::TEXT_BODY))
+        .cursor_pointer()
+        .text_color(if active { text } else { text.opacity(0.9) })
+        .when(active, |el| el.bg(theme.selected_bg()))
+        .when(!active, |el| {
+            el.hover(move |s| s.bg(wash(0.08)).text_color(text))
+        })
+}
+
+/// Small uppercase section heading inside a menu.
+pub fn menu_heading(theme: &Theme, label: &str) -> Div {
+    div()
+        .px(px(8.0))
+        .pb(px(4.0))
+        .pt(px(6.0))
+        .text_size(px(10.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.text_muted)
+        .child(SharedString::from(tracked_upper(label)))
+}
+
+/// Uppercase with hair-space tracking; gpui has no letter-spacing at this rev.
+pub fn tracked_upper(label: &str) -> String {
+    let mut out = String::with_capacity(label.len() * 4);
+    for (i, ch) in label.to_uppercase().chars().enumerate() {
+        if i > 0 {
+            out.push('\u{200A}');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Full-bleed hairline between menu sections.
+pub fn menu_separator() -> Div {
+    div()
+        .h(px(1.0))
+        .mx(px(-layout::CARD_INSET))
+        .my(px(2.0))
+        .bg(hairline(0.07))
+}
+
+/// The closed state of a select: label, chevron, field chrome. `open` brightens
+/// the border. The caller wires `.id(..)`, click, and mounts [`float`] as a
+/// child of a `relative` wrapper when open.
+pub fn select_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
+    div()
+        .h(px(30.0))
+        .px(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if open {
+            theme.border_strong
+        } else {
+            hairline(0.08)
+        })
+        .bg(crate::theme::ink(0.04))
+        .text_size(px(layout::TEXT_BODY))
+        .text_color(theme.text)
+        .cursor_pointer()
+        .child(label.into())
+        .child(
+            icon(Icon::ChevronDown)
+                .size(px(14.0))
+                .text_color(theme.text_muted),
+        )
+}
+
+/// A select option row: label plus a check mark when `selected`.
+pub fn select_row(theme: &Theme, label: impl Into<SharedString>, selected: bool) -> Div {
+    menu_row(theme, selected)
+        .justify_between()
+        .child(label.into())
+        .when(selected, |el| {
+            el.child(icon(Icon::Check).size(px(14.0)).text_color(theme.accent))
+        })
+}

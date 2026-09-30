@@ -1,0 +1,182 @@
+//! The animated collapsible sidebar (NAV-01).
+
+use gpui::{
+    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
+use seiton_ui::badge::{badge, badge_accent};
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::theme::{Theme, layout, wash};
+
+use crate::nav::{ListStatus, Page};
+use crate::shell::Shell;
+
+const ROW_HEIGHT: f32 = 30.0;
+const ROW_GAP: f32 = 2.0;
+
+/// Full height of the expanded status-children block.
+pub const LIST_CHILDREN_HEIGHT: f32 = ListStatus::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
+
+/// A sidebar row: icon, label, optional trailing element. Active rows carry the
+/// selected wash; others wash on hover.
+fn nav_row(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    glyph: Option<Icon>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> Stateful<Div> {
+    let text = theme.text;
+    div()
+        .id(id)
+        .h(px(ROW_HEIGHT))
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .px(px(10.0))
+        .rounded(px(8.0))
+        .text_size(px(layout::TEXT_BODY))
+        .cursor_pointer()
+        .text_color(if active { text } else { theme.text_muted })
+        .when(active, |el| {
+            el.bg(theme.selected_bg())
+                .font_weight(gpui::FontWeight::MEDIUM)
+        })
+        .when(!active, |el| {
+            el.hover(move |s| s.bg(wash(0.06)).text_color(text))
+        })
+        .child(match glyph {
+            Some(glyph) => icon(glyph)
+                .text_color(if active { text } else { theme.text_muted })
+                .into_any_element(),
+            // Children align their labels with the parent's label column.
+            None => div().w(px(16.0)).flex_none().into_any_element(),
+        })
+        .child(div().flex_1().truncate().child(label.into()))
+}
+
+impl Shell {
+    /// The sidebar body at its full fixed width; the caller clips it to the
+    /// animated outer width so content slides rather than reflows.
+    pub(crate) fn render_sidebar_body(
+        &mut self,
+        list_height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let state = self.state.read(cx);
+        let page = state.page();
+        let counts = state.list_counts;
+        let queue_len = state.queue_len;
+        let in_list = matches!(page, Page::AnimeList(_));
+        let list_expanded = state.list_expanded;
+
+        let simple = |id: &'static str,
+                      glyph: Icon,
+                      label: &'static str,
+                      target: Page,
+                      cx: &mut Context<Self>| {
+            nav_row(&theme, id, Some(glyph), label, page == target).on_click(cx.listener(
+                move |this, _, _, cx| this.state.update(cx, |s, cx| s.navigate(target, cx)),
+            ))
+        };
+
+        let list_children = ListStatus::ALL.map(|status| {
+            let target = Page::AnimeList(status);
+            nav_row(&theme, status.label(), None, status.label(), page == target)
+                .child(badge(&theme, counts[status.index()].to_string()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.navigate(target, cx))
+                }))
+        });
+
+        let list_header = nav_row(
+            &theme,
+            "nav-anime-list",
+            Some(Icon::List),
+            "Anime List",
+            false,
+        )
+        // The group reads as "current" (bright text) while any status is open.
+        .when(in_list, |el| el.text_color(theme.text))
+        .child(
+            icon(if list_expanded {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            })
+            .size(px(14.0))
+            .text_color(theme.text_faint),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |s, cx| {
+                if matches!(s.page(), Page::AnimeList(_)) {
+                    s.toggle_list_expanded(cx);
+                } else {
+                    s.navigate(Page::AnimeList(ListStatus::Watching), cx);
+                }
+            })
+        }));
+
+        div()
+            .w(px(layout::SIDEBAR_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(ROW_GAP))
+            .px(px(8.0))
+            .pb(px(8.0))
+            .child(simple("nav-home", Icon::Home, "Home", Page::Home, cx))
+            .child(list_header)
+            .child(
+                div()
+                    .h(px(list_height))
+                    .flex_none()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(ROW_GAP))
+                    .when(list_height > 0.0, |el| el.children(list_children)),
+            )
+            .child(simple(
+                "nav-schedule",
+                Icon::Calendar,
+                "Schedule",
+                Page::Schedule,
+                cx,
+            ))
+            .child(simple(
+                "nav-search",
+                Icon::Search,
+                "Search",
+                Page::Search,
+                cx,
+            ))
+            .child(
+                simple("nav-history", Icon::History, "History", Page::History, cx)
+                    .when(queue_len > 0, |el| {
+                        el.child(badge_accent(&theme, queue_len.to_string()))
+                    }),
+            )
+            .child(simple(
+                "nav-library",
+                Icon::Folder,
+                "Library",
+                Page::Library,
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(simple(
+                "nav-settings",
+                Icon::Settings,
+                "Settings",
+                Page::Settings,
+                cx,
+            ))
+            .into_any_element()
+    }
+}

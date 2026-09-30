@@ -1,0 +1,74 @@
+//! Buttons. Recipes return a plain [`Div`]; the caller adds `.id(..)` and
+//! `.on_click(..)`.
+
+use gpui::{
+    Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use crate::icons::{Icon, icon};
+use crate::theme::{Theme, layout, wash};
+
+fn base_button() -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .px(px(12.0))
+        .py(px(6.0))
+        .rounded(px(8.0))
+        .text_size(px(layout::TEXT_BODY))
+        .cursor_pointer()
+}
+
+/// Quiet text button: muted to bright text, hover wash.
+pub fn btn_ghost(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    let (muted, text) = (theme.text_muted, theme.text);
+    base_button()
+        .text_color(muted)
+        .hover(move |s| s.text_color(text).bg(crate::theme::ink(0.06)))
+        .child(label.into())
+}
+
+/// Primary call to action: light plate, near-black text.
+pub fn btn_primary(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    base_button()
+        .bg(theme.solid)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.on_solid)
+        .hover(|s| s.opacity(0.9))
+        .child(label.into())
+}
+
+/// Destructive action: muted red plate.
+pub fn btn_danger(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    base_button()
+        .bg(theme.danger_strong)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(gpui::white())
+        .hover(|s| s.opacity(0.9))
+        .child(label.into())
+}
+
+/// Square icon button (24 px by default) with a hover wash; `enabled = false`
+/// dims it to 35% and ignores the pointer, like Zeron's history buttons.
+pub fn icon_button(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
+    let (muted, text) = (theme.text_muted, theme.text);
+    div()
+        .size(px(24.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(layout::CONTROL_RADIUS))
+        // Occlude so clicks never fall through to the titlebar drag strip.
+        .occlude()
+        .child(icon(glyph).text_color(muted))
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(wash(0.11)).text_color(text))
+        })
+        .when(!enabled, |el| el.opacity(0.35))
+}

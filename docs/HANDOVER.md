@@ -1,0 +1,112 @@
+# Handover — Seiton rewrite (session 1 → session 2)
+
+Read this first, then `docs/ARCHITECTURE.md`, `docs/PLAN.md` and `docs/FEATURES.md`.
+
+## What Seiton is
+
+A Rust + GPUI rewrite of the anime tracker Taiga. The owner's brief:
+- Taiga's features and behaviour, AniList as the only service (no MAL or Kitsu).
+- Zeron's frontend design: frosted dark glass, Geist fonts, Solar icons.
+- Seanime's matching algorithms: the habari parser, the matcher and hydrator, and episode mapping.
+- Lightweight, and **everything must work offline**.
+
+Branch: `claude/loving-pascal-ot3aez`. Draft PR: [oTeun/seiton#1](https://github.com/oTeun/seiton/pull/1) (base `main`). The old Python prototype has been deleted.
+
+## Owner decisions (binding; recorded in FEATURES.md → "Decisions")
+
+- **Platforms:** MVP targets **Windows**. Keep everything cross-platform: OS-specific code lives only in `seiton-platform` or behind `cfg`. The Linux window is opaque, which is accepted. macOS comes later.
+- **Player detection:** **mpv only**, through JSON IPC (a named pipe on Windows, a Unix socket elsewhere).
+  - Seiton launches mpv with `--input-ipc-server`.
+  - For mpv started elsewhere, Seiton offers to add the setting to `mpv.conf`.
+  - No other players, and no streaming or browser detection.
+- **Update triggers:** **percent watched** (default 80 %) is CORE, alongside Taiga's delay and on-close triggers. The countdown pauses while mpv is paused.
+- **Offline-first:** caching plus Taiga's offline update queue are central. Every page renders from SQLite, queued edits survive restarts, and sync resumes when the connection comes back.
+- **CORE pages:** home dashboard, and a **separate airing schedule page**.
+- **Episode mapping** (absolute → season-relative numbers) is CORE and part of matching.
+  - Provider: **AniZip** (`https://api.ani.zip/v1/episodes?anilist_id=`), with a configurable base URL, cached offline.
+  - Do NOT use Seanime's private Animap server. Taiga's `anime-relations.txt` is dropped as outdated.
+- **Torrents and Seanime's auto-downloader:** LATER, but important. The complete spec is `docs/specs/TORRENTS.md`; implement from it, and review its §25 deviations with the owner first.
+- **Dropped:** Discord Rich Presence, HTTP announce, mIRC, Twitter, and every MAL/Kitsu feature.
+- **Tray:** the tray icon, minimize-to-tray and close-to-tray are CORE.
+- **AniList client ID:** the owner registers it. Login uses a loopback redirect, with token paste as a fallback. Never hardcode a client ID.
+
+## State at handover
+
+All of the following are committed. On Linux, fmt, clippy with `-D warnings`, and all 166 tests pass.
+
+| Crate | Status | Notes |
+|---|---|---|
+| `seiton-core` | done | model, enums, seasons, scores, `entry_with_episode_watched` and other edit rules, `DirtyFields`/`EntryPatch`, formatting; deviations from Taiga are listed in the crate docs |
+| `seiton-parse` | done | habari v0.1.12 port; all 218 golden cases pass; `parse(&str) -> Metadata` |
+| `seiton-store` | done | SQLite (WAL, migrations in `src/sql/`), `apply_edit` (edit + history + queue merge in one transaction), queue API with in-flight reconciliation, `replace_list_from_server`, cache TTLs, `Settings`/`Session` JSON, `DataDirs` (a `portable` file next to the exe turns on portable mode) |
+| `seiton-anilist` | done | reqwest client, rate limiter (30/min default, 429 backoff), typed errors including `Offline`, all queries and mutations, `LoopbackServer` auth, `parse_pasted_token` |
+| `seiton-mapping` | done | `MappingProvider` trait and `AniZipProvider`; keeps the raw JSON so the store can cache it verbatim |
+| `seiton-ui` | M0 done | Zeron Dark theme global, motion, Geist, 36 Solar icons, component recipes, frost and edge-fade elements |
+| `seiton` (app) | M0 shell | titlebar and caption buttons, animated sidebar with all nav entries, inset card, status strip, placeholder pages, back/forward; Settings currently doubles as a component gallery; sample data only in `app/src/demo.rs` |
+| `seiton-matching`, `seiton-sync`, `seiton-library`, `seiton-player`, `seiton-platform`, `seiton-torrent` | **stubs** | next work |
+
+## Known open issues
+
+1. **Nobody has seen the UI yet.** The app runs without panicking under Xvfb with lavapipe, but screenshots are solid black. Get the owner to run `cargo run -p seiton` on Windows, or find a working headless capture.
+2. **The first CI run was still going at handover**, and it is the first Windows build of the zui fork. Check it first: Actions run 36725887868, or the PR checks.
+3. **The zui gpui fork needs Rust ≥ 1.95.** Workspace `rust-version = "1.95"`; the toolchain file is `stable`. In a fresh container, run `rustup update stable`.
+4. **Linux build deps:** `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev`. For running headless you also need `mesa-vulkan-drivers` (lavapipe), `xvfb`, and `XDG_RUNTIME_DIR` set.
+5. **Remaining M0 TODOs:**
+   - persist window geometry (`app/src/main.rs`);
+   - Linux caption-button layout ignores GNOME's `button-layout`;
+   - hover washes use plain gpui hover instead of Zeron's fades;
+   - Solar has no magnet or download icon, so pick replacements for the torrents UI.
+6. **Behaviour choices that need owner review:**
+   - `seiton-core`: see its report; for example, POINT_10 display truncates, and Cancelled/Hiatus are trusted.
+   - `seiton-anilist`: cleared dates are sent as nulls, and manga relation edges are dropped.
+
+## Reference sources (not in the repo; re-clone into the scratchpad)
+
+```
+git clone --depth 1 https://github.com/erengy/taiga        # src/v1 = full legacy app, src/gui = Qt rewrite
+git clone --depth 1 https://github.com/zeronsh/zeron       # MIT; design reference only
+git clone --depth 1 https://github.com/5rahim/seanime      # matching: internal/library/{scanner,anime}, internal/util/comparison
+git clone https://github.com/5rahim/habari && git -C habari checkout v0.1.12
+```
+
+Taiga's `res/menu.xml` is missing from the shallow clone; a copy is in `docs/recon/menu.xml`. The recon docs in `docs/recon/` quote the constants and algorithms with source paths. Use them before re-reading the source.
+
+## Next steps (docs/PLAN.md)
+
+1. **`seiton-matching`:** Seanime's matching, from `docs/recon/seanime_matching.md` §2–3, 7–8. Test-first, porting Seanime's test tables. It covers:
+   - title normalization and title variations;
+   - the MediaContainer token index;
+   - the matcher (threshold 6.0, deterministic tie-break);
+   - file-format detection;
+   - the hydrator;
+   - media-tree analysis with AniZip offsets;
+   - discrepancy handling;
+   - now-playing matching.
+
+   Seanime's AniList fixtures are gitignored, so build the media objects by hand; `internal/testmocks/media_builders.go` is the model.
+2. **`seiton-sync`:** the engine that joins store, anilist and mapping.
+   - Queue drain: 10 s settle, oldest first, 5 min retry, push before pull.
+   - Connectivity state with a backoff probe, TTL refresh, and image cache.
+   - Driven by tokio, with an injectable clock for tests.
+3. **M3 pages:** wire services into `AppState`, then build:
+   - Anime List (table and cards; virtualized) and the details dialog;
+   - Search (with its offline fallback);
+   - History/queue, the Home dashboard and the Schedule page;
+   - Settings (all CORE `SET-*` items), and the first-run flow.
+4. **M4:** `seiton-library` (walkdir discovery, play next), `seiton-player` (mpv IPC, the pure `NowPlayingSession` state machine), and `seiton-platform` (tray, notifications, single instance, keyring).
+5. **M5:** hardening, the performance budget (see ARCHITECTURE "Principles"), and Windows packaging.
+
+## Working method that worked
+
+- **One Sonnet subagent per crate or page**, running in the background.
+  - The prompt names the exact FEATURES IDs, the recon sections and the reference paths.
+  - The agent may only edit its own crate and must not touch the root `Cargo.toml` or other crates.
+  - Each agent gets its own `CARGO_TARGET_DIR` in the scratchpad, to avoid lock contention.
+  - The agent must pass `cargo test`, `clippy --all-targets -D warnings` and `fmt --check` for its crate, and must **not commit**.
+- **The lead reviews and commits.** After each agent finishes, the lead re-runs its tests, skims the key files, commits only that crate's paths, and pushes. The lead owns the root `Cargo.toml`, `Cargo.lock` and the docs.
+- **Pure crates stay free of gpui and IO.** That keeps them testable headlessly; follow the dependency direction in ARCHITECTURE.md.
+- **Commit trailers** used on this branch:
+  ```
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: <session url>
+  ```

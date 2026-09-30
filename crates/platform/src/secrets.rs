@@ -1,0 +1,53 @@
+//! AniList token storage in the OS credential store.
+
+use serde::{Deserialize, Serialize};
+
+const SERVICE: &str = "seiton";
+const ACCOUNT: &str = "anilist-token";
+
+/// The stored token (mirrors `seiton_anilist::AccessToken`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredToken {
+    pub token: String,
+    /// Unix seconds; `None` when unknown.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SecretError {
+    #[error("credential store unavailable: {0}")]
+    Unavailable(String),
+    #[error("stored token is unreadable: {0}")]
+    Corrupt(String),
+}
+
+fn entry() -> Result<keyring::Entry, SecretError> {
+    keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| SecretError::Unavailable(e.to_string()))
+}
+
+/// The stored token, `None` when there is none.
+pub fn load_token() -> Result<Option<StoredToken>, SecretError> {
+    match entry()?.get_password() {
+        Ok(s) => serde_json::from_str(&s)
+            .map(Some)
+            .map_err(|e| SecretError::Corrupt(e.to_string())),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(SecretError::Unavailable(e.to_string())),
+    }
+}
+
+pub fn save_token(token: &StoredToken) -> Result<(), SecretError> {
+    let json = serde_json::to_string(token).map_err(|e| SecretError::Corrupt(e.to_string()))?;
+    entry()?
+        .set_password(&json)
+        .map_err(|e| SecretError::Unavailable(e.to_string()))
+}
+
+/// Remove the token (no error when there is none).
+pub fn delete_token() -> Result<(), SecretError> {
+    match entry()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(SecretError::Unavailable(e.to_string())),
+    }
+}

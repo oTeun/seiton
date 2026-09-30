@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct AccountSettings {
     pub username: String,
+    /// AniList API client id registered by the owner (implicit grant). Its redirect URL must
+    /// be `http://127.0.0.1:47653/callback` for the loopback login; token paste works with any.
+    pub client_id: String,
     /// SET-ACC-02: automatic synchronization.
     pub sync_enabled: bool,
     pub sync_at_startup: bool,
@@ -21,6 +24,7 @@ impl Default for AccountSettings {
     fn default() -> Self {
         Self {
             username: String::new(),
+            client_id: String::new(),
             sync_enabled: true,
             sync_at_startup: true,
         }
@@ -181,6 +185,15 @@ pub struct Settings {
     pub mpv: MpvSettings,
     pub cache: CacheTtls,
     pub proxy: ProxySettings,
+    pub mapping: MappingSettings,
+}
+
+/// Episode mapping provider (MATCH-23).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MappingSettings {
+    /// AniZip-compatible base URL; empty = `https://api.ani.zip`.
+    pub base_url: String,
 }
 
 // ---- session ----------------------------------------------------------------------------

@@ -5453,6 +5453,14 @@ dependencies = [
 [[package]]
 name = "seiton-player"
 version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "seiton-core",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "seiton-store"
@@ -6304,6 +6312,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

@@ -1,0 +1,97 @@
+//! Modal dialogs and tooltips.
+
+use gpui::{
+    AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, Size, Styled as _, Window,
+    anchored, deferred, div, point, px,
+};
+
+use crate::frost::frosted;
+use crate::motion::dialog_in;
+use crate::theme::{Theme, hairline, layout, scrim};
+
+/// Dialog card: 360 wide, padding 20, radius 16.
+pub fn dialog_card(theme: &Theme) -> Div {
+    div()
+        .w(px(360.0))
+        .p(px(20.0))
+        .rounded(px(layout::DIALOG_RADIUS))
+        .bg(theme.float_bg())
+        .border_1()
+        .border_color(hairline(0.10))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .text_color(theme.text)
+}
+
+/// Dialog title: 15 px semibold.
+pub fn dialog_title(theme: &Theme, title: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(layout::TEXT_TITLE))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.text)
+        .child(title.into())
+}
+
+/// Dialog body copy: 13 px muted.
+pub fn dialog_body(theme: &Theme, copy: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(layout::TEXT_BODY))
+        .line_height(px(19.0))
+        .text_color(theme.text_muted)
+        .child(copy.into())
+}
+
+/// Full-window modal: scrim (swallows clicks and scrolls) plus the centred,
+/// frosted `card` with the dialog entrance. `viewport` is the window size (an
+/// anchored layer sizes to its children). Dismiss handling is the caller's:
+/// wrap the card in its own `.on_mouse_down_out`/key handlers.
+pub fn modal(id: impl Into<ElementId>, viewport: Size<Pixels>, card: Div) -> AnyElement {
+    let card = frosted(layout::DIALOG_RADIUS, card);
+    deferred(
+        anchored().position(point(px(0.0), px(0.0))).child(
+            div()
+                .occlude()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .w(viewport.width)
+                .h(viewport.height)
+                .bg(scrim(0.35))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dialog_in(id, div().child(card))),
+        ),
+    )
+    .priority(2)
+    .into_any_element()
+}
+
+/// A one-line frosted hover note.
+pub struct TextTooltip(SharedString);
+
+impl Render for TextTooltip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let card = div()
+            .max_w(px(320.0))
+            .px(px(9.0))
+            .py(px(6.0))
+            .rounded(px(layout::CONTROL_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.float_bg())
+            .text_size(px(11.0))
+            .text_color(theme.text_muted)
+            .child(self.0.clone());
+        frosted(layout::CONTROL_RADIUS, card)
+    }
+}
+
+/// Builder for gpui's `.tooltip(..)`: `el.tooltip(text_tooltip("Sync now"))`.
+pub fn text_tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| TextTooltip(text.clone())).into()
+}

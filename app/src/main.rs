@@ -1,1 +1,76 @@
-fn main() {}
+//! Seiton: a lightweight, offline-first anime tracker.
+
+// No console window for release builds on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod actions;
+mod chrome;
+mod demo;
+mod nav;
+mod pages;
+mod shell;
+mod sidebar;
+mod state;
+
+use gpui::{
+    App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+    point, px, size,
+};
+use seiton_ui::theme::{Theme, layout};
+
+use crate::actions::Quit;
+use crate::shell::Shell;
+use crate::state::AppState;
+
+fn main() {
+    let app = gpui_platform::application().with_assets(seiton_ui::Assets);
+    app.run(|cx: &mut App| {
+        gpui_tokio::init(cx);
+        seiton_ui::init(cx);
+        actions::bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        // Closing the last window ends the process; a tray (M4) will change this.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let state = cx.new(|_| AppState::new());
+        open_main_window(state, cx);
+        cx.activate(true);
+    });
+}
+
+fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
+    // TODO(SHELL-02): restore saved geometry and maximized state from
+    // session.json; until the store exists every launch is centred at default size.
+    let (w, h) = layout::WINDOW_SIZE;
+    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    let (min_w, min_h) = layout::WINDOW_MIN_SIZE;
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(min_w), px(min_h))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Seiton".into()),
+            // We draw our own titlebar; macOS keeps its traffic lights, inset to
+            // centre on the 38 px strip (see `layout::TITLEBAR_TOP_PAD`).
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.0), px(14.0))),
+        }),
+        app_owns_titlebar_drag: true,
+        // Linux: request client-side decorations; the shell draws the caption
+        // buttons and resize strips itself.
+        window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+        window_background: Theme::of(cx).window_background(),
+        app_id: Some("seiton".into()),
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        let shell = cx.new(|cx| Shell::new(state, window, cx));
+        shell.update(cx, |shell, cx| shell.focus(window, cx));
+        shell
+    })
+    .expect("failed to open the main window");
+}

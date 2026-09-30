@@ -5366,6 +5366,19 @@ dependencies = [
 [[package]]
 name = "seiton-sync"
 version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "reqwest",
+ "seiton-anilist",
+ "seiton-core",
+ "seiton-mapping",
+ "seiton-store",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "seiton-torrent"

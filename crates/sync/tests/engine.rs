@@ -1,0 +1,767 @@
+//! Engine behaviour against a scripted AniList, with tokio's paused clock driving time.
+
+use seiton_anilist::{
+    AccessToken, AiringEntry, AiringQuery, Error as ApiError, ListItem, MediaDetails, Page,
+    SearchParams, UserRef, Viewer,
+};
+use seiton_core::{
+    AiringStatus, Anime, AnimeId, EntryId, EntryPatch, ListEntry, ListStatus, ScoreFormat, Titles,
+};
+use seiton_mapping::{BoxFuture, FetchedMapping, MappingError, MappingProvider};
+use seiton_store::Store;
+use seiton_sync::{
+    AniListApi, AuthState, Connectivity, SearchSource, SyncConfig, SyncEvent, SyncService,
+    TokioClock,
+};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Notify;
+
+const T0: i64 = 1_700_000_000;
+const VIEWER_ID: u64 = 42;
+
+fn anime(id: u32, title: &str) -> Anime {
+    Anime {
+        id: AnimeId(id),
+        titles: Titles {
+            romaji: title.into(),
+            ..Default::default()
+        },
+        episodes: Some(12),
+        status: Some(AiringStatus::Finished),
+        ..Anime::default()
+    }
+}
+
+// ---- fake AniList ----------------------------------------------------------------------
+
+#[derive(Default)]
+struct Server {
+    online: bool,
+    token: Option<String>,
+    anime: HashMap<AnimeId, Anime>,
+    list: HashMap<AnimeId, ListEntry>,
+    next_remote: u64,
+    /// Errors returned by the next save/delete calls, in order.
+    fail: VecDeque<ApiError>,
+    /// Call log: "save:<id>", "delete:<id>", "list", "viewer", "details:<id>", "search"...
+    calls: Vec<String>,
+    /// When set, `save_entry` waits for this before answering.
+    gate: Option<Arc<Notify>>,
+    airing: Vec<AiringEntry>,
+}
+
+#[derive(Clone, Default)]
+struct FakeApi(Arc<Mutex<Server>>);
+
+impl FakeApi {
+    fn with<T>(&self, f: impl FnOnce(&mut Server) -> T) -> T {
+        f(&mut self.0.lock().unwrap())
+    }
+    fn calls(&self) -> Vec<String> {
+        self.with(|s| s.calls.clone())
+    }
+    fn offline() -> ApiError {
+        ApiError::Offline("unreachable".into())
+    }
+}
+
+impl AniListApi for FakeApi {
+    fn set_token(&self, token: Option<String>) {
+        self.with(|s| s.token = token);
+    }
+    fn has_token(&self) -> bool {
+        self.with(|s| s.token.is_some())
+    }
+    fn probe(&self) -> BoxFuture<'_, bool> {
+        let online = self.with(|s| {
+            s.calls.push("probe".into());
+            s.online
+        });
+        Box::pin(async move { online })
+    }
+    fn viewer(&self) -> BoxFuture<'_, seiton_anilist::Result<Viewer>> {
+        let r = self.with(|s| {
+            s.calls.push("viewer".into());
+            if !s.online {
+                return Err(Self::offline());
+            }
+            match s.token.as_deref() {
+                Some("good") => Ok(Viewer {
+                    id: VIEWER_ID,
+                    name: "tester".into(),
+                    avatar_url: None,
+                    score_format: ScoreFormat::Point100,
+                }),
+                _ => Err(ApiError::Unauthorized("Invalid token".into())),
+            }
+        });
+        Box::pin(async move { r })
+    }
+    fn fetch_list(&self, user: UserRef) -> BoxFuture<'_, seiton_anilist::Result<Vec<ListItem>>> {
+        let r = self.with(|s| {
+            s.calls.push(format!("list:{user:?}"));
+            if !s.online {
+                return Err(Self::offline());
+            }
+            let mut v: Vec<ListItem> = s
+                .list
+                .values()
+                .map(|e| ListItem {
+                    entry: e.clone(),
+                    anime: s.anime[&e.anime_id].clone(),
+                })
+                .collect();
+            v.sort_by_key(|i| i.entry.anime_id);
+            Ok(v)
+        });
+        Box::pin(async move { r })
+    }
+    fn media_details(&self, id: AnimeId) -> BoxFuture<'_, seiton_anilist::Result<MediaDetails>> {
+        let r = self.with(|s| {
+            s.calls.push(format!("details:{}", id.0));
+            if !s.online {
+                return Err(Self::offline());
+            }
+            s.anime
+                .get(&id)
+                .cloned()
+                .map(|anime| MediaDetails {
+                    anime,
+                    external_links: vec![],
+                })
+                .ok_or(ApiError::NotFound)
+        });
+        Box::pin(async move { r })
+    }
+    fn search(&self, params: SearchParams) -> BoxFuture<'_, seiton_anilist::Result<Page<Anime>>> {
+        let r = self.with(|s| {
+            s.calls.push("search".into());
+            if !s.online {
+                return Err(Self::offline());
+            }
+            let text = params.text.unwrap_or_default().to_lowercase();
+            let mut items: Vec<Anime> = s
+                .anime
+                .values()
+                .filter(|a| a.title_safe().to_lowercase().contains(&text))
+                .cloned()
+                .collect();
+            items.sort_by_key(|a| a.id);
+            Ok(Page {
+                items,
+                current_page: 1,
+                has_next_page: false,
+                total: None,
+            })
+        });
+        Box::pin(async move { r })
+    }
+    fn airing_schedule_all(
+        &self,
+        query: AiringQuery,
+        _max_pages: u32,
+    ) -> BoxFuture<'_, seiton_anilist::Result<Vec<AiringEntry>>> {
+        let r = self.with(|s| {
+            s.calls.push("airing".into());
+            if !s.online {
+                return Err(Self::offline());
+            }
+            Ok(s.airing
+                .iter()
+                .filter(|a| query.media_ids.is_empty() || query.media_ids.contains(&a.media_id))
+                .cloned()
+                .collect())
+        });
+        Box::pin(async move { r })
+    }
+    fn save_entry(
+        &self,
+        media: AnimeId,
+        remote_id: Option<EntryId>,
+        patch: EntryPatch,
+    ) -> BoxFuture<'_, seiton_anilist::Result<ListEntry>> {
+        let gate = self.with(|s| s.gate.clone());
+        let this = self.clone();
+        Box::pin(async move {
+            this.with(|s| s.calls.push(format!("save:{}", media.0)));
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            this.with(|s| {
+                if !s.online {
+                    return Err(Self::offline());
+                }
+                if let Some(e) = s.fail.pop_front() {
+                    return Err(e);
+                }
+                let mut e = s.list.get(&media).cloned().unwrap_or_else(|| {
+                    s.next_remote += 1;
+                    let mut e = ListEntry::new(media);
+                    e.remote_id = Some(EntryId(1000 + s.next_remote));
+                    e
+                });
+                if remote_id.is_some() {
+                    assert_eq!(remote_id, e.remote_id, "sent the right entry id");
+                }
+                patch.apply_to(&mut e);
+                s.list.insert(media, e.clone());
+                Ok(e)
+            })
+        })
+    }
+    fn delete_entry(
+        &self,
+        user_id: u64,
+        media: AnimeId,
+        _remote_id: Option<EntryId>,
+    ) -> BoxFuture<'_, seiton_anilist::Result<()>> {
+        let r = self.with(|s| {
+            s.calls.push(format!("delete:{}", media.0));
+            assert_eq!(user_id, VIEWER_ID);
+            if !s.online {
+                return Err(Self::offline());
+            }
+            if let Some(e) = s.fail.pop_front() {
+                return Err(e);
+            }
+            s.list.remove(&media);
+            Ok(())
+        });
+        Box::pin(async move { r })
+    }
+}
+
+#[derive(Default)]
+struct FakeMapping {
+    calls: AtomicUsize,
+}
+
+impl MappingProvider for FakeMapping {
+    fn fetch(&self, anilist_id: u32) -> BoxFuture<'_, Result<FetchedMapping, MappingError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if anilist_id == 404 {
+                return Err(MappingError::NotFound(anilist_id));
+            }
+            let raw = r#"{"episodeCount":12,"episodes":{"1":{"episodeNumber":1,"absoluteEpisodeNumber":13}}}"#;
+            Ok(FetchedMapping {
+                mapping: seiton_mapping::AnimeMapping::from_json(raw).unwrap(),
+                raw_json: raw.to_owned(),
+            })
+        })
+    }
+}
+
+// ---- harness ---------------------------------------------------------------------------
+
+struct Harness {
+    api: FakeApi,
+    store: Store,
+    svc: SyncService,
+    events: async_channel::Receiver<SyncEvent>,
+    mapping: Arc<FakeMapping>,
+    clock: TokioClock,
+}
+
+impl Harness {
+    fn new(config: SyncConfig) -> Self {
+        let api = FakeApi::default();
+        api.with(|s| {
+            s.online = true;
+            for (id, t) in [
+                (1, "Frieren"),
+                (2, "Dungeon Meshi"),
+                (3, "Kusuriya no Hitorigoto"),
+            ] {
+                s.anime.insert(AnimeId(id), anime(id, t));
+            }
+        });
+        let store = Store::open_in_memory().unwrap();
+        let mapping = Arc::new(FakeMapping::default());
+        let clock = TokioClock::new(T0);
+        let (svc, events) = SyncService::new(
+            store.clone(),
+            Arc::new(api.clone()),
+            mapping.clone(),
+            Arc::new(clock),
+            config,
+        );
+        Harness {
+            api,
+            store,
+            svc,
+            events,
+            mapping,
+            clock,
+        }
+    }
+
+    fn logged_in(config: SyncConfig) -> Self {
+        let h = Self::new(config);
+        h.svc.restore_session(Some(AccessToken {
+            token: "good".into(),
+            expires_at: None,
+        }));
+        h
+    }
+
+    fn start(&self) {
+        let svc = self.svc.clone();
+        tokio::spawn(async move { svc.run().await });
+    }
+
+    fn clock_now(&self) -> i64 {
+        use seiton_sync::Clock;
+        self.clock.now()
+    }
+
+    fn edit(&self, id: u32, f: impl FnOnce(&mut ListEntry)) {
+        let mut e = self
+            .store
+            .get_entry(AnimeId(id))
+            .unwrap()
+            .filter(|e| !e.pending_delete)
+            .unwrap_or_else(|| ListEntry::new(AnimeId(id)));
+        f(&mut e);
+        if self.store.get_anime(AnimeId(id)).unwrap().is_none() {
+            self.store.upsert_anime(&anime(id, "x"), T0).unwrap();
+        }
+        self.store
+            .apply_edit(AnimeId(id), &e, self.clock_now())
+            .unwrap();
+        self.svc.queue_changed(AnimeId(id));
+    }
+
+    fn delete(&self, id: u32) {
+        let mut e = self.store.get_entry(AnimeId(id)).unwrap().unwrap();
+        e.pending_delete = true;
+        self.store
+            .apply_edit(AnimeId(id), &e, self.clock_now())
+            .unwrap();
+        self.svc.queue_changed(AnimeId(id));
+    }
+
+    fn drain_events(&self) -> Vec<SyncEvent> {
+        let mut v = Vec::new();
+        while let Ok(e) = self.events.try_recv() {
+            v.push(e);
+        }
+        v
+    }
+}
+
+async fn advance(secs: u64) {
+    tokio::time::sleep(Duration::from_secs(secs)).await;
+    // Let spawned tasks finish their current step.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn saves(h: &Harness) -> Vec<String> {
+    h.api
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("save") || c.starts_with("delete"))
+        .collect()
+}
+
+// ---- tests -----------------------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn edits_settle_then_push_and_reconcile() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.start();
+    h.edit(1, |e| {
+        e.status = ListStatus::Current;
+        e.progress = 3;
+    });
+    advance(5).await;
+    assert!(saves(&h).is_empty(), "waits for edits to settle");
+    // A second edit within the window merges and restarts the settle timer.
+    h.edit(1, |e| e.progress = 4);
+    advance(8).await;
+    assert!(saves(&h).is_empty());
+    advance(4).await;
+    assert_eq!(saves(&h), ["save:1"]);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+    let local = h.store.get_entry(AnimeId(1)).unwrap().unwrap();
+    assert_eq!(local.progress, 4);
+    assert!(local.remote_id.is_some(), "server id folded back");
+    assert_eq!(h.api.with(|s| s.list[&AnimeId(1)].progress), 4);
+    assert!(
+        h.drain_events()
+            .contains(&SyncEvent::QueueChanged { len: 0 })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_queue_survives_and_drains_after_probe() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| s.online = false);
+    h.start();
+    h.edit(1, |e| e.progress = 1);
+    h.edit(2, |e| e.progress = 2);
+    advance(11).await;
+    // First send failed offline; the rest waits for connectivity.
+    assert_eq!(saves(&h), ["save:1"]);
+    assert_eq!(h.svc.connectivity(), Connectivity::Offline);
+    assert_eq!(h.store.queue_len().unwrap(), 2);
+
+    // Probes back off: 15 s, then 30 s. Come back online in between.
+    advance(20).await; // probe at +15 failed
+    h.api.with(|s| s.online = true);
+    advance(40).await; // probe at +45 succeeds, queue drains
+    assert_eq!(h.svc.connectivity(), Connectivity::Online);
+    assert_eq!(saves(&h), ["save:1", "save:1", "save:2"]);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+    let ev = h.drain_events();
+    assert!(ev.contains(&SyncEvent::Connectivity(Connectivity::Offline)));
+    assert!(ev.contains(&SyncEvent::Connectivity(Connectivity::Online)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn push_before_pull() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    // Server has anime 3 on the list; locally anime 1 is edited.
+    h.api.with(|s| {
+        let mut e = ListEntry::new(AnimeId(3));
+        e.remote_id = Some(EntryId(7));
+        e.status = ListStatus::Completed;
+        s.list.insert(AnimeId(3), e);
+    });
+    h.start();
+    h.edit(1, |e| e.progress = 5);
+    h.svc.synchronize();
+    advance(1).await;
+    // The edit is still settling: nothing pulled yet.
+    assert!(!h.api.calls().iter().any(|c| c.starts_with("list")));
+    advance(15).await;
+    let calls: Vec<String> = h
+        .api
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("save") || c.starts_with("list"))
+        .collect();
+    assert_eq!(calls, ["save:1", format!("list:Id({VIEWER_ID})").as_str()]);
+    let ids: Vec<u32> = h
+        .store
+        .list_entries()
+        .unwrap()
+        .iter()
+        .map(|e| e.anime_id.0)
+        .collect();
+    assert_eq!(ids, [1, 3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn permanent_errors_skip_rate_limits_stop() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.fail
+            .push_back(ApiError::GraphQL("Validation error: bad score".into()));
+        s.fail.push_back(ApiError::RateLimited {
+            retry_after: Some(Duration::from_secs(60)),
+        });
+    });
+    h.start();
+    h.edit(1, |e| e.progress = 1);
+    h.edit(2, |e| e.progress = 1);
+    h.edit(3, |e| e.progress = 1);
+    advance(11).await;
+    // 1 rejected (kept, retried in 5 min), 2 rate limited (pass stops), 3 not tried yet.
+    assert_eq!(saves(&h), ["save:1", "save:2"]);
+    let q = h.store.queue_item(AnimeId(1)).unwrap().unwrap();
+    assert_eq!(q.attempts, 1);
+    assert!(q.last_error.unwrap().contains("bad score"));
+    assert!(h.drain_events().iter().any(|e| matches!(
+        e,
+        SyncEvent::UpdateFailed {
+            anime_id: AnimeId(1),
+            ..
+        }
+    )));
+    // After the rate-limit wait 2 and 3 go through; 1 waits for its retry.
+    advance(61).await;
+    assert_eq!(saves(&h), ["save:1", "save:2", "save:2", "save:3"]);
+    advance(300).await;
+    assert_eq!(saves(&h).last().unwrap(), "save:1");
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_token_pauses_the_queue() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api
+        .with(|s| s.fail.push_back(ApiError::Unauthorized("expired".into())));
+    h.start();
+    h.edit(1, |e| e.progress = 1);
+    advance(11).await;
+    assert_eq!(h.svc.auth_state(), AuthState::Expired("expired".into()));
+    advance(600).await;
+    assert_eq!(saves(&h), ["save:1"], "no retries until re-authorized");
+    assert_eq!(h.store.queue_len().unwrap(), 1);
+
+    // Re-authorize: the queue resumes.
+    h.svc
+        .login(AccessToken {
+            token: "good".into(),
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    advance(1).await;
+    // Still inside its 5 min retry window from the failure? No: 600 s passed.
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+    assert_eq!(h.svc.auth_state(), AuthState::LoggedIn);
+}
+
+#[tokio::test(start_paused = true)]
+async fn deletes_look_up_the_viewer() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.start();
+    h.edit(2, |e| e.progress = 1);
+    advance(11).await;
+    h.delete(2);
+    assert!(
+        h.store
+            .get_entry(AnimeId(2))
+            .unwrap()
+            .unwrap()
+            .pending_delete
+    );
+    advance(11).await;
+    assert_eq!(saves(&h), ["save:2", "delete:2"]);
+    assert!(h.api.calls().contains(&"viewer".to_string()));
+    assert_eq!(h.store.get_entry(AnimeId(2)).unwrap(), None);
+    assert!(h.api.with(|s| s.list.is_empty()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn edit_during_flight_is_sent_again() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    let gate = Arc::new(Notify::new());
+    h.api.with(|s| s.gate = Some(gate.clone()));
+    h.start();
+    h.edit(1, |e| e.progress = 1);
+    advance(11).await;
+    assert_eq!(saves(&h), ["save:1"]);
+    // Request in flight: the user watches another episode.
+    h.edit(1, |e| e.progress = 2);
+    h.api.with(|s| s.gate = None);
+    gate.notify_one();
+    advance(1).await;
+    // Server answered with progress 1; the re-edited field stays local and queued.
+    assert_eq!(h.store.get_entry(AnimeId(1)).unwrap().unwrap().progress, 2);
+    let q = h.store.queue_item(AnimeId(1)).unwrap().unwrap();
+    assert_eq!(q.patch.progress, Some(2));
+    advance(11).await;
+    assert_eq!(saves(&h), ["save:1", "save:1"]);
+    assert_eq!(h.api.with(|s| s.list[&AnimeId(1)].progress), 2);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn public_list_without_account() {
+    let h = Harness::new(SyncConfig {
+        username: "someone".into(),
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.list.insert(AnimeId(2), {
+            let mut e = ListEntry::new(AnimeId(2));
+            e.remote_id = Some(EntryId(9));
+            e
+        });
+    });
+    h.start();
+    advance(1).await;
+    assert!(
+        h.api
+            .calls()
+            .contains(&"list:Name(\"someone\")".to_string())
+    );
+    assert_eq!(h.store.list_entries().unwrap().len(), 1);
+    // Edits without an account are queued, never sent.
+    h.edit(1, |e| e.progress = 1);
+    assert!(
+        h.drain_events()
+            .contains(&SyncEvent::QueuedWhileUnauthenticated(AnimeId(1)))
+    );
+    advance(60).await;
+    assert!(saves(&h).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn login_verifies_and_caches_the_viewer() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    let bad = h
+        .svc
+        .login(AccessToken {
+            token: "bad".into(),
+            expires_at: None,
+        })
+        .await;
+    assert!(bad.is_err());
+    assert!(!h.api.has_token());
+    let expired = h
+        .svc
+        .login(AccessToken {
+            token: "good".into(),
+            expires_at: Some(T0 - 1),
+        })
+        .await;
+    assert!(matches!(expired, Err(seiton_sync::SyncError::TokenExpired)));
+    let v = h
+        .svc
+        .login(AccessToken {
+            token: "good".into(),
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(v.id, VIEWER_ID);
+    assert!(h.store.kv_get(seiton_sync::VIEWER_KEY).unwrap().is_some());
+    h.svc.logout().unwrap();
+    assert_eq!(h.svc.viewer(), None);
+    assert_eq!(h.svc.auth_state(), AuthState::LoggedOut);
+}
+
+#[tokio::test(start_paused = true)]
+async fn search_falls_back_offline() {
+    let h = Harness::new(SyncConfig::default());
+    let q = SearchParams {
+        text: Some("meshi".into()),
+        ..Default::default()
+    };
+    let r = h.svc.search(&q).await.unwrap();
+    assert_eq!(r.source, SearchSource::Remote);
+    assert_eq!(r.anime.len(), 1);
+
+    h.api.with(|s| s.online = false);
+    let r = h.svc.search(&q).await.unwrap();
+    assert!(matches!(r.source, SearchSource::Cached { .. }));
+    assert_eq!(r.anime[0].id, AnimeId(2));
+    assert_eq!(h.svc.connectivity(), Connectivity::Offline);
+
+    // Never searched: local filter over cached metadata.
+    let r = h
+        .svc
+        .search(&SearchParams {
+            text: Some("dungeon".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(r.source, SearchSource::Local);
+    assert_eq!(r.anime.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn mappings_are_cached_and_misses_remembered() {
+    let h = Harness::new(SyncConfig::default());
+    let m = h.svc.mapping(AnimeId(1)).await.unwrap().unwrap();
+    assert_eq!(m.offset(), 12);
+    assert!(h.svc.mapping(AnimeId(1)).await.unwrap().is_some());
+    assert_eq!(h.mapping.calls.load(Ordering::SeqCst), 1);
+    assert!(h.svc.mapping(AnimeId(404)).await.unwrap().is_none());
+    assert!(h.svc.mapping(AnimeId(404)).await.unwrap().is_none());
+    assert_eq!(h.mapping.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn schedule_and_stale_metadata() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.edit(1, |e| e.status = ListStatus::Current);
+    h.edit(2, |e| e.status = ListStatus::Dropped);
+    h.api.with(|s| {
+        s.airing = vec![
+            AiringEntry {
+                id: 1,
+                media_id: AnimeId(1),
+                episode: 5,
+                airing_at: T0 + 3600,
+                anime: None,
+            },
+            AiringEntry {
+                id: 2,
+                media_id: AnimeId(2),
+                episode: 9,
+                airing_at: T0 + 7200,
+                anime: None,
+            },
+        ]
+    });
+    assert!(h.svc.refresh_schedule(false).await.unwrap());
+    let rows = h.store.airing_between(T0, T0 + 86_400).unwrap();
+    assert_eq!(rows.len(), 1, "only Watching/Planning entries");
+    assert!(!h.svc.refresh_schedule(false).await.unwrap(), "fresh");
+
+    // Metadata stored at T0 is stale after 7 days (finished anime); anime 3 is not listed.
+    tokio::time::advance(Duration::from_secs(8 * 86_400)).await;
+    let n = h.svc.refresh_stale_metadata().await.unwrap();
+    assert_eq!(n, 2);
+    // AniList removed anime 2: dropped locally unless queued.
+    h.api.with(|s| {
+        s.anime.remove(&AnimeId(2));
+    });
+    let _ = h.svc.refresh_anime(AnimeId(2)).await;
+    // Anime 2 still has a queued edit (never pushed: the loop is not running), so it stays.
+    assert!(h.store.get_anime(AnimeId(2)).unwrap().is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_trouble_holds_every_push() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.fail.push_back(ApiError::Server {
+            status: 502,
+            message: "Bad gateway".into(),
+        })
+    });
+    h.start();
+    h.edit(1, |e| e.progress = 1);
+    h.edit(2, |e| e.progress = 1);
+    advance(11).await;
+    assert_eq!(saves(&h), ["save:1"]);
+    assert_eq!(h.svc.connectivity(), Connectivity::Degraded);
+    advance(120).await;
+    assert_eq!(saves(&h), ["save:1"], "item 2 waits too");
+    advance(200).await;
+    assert_eq!(saves(&h), ["save:1", "save:1", "save:2"]);
+    assert_eq!(h.svc.connectivity(), Connectivity::Online);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+}

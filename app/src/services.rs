@@ -48,6 +48,18 @@ pub fn proxy_config(p: &ProxySettings) -> ProxyConfig {
     }
 }
 
+/// Single-instance endpoint for a data directory: one running Seiton per profile, so a
+/// `--data-dir` profile (or a portable copy) runs beside the default one. FNV-1a keeps the
+/// name stable across builds.
+pub fn instance_name(root: &std::path::Path) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let key = root.to_string_lossy().to_lowercase();
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("seiton-{hash:016x}")
+}
+
 /// Data directory: portable mode when a `portable` file sits next to the executable.
 pub fn data_dirs() -> Result<DataDirs, String> {
     // `--data-dir <path>` (diagnostics, testing), else portable mode, else the per-OS dir.
@@ -85,11 +97,17 @@ pub fn init_logging(dirs: &DataDirs) -> Option<tracing_appender::non_blocking::W
 }
 
 /// Build everything and spawn the sync loop on the tokio runtime.
-pub fn start(
-    dirs: DataDirs,
-    settings: &Settings,
-    runtime: &tokio::runtime::Handle,
-) -> Result<(Services, async_channel::Receiver<SyncEvent>), String> {
+/// Everything startup needs from disk, built on a worker thread while gpui initializes the
+/// platform (D3D and DirectWrite take most of the cold start).
+pub struct Prepared {
+    pub services: Services,
+    pub events: async_channel::Receiver<SyncEvent>,
+    pub list: crate::state::ListSnapshot,
+}
+
+/// Open the store, build the clients, restore the token and read the list. Nothing here
+/// needs the async runtime; `spawn_sync` starts the engine once it exists.
+pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> {
     let store = Store::open(dirs.db_path()).map_err(|e| e.to_string())?;
     let http_cfg = HttpConfig {
         proxy: proxy_config(&settings.proxy),
@@ -132,15 +150,35 @@ pub fn start(
         Err(e) => tracing::warn!("could not read the stored AniList token: {e}"),
     }
 
-    let runner = sync.clone();
-    runtime.spawn(async move { runner.run().await });
-    Ok((
-        Services {
+    let list = crate::state::ListSnapshot::read(&store);
+    Ok(Prepared {
+        services: Services {
             dirs,
             store,
             sync,
             images,
         },
         events,
-    ))
+        list,
+    })
+}
+
+/// Start the sync engine's background loop.
+pub fn spawn_sync(services: &Services, runtime: &tokio::runtime::Handle) {
+    let runner = services.sync.clone();
+    runtime.spawn(async move { runner.run().await });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instance_name;
+    use std::path::Path;
+
+    #[test]
+    fn instance_name_is_per_data_dir() {
+        let a = instance_name(Path::new("/profiles/a"));
+        assert_eq!(a, instance_name(Path::new("/profiles/a")));
+        assert_ne!(a, instance_name(Path::new("/profiles/b")));
+        assert!(a.starts_with("seiton-") && a.len() == 7 + 16);
+    }
 }

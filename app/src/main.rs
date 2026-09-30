@@ -30,6 +30,13 @@ use crate::state::AppState;
 /// Process start, for the cold-start budget (first frame logged by the shell).
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// Log how long startup took to reach `stage` (`--debug` shows it).
+pub fn startup_mark(stage: &str) {
+    if let Some(start) = STARTED.get() {
+        tracing::info!("startup: {stage} at {} ms", start.elapsed().as_millis());
+    }
+}
+
 fn main() {
     STARTED.get_or_init(std::time::Instant::now);
     let dirs = match services::data_dirs() {
@@ -46,25 +53,43 @@ fn main() {
     });
     let session = seiton_store::Session::load(&dirs.session_path()).unwrap_or_default();
 
+    startup_mark("settings loaded");
+    let preparing = std::thread::spawn({
+        let (dirs, settings) = (dirs.clone(), settings.clone());
+        move || {
+            let prepared = services::prepare(dirs, &settings);
+            startup_mark("store and list read");
+            prepared
+        }
+    });
     let app = gpui_platform::application().with_assets(seiton_ui::Assets);
+    startup_mark("platform created");
     app.run(move |cx: &mut App| {
+        startup_mark("gpui running");
         gpui_tokio::init(cx);
         let runtime = gpui_tokio::Tokio::handle(cx);
         // SHELL-01: a second launch shows the running window and exits.
-        let show_requests =
-            match runtime.block_on(seiton_platform::instance::claim("seiton-instance")) {
-                Ok(seiton_platform::instance::Claim::Secondary) => {
-                    cx.quit();
-                    return;
-                }
-                Ok(seiton_platform::instance::Claim::Primary(rx)) => Some(rx),
-                Err(e) => {
-                    tracing::warn!("single instance check failed: {e}");
-                    None
-                }
-            };
-        let (services, events) = match services::start(dirs, &settings, &runtime) {
-            Ok(s) => s,
+        let instance = services::instance_name(dirs.root());
+        let show_requests = match runtime.block_on(seiton_platform::instance::claim(&instance)) {
+            Ok(seiton_platform::instance::Claim::Secondary) => {
+                cx.quit();
+                return;
+            }
+            Ok(seiton_platform::instance::Claim::Primary(rx)) => Some(rx),
+            Err(e) => {
+                tracing::warn!("single instance check failed: {e}");
+                None
+            }
+        };
+        let prepared = preparing
+            .join()
+            .unwrap_or_else(|_| Err("startup thread panicked".into()));
+        let services::Prepared {
+            services,
+            events,
+            list,
+        } = match prepared {
+            Ok(p) => p,
             Err(e) => {
                 tracing::error!("startup failed: {e}");
                 eprintln!("Seiton could not start: {e}");
@@ -72,6 +97,8 @@ fn main() {
                 return;
             }
         };
+        services::spawn_sync(&services, &runtime);
+        startup_mark("services started");
         seiton_ui::init(cx);
         actions::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -83,17 +110,23 @@ fn main() {
         })
         .detach();
 
-        let state = cx.new(|_| AppState::new(services, settings, session));
+        let state = cx.new(|_| AppState::new(services, settings, session, list));
+        startup_mark("list loaded");
         state::pump_events(&state, events, cx);
         open_main_window(state.clone(), cx);
+        startup_mark("window open");
         desktop::init(&state, show_requests, cx);
+        startup_mark("tray ready");
         playing::start_player(&state, cx);
+        startup_mark("player watching");
         state.update(cx, |s, cx| s.rebuild_library(cx));
+        startup_mark("app ready");
         cx.activate(true);
     });
 }
 
 fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
+    startup_mark("opening window");
     let window_bounds = geometry::initial_bounds(&state.read(cx).session.window, cx);
     let (min_w, min_h) = layout::WINDOW_MIN_SIZE;
     let options = WindowOptions {
@@ -115,6 +148,7 @@ fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
+        startup_mark("native window created");
         let shell = cx.new(|cx| Shell::new(state, window, cx));
         shell.update(cx, |shell, cx| {
             shell.focus(window, cx);

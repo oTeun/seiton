@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    Context, Div, ElementId, ExternalPaths, InteractiveElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use seiton_core::format::format_episode_range;
 use seiton_library::LibraryIndex;
@@ -37,6 +37,29 @@ fn folder_counts(index: &LibraryIndex, folder: &Path) -> (usize, usize, usize) {
 }
 
 impl Shell {
+    /// SET-LIB-01: folders dropped on the Library page are added to the library.
+    fn folder_drop_target(&mut self, el: Div, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let wash = theme.selected_bg();
+        el.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(wash))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                let dirs: Vec<PathBuf> = paths
+                    .paths()
+                    .iter()
+                    .filter(|p| p.is_dir())
+                    .cloned()
+                    .collect();
+                if dirs.is_empty() {
+                    this.state.update(cx, |s, cx| {
+                        s.flash("Drop folders, not files, to add them to the library.", true);
+                        cx.notify();
+                    });
+                } else {
+                    this.state
+                        .update(cx, |s, cx| s.add_library_folders(dirs, cx));
+                }
+            }))
+    }
+
     fn folder_row(
         &mut self,
         theme: &Theme,
@@ -138,11 +161,16 @@ impl Shell {
             )
         };
         if folders.is_empty() {
-            return div().flex().flex_col().items_center().child(empty_state(
+            let empty = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .rounded(px(layout::PANEL_RADIUS));
+            return self.folder_drop_target(empty, theme, cx).child(empty_state(
                 theme,
                 Icon::Folder,
                 "No library folders",
-                "Add the folders where your anime episodes are. Seiton matches the files to your                  list, plays the next episode and updates your progress.",
+                "Add or drop the folders where your anime episodes are. Seiton matches the files to your list, plays the next episode and updates your progress.",
             ))
             .child(
                 btn_primary(theme, "Add folder...")
@@ -154,10 +182,9 @@ impl Shell {
         for (i, f) in folders.iter().cloned().enumerate() {
             card = card.child(self.folder_row(theme, i, f, index.as_deref(), cx));
         }
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        let root = div().flex().flex_col().gap(px(8.0));
+        let mut body = self
+            .folder_drop_target(root, theme, cx)
             .child(
                 div()
                     .flex()
@@ -179,7 +206,13 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| this.add_library_folder(cx))),
                     ),
             )
-            .child(card);
+            .child(card)
+            .child(
+                div()
+                    .text_size(px(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child("Tip: drop folders onto this page to add them."),
+            );
         let state = self.state.read(cx);
         let Some(index) = state.library.clone() else {
             return body.child(div().text_color(theme.text_muted).child(if busy {

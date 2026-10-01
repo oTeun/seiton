@@ -7,6 +7,7 @@ mod actions;
 mod chrome;
 mod desktop;
 mod geometry;
+mod library_ops;
 mod nav;
 mod nowbar;
 mod pages;
@@ -127,7 +128,7 @@ fn main() {
         startup_mark("tray ready");
         playing::start_player(&state, cx);
         startup_mark("player watching");
-        state.update(cx, |s, cx| s.rebuild_library(cx));
+        state.update(cx, |s, cx| s.start_library(cx));
         startup_mark("app ready");
         cx.activate(true);
     });

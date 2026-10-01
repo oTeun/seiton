@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{Context, SharedString};
 use seiton_core::{AnimeId, ListStatus};
-use seiton_library::{LibraryIndex, ScanOptions, StoreEpisodeData};
+use seiton_library::StoreEpisodeData;
 use seiton_matching::{
     FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify,
 };
@@ -85,7 +85,14 @@ impl AppState {
         let store = &self.services.store;
         let data = StoreEpisodeData::load(store);
         let listed: Vec<_> = self.rows.iter().map(|r| r.anime.clone()).collect();
-        let media: Vec<MatchMedia> = candidate_ids(listed.iter())
+        let mut ids = candidate_ids(listed.iter());
+        // NP-12: anime chosen for unrecognized media that are not on the list.
+        for id in &self.lib.extra_candidates {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        let media: Vec<MatchMedia> = ids
             .into_iter()
             .filter_map(|id| {
                 data.anime(id)
@@ -227,6 +234,33 @@ impl AppState {
                     number: ep.watched_number().unwrap_or(0),
                     total,
                 });
+                // NP-13: recognition notification.
+                let vars = seiton_player::notify::NotifyVars {
+                    title: self
+                        .now
+                        .recognized
+                        .as_ref()
+                        .map(|r| r.title.to_string())
+                        .unwrap_or_default(),
+                    episode: ep
+                        .watched_number()
+                        .map_or_else(String::new, |n| n.to_string()),
+                    total: total.map_or_else(|| "?".into(), |t| t.to_string()),
+                    group: id.file.parsed.release_group.clone(),
+                    resolution: match seiton_matching::extract_resolution_int(&id.file.name) {
+                        0 => String::new(),
+                        r => format!("{r}p"),
+                    },
+                    file: id.file.name.clone(),
+                };
+                let body = seiton_player::notify::format_notification(
+                    &self.settings.recognition.notify_format,
+                    &vars,
+                );
+                let key = path
+                    .clone()
+                    .unwrap_or_else(|| format!("{}#{}", id.media_id, vars.episode));
+                self.recognition_feedback(&key, true, body, cx);
                 let config = self.session_config();
                 self.now.session.set_config(config);
                 let out = self.now.session.start(ep, decision);
@@ -242,13 +276,14 @@ impl AppState {
                     .map(|n| n.to_string_lossy().into_owned())
                     .or(title)
                     .unwrap_or_default();
-                // SHELL-04: tell the user once per file when they are not looking at Seiton.
-                if !self.window_active && self.now.unrecognized.as_deref() != Some(name.as_str()) {
-                    seiton_platform::shell::notify(
-                        "Not recognized",
-                        &format!("{name} is not matched to an anime on your list."),
-                    );
-                }
+                // SHELL-04 / NP-13: tell the user once per file when they are not looking.
+                let key = path.clone().unwrap_or_else(|| name.clone());
+                self.recognition_feedback(
+                    &key,
+                    false,
+                    format!("{name} is not matched to an anime on your list."),
+                    cx,
+                );
                 self.now.unrecognized = Some(name.into());
             }
             Err(_) => {
@@ -319,7 +354,12 @@ impl AppState {
                 self.add_to_list(&a, ListStatus::Current, cx);
             }
         }
-        self.set_episode(anime_id, number, cx);
+        if self.lib.keep_status {
+            // NP-10 "keep status": only the progress changes.
+            self.edit_entry(anime_id, |e| e.progress = number, cx);
+        } else {
+            self.set_episode(anime_id, number, cx);
+        }
         let title = self
             .row(anime_id)
             .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());
@@ -354,6 +394,9 @@ impl AppState {
                     .map(|t| seiton_matching::ParsedData::parse(t).title)
             })
             .filter(|t| !t.is_empty());
+        if self.row(anime).is_none() && !self.lib.extra_candidates.contains(&anime) {
+            self.lib.extra_candidates.push(anime);
+        }
         if let Some(t) = parsed {
             let mut u = self.user.get(&anime).cloned().unwrap_or_default();
             if !u.synonyms.iter().any(|s| s.eq_ignore_ascii_case(&t)) {
@@ -370,82 +413,9 @@ impl AppState {
 
     /// Rebuild the episode index in the background (LIBR-02/03), fetching missing mappings and
     /// tree nodes first when online.
+    /// LIBR-05: the scan is incremental over the persistent index (see `library_ops`).
     pub fn rebuild_library(&mut self, cx: &mut Context<Self>) {
-        let folders: Vec<PathBuf> = self.settings.library.folders.clone();
-        if folders.is_empty() {
-            self.library = None;
-            return;
-        }
-        if self.library_busy {
-            self.library_rescan = true;
-            return;
-        }
-        self.library_busy = true;
-        let rec = self.recognition();
-        let store = self.services.store.clone();
-        let sync = self.services.sync.clone();
-        let online = self.connectivity != seiton_sync::Connectivity::Offline;
-        let task = gpui_tokio::Tokio::spawn(cx, async move {
-            let (paths, files) = {
-                let folders = folders.clone();
-                let container = rec.container.clone();
-                tokio::task::spawn_blocking(move || {
-                    let paths = seiton_library::discover(&folders, &ScanOptions::default());
-                    let files = seiton_library::prepare(&paths, &folders, &container);
-                    (paths, files)
-                })
-                .await
-                .unwrap_or_default()
-            };
-            let mut data = rec.data.clone();
-            if online {
-                let missing = seiton_library::missing_data(&files, &rec.container, &data);
-                for id in &missing.anime {
-                    let _ = sync.refresh_anime(*id).await;
-                }
-                for id in &missing.mappings {
-                    let _ = sync.mapping(*id).await;
-                }
-                if !missing.anime.is_empty() || !missing.mappings.is_empty() {
-                    let store = store.clone();
-                    if let Ok(d) =
-                        tokio::task::spawn_blocking(move || StoreEpisodeData::load(&store)).await
-                    {
-                        data = Arc::new(d);
-                    }
-                }
-            }
-            let container = rec.container.clone();
-            let count = paths.len();
-            let index = tokio::task::spawn_blocking(move || {
-                LibraryIndex::hydrate(files, &container, &*data)
-            })
-            .await
-            .unwrap_or_default();
-            (index, count)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |s, cx| {
-                s.library_busy = false;
-                if let Ok((index, count)) = result {
-                    s.flash(
-                        format!(
-                            "Library scanned: {} of {count} files recognized",
-                            index.files().len()
-                        ),
-                        false,
-                    );
-                    s.library = Some(Arc::new(index));
-                    s.recognition_cache = None;
-                }
-                if std::mem::take(&mut s.library_rescan) {
-                    s.rebuild_library(cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.scan_library(false, cx);
     }
 
     /// LIBR-01: add folders (deduplicated case-insensitively) and rescan.
@@ -464,6 +434,7 @@ impl AppState {
         if folders.len() != before {
             self.save_settings();
             self.rebuild_library(cx);
+            self.restart_watcher(cx);
         }
         cx.notify();
     }
@@ -475,43 +446,20 @@ impl AppState {
         if self.settings.library.folders.is_empty() {
             self.library = None;
             self.recognition_cache = None;
+            let _ = self.services.store.local_files_retain_roots(&[]);
         } else {
             self.rebuild_library(cx);
         }
+        self.restart_watcher(cx);
         cx.notify();
     }
 
     /// LIBR-04: play the next episode with mpv.
     pub fn play_next(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        let Some(index) = self.library.clone() else {
-            if self.settings.library.folders.is_empty() {
-                self.flash("Add a library folder in Settings to play episodes.", false);
-            } else {
-                self.flash("Scanning the library...", false);
-                self.rebuild_library(cx);
-            }
-            cx.notify();
-            return;
-        };
         let entry = self.row(id).map(|r| r.entry.clone());
         let total = self.row(id).and_then(|r| r.anime.total_episodes());
         let n = seiton_library::next_episode_number(entry.as_ref(), total);
-        match index.find_episode(id, n) {
-            Some(path) => {
-                let m = &self.settings.mpv;
-                let cfg = seiton_player::LaunchConfig {
-                    executable: m.path.clone(),
-                    ipc_name: m.ipc_name.clone(),
-                    extra_args: m.extra_args.clone(),
-                };
-                match seiton_player::launch::play(&cfg, path) {
-                    Ok(()) => self.flash(format!("Playing episode {n}"), false),
-                    Err(e) => self.flash(format!("Could not start mpv: {e}"), true),
-                }
-            }
-            None => self.flash(format!("Could not find episode #{n}"), true),
-        }
-        cx.notify();
+        self.play_episode(id, n, cx);
     }
 
     /// Folder of an anime: the user setting, else where its files are.

@@ -215,7 +215,7 @@ impl<'a> Matcher<'a> {
     /// Best-scoring candidates for a file, highest first (NP-12 candidate picker). A user
     /// synonym match is returned alone with an infinite score; unscorable files give none.
     pub fn candidates(&self, lf: &LocalFile, limit: usize) -> Vec<(AnimeId, f64)> {
-        match self.score_all(lf) {
+        match self.score_all(lf, &[]) {
             Ok(mut scored) => {
                 // Stable: equal scores keep container order.
                 scored.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -230,8 +230,12 @@ impl<'a> Matcher<'a> {
     }
 
     /// Scores of every candidate media (container index, score), or the final outcome when
-    /// the file cannot be scored or matches a user synonym.
-    fn score_all(&self, lf: &LocalFile) -> Result<Vec<(usize, f64)>, MatchOutcome> {
+    /// the file cannot be scored or matches a user synonym. Media in `exclude` are skipped.
+    fn score_all(
+        &self,
+        lf: &LocalFile,
+        exclude: &[AnimeId],
+    ) -> Result<Vec<(usize, f64)>, MatchOutcome> {
         if self.container.is_empty() {
             return Err(MatchOutcome::rejected(MatchReason::NoMedia));
         }
@@ -271,7 +275,9 @@ impl<'a> Matcher<'a> {
 
         // User synonyms take priority over scoring (MATCH-11).
         for ft in &file_titles {
-            if let Some(&idx) = self.container.user_synonyms.get(&ft.normalized) {
+            if let Some(&idx) = self.container.user_synonyms.get(&ft.normalized)
+                && !exclude.contains(&self.container.media[idx].id)
+            {
                 let id = self.container.media[idx].id;
                 return Err(MatchOutcome {
                     media_id: Some(id),
@@ -322,7 +328,7 @@ impl<'a> Matcher<'a> {
         for idx in candidates {
             let media = &self.container.media[idx];
             let titles = &self.container.titles[idx];
-            if titles.is_empty() {
+            if titles.is_empty() || exclude.contains(&media.id) {
                 continue;
             }
             let title_score = title_score(&file_titles, titles);
@@ -354,7 +360,13 @@ impl<'a> Matcher<'a> {
 
     /// Score one file against every candidate and return the best match.
     pub fn match_file(&self, lf: &LocalFile) -> MatchOutcome {
-        let scored = match self.score_all(lf) {
+        self.match_file_excluding(lf, &[])
+    }
+
+    /// [`match_file`](Self::match_file) ignoring the media in `exclude` (the torrent examine
+    /// step retries with the next-best candidate when validation rejects the best one).
+    pub fn match_file_excluding(&self, lf: &LocalFile, exclude: &[AnimeId]) -> MatchOutcome {
+        let scored = match self.score_all(lf, exclude) {
             Ok(s) => s,
             Err(outcome) => return outcome,
         };

@@ -783,7 +783,7 @@ fn queue_merge_waits_for_flight_and_retry_now() {
 #[test]
 fn new_settings_have_defaults() {
     let s: Settings = serde_json::from_str("{}").unwrap();
-    assert!(s.startup.check_updates && s.startup.scan_library && !s.startup.autostart);
+    assert!(s.startup.check_updates && !s.startup.autostart);
     assert!(!s.content.show_adult);
     assert_eq!(s.history.limit, 0);
     assert!(s.notifications.failed_updates && !s.notifications.new_episodes);

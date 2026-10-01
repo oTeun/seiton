@@ -42,6 +42,8 @@ actions!(
         OpenLibraryFolder9,
         NextListTab,
         PrevListTab,
+        PlayRandom,
+        RenameFile,
     ]
 );
 
@@ -94,5 +96,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-9", OpenLibraryFolder9, c),
         KeyBinding::new("ctrl-tab", NextListTab, c),
         KeyBinding::new("ctrl-shift-tab", PrevListTab, c),
+        // LIBR-06 / NAV-07: play a random anime; LIBR-08: rename the selected library file.
+        KeyBinding::new("secondary-r", PlayRandom, c),
+        KeyBinding::new("f2", RenameFile, c),
     ]);
 }

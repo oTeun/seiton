@@ -11,7 +11,11 @@ seiton-matching.workspace = true
 seiton-mapping.workspace = true
 seiton-store.workspace = true
 serde_json.workspace = true
+regex.workspace = true
+tracing.workspace = true
 walkdir = "2"
+notify = "8"
+trash = "5"
 
 [dev-dependencies]
 tempfile = "3"

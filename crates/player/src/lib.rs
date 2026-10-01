@@ -6,6 +6,7 @@
 
 pub mod launch;
 pub mod mpv;
+pub mod notify;
 pub mod session;
 
 pub use launch::{ConfResult, LaunchConfig};

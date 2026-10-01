@@ -135,8 +135,8 @@ impl Shell {
                 self.system_toggle(
                     theme,
                     "scan-startup",
-                    s.startup.scan_library,
-                    |s, v| s.startup.scan_library = v,
+                    s.library.scan_at_startup,
+                    |s, v| s.library.scan_at_startup = v,
                     cx,
                 ),
             ));

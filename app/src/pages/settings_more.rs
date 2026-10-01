@@ -169,7 +169,11 @@ impl Shell {
         div().w(px(width)).child(text_input(theme, input))
     }
 
-    fn update_settings(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
+    pub(super) fn update_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Settings),
+    ) {
         self.state.update(cx, |s, cx| {
             f(&mut s.settings);
             s.save_settings();
@@ -339,7 +343,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn choice<T: Copy + PartialEq + 'static>(
+    pub(super) fn choice<T: Copy + PartialEq + 'static>(
         &mut self,
         theme: &Theme,
         key: &'static str,

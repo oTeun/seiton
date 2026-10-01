@@ -10,7 +10,8 @@ use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
 use seiton_ui::motion::{Animated, COLLAPSE, RESIZE};
 use seiton_ui::theme::{Theme, layout};
-use seiton_ui::typography::UI_FONT;
+use seiton_ui::typography::Typography;
+use seiton_ui::typography::ui_size;
 
 use crate::actions::*;
 use crate::chrome::Frame;
@@ -42,6 +43,8 @@ pub struct Shell {
     /// Bumped on every bounds change; only the newest pending save writes (SHELL-02).
     pub(crate) geometry_generation: u64,
     first_frame: bool,
+    /// The command palette, when open (UI-20).
+    pub(crate) palette: Option<crate::palette::Palette>,
 }
 
 /// Right-click menu for an anime (MEDIA-01).
@@ -75,6 +78,19 @@ impl Shell {
             let active = window.is_window_active();
             this.state.update(cx, |s, _| s.window_active = active);
             crate::desktop::after_activation_change(&this.state, window, cx);
+            crate::appearance::window_activation_changed(active, cx);
+        })
+        .detach();
+        // Shortcut recording (UI-21) and palette navigation (UI-20) see keys before
+        // bindings and the focused input do.
+        let weak = cx.weak_entity();
+        cx.intercept_keystrokes(move |ev, window, cx| {
+            let consumed = weak
+                .update(cx, |this, cx| this.intercept_key(&ev.keystroke, window, cx))
+                .unwrap_or(false);
+            if consumed {
+                cx.stop_propagation();
+            }
         })
         .detach();
         cx.subscribe_in(
@@ -109,7 +125,17 @@ impl Shell {
             message_timer: false,
             geometry_generation: 0,
             first_frame: true,
+            palette: None,
         }
+    }
+
+    fn intercept_key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.record_shortcut_key(keystroke, cx) || self.palette_key(keystroke, window, cx)
     }
 
     /// Give the shell keyboard focus so its actions and shortcuts dispatch.
@@ -133,6 +159,9 @@ fn list_target(expanded: bool) -> f32 {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
+        // UI-18: the base size is the window's rem size; every `ui_size` follows it.
+        let typography = Typography::of(cx);
+        window.set_rem_size(px(typography.base_size));
         if std::mem::take(&mut self.first_frame) {
             window.on_next_frame(|_, _| crate::startup_mark("first frame"));
         }
@@ -235,8 +264,8 @@ impl Render for Shell {
             .flex_row()
             .bg(theme.glass())
             .text_color(theme.text)
-            .font_family(UI_FONT)
-            .text_size(px(layout::TEXT_BODY))
+            .font_family(typography.family.clone())
+            .text_size(ui_size(layout::TEXT_BODY))
             .when(frame.corner_radius() > 0.0, |el| {
                 el.rounded(px(frame.corner_radius())).overflow_hidden()
             })
@@ -303,6 +332,13 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Score7, _, cx| this.score_selected(7, cx)))
             .on_action(cx.listener(|this, _: &Score8, _, cx| this.score_selected(8, cx)))
             .on_action(cx.listener(|this, _: &Score9, _, cx| this.score_selected(9, cx)))
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                this.toggle_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAppearance, _, cx| {
+                let next = crate::appearance::toggled(Theme::of(cx).appearance);
+                crate::appearance::update(&this.state, cx, |a| a.color_scheme = next);
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.state
                     .update(cx, |s, cx| s.navigate(Page::Settings, cx));
@@ -322,6 +358,7 @@ impl Render for Shell {
             .children(self.render_menu(window, cx))
             .children(self.render_column_menu(cx))
             .children(self.render_dialog(window, cx))
+            .children(self.render_palette(window, cx))
             .children(Self::render_resize_borders(frame))
     }
 }

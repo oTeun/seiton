@@ -11,6 +11,7 @@ use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use crate::shell::Shell;
 
@@ -37,7 +38,7 @@ impl Shell {
                             .child(div().truncate().child(format!("Not recognized: {name}")))
                             .child(
                                 div()
-                                    .text_size(px(layout::TEXT_SMALL))
+                                    .text_size(ui_size(layout::TEXT_SMALL))
                                     .text_color(theme.text_muted)
                                     .child("Right-click the anime in your list and choose \"This is what's playing\"."),
                             ),
@@ -165,7 +166,7 @@ impl Shell {
                         )
                         .child(
                             div()
-                                .text_size(px(layout::TEXT_SMALL))
+                                .text_size(ui_size(layout::TEXT_SMALL))
                                 .text_color(if problem {
                                     theme.warning
                                 } else {
@@ -198,5 +199,5 @@ fn bar(theme: &Theme) -> gpui::Div {
         .border_1()
         .border_color(theme.border)
         .bg(theme.bg)
-        .text_size(px(layout::TEXT_BODY))
+        .text_size(ui_size(layout::TEXT_BODY))
 }

@@ -1,0 +1,248 @@
+//! Settings > Shortcuts (UI-21): every action with its keys; click "Change" and press
+//! a combo to rebind (Esc cancels, conflicts are refused), clear or reset per row, or
+//! restore all defaults. Overrides persist in `settings.json` (`shortcuts`) and are
+//! applied to gpui's keymap immediately.
+
+use gpui::{
+    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
+use seiton_ui::badge::notice_chip;
+use seiton_ui::button::btn_ghost;
+use seiton_ui::palette::key_combo;
+use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
+
+use super::section_title;
+use super::settings::settings_card;
+use crate::keymap::{self, Keymap, RecordOutcome};
+use crate::shell::Shell;
+
+/// Which action is being recorded and the last refusal message.
+#[derive(Default)]
+pub struct ShortcutsState {
+    pub recording: Option<String>,
+    pub notice: Option<String>,
+}
+
+impl Shell {
+    fn save_shortcuts(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut std::collections::BTreeMap<String, Vec<String>>),
+    ) {
+        let overrides = self.state.update(cx, |s, cx| {
+            f(&mut s.settings.shortcuts);
+            s.save_settings();
+            cx.notify();
+            s.settings.shortcuts.clone()
+        });
+        keymap::apply(&overrides, cx);
+        cx.notify();
+    }
+
+    /// Keystrokes while recording (from the shell's interceptor). True = consumed.
+    pub(crate) fn record_shortcut_key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(action) = self.pages.shortcuts.recording.clone() else {
+            return false;
+        };
+        let m = &keystroke.modifiers;
+        match keymap::record_key(
+            &keystroke.key,
+            m.control,
+            m.alt,
+            m.shift,
+            m.platform,
+            m.function,
+        ) {
+            RecordOutcome::Ignored => {}
+            RecordOutcome::Cancelled => {
+                self.pages.shortcuts.recording = None;
+                self.pages.shortcuts.notice = None;
+                cx.notify();
+            }
+            RecordOutcome::Set(keys) => {
+                let km = Keymap::of(cx);
+                let effective = km.effective();
+                if let Some(owner) = keymap::conflict_owner(&effective, &action, &keys) {
+                    self.pages.shortcuts.notice = Some(format!(
+                        "{} is already used by \"{}\". Press another combination or Esc.",
+                        keymap::display(&keys),
+                        keymap::describe(owner).0
+                    ));
+                    cx.notify();
+                } else {
+                    let defaults = km.defaults();
+                    self.pages.shortcuts.recording = None;
+                    self.pages.shortcuts.notice = None;
+                    self.save_shortcuts(cx, |o| {
+                        keymap::set_override(o, &defaults, &action, vec![keys])
+                    });
+                }
+            }
+        }
+        true
+    }
+
+    fn shortcut_row(
+        &mut self,
+        theme: &Theme,
+        name: &str,
+        keys: &[String],
+        overridden: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let recording = self.pages.shortcuts.recording.as_deref() == Some(name);
+        let (label, _) = keymap::describe(name);
+        let id = |what: &str| ElementId::from(SharedString::from(format!("sc-{what}-{name}")));
+        let caps: AnyElement = if recording {
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.accent)
+                .child("Press a shortcut…")
+                .into_any_element()
+        } else if keys.is_empty() {
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_faint)
+                .child("Not set")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .children(
+                    keys.iter()
+                        .map(|k| key_combo(theme, &keymap::display_parts(k))),
+                )
+                .into_any_element()
+        };
+        let (n1, n2, n3) = (name.to_string(), name.to_string(), name.to_string());
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(16.0))
+            .py(px(7.0))
+            .border_b_1()
+            .border_color(theme.hairline(0.06))
+            .when(recording, |el| el.bg(theme.accent_wash.opacity(0.35)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .child(SharedString::from(label)),
+            )
+            .child(caps)
+            .child(
+                btn_ghost(theme, if recording { "Cancel" } else { "Change" })
+                    .id(id("change"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let st = &mut this.pages.shortcuts;
+                        st.notice = None;
+                        st.recording = if st.recording.as_deref() == Some(n1.as_str()) {
+                            None
+                        } else {
+                            Some(n1.clone())
+                        };
+                        cx.notify();
+                    })),
+            )
+            .when(!keys.is_empty() && !recording, |el| {
+                el.child(
+                    btn_ghost(theme, "Clear")
+                        .id(id("clear"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let defaults = Keymap::of(cx).defaults();
+                            this.save_shortcuts(cx, |o| {
+                                keymap::set_override(o, &defaults, &n2, Vec::new())
+                            });
+                        })),
+                )
+            })
+            .when(overridden && !recording, |el| {
+                el.child(
+                    btn_ghost(theme, "Reset")
+                        .id(id("reset"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let key = n3.clone();
+                            this.save_shortcuts(cx, |o| {
+                                o.remove(&key);
+                            });
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The Shortcuts section (title plus card).
+    pub(crate) fn settings_shortcuts(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (effective, overrides) = {
+            let km = Keymap::of(cx);
+            (km.effective(), km.overrides.clone())
+        };
+        let any_override = !overrides.is_empty();
+        let mut card = settings_card(theme);
+        let mut last_group = "";
+        for (name, keys) in &effective {
+            let (_, group) = keymap::describe(name);
+            if group != last_group {
+                last_group = group;
+                card = card.child(
+                    div()
+                        .px(px(16.0))
+                        .pt(px(10.0))
+                        .pb(px(4.0))
+                        .text_size(ui_size(layout::TEXT_TINY))
+                        .text_color(theme.text_faint)
+                        .child(group),
+                );
+            }
+            let overridden = overrides.contains_key(name);
+            card = card.child(self.shortcut_row(theme, name, keys, overridden, cx));
+        }
+        let conflicts = keymap::conflicts(&effective);
+        let mut body = div().flex().flex_col().gap(px(12.0)).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(section_title(theme, "Shortcuts"))
+                .when(any_override, |el| {
+                    el.child(
+                        btn_ghost(theme, "Restore defaults")
+                            .id("sc-reset-all")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pages.shortcuts.recording = None;
+                                this.save_shortcuts(cx, |o| o.clear());
+                            })),
+                    )
+                }),
+        );
+        if let Some(n) = self.pages.shortcuts.notice.clone() {
+            body = body.child(notice_chip(theme, true, n));
+        }
+        for (keys, owners) in conflicts {
+            let names: Vec<String> = owners.iter().map(|o| keymap::describe(o).0).collect();
+            body = body.child(notice_chip(
+                theme,
+                true,
+                format!(
+                    "{} is bound to {}.",
+                    keymap::display(&keys),
+                    names.join(" and ")
+                ),
+            ));
+        }
+        body.child(card)
+    }
+}

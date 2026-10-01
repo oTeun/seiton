@@ -4,12 +4,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod appearance;
 mod chrome;
 mod desktop;
 mod geometry;
+mod keymap;
 mod nav;
 mod nowbar;
 mod pages;
+mod palette;
 mod playing;
 mod posters;
 mod services;
@@ -100,7 +103,9 @@ fn main() {
         services::spawn_sync(&services, &runtime);
         startup_mark("services started");
         seiton_ui::init(cx);
+        appearance::init(&settings.appearance, cx);
         actions::bind_keys(cx);
+        keymap::init(&settings.shortcuts, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         // Closing the last window ends the process (close-to-tray keeps the window alive).
         cx.on_window_closed(|cx, _| {
@@ -157,6 +162,7 @@ fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
     };
     cx.open_window(options, move |window, cx| {
         startup_mark("native window created");
+        appearance::observe_window(window, cx);
         let shell = cx.new(|cx| Shell::new(state, window, cx));
         shell.update(cx, |shell, cx| {
             shell.focus(window, cx);

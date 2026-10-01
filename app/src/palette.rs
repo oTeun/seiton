@@ -1,0 +1,549 @@
+//! Command palette (UI-20): Ctrl+K opens a Zeron-style overlay that fuzzy-jumps to
+//! anime (list entries and anything cached offline), pages and actions. Keyboard
+//! driven: ↑/↓ (or Ctrl+N/P) move, Enter opens, Esc closes. Keys are taken by the
+//! shell's keystroke interceptor before the text input sees them.
+
+use gpui::{
+    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_base::input::{Input, InputState};
+use seiton_core::{AnimeId, ListGroup};
+use seiton_store::settings::ColorScheme;
+use seiton_ui::frost::frosted;
+use seiton_ui::fuzzy::{best_of, fuzzy_match};
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::menu::menu_row;
+use seiton_ui::palette::{key_combo, key_hint, palette_band, palette_card};
+use seiton_ui::theme::{Theme, layout, scrim};
+use seiton_ui::typography::ui_size;
+
+use crate::keymap::{self, Keymap};
+use crate::nav::Page;
+use crate::shell::Shell;
+
+/// Results shown at most.
+const LIMIT: usize = 60;
+const WIDTH: f32 = 560.0;
+
+/// Open palette state.
+pub struct Palette {
+    pub input: Entity<InputState>,
+    pub active: usize,
+    pub scroll: ScrollHandle,
+    /// Cached anime not in the list: id, display title and every name to match.
+    pub cached: Vec<(AnimeId, SharedString, Vec<String>)>,
+    focus_pending: bool,
+}
+
+/// What a result row does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Page(Page),
+    Action(String),
+    Scheme(ColorScheme),
+    Anime(AnimeId),
+}
+
+/// One ranked result row.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub target: Target,
+    pub label: SharedString,
+    pub caption: SharedString,
+    pub keys: Option<String>,
+    pub glyph: Icon,
+    score: i32,
+}
+
+/// Pages the palette can jump to.
+pub fn pages() -> Vec<(Page, &'static str, Icon)> {
+    let mut out = vec![(Page::Home, "Home", Icon::Home)];
+    for g in ListGroup::ALL {
+        out.push((Page::AnimeList(g), g.name(), Icon::List));
+    }
+    out.extend([
+        (Page::Schedule, "Schedule", Icon::Calendar),
+        (Page::Search, "Search", Icon::Search),
+        (Page::History, "History", Icon::History),
+        (Page::Library, "Library", Icon::Folder),
+        (Page::Settings, "Settings", Icon::Settings),
+    ]);
+    out
+}
+
+/// Actions that make no sense from the palette (they act on the palette itself or
+/// are digit shortcuts better done by key).
+fn hidden_action(name: &str) -> bool {
+    let short = name.strip_prefix(keymap::NAMESPACE).unwrap_or(name);
+    short == "ToggleCommandPalette" || short == "ClearSearch" || short.starts_with("Score")
+}
+
+fn action_glyph(name: &str) -> Icon {
+    match name.strip_prefix(keymap::NAMESPACE).unwrap_or(name) {
+        "Synchronize" | "Refresh" => Icon::Sync,
+        "PlayNext" => Icon::Play,
+        "OpenSettings" => Icon::Settings,
+        "OpenSearch" => Icon::Search,
+        "GoBack" => Icon::ArrowLeft,
+        "GoForward" => Icon::ArrowRight,
+        "ToggleSidebar" => Icon::SidebarLeft,
+        "IncrementEpisode" => Icon::Plus,
+        "DecrementEpisode" => Icon::Minus,
+        "RemoveSelected" => Icon::Trash,
+        "OpenDetails" => Icon::Info,
+        "Quit" => Icon::Close,
+        _ => Icon::ChevronRight,
+    }
+}
+
+/// Rank everything against `query`. Empty query: pages and actions only, in order.
+pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<Item> {
+    let query = query.trim();
+    if query.is_empty() {
+        items.truncate(LIMIT);
+        return items;
+    }
+    items.extend(anime);
+    let mut ranked: Vec<(usize, Item)> = items
+        .into_iter()
+        .enumerate()
+        .filter(|(_, it)| it.score > i32::MIN)
+        .collect();
+    ranked.sort_by(|a, b| b.1.score.cmp(&a.1.score).then(a.0.cmp(&b.0)));
+    ranked.into_iter().take(LIMIT).map(|(_, it)| it).collect()
+}
+
+impl Shell {
+    pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        self.menu = None;
+        self.select_open = None;
+        let input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Jump to anime, pages and actions"));
+        cx.subscribe(&input, |this, _, ev: &gpui_base::input::InputEvent, cx| {
+            if matches!(ev, gpui_base::input::InputEvent::Change)
+                && let Some(p) = this.palette.as_mut()
+            {
+                p.active = 0;
+                p.scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            }
+        })
+        .detach();
+        self.palette = Some(Palette {
+            input,
+            active: 0,
+            scroll: ScrollHandle::new(),
+            cached: Vec::new(),
+            focus_pending: true,
+        });
+        // Cached anime come from SQLite; read them off the UI thread.
+        let store = self.state.read(cx).services.store.clone();
+        let read = cx.background_spawn(async move { store.all_anime().unwrap_or_default() });
+        cx.spawn(async move |this, cx| {
+            let all = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = this.state.read(cx);
+                let cached: Vec<_> = all
+                    .into_iter()
+                    .filter(|a| state.row(a.id).is_none())
+                    .map(|a| {
+                        let title = state.title_of(&a);
+                        let mut names = vec![
+                            a.titles.romaji.clone(),
+                            a.titles.english.clone(),
+                            a.titles.native.clone(),
+                        ];
+                        names.extend(a.synonyms.iter().cloned());
+                        names.retain(|n| !n.is_empty());
+                        (a.id, title, names)
+                    })
+                    .collect();
+                if let Some(p) = this.palette.as_mut() {
+                    p.cached = cached;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Results for the current query.
+    fn palette_items(&self, cx: &Context<Self>) -> Vec<Item> {
+        let Some(p) = self.palette.as_ref() else {
+            return Vec::new();
+        };
+        let query = p.input.read(cx).value().to_string();
+        let q = query.trim();
+        let score = |names: &[&str]| -> i32 {
+            if q.is_empty() {
+                return 0;
+            }
+            best_of(q, names.iter().copied()).map_or(i32::MIN, |(_, m)| m.score)
+        };
+        let mut items = Vec::new();
+        for (page, name, glyph) in pages() {
+            let caption = if matches!(page, Page::AnimeList(_)) {
+                "Anime list"
+            } else {
+                "Page"
+            };
+            let keys_page = format!("{caption} {name}");
+            items.push(Item {
+                target: Target::Page(page),
+                label: name.into(),
+                caption: caption.into(),
+                keys: None,
+                glyph,
+                score: score(&[name, &keys_page]),
+            });
+        }
+        if cx.has_global::<Keymap>() {
+            let km = Keymap::of(cx);
+            for (name, keys) in km.effective() {
+                if hidden_action(&name) {
+                    continue;
+                }
+                let (label, group) = keymap::describe(&name);
+                items.push(Item {
+                    glyph: action_glyph(&name),
+                    target: Target::Action(name),
+                    score: score(&[&label]),
+                    label: label.into(),
+                    caption: group.into(),
+                    keys: keys.first().cloned(),
+                });
+            }
+        }
+        for (scheme, label) in [
+            (ColorScheme::Light, "Use light theme"),
+            (ColorScheme::Dark, "Use dark theme"),
+            (ColorScheme::System, "Follow system theme"),
+        ] {
+            items.push(Item {
+                target: Target::Scheme(scheme),
+                label: label.into(),
+                caption: "Appearance".into(),
+                keys: None,
+                glyph: Icon::Settings,
+                score: score(&[label, "appearance theme"]),
+            });
+        }
+        let mut anime = Vec::new();
+        if !q.is_empty() {
+            let state = self.state.read(cx);
+            for row in &state.rows {
+                let t = &row.anime.titles;
+                let names = [
+                    row.title.as_ref(),
+                    t.romaji.as_str(),
+                    t.english.as_str(),
+                    t.native.as_str(),
+                ];
+                let mut s = score(&names);
+                for syn in &row.anime.synonyms {
+                    if let Some(m) = fuzzy_match(q, syn) {
+                        s = s.max(m.score);
+                    }
+                }
+                if s > i32::MIN {
+                    anime.push(Item {
+                        target: Target::Anime(row.anime.id),
+                        label: row.title.clone(),
+                        caption: row.entry.status.group().name().into(),
+                        keys: None,
+                        glyph: Icon::Play,
+                        // List entries edge out cached anime on ties.
+                        score: s + 2,
+                    });
+                }
+            }
+            for (id, title, names) in &p.cached {
+                let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                let s = score(&refs);
+                if s > i32::MIN {
+                    anime.push(Item {
+                        target: Target::Anime(*id),
+                        label: title.clone(),
+                        caption: "Cached".into(),
+                        keys: None,
+                        glyph: Icon::Cloud,
+                        score: s,
+                    });
+                }
+            }
+        }
+        rank_items(q, items, anime)
+    }
+
+    fn activate_palette(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        match target {
+            Target::Page(page) => self.state.update(cx, |s, cx| s.navigate(page, cx)),
+            Target::Action(name) => {
+                if let Some(action) = Keymap::of(cx).build(&name) {
+                    window.dispatch_action(action, cx);
+                }
+            }
+            Target::Scheme(scheme) => {
+                crate::appearance::update(&self.state, cx, |a| a.color_scheme = scheme);
+            }
+            Target::Anime(id) => {
+                self.select(id, cx);
+                self.open_details(id, cx);
+            }
+        }
+    }
+
+    /// Palette keys, called from the shell's keystroke interceptor. Returns true when
+    /// the key was consumed.
+    pub(crate) fn palette_key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.palette.is_none() {
+            return false;
+        }
+        let m = &keystroke.modifiers;
+        let plain = !(m.control || m.alt || m.platform || m.shift);
+        let step: Option<isize> = match keystroke.key.as_str() {
+            "down" if plain => Some(1),
+            "up" if plain => Some(-1),
+            "n" if m.control && !m.alt && !m.shift => Some(1),
+            "p" if m.control && !m.alt && !m.shift => Some(-1),
+            _ => None,
+        };
+        if let Some(step) = step {
+            let count = self.palette_items(cx).len();
+            if let Some(p) = self.palette.as_mut()
+                && count > 0
+            {
+                p.active = (p.active as isize + step).rem_euclid(count as isize) as usize;
+                p.scroll.scroll_to_item(p.active);
+                cx.notify();
+            }
+            return true;
+        }
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.close_palette(window, cx);
+                true
+            }
+            "enter" if plain => {
+                let items = self.palette_items(cx);
+                let active = self.palette.as_ref().map_or(0, |p| p.active);
+                if let Some(item) = items.get(active) {
+                    self.activate_palette(item.target.clone(), window, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn render_palette(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let items = self.palette_items(cx);
+        let p = self.palette.as_mut()?;
+        if std::mem::take(&mut p.focus_pending) {
+            p.input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        p.active = p.active.min(items.len().saturating_sub(1));
+        let (active, input, scroll) = (p.active, p.input.clone(), p.scroll.clone());
+        let theme = Theme::of(cx).clone();
+        let viewport = window.viewport_size();
+        let max_h = (f32::from(viewport.height) - 220.0).clamp(120.0, 380.0);
+
+        let rows = items.iter().enumerate().map(|(ix, item)| {
+            let target = item.target.clone();
+            menu_row(&theme, ix == active)
+                .id(ElementId::NamedInteger("palette-row".into(), ix as u64))
+                .min_h(px(32.0))
+                .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
+                    if let Some(p) = this.palette.as_mut()
+                        && p.active != ix
+                    {
+                        p.active = ix;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate_palette(target.clone(), window, cx)
+                }))
+                .child(icon(item.glyph).size(px(15.0)).text_color(theme.text_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(item.label.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .child(item.caption.clone()),
+                )
+                .when_some(item.keys.clone(), |el, keys| {
+                    el.child(key_combo(&theme, &keymap::display_parts(&keys)))
+                })
+        });
+        let list = div()
+            .id("palette-results")
+            .max_h(px(max_h))
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .p(px(layout::CARD_INSET))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .children(rows)
+            .when(items.is_empty(), |el| {
+                el.child(
+                    div()
+                        .py(px(24.0))
+                        .flex()
+                        .justify_center()
+                        .text_color(theme.text_muted)
+                        .child("No results"),
+                )
+            });
+        let palette_keys = Keymap::of(cx)
+            .keys_for("seiton::ToggleCommandPalette")
+            .first()
+            .map(|k| keymap::display_parts(k))
+            .unwrap_or_default();
+        let card = palette_card(&theme, WIDTH)
+            .id("command-palette")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                palette_band(&theme)
+                    .h(px(46.0))
+                    .border_b_1()
+                    .border_color(theme.hairline(0.07))
+                    .child(
+                        icon(Icon::Search)
+                            .size(px(16.0))
+                            .text_color(theme.text_muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(ui_size(layout::TEXT_FIELD))
+                            .child(Input::new(&input)),
+                    )
+                    .child(key_combo(&theme, &palette_keys)),
+            )
+            .child(list)
+            .child(
+                palette_band(&theme)
+                    .h(px(34.0))
+                    .gap(px(14.0))
+                    .border_t_1()
+                    .border_color(theme.hairline(0.07))
+                    .child(key_hint(&theme, "↑↓", "Navigate"))
+                    .child(key_hint(&theme, "Enter", "Open"))
+                    .child(key_hint(&theme, "Esc", "Close")),
+            );
+        Some(
+            deferred(
+                anchored().position(point(px(0.0), px(0.0))).child(
+                    div()
+                        .id("palette-scrim")
+                        .occlude()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .bg(scrim(0.25))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(88.0))
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                        )
+                        .child(seiton_ui::motion::menu_in(
+                            "palette-in",
+                            div().child(frosted(layout::PALETTE_RADIUS, card)),
+                        )),
+                ),
+            )
+            .priority(3)
+            .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(label: &str, score: i32) -> Item {
+        Item {
+            target: Target::Action(label.into()),
+            label: SharedString::from(label.to_string()),
+            caption: SharedString::default(),
+            keys: None,
+            glyph: Icon::Play,
+            score,
+        }
+    }
+
+    #[test]
+    fn empty_query_lists_commands_in_order_without_anime() {
+        let got = rank_items("", vec![item("a", 0), item("b", 0)], vec![item("x", 0)]);
+        let labels: Vec<_> = got.iter().map(|i| i.label.to_string()).collect();
+        assert_eq!(labels, ["a", "b"]);
+    }
+
+    #[test]
+    fn query_ranks_by_score_and_drops_misses() {
+        let got = rank_items(
+            "q",
+            vec![item("low", 5), item("miss", i32::MIN)],
+            vec![item("anime", 40)],
+        );
+        let labels: Vec<_> = got.iter().map(|i| i.label.to_string()).collect();
+        assert_eq!(labels, ["anime", "low"]);
+    }
+
+    #[test]
+    fn every_page_is_reachable() {
+        let p = pages();
+        assert!(p.iter().any(|(pg, _, _)| *pg == Page::Settings));
+        assert_eq!(
+            p.iter()
+                .filter(|(pg, _, _)| matches!(pg, Page::AnimeList(_)))
+                .count(),
+            ListGroup::ALL.len()
+        );
+    }
+
+    #[test]
+    fn palette_hides_self_and_score_actions() {
+        assert!(hidden_action("seiton::ToggleCommandPalette"));
+        assert!(hidden_action("seiton::Score5"));
+        assert!(!hidden_action("seiton::PlayNext"));
+    }
+}

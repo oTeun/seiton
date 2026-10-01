@@ -13,6 +13,7 @@ use seiton_ui::badge::notice_chip;
 use seiton_ui::icons::Icon;
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use super::empty_state;
 use crate::shell::Shell;
@@ -257,7 +258,7 @@ impl Shell {
             .gap(px(14.0))
             .child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child("Type in the search box at the top and press Enter."),
             )

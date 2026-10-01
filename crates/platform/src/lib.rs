@@ -7,6 +7,7 @@
 //! * [`shell`]: desktop notifications and "open folder".
 //! * [`window`]: native hide/show for close/minimize-to-tray.
 
+pub mod accessibility;
 pub mod instance;
 pub mod secrets;
 pub mod shell;

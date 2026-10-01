@@ -1,10 +1,13 @@
 //! Modal dialogs and tooltips.
 
+use crate::typography::ui_size;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, SharedString, Size, Styled as _, Window,
     anchored, deferred, div, point, px,
 };
+
+use gpui::prelude::FluentBuilder as _;
 
 use crate::frost::frosted;
 use crate::motion::dialog_in;
@@ -17,6 +20,7 @@ pub fn dialog_card(theme: &Theme) -> Div {
         .p(px(20.0))
         .rounded(px(layout::DIALOG_RADIUS))
         .bg(theme.float_bg())
+        .when(!theme.is_frost(), |el| el.shadow_lg())
         .border_1()
         .border_color(hairline(0.10))
         .flex()
@@ -28,7 +32,7 @@ pub fn dialog_card(theme: &Theme) -> Div {
 /// Dialog title: 15 px semibold.
 pub fn dialog_title(theme: &Theme, title: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(layout::TEXT_TITLE))
+        .text_size(ui_size(layout::TEXT_TITLE))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .child(title.into())
@@ -37,8 +41,8 @@ pub fn dialog_title(theme: &Theme, title: impl Into<SharedString>) -> Div {
 /// Dialog body copy: 13 px muted.
 pub fn dialog_body(theme: &Theme, copy: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(layout::TEXT_BODY))
-        .line_height(px(19.0))
+        .text_size(ui_size(layout::TEXT_BODY))
+        .line_height(ui_size(19.0))
         .text_color(theme.text_muted)
         .child(copy.into())
 }
@@ -81,7 +85,8 @@ impl Render for TextTooltip {
             .border_1()
             .border_color(theme.border)
             .bg(theme.float_bg())
-            .text_size(px(11.0))
+            .when(!theme.is_frost(), |el| el.shadow_lg())
+            .text_size(ui_size(11.0))
             .text_color(theme.text_muted)
             .child(self.0.clone());
         frosted(layout::CONTROL_RADIUS, card)

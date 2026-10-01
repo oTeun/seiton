@@ -1,5 +1,6 @@
 //! Popover cards, menu rows and the select/dropdown recipes.
 
+use crate::typography::ui_size;
 use gpui::{
     Anchor, AnyElement, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
@@ -17,12 +18,13 @@ pub fn popover_card(theme: &Theme) -> Div {
         .border_color(theme.border)
         .rounded(px(layout::CARD_RADIUS))
         .bg(theme.float_bg())
+        .when(!theme.is_frost(), |el| el.shadow_lg())
         .p(px(layout::CARD_INSET))
         .flex()
         .flex_col()
         .gap(px(2.0))
         .overflow_hidden()
-        .text_size(px(layout::TEXT_BODY))
+        .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
 }
 
@@ -56,7 +58,7 @@ pub fn menu_row(theme: &Theme, active: bool) -> Div {
         .px(px(8.0))
         .py(px(6.0))
         .rounded(px(layout::MENU_ITEM_RADIUS))
-        .text_size(px(layout::TEXT_BODY))
+        .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { text.opacity(0.9) })
         .when(active, |el| el.bg(theme.selected_bg()))
@@ -71,7 +73,7 @@ pub fn menu_heading(theme: &Theme, label: &str) -> Div {
         .px(px(8.0))
         .pb(px(4.0))
         .pt(px(6.0))
-        .text_size(px(10.0))
+        .text_size(ui_size(10.0))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.text_muted)
         .child(SharedString::from(tracked_upper(label)))
@@ -118,7 +120,7 @@ pub fn select_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool)
             hairline(0.08)
         })
         .bg(crate::theme::ink(0.04))
-        .text_size(px(layout::TEXT_BODY))
+        .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .cursor_pointer()
         .child(label.into())

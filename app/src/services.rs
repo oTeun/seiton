@@ -17,6 +17,8 @@ pub struct Services {
     pub store: Store,
     pub sync: SyncService,
     pub images: ImageCache,
+    /// Torrent feeds, filters, auto-downloader and clients (TOR-*).
+    pub torrents: seiton_torrent::TorrentService,
 }
 
 pub fn sync_config(settings: &Settings) -> SyncConfig {
@@ -112,6 +114,7 @@ pub fn init_logging(dirs: &DataDirs) -> Option<tracing_appender::non_blocking::W
 pub struct Prepared {
     pub services: Services,
     pub events: async_channel::Receiver<SyncEvent>,
+    pub torrent_events: async_channel::Receiver<seiton_torrent::TorrentEvent>,
     pub list: crate::state::ListSnapshot,
 }
 
@@ -143,6 +146,7 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
         clock.clone(),
         sync_config(settings),
     );
+    let feeds = Arc::new(seiton_torrent::ReqwestHttp(http.clone()));
     let images = ImageCache::new(
         store.clone(),
         dirs.images_dir(),
@@ -160,6 +164,20 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
         Err(e) => tracing::warn!("could not read the stored AniList token: {e}"),
     }
 
+    let username = sync
+        .viewer()
+        .map_or_else(|| settings.account.username.clone(), |v| v.name);
+    let (torrents, torrent_events) = seiton_torrent::TorrentService::new(
+        store.clone(),
+        feeds,
+        Arc::new(seiton_torrent::ReqwestHttp::local()?),
+        Arc::new(seiton_torrent::SystemLauncher),
+        Arc::new(seiton_torrent::SystemClock),
+        crate::torrents::service_config(dirs.root(), settings.app.title_language, &username),
+    )
+    .map_err(|e| e.to_string())?;
+    torrents.set_client_secrets(crate::torrents::load_secrets());
+
     let list = crate::state::ListSnapshot::read(&store);
     Ok(Prepared {
         services: Services {
@@ -167,8 +185,10 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
             store,
             sync,
             images,
+            torrents,
         },
         events,
+        torrent_events,
         list,
     })
 }

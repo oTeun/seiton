@@ -121,6 +121,8 @@ pub struct AppState {
     pub lib: crate::library_ops::LibraryRuntime,
     pub tray: Option<seiton_platform::tray::Tray>,
     pub window_active: bool,
+    /// Torrent page caches (TOR-*), see `torrents.rs`.
+    pub torrent: crate::torrents::TorrentRuntime,
 }
 
 impl AppState {
@@ -158,6 +160,7 @@ impl AppState {
             lib: Default::default(),
             tray: None,
             window_active: true,
+            torrent: Default::default(),
         };
         s.apply_list(list);
         s.queue_len = s.services.store.queue_len().unwrap_or(0);
@@ -198,6 +201,7 @@ impl AppState {
     pub fn reload_list(&mut self) {
         let snapshot = ListSnapshot::read(&self.services.store);
         self.apply_list(snapshot);
+        self.torrent_list_changed();
     }
 
     fn apply_list(&mut self, snapshot: ListSnapshot) {
@@ -357,10 +361,14 @@ impl AppState {
                     self.posters.forget_missing();
                 }
                 self.connectivity = c;
+                self.services
+                    .torrents
+                    .set_online(c != Connectivity::Offline);
             }
             SyncEvent::Auth(a) => {
                 self.auth = a;
                 self.viewer = self.services.sync.viewer();
+                self.services.torrents.set_config(self.torrent_config());
             }
             SyncEvent::Activity(a) => self.activity = a,
             SyncEvent::QueueChanged { len } => {
@@ -555,6 +563,7 @@ impl AppState {
         self.services
             .sync
             .set_config(crate::services::sync_config(&self.settings));
+        self.services.torrents.set_config(self.torrent_config());
     }
 }
 

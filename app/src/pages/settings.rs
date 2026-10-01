@@ -520,5 +520,6 @@ impl Shell {
             .child(self.settings_appearance(theme, window, cx))
             .child(self.settings_list(theme, cx))
             .child(self.settings_more(theme, cx))
+            .child(self.settings_torrents(theme, window, cx))
     }
 }

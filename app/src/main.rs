@@ -24,6 +24,7 @@ mod sidebar;
 mod state;
 mod status;
 mod system;
+mod torrents;
 
 use gpui::{
     App, AppContext as _, TitlebarOptions, WindowDecorations, WindowOptions, point, px, size,
@@ -94,6 +95,7 @@ fn main() {
         let services::Prepared {
             services,
             events,
+            torrent_events,
             list,
         } = match prepared {
             Ok(p) => p,
@@ -122,6 +124,7 @@ fn main() {
         let state = cx.new(|_| AppState::new(services, settings, session, list));
         startup_mark("list loaded");
         state::pump_events(&state, events, cx);
+        torrents::start(&state, torrent_events, &runtime, cx);
         open_main_window(state.clone(), cx);
         startup_mark("window open");
         desktop::init(&state, show_requests, cx);

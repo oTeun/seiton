@@ -613,14 +613,28 @@ impl Render for DetailsView {
                     )
                     .child(date_buttons)
                     .child(
-                        div().flex().flex_row().justify_end().child(
-                            btn_danger(&theme, "Remove from list...")
-                                .id("details-remove")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm_remove = true;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap(px(8.0))
+                            // TOR 9.7 / MEDIA-13: the "Find torrents" drawer in the main window.
+                            .child(
+                                btn_ghost(&theme, "Find torrents...")
+                                    .id("details-torrents")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        crate::desktop::show_main_window(cx);
+                                        this.state.update(cx, |s, cx| s.find_torrents(id, cx));
+                                    })),
+                            )
+                            .child(
+                                btn_danger(&theme, "Remove from list...")
+                                    .id("details-remove")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_remove = true;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
             }
             None => {

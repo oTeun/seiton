@@ -73,12 +73,7 @@ impl FilterField {
     fn is_numeric(self) -> bool {
         matches!(
             self,
-            Self::Id
-                | Self::Episodes
-                | Self::Year
-                | Self::Rewatch
-                | Self::Duration
-                | Self::Score
+            Self::Id | Self::Episodes | Self::Year | Self::Rewatch | Self::Duration | Self::Score
         )
     }
 }
@@ -321,10 +316,7 @@ impl FieldTerm {
             FilterField::Year => num(a.season_info().year as f64),
             FilterField::Rewatch => num(e.map_or(0, |e| e.repeat) as f64),
             FilterField::Duration => num(a.duration.unwrap_or(0) as f64),
-            FilterField::Score => num(display_score(
-                item.score_format,
-                e.map_or(0, |e| e.score),
-            )),
+            FilterField::Score => num(display_score(item.score_format, e.map_or(0, |e| e.score))),
             FilterField::Title => match self.op {
                 FilterOp::Eq => std::iter::once(item.display_title)
                     .chain(a.all_titles_with_user(item.user))
@@ -358,9 +350,9 @@ impl FieldTerm {
             FilterField::Season => {
                 let actual = a.season_info();
                 match self.op {
-                    FilterOp::Contains => {
-                        format_season(&actual, "").to_lowercase().contains(&self.value)
-                    }
+                    FilterOp::Contains => format_season(&actual, "")
+                        .to_lowercase()
+                        .contains(&self.value),
                     op => match parse_season(&self.value) {
                         Some(wanted) => season_cmp(op, actual, wanted),
                         None => false,
@@ -427,7 +419,10 @@ mod tests {
     #[test]
     fn tokenizer_quotes() {
         assert_eq!(tokenize("  a  b "), ["a", "b"]);
-        assert_eq!(tokenize(r#"genre:"slice of life" x"#), ["genre:slice of life", "x"]);
+        assert_eq!(
+            tokenize(r#"genre:"slice of life" x"#),
+            ["genre:slice of life", "x"]
+        );
         assert_eq!(tokenize(r#""""#), [""]);
         assert!(tokenize("").is_empty());
     }
@@ -512,7 +507,12 @@ mod tests {
         assert!(m("score:>=8"));
         assert!(!m("score:>8"));
         assert!(check("score:85", &anime(), &entry(), ScoreFormat::Point100));
-        assert!(check("score:8.5", &anime(), &entry(), ScoreFormat::Point10Decimal));
+        assert!(check(
+            "score:8.5",
+            &anime(),
+            &entry(),
+            ScoreFormat::Point10Decimal
+        ));
         assert!(check("score:4", &anime(), &entry(), ScoreFormat::Point5));
         assert!(check("score:3", &anime(), &entry(), ScoreFormat::Point3));
         let mut e = entry();

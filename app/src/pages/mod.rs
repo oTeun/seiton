@@ -1,14 +1,18 @@
 //! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
 
 mod about;
+mod columns;
 mod details;
 mod history;
 mod home;
 mod library;
 mod list;
+mod list_actions;
 mod schedule;
 mod search;
+mod selection;
 mod settings;
+mod settings_list;
 mod settings_more;
 
 use gpui::{
@@ -42,6 +46,8 @@ pub struct PageState {
     pub details_form: details::DetailsForm,
     /// Position of the column show/hide menu (LIST-02), when open.
     pub column_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// Anime List selection, menus and dialogs (LIST-02/15/16, MEDIA-05..07, SET-APP-06).
+    pub list: list_actions::ListUi,
 }
 
 impl PageState {
@@ -54,6 +60,7 @@ impl PageState {
             details_loaded: None,
             details_form: details::DetailsForm::new(window, cx),
             column_menu: None,
+            list: list_actions::ListUi::new(window, cx),
         }
     }
 }
@@ -262,6 +269,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.pages.score_open = None;
+        self.pages.list.selection.clear();
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
@@ -279,6 +287,9 @@ impl Shell {
                     cx,
                 );
                 self.pages.settings.more.sync_from(&s, window, cx);
+                self.pages
+                    .list
+                    .sync_links(&s.list.external_links, window, cx);
             }
         }
     }
@@ -354,6 +365,7 @@ impl Shell {
     pub(crate) fn open_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
         self.selected = Some(menu.anime);
         self.menu = Some(menu);
+        self.pages.list.menu_sub = None;
         self.pages.score_open = None;
         cx.notify();
     }
@@ -365,6 +377,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let menu = self.menu.clone()?;
+        if let Some(el) = self.list_menu_override(&menu, cx) {
+            return Some(el);
+        }
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let row = state.row(menu.anime).cloned();
@@ -481,6 +496,7 @@ impl Shell {
                 }),
             ),
         );
+        card = self.menu_extra_rows(card, &theme, id, cx);
         if let Some(r) = row {
             let title = r.title.clone();
             card = card.child(
@@ -528,6 +544,9 @@ impl Shell {
     ) -> Option<AnyElement> {
         if let Some(id) = self.pages.details {
             return Some(self.render_details(id, window, cx));
+        }
+        if let Some(el) = self.render_batch_dialog(window, cx) {
+            return Some(el);
         }
         let confirm = self.confirm.clone()?;
         let theme = Theme::of(cx).clone();

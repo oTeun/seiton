@@ -47,6 +47,8 @@ pub struct Shell {
     first_frame: bool,
     /// The command palette, when open (UI-20).
     pub(crate) palette: Option<crate::palette::Palette>,
+    /// The About dialog from the main menu is open (NAV-04).
+    pub(crate) about_open: bool,
 }
 
 /// Right-click menu for an anime (MEDIA-01).
@@ -129,6 +131,7 @@ impl Shell {
             geometry_generation: 0,
             first_frame: true,
             palette: None,
+            about_open: false,
         }
     }
 
@@ -301,7 +304,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
             .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
-                if this.menu.take().is_some() {
+                if this.menu.take().is_some() || std::mem::take(&mut this.about_open) {
                     cx.notify();
                     return;
                 }
@@ -314,6 +317,7 @@ impl Render for Shell {
                 this.clear_search_box(window, cx);
             }))
             .map(|el| Self::with_nav_shortcuts(el, cx))
+            .map(|el| Self::with_menu_actions(el, cx))
             .on_action(cx.listener(|this, _: &IncrementEpisode, _, cx| this.step_selected(1, cx)))
             .on_action(cx.listener(|this, _: &DecrementEpisode, _, cx| this.step_selected(-1, cx)))
             .on_action(cx.listener(|this, _: &OpenDetails, _, cx| {
@@ -368,6 +372,7 @@ impl Render for Shell {
             .children(self.render_column_menu(cx))
             .children(self.render_dialog(window, cx))
             .children(self.render_palette(window, cx))
+            .children(self.render_about(window, cx))
             .children(Self::render_resize_borders(frame))
     }
 }

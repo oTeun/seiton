@@ -47,6 +47,7 @@ actions!(
         RenameFile,
         ToggleCommandPalette,
         ToggleAppearance,
+        OpenHelp,
     ]
 );
 
@@ -104,5 +105,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameFile, c),
         KeyBinding::new("secondary-k", ToggleCommandPalette, c),
         KeyBinding::new("secondary-shift-l", ToggleAppearance, c),
+        // NAV-07: F1 opens the help (the README on GitHub).
+        KeyBinding::new("f1", OpenHelp, c),
     ]);
 }

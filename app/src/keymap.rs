@@ -307,6 +307,7 @@ pub fn describe(name: &str) -> (String, &'static str) {
         "Refresh" => Some(("Refresh page", "General")),
         "ToggleAppearance" => Some(("Switch light/dark theme", "General")),
         "Quit" => Some(("Quit Seiton", "General")),
+        "OpenHelp" => Some(("Help", "General")),
         "GoBack" => Some(("Go back", "Navigation")),
         "GoForward" => Some(("Go forward", "Navigation")),
         "ToggleSidebar" => Some(("Toggle sidebar", "Navigation")),

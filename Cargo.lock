@@ -5836,6 +5836,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "seiton-import"
+version = "0.1.0"
+dependencies = [
+ "roxmltree 0.20.0",
+ "seiton-core",
+ "seiton-store",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "seiton-library"
 version = "0.1.0"
 dependencies = [

@@ -492,34 +492,34 @@ impl Shell {
                 let card = popover_card(theme)
                     .w(px(160.0))
                     .children(ui_langs.into_iter().map(|(code, name)| {
-                    let selected = code == ui_code;
-                    select_row(theme, name, selected)
-                        .id(ElementId::from(SharedString::from(format!(
-                            "ui-language-{code}"
-                        ))))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_open = None;
-                            let code = code.clone();
-                            this.state.update(cx, |s, cx| {
-                                let dir = s.services.dirs.root().join("locales");
-                                match seiton_ui::i18n::set_language(&code, Some(&dir)) {
-                                    Ok(()) => {
-                                        s.settings.app.language = code;
-                                        s.save_settings();
-                                        s.flash(
+                        let selected = code == ui_code;
+                        select_row(theme, name, selected)
+                            .id(ElementId::from(SharedString::from(format!(
+                                "ui-language-{code}"
+                            ))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_open = None;
+                                let code = code.clone();
+                                this.state.update(cx, |s, cx| {
+                                    let dir = s.services.dirs.root().join("locales");
+                                    match seiton_ui::i18n::set_language(&code, Some(&dir)) {
+                                        Ok(()) => {
+                                            s.settings.app.language = code;
+                                            s.save_settings();
+                                            s.flash(
                                             seiton_ui::i18n::tr_owned(
                                                 "Restart Seiton to apply the language everywhere.",
                                             ),
                                             false,
                                         );
+                                        }
+                                        Err(e) => s.flash(e, true),
                                     }
-                                    Err(e) => s.flash(e, true),
-                                }
+                                    cx.notify();
+                                });
                                 cx.notify();
-                            });
-                            cx.notify();
-                        }))
-                }));
+                            }))
+                    }));
                 el.child(float("ui-language-menu", card, 34.0))
             })
             .into_any_element();

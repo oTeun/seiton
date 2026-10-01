@@ -9,6 +9,7 @@ use gpui_base::input::Textarea;
 use seiton_store::settings::ListAction;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::{Theme, hairline, ink, layout};
+use seiton_ui::typography::ui_size;
 
 use super::section_title;
 use super::settings::{setting_row, settings_card};
@@ -56,7 +57,7 @@ impl Shell {
             .border_1()
             .border_color(hairline(0.08))
             .bg(ink(0.04))
-            .text_size(px(layout::TEXT_FIELD))
+            .text_size(ui_size(layout::TEXT_FIELD))
             .text_color(theme.text)
             .child(Textarea::new(&self.pages.list.links));
         let links = settings_card(theme).child(
@@ -67,7 +68,7 @@ impl Shell {
                 .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .child(
                             "One link per line as Name|URL; a line with only - adds a separator. \

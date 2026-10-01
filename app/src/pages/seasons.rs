@@ -20,6 +20,7 @@ use seiton_ui::menu::{float, menu_heading, menu_row, popover_card, select_row, s
 use seiton_ui::poster::poster;
 use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use super::{card, empty_state, section_title};
 use crate::shell::{ContextMenu, Shell};
@@ -464,7 +465,7 @@ impl Shell {
             .gap(px(6.0))
             .child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child(caption),
             )
@@ -489,7 +490,7 @@ impl Shell {
             .child(
                 div()
                     .w(px(44.0))
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child(year.to_string()),
             );
@@ -688,7 +689,7 @@ impl Shell {
             .gap(px(3.0))
             .child(
                 div()
-                    .text_size(px(layout::TEXT_BODY))
+                    .text_size(ui_size(layout::TEXT_BODY))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .line_height(px(17.0))
                     .max_h(px(34.0))
@@ -697,14 +698,14 @@ impl Shell {
             )
             .child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .truncate()
                     .child(summary(a, today)),
             )
             .child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .truncate()
                     .child(format_date_range(
@@ -716,7 +717,7 @@ impl Shell {
         if !a.genres.is_empty() {
             text = text.child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
                     .truncate()
                     .child(a.genres.join(", ")),
@@ -725,7 +726,7 @@ impl Shell {
         if !studios.is_empty() {
             text = text.child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
                     .truncate()
                     .child(studios),
@@ -734,7 +735,7 @@ impl Shell {
         if !synopsis.is_empty() {
             text = text.child(
                 div()
-                    .text_size(px(layout::TEXT_TINY))
+                    .text_size(ui_size(layout::TEXT_TINY))
                     .line_height(px(14.0))
                     .max_h(px(42.0))
                     .overflow_hidden()
@@ -903,7 +904,7 @@ impl Shell {
             .child(options)
             .child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child(status),
             );

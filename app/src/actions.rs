@@ -1,4 +1,5 @@
-//! gpui actions and their default keybindings (NAV-03, NAV-05, NAV-07, LIST-06/07/09).
+//! gpui actions and their default keybindings (NAV-03, NAV-05, NAV-07, LIST-06/07/09, UI-20).
+//! Users remap them in Settings > Shortcuts (UI-21, `keymap.rs`), which reads these defaults.
 
 use gpui::{App, KeyBinding, actions};
 
@@ -44,6 +45,8 @@ actions!(
         PrevListTab,
         PlayRandom,
         RenameFile,
+        ToggleCommandPalette,
+        ToggleAppearance,
     ]
 );
 
@@ -99,5 +102,7 @@ pub fn bind_keys(cx: &mut App) {
         // LIBR-06 / NAV-07: play a random anime; LIBR-08: rename the selected library file.
         KeyBinding::new("secondary-r", PlayRandom, c),
         KeyBinding::new("f2", RenameFile, c),
+        KeyBinding::new("secondary-k", ToggleCommandPalette, c),
+        KeyBinding::new("secondary-shift-l", ToggleAppearance, c),
     ]);
 }

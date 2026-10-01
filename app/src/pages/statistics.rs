@@ -14,6 +14,7 @@ use seiton_core::stats::{
 };
 use seiton_store::CacheKind;
 use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::typography::ui_size;
 
 use super::section_title;
 use super::settings::{setting_row, settings_card};
@@ -73,20 +74,20 @@ fn stat_tile(theme: &Theme, label: &str, value: String, hint: Option<String>) ->
         .bg(theme.surface_card)
         .child(
             div()
-                .text_size(px(layout::TEXT_SMALL))
+                .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
                 .child(SharedString::from(label.to_string())),
         )
         .child(
             div()
-                .text_size(px(layout::TEXT_TITLE))
+                .text_size(ui_size(layout::TEXT_TITLE))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(value),
         );
     if let Some(h) = hint {
         el = el.child(
             div()
-                .text_size(px(layout::TEXT_TINY))
+                .text_size(ui_size(layout::TEXT_TINY))
                 .text_color(theme.text_faint)
                 .child(h),
         );
@@ -208,7 +209,7 @@ impl Shell {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(px(layout::TEXT_TINY))
+                            .text_size(ui_size(layout::TEXT_TINY))
                             .text_color(theme.text_muted)
                             .child(n.to_string()),
                     )
@@ -219,7 +220,7 @@ impl Shell {
                     }))
                     .child(
                         div()
-                            .text_size(px(layout::TEXT_SMALL))
+                            .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
                             .truncate()
                             .child(labels[i].clone()),
@@ -230,7 +231,7 @@ impl Shell {
             .p(px(16.0))
             .child(if stats.scored == 0 {
                 div()
-                    .text_size(px(layout::TEXT_BODY))
+                    .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
                     .child("No scores yet. Scored entries appear here.")
                     .into_any_element()
@@ -253,7 +254,7 @@ impl Shell {
         });
         let value = |text: String| {
             div()
-                .text_size(px(layout::TEXT_SMALL))
+                .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
                 .child(text)
                 .into_any_element()

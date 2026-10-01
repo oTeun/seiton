@@ -8,6 +8,7 @@
 //! * [`autostart`]: start at login (Run key / XDG autostart / LaunchAgent).
 //! * [`window`]: native hide/show for close/minimize-to-tray.
 
+pub mod accessibility;
 pub mod autostart;
 pub mod instance;
 pub mod secrets;

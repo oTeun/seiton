@@ -23,6 +23,7 @@ use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, layout};
+use seiton_ui::typography::ui_size;
 
 use super::section_title;
 use crate::state::AppState;
@@ -368,13 +369,13 @@ impl Render for DetailsView {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(layout::TEXT_PAGE_TITLE))
+                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(title.clone()),
                     )
                     .children(alt.into_iter().map(|a| {
                         div()
-                            .text_size(px(layout::TEXT_SMALL))
+                            .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
                             .child(a)
                     }))
@@ -472,7 +473,7 @@ impl Render for DetailsView {
                     .child(
                         div()
                             .min_w(px(64.0))
-                            .text_size(px(layout::TEXT_BODY))
+                            .text_size(ui_size(layout::TEXT_BODY))
                             .child(format!(
                                 "{} / {}",
                                 row.entry.progress,
@@ -566,7 +567,7 @@ impl Render for DetailsView {
                                     .child(
                                         div()
                                             .text_color(theme.text_muted)
-                                            .text_size(px(layout::TEXT_SMALL))
+                                            .text_size(ui_size(layout::TEXT_SMALL))
                                             .child("Score"),
                                     )
                                     .child(score_select),
@@ -606,7 +607,7 @@ impl Render for DetailsView {
                     )
                     .child(
                         div()
-                            .text_size(px(layout::TEXT_SMALL))
+                            .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
                             .child(dates),
                     )
@@ -671,7 +672,7 @@ impl Render for DetailsView {
                     div()
                         .w(px(110.0))
                         .flex_none()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .child(SharedString::from(label.to_string())),
                 )
@@ -763,8 +764,8 @@ impl Render for DetailsView {
                 el.child(
                     div()
                         .pt(px(4.0))
-                        .text_size(px(layout::TEXT_BODY))
-                        .line_height(px(20.0))
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .line_height(ui_size(20.0))
                         .text_color(theme.text_muted)
                         .child(synopsis),
                 )
@@ -778,7 +779,7 @@ fn info_line(theme: &Theme, label: &str, value: String) -> Div {
         .flex()
         .flex_row()
         .gap(px(8.0))
-        .text_size(px(layout::TEXT_SMALL))
+        .text_size(ui_size(layout::TEXT_SMALL))
         .child(
             div()
                 .w(px(84.0))

@@ -12,6 +12,7 @@ use seiton_library::LibraryIndex;
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::icons::Icon;
 use seiton_ui::theme::{Theme, hairline, layout};
+use seiton_ui::typography::ui_size;
 
 use super::settings::settings_card;
 use super::{empty_state, section_title};
@@ -115,12 +116,12 @@ impl Shell {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(layout::TEXT_BODY))
+                            .text_size(ui_size(layout::TEXT_BODY))
                             .child(folder.display().to_string()),
                     )
                     .child(
                         div()
-                            .text_size(px(layout::TEXT_SMALL))
+                            .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(if missing {
                                 theme.warning
                             } else {
@@ -224,7 +225,7 @@ impl Shell {
             .child(card)
             .child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
                     .child("Tip: drop folders onto this page to add them."),
             );
@@ -264,7 +265,7 @@ impl Shell {
         if !status.is_empty() {
             body = body.child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child(status),
             );
@@ -272,7 +273,7 @@ impl Shell {
         if rule_errors > 0 {
             body = body.child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.warning)
                     .child(format!(
                         "{rule_errors} matching rule(s) are invalid; see Settings > Matching rules."
@@ -349,7 +350,7 @@ impl Shell {
                 ))
                 .children(unmatched.iter().take(200).map(|p| {
                     div()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .truncate()
                         .child(p.display().to_string())

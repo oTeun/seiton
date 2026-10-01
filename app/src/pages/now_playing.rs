@@ -10,6 +10,7 @@ use seiton_player::{ConfirmReason, DenyReason, Phase};
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::icons::Icon;
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use super::empty_state;
 use super::settings::{setting_row, settings_card};
@@ -48,7 +49,7 @@ fn value(theme: &Theme, text: impl Into<SharedString>) -> gpui::AnyElement {
     div()
         .max_w(px(360.0))
         .truncate()
-        .text_size(px(layout::TEXT_BODY))
+        .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text_muted)
         .child(text.into())
         .into_any_element()

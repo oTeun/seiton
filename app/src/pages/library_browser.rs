@@ -19,6 +19,7 @@ use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::typography::ui_size;
 
 use super::section_title;
 use crate::nav::Page;
@@ -203,7 +204,7 @@ impl Shell {
             .gap(px(12.0))
             .px(px(8.0))
             .py(px(4.0))
-            .text_size(px(layout::TEXT_SMALL))
+            .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint)
             .child(div().flex_1().child("Name"))
             .child(div().w(px(220.0)).child("Anime"))
@@ -231,7 +232,7 @@ impl Shell {
         if truncated {
             body = body.child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child(format!(
                         "Showing the first {MAX_ROWS} entries; collapse folders to see more."
@@ -370,7 +371,7 @@ impl Shell {
                     .gap(px(12.0))
                     .px(px(8.0))
                     .py(px(5.0))
-                    .text_size(px(layout::TEXT_BODY))
+                    .text_size(ui_size(layout::TEXT_BODY))
                     .child(name_cell)
                     .child(
                         div()

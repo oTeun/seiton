@@ -1,5 +1,6 @@
 //! Segmented tabs (settings sections, list view switcher).
 
+use crate::typography::ui_size;
 use gpui::{
     Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div,
     prelude::FluentBuilder as _, px,
@@ -20,7 +21,7 @@ pub fn tab(theme: &Theme, label: impl Into<SharedString>, active: bool) -> Div {
         .px(px(10.0))
         .py(px(5.0))
         .rounded(px(layout::CONTROL_RADIUS + 2.0))
-        .text_size(px(layout::TEXT_BODY))
+        .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })
         .when(active, |el| {

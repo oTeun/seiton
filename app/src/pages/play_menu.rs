@@ -10,6 +10,7 @@ use seiton_core::{AnimeId, ListStatus};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::menu_row;
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use crate::shell::Shell;
 
@@ -132,7 +133,7 @@ impl Shell {
             if available.is_empty() {
                 grid = grid.child(
                     div()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .child("No episodes in the library"),
                 );
@@ -147,7 +148,7 @@ impl Shell {
                         .rounded(px(4.0))
                         .border_1()
                         .border_color(theme.border)
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .flex()
                         .justify_center()
                         .cursor_pointer()

@@ -16,6 +16,7 @@ use seiton_ui::icons::Icon;
 use seiton_ui::input::text_input;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::toggle::toggle_switch;
+use seiton_ui::typography::ui_size;
 
 use super::section_title;
 use super::settings::{setting_row, settings_card};
@@ -367,7 +368,7 @@ impl Shell {
             div()
                 .px(px(16.0))
                 .py(px(8.0))
-                .text_size(px(layout::TEXT_SMALL))
+                .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
                 .child(t)
         };

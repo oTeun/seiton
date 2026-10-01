@@ -1,6 +1,7 @@
 //! Buttons. Recipes return a plain [`Div`]; the caller adds `.id(..)` and
 //! `.on_click(..)`.
 
+use crate::typography::ui_size;
 use gpui::{
     Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div,
     prelude::FluentBuilder as _, px,
@@ -19,7 +20,7 @@ fn base_button() -> Div {
         .px(px(12.0))
         .py(px(6.0))
         .rounded(px(8.0))
-        .text_size(px(layout::TEXT_BODY))
+        .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
 }
 

@@ -6,6 +6,7 @@ use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::badge::{badge, badge_accent};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::Theme;
+use seiton_ui::typography::ui_size;
 
 use crate::state::AppState;
 
@@ -82,7 +83,7 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
         .justify_between()
         .gap(px(12.0))
         .px(px(12.0))
-        .text_size(px(11.0))
+        .text_size(ui_size(11.0))
         .text_color(color)
         .child(
             div()

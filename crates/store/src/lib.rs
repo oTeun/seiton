@@ -16,7 +16,9 @@ pub mod queue;
 pub mod settings;
 
 pub use cache::{CacheKind, CacheSize, CacheTtls, is_stale};
-pub use caches::{AiringRow, CachedMapping, CachedSearch, ImageMeta, LocalFileRow};
+pub use caches::{
+    AiringRow, CachedMapping, CachedSearch, FileAction, ImageMeta, LocalDirRow, LocalFileRow,
+};
 pub use db::Store;
 pub use error::{Result, StoreError};
 pub use history::{HistoryKind, HistoryRow};

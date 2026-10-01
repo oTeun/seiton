@@ -69,10 +69,16 @@ pub struct LocalFileRow {
     pub episode: Option<u32>,
     /// Hydrated kind (main/special/nc/...).
     pub kind: String,
+    /// Match pinned by the user: scans keep it as is (MATCH-16).
     pub locked: bool,
+    /// Hidden from the library and never matched (MATCH-16).
     pub ignored: bool,
     pub mtime: i64,
     pub size: u64,
+    /// Library folder the file was found under.
+    pub root: String,
+    /// Kept while its library folder is unavailable (unmounted drive).
+    pub shelved: bool,
 }
 
 fn file_row(r: &Row<'_>) -> rusqlite::Result<LocalFileRow> {
@@ -87,10 +93,55 @@ fn file_row(r: &Row<'_>) -> rusqlite::Result<LocalFileRow> {
         ignored: r.get::<_, i64>(6)? != 0,
         mtime: r.get(7)?,
         size: r.get(8)?,
+        root: r.get(9)?,
+        shelved: r.get::<_, i64>(10)? != 0,
     })
 }
 
-const FILE_COLS: &str = "path, parsed, media_id, episode, kind, locked, ignored, mtime, size";
+const FILE_COLS: &str =
+    "path, parsed, media_id, episode, kind, locked, ignored, mtime, size, root, shelved";
+
+fn put_file(tx: &rusqlite::Transaction<'_>, f: &LocalFileRow) -> Result<()> {
+    tx.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO local_file({FILE_COLS})
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+    ))?
+    .execute(params![
+        f.path,
+        serde_json::to_string(&f.parsed)?,
+        f.media_id.map(|m| m.0),
+        f.episode,
+        f.kind,
+        f.locked,
+        f.ignored,
+        f.mtime,
+        f.size,
+        f.root,
+        f.shelved,
+    ])?;
+    Ok(())
+}
+
+/// A folder identified as an anime by its name (LIBR-10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalDirRow {
+    pub path: String,
+    pub media_id: AnimeId,
+    pub root: String,
+}
+
+/// User actions on a library file (MATCH-16, Seanime `HandleUpdateLocalFiles`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAction {
+    /// Pin the current match (only files with a match can be locked).
+    Lock,
+    Unlock,
+    /// Hide the file: clears the match and the lock.
+    Ignore,
+    Unignore,
+    /// Forget the match so the next scan matches the file again.
+    Unmatch,
+}
 
 impl Store {
     // search
@@ -240,24 +291,19 @@ impl Store {
 
     // local files
     pub fn local_file_put(&self, f: &LocalFileRow) -> Result<()> {
+        self.write(|tx| put_file(tx, f))
+    }
+
+    /// One scan's result in one transaction: upsert `put`, delete `remove` (LIBR-05).
+    pub fn local_files_apply(&self, put: &[LocalFileRow], remove: &[String]) -> Result<()> {
         self.write(|tx| {
-            tx.execute(
-                &format!(
-                    "INSERT OR REPLACE INTO local_file({FILE_COLS})
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
-                ),
-                params![
-                    f.path,
-                    serde_json::to_string(&f.parsed)?,
-                    f.media_id.map(|m| m.0),
-                    f.episode,
-                    f.kind,
-                    f.locked,
-                    f.ignored,
-                    f.mtime,
-                    f.size
-                ],
-            )?;
+            for f in put {
+                put_file(tx, f)?;
+            }
+            let mut del = tx.prepare_cached("DELETE FROM local_file WHERE path = ?1")?;
+            for p in remove {
+                del.execute([p])?;
+            }
             Ok(())
         })
     }
@@ -317,8 +363,45 @@ impl Store {
     ) -> Result<bool> {
         self.write(|tx| {
             Ok(tx.execute(
-                "UPDATE local_file SET media_id = ?2, episode = ?3, locked = ?4 WHERE path = ?1",
+                "UPDATE local_file SET media_id = ?2, episode = ?3, locked = ?4, ignored = 0,
+                 kind = CASE WHEN ?2 IS NULL THEN '' WHEN kind = '' THEN 'main' ELSE kind END
+                 WHERE path = ?1",
                 params![path, media.map(|m| m.0), episode, media.is_some()],
+            )? > 0)
+        })
+    }
+
+    /// Apply a user action to a file (MATCH-16). Returns false when the path is unknown or
+    /// the action does not apply (locking an unmatched file).
+    pub fn local_file_action(&self, path: &str, action: FileAction) -> Result<bool> {
+        let sql = match action {
+            FileAction::Lock => {
+                "UPDATE local_file SET locked = 1 WHERE path = ?1 AND media_id IS NOT NULL"
+            }
+            FileAction::Unlock => "UPDATE local_file SET locked = 0 WHERE path = ?1",
+            FileAction::Ignore => {
+                "UPDATE local_file SET ignored = 1, locked = 0, media_id = NULL, episode = NULL,
+                 kind = '' WHERE path = ?1"
+            }
+            // mtime 0 makes the next incremental scan parse the file again.
+            FileAction::Unignore => {
+                "UPDATE local_file SET ignored = 0, locked = 0, mtime = 0 WHERE path = ?1"
+            }
+            FileAction::Unmatch => {
+                "UPDATE local_file SET media_id = NULL, episode = NULL, kind = '', locked = 0,
+                 ignored = 0 WHERE path = ?1"
+            }
+        };
+        self.write(|tx| Ok(tx.execute(sql, [path])? > 0))
+    }
+
+    /// A file was renamed on disk: move its row (match and flags kept).
+    pub fn local_file_rename(&self, from: &str, to: &str) -> Result<bool> {
+        self.write(|tx| {
+            tx.execute("DELETE FROM local_file WHERE path = ?1", [to])?;
+            Ok(tx.execute(
+                "UPDATE local_file SET path = ?2 WHERE path = ?1",
+                params![from, to],
             )? > 0)
         })
     }
@@ -327,6 +410,58 @@ impl Store {
         self.write(|tx| {
             tx.execute("DELETE FROM local_file WHERE path = ?1", [path])?;
             Ok(())
+        })
+    }
+
+    // local folders (LIBR-10)
+    pub fn local_dirs(&self) -> Result<Vec<LocalDirRow>> {
+        self.read(|c| {
+            let mut st = c.prepare("SELECT path, media_id, root FROM local_dir ORDER BY path")?;
+            let rows = st.query_map([], |r| {
+                Ok(LocalDirRow {
+                    path: r.get(0)?,
+                    media_id: AnimeId(r.get(1)?),
+                    root: r.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Replace the identified folders of the scanned `roots`; other roots keep theirs (an
+    /// unmounted drive keeps its folders).
+    pub fn local_dirs_replace(&self, roots: &[String], dirs: &[LocalDirRow]) -> Result<()> {
+        self.write(|tx| {
+            let mut del = tx.prepare_cached("DELETE FROM local_dir WHERE root = ?1")?;
+            for r in roots {
+                del.execute([r])?;
+            }
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO local_dir(path, media_id, root) VALUES (?1, ?2, ?3)",
+            )?;
+            for d in dirs {
+                ins.execute(params![d.path, d.media_id.0, d.root])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Drop files and folders of library folders that were removed from the settings.
+    pub fn local_files_retain_roots(&self, roots: &[String]) -> Result<usize> {
+        self.write(|tx| {
+            let keep: std::collections::HashSet<&str> = roots.iter().map(String::as_str).collect();
+            let mut st = tx.prepare(
+                "SELECT DISTINCT root FROM local_file UNION SELECT DISTINCT root FROM local_dir",
+            )?;
+            let all: Vec<String> = st
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut n = 0;
+            for r in all.iter().filter(|r| !keep.contains(r.as_str())) {
+                n += tx.execute("DELETE FROM local_file WHERE root = ?1", [r])?;
+                tx.execute("DELETE FROM local_dir WHERE root = ?1", [r])?;
+            }
+            Ok(n)
         })
     }
 }

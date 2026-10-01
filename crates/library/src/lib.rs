@@ -7,6 +7,18 @@
 //! prequel/sequel trees from the store's caches). The caller fetches what
 //! [`missing_data`] reports before indexing when online; offline, indexing uses whatever is
 //! cached.
+//!
+//! LATER features (LIBR-05..08/10, MATCH-16..18): the index persists in the store's
+//! `local_file` table and scans are incremental ([`scan`]); user matching/episode rules
+//! ([`rules`]); folder watching ([`watch`]); play last/random/rewatch choices ([`pick`]); list
+//! decorations ([`availability`]); file operations for the Library page ([`files`]).
+
+pub mod availability;
+pub mod files;
+pub mod pick;
+pub mod rules;
+pub mod scan;
+pub mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,7 +29,7 @@ use seiton_matching::{
     EpisodeData, EpisodeMapping, FileKind, FirstEpisode, Hydrator, LocalFile, Matcher,
     MediaContainer, TreeMedia, is_video_file, needs_episode_data, walk_media_tree,
 };
-use seiton_store::Store;
+use seiton_store::{LocalDirRow, LocalFileRow, Store};
 
 /// Taiga's scan threshold: files under 10 MiB are samples/extras.
 pub const DEFAULT_MIN_FILE_SIZE: u64 = 10 * 1024 * 1024;
@@ -206,6 +218,21 @@ pub struct IndexedFile {
 pub struct LibraryIndex {
     files: Vec<IndexedFile>,
     unmatched: Vec<PathBuf>,
+    /// Sorted main episode numbers per anime (LIBR-05 availability).
+    episodes: HashMap<AnimeId, Vec<u32>>,
+    /// Every stored row, ignored and shelved ones included (Library page).
+    rows: Vec<LocalFileRow>,
+    /// Folders identified as an anime (LIBR-10).
+    dirs: Vec<LocalDirRow>,
+}
+
+fn kind_from_str(s: &str) -> Option<FileKind> {
+    match s {
+        "main" => Some(FileKind::Main),
+        "special" => Some(FileKind::Special),
+        "nc" => Some(FileKind::Nc),
+        _ => None,
+    }
 }
 
 /// Parse and match `paths` (first phase of indexing; see [`missing_data`] and
@@ -258,11 +285,81 @@ impl LibraryIndex {
                 _ => idx.unmatched.push(path),
             }
         }
+        idx.finish();
         idx
+    }
+
+    /// The index stored in the database (LIBR-05): loaded at startup so play next works
+    /// before any scan. Ignored and shelved files are not playable.
+    pub fn from_rows(rows: Vec<LocalFileRow>, dirs: Vec<LocalDirRow>) -> Self {
+        let mut idx = LibraryIndex::default();
+        for r in &rows {
+            if r.ignored || r.shelved {
+                continue;
+            }
+            match (r.media_id, kind_from_str(&r.kind)) {
+                (Some(id), Some(kind)) => idx.files.push(IndexedFile {
+                    path: PathBuf::from(&r.path),
+                    anime_id: id,
+                    episode: r.episode.map_or(-1, |e| e as i32),
+                    kind,
+                }),
+                _ => idx.unmatched.push(PathBuf::from(&r.path)),
+            }
+        }
+        idx.rows = rows;
+        idx.dirs = dirs;
+        idx.finish();
+        idx
+    }
+
+    fn finish(&mut self) {
+        self.files.sort_by(|a, b| a.path.cmp(&b.path));
+        self.unmatched.sort();
+        self.episodes.clear();
+        for f in &self.files {
+            if f.kind == FileKind::Main && f.episode >= 0 {
+                self.episodes
+                    .entry(f.anime_id)
+                    .or_default()
+                    .push(f.episode as u32);
+            }
+        }
+        for v in self.episodes.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
     }
 
     pub fn files(&self) -> &[IndexedFile] {
         &self.files
+    }
+
+    /// Every stored row (including ignored and shelved files).
+    pub fn rows(&self) -> &[LocalFileRow] {
+        &self.rows
+    }
+
+    /// The stored row of `path`, if indexed.
+    pub fn row(&self, path: &Path) -> Option<&LocalFileRow> {
+        let key = seiton_matching::normalize_path(&path.to_string_lossy());
+        self.rows
+            .iter()
+            .find(|r| seiton_matching::normalize_path(&r.path) == key)
+    }
+
+    pub fn dirs(&self) -> &[LocalDirRow] {
+        &self.dirs
+    }
+
+    /// Main episode numbers available for `anime` without allocating.
+    pub fn episodes(&self, anime: AnimeId) -> &[u32] {
+        self.episodes.get(&anime).map_or(&[], Vec::as_slice)
+    }
+
+    /// Anime that have at least one episode file.
+    pub fn anime_ids(&self) -> impl Iterator<Item = AnimeId> + '_ {
+        self.episodes.keys().copied()
     }
 
     pub fn unmatched(&self) -> &[PathBuf] {
@@ -284,19 +381,22 @@ impl LibraryIndex {
 
     /// Main episode numbers available for `anime` (sorted, deduplicated).
     pub fn available(&self, anime: AnimeId) -> Vec<u32> {
-        let mut v: Vec<u32> = self
-            .files
-            .iter()
-            .filter(|f| f.anime_id == anime && f.kind == FileKind::Main && f.episode >= 0)
-            .map(|f| f.episode as u32)
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
+        self.episodes(anime).to_vec()
     }
 
-    /// Folder most of `anime`'s files are in (for "open folder", LIBR-03 findFolder).
+    /// Folder of `anime` (for "open folder", LIBR-03 findFolder): the folder its files are
+    /// mostly in, else a folder identified by name (LIBR-10).
     pub fn folder_of(&self, anime: AnimeId) -> Option<PathBuf> {
+        self.files_folder(anime).or_else(|| {
+            self.dirs
+                .iter()
+                .filter(|d| d.media_id == anime)
+                .map(|d| PathBuf::from(&d.path))
+                .find(|p| p.is_dir())
+        })
+    }
+
+    fn files_folder(&self, anime: AnimeId) -> Option<PathBuf> {
         let mut counts: HashMap<&Path, usize> = HashMap::new();
         for f in self.files.iter().filter(|f| f.anime_id == anime) {
             if let Some(dir) = f.path.parent() {

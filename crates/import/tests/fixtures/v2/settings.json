@@ -1,0 +1,7 @@
+{
+  "meta": { "version": "2.0.0" },
+  "library": { "folders": ["/home/me/Anime"], "titleLanguage": "native" },
+  "track": { "detection": { "enabled": false, "interval": 4000 }, "update": { "delay": 60, "libraryOnly": true, "trigger": "onPlayerClose" } },
+  "sync": { "enabled": true },
+  "network": { "proxy": { "type": "http", "host": "proxy.local", "port": 8080, "username": "u", "password": "p" } }
+}

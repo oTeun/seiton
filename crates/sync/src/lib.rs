@@ -24,6 +24,7 @@ mod engine;
 mod events;
 mod images;
 mod seasons;
+mod update;
 
 pub use api::{AniListApi, BoxFuture};
 pub use caches::{
@@ -40,4 +41,7 @@ pub use images::{
 };
 pub use seasons::{
     SEASON_MAX_MISSING, SeasonOutcome, in_season, review_season, season_key, season_needs_refresh,
+};
+pub use update::{
+    RELEASES_REPO, ReleaseInfo, UpdateChecker, compare_versions, is_newer, parse_latest_release,
 };

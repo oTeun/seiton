@@ -360,7 +360,10 @@ impl AppState {
                 self.viewer = self.services.sync.viewer();
             }
             SyncEvent::Activity(a) => self.activity = a,
-            SyncEvent::QueueChanged { len } => self.queue_len = len,
+            SyncEvent::QueueChanged { len } => {
+                self.queue_len = len;
+                crate::system::after_queue_changed(self);
+            }
             SyncEvent::EntryChanged(_) | SyncEvent::ListReplaced(_) => {
                 self.viewer = self.services.sync.viewer();
                 self.reload_list();
@@ -379,6 +382,7 @@ impl AppState {
                     .row(anime_id)
                     .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());
                 self.flash(format!("Update failed for {title}: {error}"), true);
+                crate::system::on_update_failed(self, anime_id, &error, cx);
             }
             SyncEvent::QueuedWhileUnauthenticated(id) => {
                 let title = self

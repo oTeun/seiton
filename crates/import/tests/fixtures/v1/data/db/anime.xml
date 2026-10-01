@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<database>
+	<meta><version>1.4.1</version></meta>
+	<anime>
+		<id name="myanimelist">52991</id>
+		<id name="anilist">154587</id>
+		<title>Sousou no Frieren</title>
+		<english>Frieren: Beyond Journey's End</english>
+		<japanese>葬送のフリーレン</japanese>
+		<synonym><![CDATA[Frieren at the Funeral]]></synonym>
+		<episode_count>28</episode_count>
+		<image>https://example.invalid/frieren.jpg</image>
+	</anime>
+	<anime>
+		<id name="kitsu">1</id>
+		<title>Not on AniList</title>
+	</anime>
+</database>

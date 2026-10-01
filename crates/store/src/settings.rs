@@ -187,6 +187,10 @@ pub struct Settings {
     pub proxy: ProxySettings,
     pub mapping: MappingSettings,
     pub list: ListSettings,
+    pub startup: StartupSettings,
+    pub notifications: NotificationSettings,
+    pub content: ContentSettings,
+    pub history: HistorySettings,
 }
 
 /// What a double or middle click on a list entry does (LIST-15, SET-APP-03).
@@ -246,6 +250,63 @@ impl Default for ListSettings {
             external_links: seiton_core::links::DEFAULT_EXTERNAL_LINKS.to_owned(),
         }
     }
+}
+
+/// SET-APP-08: what happens when Seiton starts (SHELL-09/12, LIBR scan).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartupSettings {
+    /// Start Seiton when the user logs in (Run key / XDG autostart / LaunchAgent).
+    pub autostart: bool,
+    /// Ask GitHub for a newer release at startup (never downloads anything).
+    pub check_updates: bool,
+    /// Scan the library folders at startup (read by the library index).
+    pub scan_library: bool,
+}
+
+impl Default for StartupSettings {
+    fn default() -> Self {
+        Self {
+            autostart: false,
+            check_updates: true,
+            scan_library: true,
+        }
+    }
+}
+
+/// Desktop notifications beyond recognition (AIR-06, SYNC-11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    /// A new episode of a Watching/Rewatching entry aired.
+    pub new_episodes: bool,
+    /// An update was rejected by AniList (click retries).
+    pub failed_updates: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            new_episodes: false,
+            failed_updates: true,
+        }
+    }
+}
+
+/// SYNC-12: adult content.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContentSettings {
+    /// Show adult (isAdult / Hentai) anime in search, seasons and the airing schedule.
+    pub show_adult: bool,
+}
+
+/// HIST-04: history retention.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistorySettings {
+    /// Most history rows kept; 0 keeps everything.
+    pub limit: u32,
 }
 
 /// Episode mapping provider (MATCH-23).

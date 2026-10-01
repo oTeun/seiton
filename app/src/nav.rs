@@ -6,6 +6,8 @@ pub use seiton_core::ListGroup;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
+    /// NAV-12: what is playing and how it was recognized.
+    NowPlaying,
     AnimeList(ListGroup),
     Schedule,
     Search,
@@ -20,6 +22,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Home => "Home",
+            Page::NowPlaying => "Now Playing",
             Page::AnimeList(group) => group.name(),
             Page::Schedule => "Schedule",
             Page::Search => "Search",

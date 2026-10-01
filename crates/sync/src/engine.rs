@@ -28,6 +28,8 @@ pub struct SyncConfig {
     pub ttls: CacheTtls,
     /// Most anime refreshed per stale-metadata pass.
     pub metadata_batch: usize,
+    /// SYNC-12: include adult anime in search and the all-airing schedule.
+    pub show_adult: bool,
 }
 
 impl Default for SyncConfig {
@@ -38,6 +40,7 @@ impl Default for SyncConfig {
             username: String::new(),
             ttls: CacheTtls::default(),
             metadata_batch: 25,
+            show_adult: false,
         }
     }
 }
@@ -266,6 +269,23 @@ impl SyncService {
         }
         self.emit_queue_len();
         self.wake();
+    }
+
+    /// SYNC-11: send the anime's queued update now (click on a failure notification).
+    pub fn retry_now(&self, anime_id: AnimeId) -> bool {
+        let now = self.now();
+        let found = self
+            .inner
+            .store
+            .queue_retry_now(anime_id, now)
+            .unwrap_or(false);
+        {
+            let mut s = self.state();
+            s.hold_until = None;
+            s.conn.probe_now(now);
+        }
+        self.wake();
+        found
     }
 
     /// The OS reports a network change: probe now instead of waiting for the backoff.

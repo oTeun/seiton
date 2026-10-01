@@ -183,6 +183,10 @@ fn route_click(state: &Entity<AppState>, action: Option<&str>, cx: &mut App) {
                 });
             }
         }
+        Some(("torrents", _)) => {
+            crate::desktop::show_main_window(cx);
+            state.update(cx, |s, cx| s.navigate(Page::Torrents, cx));
+        }
         Some(("airing", _)) => {
             crate::desktop::show_main_window(cx);
             state.update(cx, |s, cx| s.navigate(Page::Schedule, cx));

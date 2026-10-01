@@ -117,6 +117,18 @@ pub fn sort_local(anime: &mut [Anime], p: &SearchParams, needle: &str) {
 impl SyncService {
     /// Remote search with offline fallback (SRCH-01, SRCH-06).
     pub async fn search(&self, params: &SearchParams) -> Result<SearchOutcome> {
+        // SYNC-12: the adult filter follows the setting, whatever the caller asked.
+        let show_adult = self.state().config.show_adult;
+        let mut params = params.clone();
+        params.adult = (!show_adult).then_some(false);
+        let mut out = self.search_inner(&params).await?;
+        if !show_adult {
+            out.anime.retain(|a| !a.is_nsfw());
+        }
+        Ok(out)
+    }
+
+    async fn search_inner(&self, params: &SearchParams) -> Result<SearchOutcome> {
         let store = self.store();
         let key = search_key(params);
         if self.is_online() {
@@ -363,6 +375,15 @@ impl SyncService {
                 self.note_success();
                 let animes: Vec<Anime> = entries.iter().filter_map(|e| e.anime.clone()).collect();
                 self.store().upsert_animes(&animes, self.now())?;
+                let mut entries = entries;
+                if !self.state().config.show_adult {
+                    // SYNC-12: adult anime stay visible only when they are on the list.
+                    let store = self.store();
+                    entries.retain(|e| {
+                        !e.anime.as_ref().is_some_and(|a| a.is_nsfw())
+                            || store.get_entry(e.media_id).ok().flatten().is_some()
+                    });
+                }
                 Ok(entries)
             }
             Err(e) => {

@@ -8,19 +8,22 @@ mod home;
 mod library;
 mod list;
 mod list_actions;
+mod now_playing;
 mod schedule;
 mod search;
 mod seasons;
 mod selection;
 mod settings;
+mod settings_import;
 mod settings_list;
 mod settings_more;
+mod settings_system;
 mod statistics;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, anchored, deferred, div, px,
+    Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
 use seiton_core::{AnimeId, ListGroup};
@@ -214,6 +217,11 @@ impl Shell {
                 self.history_body(&theme, cx).into_any_element(),
                 true,
             ),
+            Page::NowPlaying => (
+                "What mpv is playing and how it was recognized".into(),
+                self.now_playing_body(&theme, cx).into_any_element(),
+                true,
+            ),
             Page::Library => (
                 "Local files".into(),
                 self.library_body(&theme, cx).into_any_element(),
@@ -287,7 +295,7 @@ impl Shell {
             Page::Statistics => self.load_stats(cx),
             Page::History => {}
             Page::Search => self.search_page_opened(window, cx),
-            Page::Library => {}
+            Page::Library | Page::NowPlaying => {}
             Page::Settings => {
                 let s = self.state.read(cx).settings.clone();
                 self.pages.settings.sync_from(
@@ -334,7 +342,11 @@ impl Shell {
             Page::Statistics => self.load_stats(cx),
             // Episode availability scanning arrives with the library (M4); until then F5 on
             // the list synchronizes.
-            Page::AnimeList(_) | Page::History | Page::Library | Page::Settings => {
+            Page::AnimeList(_)
+            | Page::History
+            | Page::Library
+            | Page::Settings
+            | Page::NowPlaying => {
                 self.state.read(cx).services.sync.synchronize();
             }
         }
@@ -569,7 +581,9 @@ impl Shell {
             ),
             Confirm::ClearQueue => (
                 "Clear the update queue?".into(),
-                "Changes that have not been sent to AniList will be lost.".into(),
+                "Changes that have not been sent to AniList will be lost. Merge keeps them in \
+                 your local list without sending them."
+                    .into(),
                 "Clear queue".into(),
             ),
             Confirm::ClearHistory => (
@@ -578,6 +592,7 @@ impl Shell {
                 "Clear history".into(),
             ),
         };
+        let is_queue = matches!(confirm, Confirm::ClearQueue);
         let card =
             dialog_card(&theme)
                 .id("confirm-card")
@@ -599,6 +614,14 @@ impl Shell {
                                 cx.notify();
                             }),
                         ))
+                        .when(is_queue, |el| {
+                            el.child(btn_ghost(&theme, "Merge").id("confirm-merge").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.confirm = None;
+                                    this.merge_queue(cx);
+                                }),
+                            ))
+                        })
                         .child(
                             btn_danger(&theme, action)
                                 .id("confirm-ok")
@@ -617,6 +640,11 @@ impl Shell {
                 self.state.update(cx, |s, cx| s.remove(anime, cx));
             }
             Confirm::ClearQueue => self.state.update(cx, |s, cx| {
+                if s.services.store.queue_in_flight().unwrap_or(false) {
+                    s.flash("Please wait until the current update is sent.", false);
+                    cx.notify();
+                    return;
+                }
                 match s.services.store.queue_clear() {
                     Ok(_) => {
                         s.queue_len = 0;

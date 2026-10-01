@@ -631,3 +631,60 @@ trait Tap: Sized {
     }
 }
 impl Tap for ListEntry {}
+
+// ---- HIST-03/04, SYNC-11 ----------------------------------------------------------------
+
+#[test]
+fn history_trim_keeps_newest() {
+    let s = store();
+    for t in 0..5 {
+        s.history_insert(A, 100 + t, HistoryKind::Update, &EntryPatch::default())
+            .unwrap();
+    }
+    assert_eq!(s.history_trim(0).unwrap(), 0, "0 keeps everything");
+    assert_eq!(s.history_trim(3).unwrap(), 2);
+    let times: Vec<i64> = s.history_list(10).unwrap().iter().map(|h| h.time).collect();
+    assert_eq!(times, [104, 103, 102]);
+}
+
+#[test]
+fn queue_merge_applies_locally() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 10).unwrap();
+    let b = AnimeId(2);
+    let mut e = watching(b, 3);
+    e.remote_id = Some(seiton_core::EntryId(5));
+    s.replace_list_from_server(&[s.get_entry(A).unwrap().unwrap(), e.clone()])
+        .unwrap();
+    e.pending_delete = true;
+    s.apply_edit(b, &e, 11).unwrap();
+    assert_eq!(s.queue_len().unwrap(), 2);
+    assert_eq!(s.queue_merge().unwrap(), Some(2));
+    assert_eq!(s.queue_len().unwrap(), 0);
+    assert_eq!(s.get_entry(A).unwrap().unwrap().progress, 2, "edit kept");
+    assert_eq!(s.get_entry(b).unwrap(), None, "removal carried out");
+}
+
+#[test]
+fn queue_merge_waits_for_flight_and_retry_now() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 10).unwrap();
+    let item = s.queue_item(A).unwrap().unwrap();
+    s.queue_fail(item.id, "boom", 1_000).unwrap();
+    assert!(s.queue_next_due(500).unwrap().is_none());
+    assert!(s.queue_retry_now(A, 500).unwrap());
+    assert!(s.queue_next_due(500).unwrap().is_some());
+    s.queue_mark_in_flight(item.id).unwrap();
+    assert!(s.queue_in_flight().unwrap());
+    assert_eq!(s.queue_merge().unwrap(), None);
+    assert_eq!(s.queue_len().unwrap(), 1);
+}
+
+#[test]
+fn new_settings_have_defaults() {
+    let s: Settings = serde_json::from_str("{}").unwrap();
+    assert!(s.startup.check_updates && s.startup.scan_library && !s.startup.autostart);
+    assert!(!s.content.show_adult);
+    assert_eq!(s.history.limit, 0);
+    assert!(s.notifications.failed_updates && !s.notifications.new_episodes);
+}

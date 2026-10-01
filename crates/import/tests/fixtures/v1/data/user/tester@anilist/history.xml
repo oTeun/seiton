@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<meta>
+	<version>1.4.1</version>
+</meta>
+<history>
+	<items>
+		<item anime_id="153518" episode="2" time="2024-01-11 20:15:00" />
+		<item anime_id="153518" episode="3" time="2024-01-18 20:30:00" />
+		<item anime_id="154587" episode="12" time="2024-03-22 21:00:00" />
+	</items>
+	<queue>
+		<item anime_id="153518" episode="4" mode="update" time="2024-01-25 20:30:00" />
+		<item anime_id="5114" status="1" episode="1" date_start="2024-02-01" mode="update" time="2024-02-01 10:00:00" />
+		<item anime_id="21" mode="delete" time="2024-02-02 10:00:00" />
+	</queue>
+</history>

@@ -1,28 +1,42 @@
 //! Desktop integration: native notifications (SHELL-04) and opening folders (LIBR-04).
+//!
+//! A notification may carry an action id (SYNC-11 "retry:<id>", AIR-06 "anime:<id>"); a click
+//! on it (or on its button) is reported on [`notification_clicks`] with that id, so the app
+//! can route it. Plain notifications report `None` (just show the window).
 
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// Clicks on our notifications (SHELL-04 "click focuses the window"). Created on first use;
-/// the app drains it and brings the window forward.
-fn clicks() -> &'static (async_channel::Sender<()>, async_channel::Receiver<()>) {
-    static CLICKS: OnceLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
-        OnceLock::new();
+type Clicks = (
+    async_channel::Sender<Option<String>>,
+    async_channel::Receiver<Option<String>>,
+);
+
+/// Clicks on our notifications. Created on first use; the app drains it.
+fn clicks() -> &'static Clicks {
+    static CLICKS: OnceLock<Clicks> = OnceLock::new();
     CLICKS.get_or_init(async_channel::unbounded)
 }
 
-/// Receives one message per notification click (Windows; other platforms never send).
-pub fn notification_clicks() -> async_channel::Receiver<()> {
+/// Receives one message per notification click: the notification's action id, if any.
+/// (Windows and Linux report clicks; macOS never sends.)
+pub fn notification_clicks() -> async_channel::Receiver<Option<String>> {
     clicks().1.clone()
 }
 
 /// Show a desktop notification. Errors are logged, never fatal.
 pub fn notify(title: &str, body: &str) {
-    if let Err(e) = imp::notify(title, body) {
+    if let Err(e) = imp::notify(title, body, None) {
         tracing::warn!("notification failed: {e}");
     }
 }
 
+/// A notification whose click (or its `button`) reports `action` on [`notification_clicks`].
+pub fn notify_with_action(title: &str, body: &str, button: &str, action: &str) {
+    if let Err(e) = imp::notify(title, body, Some((button, action))) {
+        tracing::warn!("notification failed: {e}");
+    }
+}
 #[cfg(windows)]
 mod imp {
     use tauri_winrt_notification::Toast;
@@ -74,14 +88,18 @@ mod imp {
         });
     }
 
-    pub fn notify(title: &str, body: &str) -> Result<(), String> {
+    pub fn notify(title: &str, body: &str, action: Option<(&str, &str)>) -> Result<(), String> {
         register_app_id();
         let tx = super::clicks().0.clone();
-        Toast::new(APP_ID)
-            .title(title)
-            .text1(body)
-            .on_activated(move |_| {
-                let _ = tx.try_send(());
+        let default = action.map(|(_, a)| a.to_owned());
+        let mut toast = Toast::new(APP_ID).title(title).text1(body);
+        if let Some((button, action)) = action {
+            toast = toast.add_button(button, action);
+        }
+        toast
+            .on_activated(move |arg| {
+                // A click on the body has no argument: it means the toast's own action.
+                let _ = tx.try_send(arg.or_else(|| default.clone()));
                 Ok(())
             })
             .show()
@@ -89,9 +107,35 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
-    pub fn notify(title: &str, body: &str) -> Result<(), String> {
+    pub fn notify(title: &str, body: &str, action: Option<(&str, &str)>) -> Result<(), String> {
+        let mut n = notify_rust::Notification::new();
+        n.appname("Seiton").summary(title).body(body);
+        if let Some((button, id)) = action {
+            n.action("default", button);
+            n.action(id, button);
+        }
+        let handle = n.show().map_err(|e| e.to_string())?;
+        if let Some((_, id)) = action {
+            let id = id.to_owned();
+            let tx = super::clicks().0.clone();
+            // Blocks until the notification is acted on or closed.
+            std::thread::spawn(move || {
+                handle.wait_for_action(|a| {
+                    if a != "__closed" {
+                        let _ = tx.try_send(Some(id));
+                    }
+                })
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    pub fn notify(title: &str, body: &str, _action: Option<(&str, &str)>) -> Result<(), String> {
         notify_rust::Notification::new()
             .appname("Seiton")
             .summary(title)

@@ -95,6 +95,31 @@ impl Store {
         self.write(|tx| Ok(tx.execute("DELETE FROM history", [])?))
     }
 
+    /// HIST-04: keep only the newest `keep` rows (0 keeps everything). Returns rows deleted.
+    pub fn history_trim(&self, keep: usize) -> Result<usize> {
+        if keep == 0 {
+            return Ok(0);
+        }
+        self.write(|tx| {
+            Ok(tx.execute(
+                "DELETE FROM history WHERE id NOT IN (
+                     SELECT id FROM history ORDER BY time DESC, id DESC LIMIT ?1)",
+                [keep as i64],
+            )?)
+        })
+    }
+
+    /// Insert a history row as-is (imports, SHELL-14). Returns its id.
+    pub fn history_insert(
+        &self,
+        anime_id: AnimeId,
+        time: i64,
+        kind: HistoryKind,
+        patch: &EntryPatch,
+    ) -> Result<i64> {
+        self.write(|tx| append(tx, anime_id, time, kind, patch))
+    }
+
     /// Anime ids most recently watched first (play-next helpers).
     pub fn history_recent_anime(&self, limit: usize) -> Result<Vec<AnimeId>> {
         self.read(|c| {

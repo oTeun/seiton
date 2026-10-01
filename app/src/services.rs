@@ -25,6 +25,7 @@ pub fn sync_config(settings: &Settings) -> SyncConfig {
         sync_at_startup: settings.account.sync_at_startup,
         username: settings.account.username.clone(),
         ttls: settings.cache.clone(),
+        show_adult: settings.content.show_adult,
         ..SyncConfig::default()
     }
 }
@@ -76,15 +77,24 @@ pub fn data_dirs() -> Result<DataDirs, String> {
     Ok(dirs)
 }
 
-/// Daily log file in the data dir (SHELL-05): warnings by default, debug with `--debug`.
-/// The returned guard must live as long as the app.
-pub fn init_logging(dirs: &DataDirs) -> Option<tracing_appender::non_blocking::WorkerGuard> {
-    let debug = std::env::args().any(|a| a == "--debug");
-    let filter = if debug {
+/// Log filter for the command line (SHELL-06): warnings by default, debug with `--debug`,
+/// everything (trace) from Seiton's crates with `--verbose`.
+pub fn log_filter(args: &[String]) -> &'static str {
+    if args.iter().any(|a| a == "--verbose") {
+        "debug,seiton=trace,seiton_sync=trace,seiton_player=trace,seiton_library=trace,\
+         seiton_matching=trace,seiton_platform=trace,seiton_store=trace,seiton_anilist=trace,\
+         wgpu=warn,naga=warn"
+    } else if args.iter().any(|a| a == "--debug") {
         "debug,wgpu=warn,naga=warn"
     } else {
         "warn"
-    };
+    }
+}
+
+/// Daily log file in the data dir (SHELL-05): see [`log_filter`] for `--debug`/`--verbose`.
+/// The returned guard must live as long as the app.
+pub fn init_logging(dirs: &DataDirs) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let filter = log_filter(&std::env::args().collect::<Vec<_>>());
     let appender = tracing_appender::rolling::daily(dirs.logs_dir(), "seiton.log");
     let (writer, guard) = tracing_appender::non_blocking(appender);
     tracing_subscriber::fmt()
@@ -171,7 +181,7 @@ pub fn spawn_sync(services: &Services, runtime: &tokio::runtime::Handle) {
 
 #[cfg(test)]
 mod tests {
-    use super::instance_name;
+    use super::{instance_name, log_filter};
     use std::path::Path;
 
     #[test]
@@ -180,5 +190,13 @@ mod tests {
         assert_eq!(a, instance_name(Path::new("/profiles/a")));
         assert_ne!(a, instance_name(Path::new("/profiles/b")));
         assert!(a.starts_with("seiton-") && a.len() == 7 + 16);
+    }
+
+    #[test]
+    fn verbose_and_debug_flags() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(log_filter(&args(&["seiton"])), "warn");
+        assert!(log_filter(&args(&["seiton", "--debug"])).starts_with("debug,wgpu"));
+        assert!(log_filter(&args(&["seiton", "--debug", "--verbose"])).contains("seiton=trace"));
     }
 }

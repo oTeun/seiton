@@ -131,6 +131,13 @@ impl Shell {
             .px(px(8.0))
             .pb(px(8.0))
             .child(simple("nav-home", Icon::Home, "Home", Page::Home, cx))
+            .child(simple(
+                "nav-now-playing",
+                Icon::Play,
+                "Now Playing",
+                Page::NowPlaying,
+                cx,
+            ))
             .child(list_header)
             .child(
                 div()

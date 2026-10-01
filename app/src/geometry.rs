@@ -95,7 +95,7 @@ pub fn initial_bounds(saved: &WindowState, cx: &App) -> WindowBounds {
 
 /// The restore bounds and maximized flag of a live window, or `None` while it is
 /// minimized/hidden (Windows then reports the -32000 parking position).
-fn capture(window: &Window) -> Option<WindowState> {
+pub(crate) fn capture(window: &Window) -> Option<WindowState> {
     let (bounds, maximized): (Bounds<Pixels>, bool) = match window.window_bounds() {
         WindowBounds::Windowed(b) => (b, false),
         WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),

@@ -1,32 +1,118 @@
-//! Anime details dialog (MEDIA-09/10/12): metadata on the left and top, list editing below.
-//! Opening it refreshes the anime from AniList when online (F5 behaviour); offline it shows
-//! the cached data.
+//! Anime details windows (MEDIA-09/10/11/12): metadata, list editing, recognition settings.
+//! Each anime opens in its own modeless window (several can be open); window size and
+//! position are remembered. Opening refreshes the anime from AniList when online and F5
+//! refreshes again; offline the cached data is shown.
+
+use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _, KeyDownEvent,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
+use gpui_base::input::InputState;
 use seiton_core::format::{
     airing_status_name, format_duration_minutes, format_name, format_season,
 };
-use seiton_core::{Anime, AnimeId, ListGroup};
+use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary, icon_button};
-use seiton_ui::dialog::modal;
 use seiton_ui::icons::Icon;
+use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, layout};
 
-use super::{section_title, text_field};
-use crate::shell::{Confirm, Shell};
+use super::section_title;
 use crate::state::AppState;
-use gpui::Entity;
-use gpui_base::input::InputState;
-use seiton_core::AnimeUserSettings;
-use seiton_ui::input::text_input;
 
-/// Editable fields of the dialog (MEDIA-10/11).
+/// Open details windows by anime, so a second open focuses the existing one.
+#[derive(Default)]
+pub struct DetailsWindows(HashMap<AnimeId, AnyWindowHandle>);
+
+const DEFAULT_SIZE: (f32, f32) = (760.0, 680.0);
+const MIN_SIZE: (f32, f32) = (520.0, 420.0);
+/// Each further window opens this much down and right of the remembered position.
+const CASCADE: f32 = 28.0;
+
+/// Open (or focus) the details window for `id`. `hint` is used when the anime is neither on
+/// the list nor cached yet (a fresh search result).
+pub fn open(state: &Entity<AppState>, id: AnimeId, hint: Option<Anime>, cx: &mut App) {
+    if let Some(handle) = state.read(cx).details_windows.0.get(&id).copied() {
+        if handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return;
+        }
+        state.update(cx, |s, _| {
+            s.details_windows.0.remove(&id);
+        });
+    }
+    let (saved, open_count, title) = {
+        let s = state.read(cx);
+        let anime = lookup(s, id).or(hint.clone());
+        let title = anime
+            .as_ref()
+            .map_or_else(|| SharedString::from("Anime details"), |a| s.title_of(a));
+        (
+            s.session.details_window.clone(),
+            s.details_windows.0.len(),
+            title,
+        )
+    };
+    let (w, h) = if saved.width > 0 && saved.height > 0 {
+        (
+            (saved.width as f32).max(MIN_SIZE.0),
+            (saved.height as f32).max(MIN_SIZE.1),
+        )
+    } else {
+        DEFAULT_SIZE
+    };
+    let offset = CASCADE * (open_count % 8) as f32;
+    let bounds = match (saved.x, saved.y) {
+        (Some(x), Some(y)) if saved.width > 0 => Bounds::new(
+            point(px(x as f32 + offset), px(y as f32 + offset)),
+            size(px(w), px(h)),
+        ),
+        _ => {
+            let mut b = Bounds::centered(None, size(px(w), px(h)), cx);
+            b.origin.x += px(offset);
+            b.origin.y += px(offset);
+            b
+        }
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        window_background: WindowBackgroundAppearance::Opaque,
+        app_id: Some("seiton".into()),
+        ..Default::default()
+    };
+    let st = state.clone();
+    match cx.open_window(options, move |window, cx| {
+        cx.new(|cx| DetailsView::new(st, id, hint, window, cx))
+    }) {
+        Ok(handle) => state.update(cx, |s, _| {
+            s.details_windows.0.insert(id, handle.into());
+        }),
+        Err(e) => tracing::warn!("could not open the details window: {e}"),
+    }
+}
+
+fn lookup(s: &AppState, id: AnimeId) -> Option<Anime> {
+    s.row(id)
+        .map(|r| r.anime.clone())
+        .or_else(|| s.services.store.get_anime(id).ok().flatten())
+}
+
+/// Editable fields of the window (MEDIA-10/11).
 pub struct DetailsForm {
     pub display_title: Entity<InputState>,
     pub synonyms: Entity<InputState>,
@@ -34,77 +120,102 @@ pub struct DetailsForm {
     pub notes: Entity<InputState>,
 }
 
-impl DetailsForm {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        Self {
-            display_title: text_field(window, cx, "Use the AniList title"),
-            synonyms: text_field(window, cx, "Other names, separated by ;"),
-            folder: text_field(window, cx, "Folder with the episodes"),
-            notes: text_field(window, cx, "Notes"),
-        }
+pub struct DetailsView {
+    state: Entity<AppState>,
+    id: AnimeId,
+    /// Last known anime, for ones that are neither on the list nor in the cache.
+    fallback: Option<Anime>,
+    form: DetailsForm,
+    select_open: Option<&'static str>,
+    confirm_remove: bool,
+    focus: FocusHandle,
+}
+
+impl DetailsView {
+    fn new(
+        state: Entity<AppState>,
+        id: AnimeId,
+        hint: Option<Anime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let field = |p: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let p = p.to_owned();
+            cx.new(|cx| InputState::new(window, cx).placeholder(p))
+        };
+        let form = DetailsForm {
+            display_title: field("Use the AniList title", window, cx),
+            synonyms: field("Other names, separated by ;", window, cx),
+            folder: field("Folder with the episodes", window, cx),
+            notes: field("Notes", window, cx),
+        };
+        // Follow list edits and sync made anywhere in the app.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // MEDIA-12: remember the size and position for the next window.
+        cx.observe_window_bounds(window, |this, window, cx| {
+            if let Some(g) = crate::geometry::capture(window) {
+                this.state.update(cx, |s, _| s.session.details_window = g);
+            }
+        })
+        .detach();
+        cx.on_release(move |this, cx| {
+            let id = this.id;
+            this.state.update(cx, |s, _| {
+                s.details_windows.0.remove(&id);
+                s.save_session();
+            });
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self {
+            state,
+            id,
+            fallback: hint,
+            form,
+            select_open: None,
+            confirm_remove: false,
+            focus,
+        };
+        view.fill_form(window, cx);
+        view.refresh(cx);
+        view
     }
 
-    fn fill(
-        &self,
-        user: &AnimeUserSettings,
-        notes: String,
-        window: &mut Window,
-        cx: &mut Context<Shell>,
-    ) {
+    fn anime(&self, cx: &App) -> Option<Anime> {
+        lookup(self.state.read(cx), self.id).or_else(|| self.fallback.clone())
+    }
+
+    fn fill_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (user, notes): (AnimeUserSettings, String) = {
+            let s = self.state.read(cx);
+            (
+                s.user.get(&self.id).cloned().unwrap_or_default(),
+                s.row(self.id)
+                    .map(|r| r.entry.notes.clone())
+                    .unwrap_or_default(),
+            )
+        };
+        let f = &self.form;
         let set =
-            |e: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Shell>| {
+            |e: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Self>| {
                 e.update(cx, |i, cx| i.set_value(v, window, cx))
             };
-        set(&self.display_title, user.display_title.clone(), window, cx);
-        set(&self.synonyms, user.synonyms.join("; "), window, cx);
-        set(&self.folder, user.folder.clone(), window, cx);
-        set(&self.notes, notes, window, cx);
-    }
-}
-
-fn info_line(theme: &Theme, label: &str, value: String) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .gap(px(8.0))
-        .text_size(px(layout::TEXT_SMALL))
-        .child(
-            div()
-                .w(px(84.0))
-                .flex_none()
-                .text_color(theme.text_faint)
-                .child(SharedString::from(label.to_string())),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(theme.text_muted)
-                .child(value),
-        )
-}
-
-impl Shell {
-    /// Anime for the dialog: list row, search result or cache.
-    fn details_anime(&self, id: AnimeId, cx: &Context<Self>) -> Option<Anime> {
-        let state = self.state.read(cx);
-        state
-            .row(id)
-            .map(|r| r.anime.clone())
-            .or_else(|| self.pages.search.anime(id))
-            .or_else(|| state.services.store.get_anime(id).ok().flatten())
+        set(&f.display_title, user.display_title, window, cx);
+        set(&f.synonyms, user.synonyms.join("; "), window, cx);
+        set(&f.folder, user.folder, window, cx);
+        set(&f.notes, notes, window, cx);
     }
 
-    /// Refresh the dialog's anime from AniList (MEDIA-12).
-    pub(crate) fn refresh_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+    /// Refresh the anime from AniList (on open and F5); offline the cache stays.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let id = self.id;
         let sync = self.state.read(cx).services.sync.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move { sync.refresh_anime(id).await });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(d)) = task.await {
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(a) = this.pages.search.results.iter_mut().find(|a| a.id == id) {
-                        *a = d.anime.clone();
-                    }
+                    this.fallback = Some(d.anime.clone());
                     this.state.update(cx, |s, cx| {
                         s.request_posters(std::iter::once(&d.anime), cx);
                         cx.notify();
@@ -118,7 +229,7 @@ impl Shell {
 
     /// MEDIA-11: display title, recognition synonyms, folder; plus the entry notes.
     fn save_personal(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        let f = &self.pages.details_form;
+        let f = &self.form;
         let display_title = f.display_title.read(cx).value().trim().to_string();
         let synonyms: Vec<String> = f
             .synonyms
@@ -150,42 +261,34 @@ impl Shell {
         });
     }
 
-    fn close_details(&mut self, cx: &mut Context<Self>) {
-        self.pages.details = None;
-        self.select_open = None;
-        cx.notify();
+    fn remove_confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.id;
+        self.state.update(cx, |s, cx| s.remove(id, cx));
+        window.remove_window();
     }
+}
 
-    pub(crate) fn render_details(
-        &mut self,
-        id: AnimeId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+impl Render for DetailsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
-        let Some(anime) = self.details_anime(id, cx) else {
-            self.pages.details = None;
-            return div().into_any_element();
+        let id = self.id;
+        let Some(anime) = self.anime(cx) else {
+            return div()
+                .size_full()
+                .bg(theme.surface_dialog)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.text_muted)
+                .child("Loading...")
+                .into_any_element();
         };
-        if self.pages.details_loaded != Some(id) {
-            self.pages.details_loaded = Some(id);
-            let (user, notes) = {
-                let s = self.state.read(cx);
-                (
-                    s.user.get(&id).cloned().unwrap_or_default(),
-                    s.row(id).map(|r| r.entry.notes.clone()).unwrap_or_default(),
-                )
-            };
-            self.pages.details_form.fill(&user, notes, window, cx);
-            self.refresh_details(id, cx);
-            self.state
-                .update(cx, |s, cx| s.request_posters(std::iter::once(&anime), cx));
-        }
-        let source = self.poster_of(&anime, cx);
+        let source = crate::posters::poster_for(&self.state, &anime, cx);
         let state = self.state.read(cx);
         let title = state.title_of(&anime);
         let row = state.row(id).cloned();
         let fmt = state.score_format();
+        window.set_window_title(&title);
 
         let t = &anime.titles;
         let mut alt: Vec<String> = [&t.romaji, &t.english, &t.native]
@@ -437,7 +540,6 @@ impl Shell {
                         cx,
                     ))
                     .child(date_button("finish-clear", "Clear finish", false, true, cx));
-                let title_for_remove = row.title.clone();
                 div()
                     .flex()
                     .flex_col()
@@ -513,12 +615,8 @@ impl Shell {
                         div().flex().flex_row().justify_end().child(
                             btn_danger(&theme, "Remove from list...")
                                 .id("details-remove")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pages.details = None;
-                                    this.confirm = Some(Confirm::Remove {
-                                        anime: id,
-                                        title: title_for_remove.clone(),
-                                    });
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_remove = true;
                                     cx.notify();
                                 })),
                         ),
@@ -562,7 +660,7 @@ impl Shell {
             }
         };
 
-        let form = &self.pages.details_form;
+        let form = &self.form;
         let field = |label: &str, input: &Entity<InputState>| {
             div()
                 .flex()
@@ -600,43 +698,65 @@ impl Shell {
                 ),
             );
 
-        let card = div()
-            .id("details-card")
-            .w(px(720.0))
-            .max_h(window.viewport_size().height * 0.86)
-            .rounded(px(layout::DIALOG_RADIUS))
-            .border_1()
-            .border_color(theme.border)
+        let confirm = self.confirm_remove.then(|| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .rounded(px(layout::PANEL_RADIUS))
+                .border_1()
+                .border_color(theme.warning)
+                .child(
+                    div()
+                        .flex_1()
+                        .child(format!("Remove {title} from your AniList list?")),
+                )
+                .child(
+                    btn_ghost(&theme, "Cancel")
+                        .id("details-remove-cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_remove = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    btn_danger(&theme, "Remove")
+                        .id("details-remove-confirm")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.remove_confirmed(window, cx)),
+                        ),
+                )
+        });
+
+        div()
+            .id("details-root")
+            .track_focus(&self.focus)
+            .size_full()
             .bg(theme.surface_dialog)
+            .text_color(theme.text)
             .overflow_y_scroll()
             .p(px(20.0))
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if this.select_open.is_none() {
-                    this.close_details(cx);
-                }
-            }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
-                    "escape" => this.close_details(cx),
-                    "f5" => {
-                        if let Some(id) = this.pages.details {
-                            this.refresh_details(id, cx);
+                    "escape" => {
+                        if this.select_open.take().is_some() || this.confirm_remove {
+                            this.confirm_remove = false;
+                            cx.notify();
+                        } else {
+                            window.remove_window();
                         }
                     }
+                    "f5" => this.refresh(cx),
                     _ => {}
                 }
             }))
-            .child(
-                div().flex().flex_row().justify_end().child(
-                    icon_button(&theme, Icon::Close, true)
-                        .id("details-close")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_details(cx))),
-                ),
-            )
             .child(header)
+            .children(confirm)
             .child(list)
             .child(personal)
             .when(!synopsis.is_empty(), |el| {
@@ -648,7 +768,29 @@ impl Shell {
                         .text_color(theme.text_muted)
                         .child(synopsis),
                 )
-            });
-        modal("details", window.viewport_size(), div().child(card))
+            })
+            .into_any_element()
     }
+}
+
+fn info_line(theme: &Theme, label: &str, value: String) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(8.0))
+        .text_size(px(layout::TEXT_SMALL))
+        .child(
+            div()
+                .w(px(84.0))
+                .flex_none()
+                .text_color(theme.text_faint)
+                .child(SharedString::from(label.to_string())),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(theme.text_muted)
+                .child(value),
+        )
 }

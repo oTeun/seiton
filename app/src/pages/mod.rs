@@ -1,7 +1,7 @@
 //! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
 
 mod about;
-mod details;
+pub(crate) mod details;
 mod history;
 mod home;
 mod library;
@@ -35,11 +35,6 @@ pub struct PageState {
     pub search: search::SearchState,
     /// Anime whose inline score popover is open (LIST-07).
     pub score_open: Option<AnimeId>,
-    /// Anime shown in the details dialog (MEDIA-09).
-    pub details: Option<AnimeId>,
-    /// The anime the dialog last refreshed (so it refreshes once per opening).
-    pub details_loaded: Option<AnimeId>,
-    pub details_form: details::DetailsForm,
     /// Position of the column show/hide menu (LIST-02), when open.
     pub column_menu: Option<gpui::Point<gpui::Pixels>>,
 }
@@ -50,9 +45,6 @@ impl PageState {
             settings: settings::SettingsForm::new(window, cx),
             search: search::SearchState::default(),
             score_open: None,
-            details: None,
-            details_loaded: None,
-            details_form: details::DetailsForm::new(window, cx),
             column_menu: None,
         }
     }
@@ -298,10 +290,6 @@ impl Shell {
 
     /// F5 (NAV-07): refresh what the page shows.
     pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.pages.details {
-            self.refresh_details(id, cx);
-            return;
-        }
         match self.state.read(cx).page() {
             Page::Schedule | Page::Home => self.refresh_schedule(true, cx),
             Page::Search => {
@@ -345,9 +333,9 @@ impl Shell {
     }
 
     pub(crate) fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        self.pages.details = Some(id);
-        self.pages.details_loaded = None;
         self.menu = None;
+        let hint = self.pages.search.anime(id);
+        details::open(&self.state, id, hint, cx);
         cx.notify();
     }
 
@@ -526,9 +514,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if let Some(id) = self.pages.details {
-            return Some(self.render_details(id, window, cx));
-        }
         let confirm = self.confirm.clone()?;
         let theme = Theme::of(cx).clone();
         let (title, body, action): (SharedString, SharedString, SharedString) = match &confirm {

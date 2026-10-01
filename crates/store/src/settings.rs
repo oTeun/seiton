@@ -186,6 +186,66 @@ pub struct Settings {
     pub cache: CacheTtls,
     pub proxy: ProxySettings,
     pub mapping: MappingSettings,
+    pub list: ListSettings,
+}
+
+/// What a double or middle click on a list entry does (LIST-15, SET-APP-03).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListAction {
+    Nothing,
+    /// Open the details dialog at the entry's list fields.
+    EditDetails,
+    OpenFolder,
+    PlayNext,
+    /// Open the details dialog (anime information).
+    #[default]
+    Info,
+    /// Open the anime's AniList page in the browser.
+    AnimePage,
+}
+
+impl ListAction {
+    pub const ALL: [ListAction; 6] = [
+        ListAction::Nothing,
+        ListAction::EditDetails,
+        ListAction::OpenFolder,
+        ListAction::PlayNext,
+        ListAction::Info,
+        ListAction::AnimePage,
+    ];
+
+    /// Taiga's labels.
+    pub fn label(self) -> &'static str {
+        match self {
+            ListAction::Nothing => "Do nothing",
+            ListAction::EditDetails => "Edit details",
+            ListAction::OpenFolder => "Open folder",
+            ListAction::PlayNext => "Play next episode",
+            ListAction::Info => "View anime info",
+            ListAction::AnimePage => "View anime page",
+        }
+    }
+}
+
+/// Anime list behaviour (SET-APP-03) and the external links menu (SET-APP-06).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListSettings {
+    pub double_click: ListAction,
+    pub middle_click: ListAction,
+    /// `Name|URL` lines, `-` for a separator.
+    pub external_links: String,
+}
+
+impl Default for ListSettings {
+    fn default() -> Self {
+        Self {
+            double_click: ListAction::Info,
+            middle_click: ListAction::PlayNext,
+            external_links: seiton_core::links::DEFAULT_EXTERNAL_LINKS.to_owned(),
+        }
+    }
 }
 
 /// Episode mapping provider (MATCH-23).

@@ -5,13 +5,17 @@
 #![cfg_attr(test, allow(clippy::field_reassign_with_default, clippy::useless_vec))]
 
 pub mod anime;
+pub mod batch;
 pub mod date;
 pub mod edit;
 pub mod entry;
 pub mod enums;
+pub mod export;
+pub mod filter;
 pub mod format;
 pub mod html;
 pub mod ids;
+pub mod links;
 pub mod score;
 pub mod season;
 

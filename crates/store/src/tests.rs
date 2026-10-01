@@ -580,10 +580,22 @@ fn session_roundtrip_and_dirs() {
     let mut s = Session::load(&dirs.session_path()).unwrap();
     s.list.sort_column = "score".into();
     s.list.view_mode = ViewMode::Cards;
+    assert!(s.search.is_none(), "search state starts unset");
+    s.search = Some(crate::settings::SearchViewState {
+        year: Some(2024),
+        season: Some(seiton_core::SeasonName::Fall),
+        tags: vec!["Isekai".into()],
+        ..Default::default()
+    });
     s.save(&dirs.session_path()).unwrap();
+    let loaded = Session::load(&dirs.session_path()).unwrap();
+    assert_eq!(loaded.list.view_mode, ViewMode::Cards);
+    assert_eq!(loaded.search, s.search);
+    // SRCH-02 defaults: Cards, Average descending.
+    let d = crate::settings::SearchViewState::default();
     assert_eq!(
-        Session::load(&dirs.session_path()).unwrap().list.view_mode,
-        ViewMode::Cards
+        (d.view_mode, d.sort.as_str(), d.sort_ascending),
+        (ViewMode::Cards, "average", false)
     );
     assert_eq!(dirs.db_path().parent().unwrap(), dir.path());
     assert!(DataDirs::portable_override(dir.path()).is_none());

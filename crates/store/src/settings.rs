@@ -3,7 +3,7 @@
 
 use crate::cache::CacheTtls;
 use crate::error::{Result, StoreError};
-use seiton_core::TitleLanguage;
+use seiton_core::{AiringStatus, MediaFormat, SeasonName, TitleLanguage};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -248,6 +248,48 @@ impl Default for ListViewState {
     }
 }
 
+/// SRCH-01/02/04: search page filters, sort and view. The session holds `None` until the
+/// user changes one, so the app can apply its seasonal defaults (this year and season, TV,
+/// Average descending, Cards).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchViewState {
+    pub view_mode: ViewMode,
+    /// Sort key id used while browsing without text (the app's search sort ids).
+    pub sort: String,
+    pub sort_ascending: bool,
+    pub year: Option<u16>,
+    pub season: Option<SeasonName>,
+    pub format: Option<MediaFormat>,
+    pub status: Option<AiringStatus>,
+    /// Local list-status filter id; empty = any.
+    pub list_filter: String,
+    pub genre: Option<String>,
+    pub tags: Vec<String>,
+    pub min_score: Option<u8>,
+    /// Include adult titles.
+    pub adult: bool,
+}
+
+impl Default for SearchViewState {
+    fn default() -> Self {
+        Self {
+            view_mode: ViewMode::Cards,
+            sort: "average".into(),
+            sort_ascending: false,
+            year: None,
+            season: None,
+            format: None,
+            status: None,
+            list_filter: String::new(),
+            genre: None,
+            tags: Vec::new(),
+            min_score: None,
+            adult: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowState {
@@ -295,6 +337,8 @@ pub struct Session {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub seasons: SeasonsViewState,
+    /// `None` until the search page is first changed (see [`SearchViewState`]).
+    pub search: Option<SearchViewState>,
 }
 
 // ---- file io ----------------------------------------------------------------------------

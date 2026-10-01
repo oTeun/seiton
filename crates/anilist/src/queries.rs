@@ -126,11 +126,12 @@ pub const MEDIA_DETAILS: &str = concat!(
 pub const SEARCH_MEDIA: &str = concat!(
     "query SearchMedia($page: Int, $perPage: Int, $search: String, $season: MediaSeason, $seasonYear: Int,
   $formatIn: [MediaFormat], $statusIn: [MediaStatus], $genreIn: [String], $tagIn: [String],
-  $isAdult: Boolean, $sort: [MediaSort]) {
+  $averageScoreGreater: Int, $isAdult: Boolean, $sort: [MediaSort]) {
   Page(page: $page, perPage: $perPage) {
     pageInfo { total currentPage hasNextPage }
     media(type: ANIME, search: $search, season: $season, seasonYear: $seasonYear, format_in: $formatIn,
-          status_in: $statusIn, genre_in: $genreIn, tag_in: $tagIn, isAdult: $isAdult, sort: $sort) {",
+          status_in: $statusIn, genre_in: $genreIn, tag_in: $tagIn,
+          averageScore_greater: $averageScoreGreater, isAdult: $isAdult, sort: $sort) {",
     media_fields!(),
     "}
   }

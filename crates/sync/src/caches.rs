@@ -40,13 +40,78 @@ pub fn search_key(params: &SearchParams) -> String {
     params.variables().to_string()
 }
 
-fn matches_local(a: &Anime, p: &SearchParams, needle: &str) -> bool {
+/// Whether a cached anime satisfies the query offline (SRCH-05/06). `needle` is the lowercased,
+/// trimmed search text; genres and tags must all be present (AniList's `genre_in`/`tag_in`
+/// semantics are "any", but for a local filter "all" keeps multi-select narrowing).
+pub fn matches_local(a: &Anime, p: &SearchParams, needle: &str) -> bool {
     (needle.is_empty() || a.all_titles().any(|t| t.to_lowercase().contains(needle)))
         && (p.formats.is_empty() || a.format.is_some_and(|f| p.formats.contains(&f)))
         && (p.statuses.is_empty() || a.status.is_some_and(|s| p.statuses.contains(&s)))
         && p.year.is_none_or(|y| a.season_year == Some(y))
         && p.season.is_none_or(|s| a.season == Some(s))
         && p.adult.is_none_or(|adult| a.is_adult == adult)
+        && p.min_score
+            .filter(|m| *m > 0)
+            .is_none_or(|m| a.average_score.is_some_and(|s| s >= m))
+        && p.genres
+            .iter()
+            .all(|want| a.genres.iter().any(|g| g.eq_ignore_ascii_case(want)))
+        && p.tags
+            .iter()
+            .all(|want| a.tags.iter().any(|t| t.name.eq_ignore_ascii_case(want)))
+}
+
+/// Order local results like AniList would (SRCH-02): the query's sort, or relevance to the
+/// text (exact title, then prefix, then substring) when it has none. Ties go by title.
+pub fn sort_local(anime: &mut [Anime], p: &SearchParams, needle: &str) {
+    use seiton_anilist::SortKey;
+    let title = |a: &Anime| a.title_safe().to_lowercase();
+    let relevance = |a: &Anime| {
+        let titles: Vec<String> = a.all_titles().map(|t| t.to_lowercase()).collect();
+        if titles.iter().any(|t| t == needle) {
+            0
+        } else if titles.iter().any(|t| t.starts_with(needle)) {
+            1
+        } else {
+            2
+        }
+    };
+    let sort = match p.sort {
+        Some(s) => s,
+        None if !needle.is_empty() => seiton_anilist::Sort::new(SortKey::SearchMatch, false),
+        None => seiton_anilist::Sort::new(SortKey::Title, false),
+    };
+    anime.sort_by_cached_key(|a| title(a));
+    anime.sort_by(|a, b| {
+        // `None` sorts last in both directions.
+        fn opt<T: Ord>(x: Option<T>, y: Option<T>, desc: bool) -> std::cmp::Ordering {
+            match (x, y) {
+                (Some(x), Some(y)) if desc => y.cmp(&x),
+                (Some(x), Some(y)) => x.cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        }
+        let d = sort.descending;
+        match sort.key {
+            SortKey::SearchMatch => relevance(a).cmp(&relevance(b)),
+            SortKey::Title if d => title(b).cmp(&title(a)),
+            SortKey::Title => std::cmp::Ordering::Equal,
+            SortKey::Duration => opt(a.duration, b.duration, d),
+            SortKey::AverageScore => opt(a.average_score, b.average_score, d),
+            SortKey::Format => opt(
+                a.format.map(|f| f.as_str()),
+                b.format.map(|f| f.as_str()),
+                d,
+            ),
+            SortKey::StartDate => {
+                let date = |a: &Anime| (!a.start_date.is_empty()).then_some(a.start_date);
+                opt(date(a), date(b), d)
+            }
+            SortKey::Popularity => opt(a.popularity, b.popularity, d),
+        }
+    });
 }
 
 impl SyncService {
@@ -83,26 +148,47 @@ impl SyncService {
                 .iter()
                 .filter_map(|id| found.iter().find(|a| a.id == *id).cloned())
                 .collect();
+            // "Load more" keeps working offline through the pages fetched before.
+            let next = SearchParams {
+                page: params.page.max(1) + 1,
+                ..params.clone()
+            };
+            let has_next_page = store.search_cache_get(&search_key(&next))?.is_some();
             return Ok(SearchOutcome {
                 anime,
                 source: SearchSource::Cached {
                     fetched_at: c.fetched_at,
                 },
+                has_next_page,
+            });
+        }
+        if params.page > 1 {
+            // The local fallback has no pages: page 1 already returned every match.
+            return Ok(SearchOutcome {
+                anime: Vec::new(),
+                source: SearchSource::Local,
                 has_next_page: false,
             });
         }
+        self.search_local(params)
+    }
+
+    /// Local-only title search (SRCH-05, and the SRCH-06 offline fallback): every anime stored
+    /// on this computer (list entries and cached metadata) that matches the query, never paged.
+    pub fn search_local(&self, params: &SearchParams) -> Result<SearchOutcome> {
         let needle = params
             .text
             .as_deref()
             .unwrap_or_default()
             .trim()
             .to_lowercase();
-        let mut anime: Vec<Anime> = store
+        let mut anime: Vec<Anime> = self
+            .store()
             .all_anime()?
             .into_iter()
             .filter(|a| matches_local(a, params, &needle))
             .collect();
-        anime.sort_by(|a, b| a.title_safe().cmp(b.title_safe()));
+        sort_local(&mut anime, params, &needle);
         Ok(SearchOutcome {
             anime,
             source: SearchSource::Local,
@@ -320,5 +406,97 @@ impl SyncService {
                 None => Err(SyncError::Mapping(e)),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seiton_anilist::{Sort, SortKey};
+    use seiton_core::{MediaFormat, Tag};
+
+    fn anime(id: u32, title: &str) -> Anime {
+        let mut a = Anime::new(AnimeId(id));
+        a.titles.romaji = title.into();
+        a
+    }
+
+    #[test]
+    fn local_match_applies_every_filter() {
+        let mut a = anime(1, "Sousou no Frieren");
+        a.format = Some(MediaFormat::Tv);
+        a.genres = vec!["Adventure".into(), "Fantasy".into()];
+        a.tags = vec![Tag {
+            name: "Elf".into(),
+            is_spoiler: false,
+        }];
+        a.average_score = Some(90);
+        let p = SearchParams::default();
+        assert!(matches_local(&a, &p, "frieren"));
+        assert!(!matches_local(&a, &p, "dungeon"));
+        let p = SearchParams {
+            formats: vec![MediaFormat::Movie],
+            ..Default::default()
+        };
+        assert!(!matches_local(&a, &p, ""));
+        let p = SearchParams {
+            genres: vec!["fantasy".into(), "Adventure".into()],
+            tags: vec!["elf".into()],
+            min_score: Some(90),
+            adult: Some(false),
+            ..Default::default()
+        };
+        assert!(matches_local(&a, &p, ""));
+        let p = SearchParams {
+            genres: vec!["Fantasy".into(), "Horror".into()],
+            ..Default::default()
+        };
+        assert!(!matches_local(&a, &p, ""), "every genre must be present");
+        let p = SearchParams {
+            min_score: Some(91),
+            ..Default::default()
+        };
+        assert!(!matches_local(&a, &p, ""));
+        a.average_score = None;
+        assert!(!matches_local(&a, &p, ""), "unscored fails a score minimum");
+        let p = SearchParams {
+            tags: vec!["Isekai".into()],
+            ..Default::default()
+        };
+        assert!(!matches_local(&a, &p, ""));
+    }
+
+    #[test]
+    fn local_sort_by_relevance_and_keys() {
+        let mut v = vec![
+            anime(1, "Dungeon Meshi Extra"),
+            anime(2, "Meshi"),
+            anime(3, "Delicious in Dungeon Meshi"),
+            anime(4, "Meshi Dungeon"),
+        ];
+        let ids = |v: &[Anime]| v.iter().map(|a| a.id.0).collect::<Vec<_>>();
+        sort_local(&mut v, &SearchParams::default(), "meshi");
+        // Exact, then prefix, then substring by title.
+        assert_eq!(ids(&v), vec![2, 4, 3, 1]);
+
+        v[0].average_score = Some(70);
+        v[1].average_score = Some(85);
+        let p = SearchParams {
+            sort: Some(Sort::new(SortKey::AverageScore, true)),
+            ..Default::default()
+        };
+        sort_local(&mut v, &p, "meshi");
+        // Scored first (descending), unscored last by title.
+        assert_eq!(ids(&v), vec![4, 2, 3, 1]);
+
+        let p = SearchParams {
+            sort: Some(Sort::new(SortKey::Title, true)),
+            ..Default::default()
+        };
+        sort_local(&mut v, &p, "");
+        assert_eq!(ids(&v), vec![4, 2, 1, 3]);
+        // No text and no sort: by title.
+        sort_local(&mut v, &SearchParams::default(), "");
+        assert_eq!(ids(&v), vec![3, 1, 2, 4]);
     }
 }

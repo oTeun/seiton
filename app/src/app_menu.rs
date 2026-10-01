@@ -6,7 +6,7 @@ use gpui::{App, Menu, MenuItem, SystemMenuType};
 
 use crate::actions::*;
 
-/// The menu bar: app menu, Go, Anime and View. Text fields keep their own Cmd+X/C/V bindings.
+/// The menu bar: app menu, Go, Anime, View and Help. Text fields keep their own Cmd+X/C/V bindings.
 pub fn menus() -> Vec<Menu> {
     vec![
         Menu::new("Seiton").items([
@@ -43,6 +43,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Switch Light/Dark Theme", ToggleAppearance),
         ]),
+        Menu::new("Help").items([MenuItem::action("Seiton Help", OpenHelp)]),
     ]
 }
 

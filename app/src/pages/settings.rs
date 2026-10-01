@@ -2,6 +2,7 @@
 //! application. Later sections (library, recognition, mpv, cache, proxy) are added with the
 //! Settings step of M3.
 
+use seiton_ui::typography::ui_size;
 use std::time::Duration;
 
 use gpui::{
@@ -85,12 +86,12 @@ pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyEl
                 .gap(px(1.0))
                 .child(
                     div()
-                        .text_size(px(layout::TEXT_BODY))
+                        .text_size(ui_size(layout::TEXT_BODY))
                         .child(SharedString::from(title.to_string())),
                 )
                 .child(
                     div()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .child(SharedString::from(hint.to_string())),
                 ),
@@ -256,7 +257,7 @@ impl Shell {
     pub(crate) fn settings_body(
         &mut self,
         theme: &Theme,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = self.state.read(cx);
@@ -516,6 +517,7 @@ impl Shell {
             .child(sync)
             .child(section_title(theme, "Application"))
             .child(app)
+            .child(self.settings_appearance(theme, window, cx))
             .child(self.settings_more(theme, cx))
     }
 }

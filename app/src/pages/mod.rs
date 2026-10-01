@@ -9,7 +9,9 @@ mod list;
 mod schedule;
 mod search;
 mod settings;
+mod settings_appearance;
 mod settings_more;
+mod settings_shortcuts;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
@@ -25,6 +27,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::typography::ui_size;
 
 use crate::nav::Page;
 use crate::shell::{Confirm, ContextMenu, Shell};
@@ -42,6 +45,10 @@ pub struct PageState {
     pub details_form: details::DetailsForm,
     /// Position of the column show/hide menu (LIST-02), when open.
     pub column_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// Settings > Appearance font picker (UI-18).
+    pub fonts: settings_appearance::FontPicker,
+    /// Settings > Shortcuts recording state (UI-21).
+    pub shortcuts: settings_shortcuts::ShortcutsState,
 }
 
 impl PageState {
@@ -54,6 +61,8 @@ impl PageState {
             details_loaded: None,
             details_form: details::DetailsForm::new(window, cx),
             column_menu: None,
+            fonts: Default::default(),
+            shortcuts: Default::default(),
         }
     }
 }
@@ -89,14 +98,14 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
         )
         .child(
             div()
-                .text_size(px(layout::TEXT_TITLE))
+                .text_size(ui_size(layout::TEXT_TITLE))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(SharedString::from(title.to_string())),
         )
         .child(
             div()
                 .max_w(px(360.0))
-                .text_size(px(layout::TEXT_BODY))
+                .text_size(ui_size(layout::TEXT_BODY))
                 .text_color(theme.text_muted)
                 .child(SharedString::from(hint.to_string())),
         )
@@ -142,15 +151,15 @@ pub(crate) fn card(
         .child(poster(theme, id, source, width))
         .child(
             div()
-                .text_size(px(layout::TEXT_BODY))
-                .line_height(px(17.0))
+                .text_size(ui_size(layout::TEXT_BODY))
+                .line_height(ui_size(17.0))
                 .max_h(px(34.0))
                 .overflow_hidden()
                 .child(title),
         )
         .child(
             div()
-                .text_size(px(layout::TEXT_SMALL))
+                .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
                 .truncate()
                 .child(caption),
@@ -220,13 +229,13 @@ impl Shell {
             .pb(px(12.0))
             .child(
                 div()
-                    .text_size(px(layout::TEXT_PAGE_TITLE))
+                    .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(page.title()),
             )
             .child(
                 div()
-                    .text_size(px(layout::TEXT_BODY))
+                    .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
                     .child(subtitle),
             );

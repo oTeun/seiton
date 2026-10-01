@@ -16,6 +16,7 @@ use seiton_ui::icons::Icon;
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use super::section_title;
 use super::settings::{setting_row, settings_card};
@@ -416,7 +417,7 @@ impl Shell {
                 div()
                     .px(px(16.0))
                     .py(px(12.0))
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child("No folders yet. Seiton finds and plays episodes from these folders."),
             );
@@ -736,6 +737,7 @@ impl Shell {
             .child(cache)
             .child(section_title(theme, "Network"))
             .child(proxy)
+            .child(self.settings_shortcuts(theme, cx))
             .child(section_title(theme, "About"))
             .child(self.about_section(theme, cx))
     }

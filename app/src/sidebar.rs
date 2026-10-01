@@ -8,6 +8,7 @@ use gpui::{
 use seiton_ui::badge::{badge, badge_accent};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
+use seiton_ui::typography::ui_size;
 
 use crate::nav::{ListGroup, Page};
 use crate::shell::Shell;
@@ -38,7 +39,7 @@ fn nav_row(
         .gap(px(10.0))
         .px(px(10.0))
         .rounded(px(8.0))
-        .text_size(px(layout::TEXT_BODY))
+        .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })
         .when(active, |el| {

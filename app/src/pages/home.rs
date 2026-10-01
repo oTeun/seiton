@@ -1,6 +1,7 @@
 //! Home dashboard (NAV-10, NP-11): continue watching, upcoming episodes from the cached
 //! schedule, recently completed. Renders offline from the store.
 
+use seiton_ui::typography::ui_size;
 use std::sync::Arc;
 
 use gpui::{
@@ -179,7 +180,7 @@ impl Shell {
             .count();
 
         let summary = div()
-            .text_size(px(layout::TEXT_BODY))
+            .text_size(ui_size(layout::TEXT_BODY))
             .text_color(theme.text_muted)
             .child(format!(
                 "{} watching · {} episode updates in the last 7 days",

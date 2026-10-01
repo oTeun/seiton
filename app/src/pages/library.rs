@@ -9,6 +9,7 @@ use seiton_core::format::format_episode_range;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::Icon;
 use seiton_ui::theme::{Theme, hairline, layout};
+use seiton_ui::typography::ui_size;
 
 use super::{empty_state, section_title};
 use crate::shell::Shell;
@@ -47,7 +48,7 @@ impl Shell {
             )
             .children(folders.iter().map(|f| {
                 div()
-                    .text_size(px(layout::TEXT_BODY))
+                    .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(if f.exists() {
                         theme.text_muted
                     } else {
@@ -123,7 +124,7 @@ impl Shell {
                 ))
                 .children(unmatched.iter().take(200).map(|p| {
                     div()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .truncate()
                         .child(p.display().to_string())

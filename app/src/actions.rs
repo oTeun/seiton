@@ -1,4 +1,5 @@
-//! gpui actions and their default keybindings (NAV-03, NAV-05, NAV-07, LIST-06/07/09).
+//! gpui actions and their default keybindings (NAV-03, NAV-05, NAV-07, LIST-06/07/09, UI-20).
+//! Users remap them in Settings > Shortcuts (UI-21, `keymap.rs`), which reads these defaults.
 
 use gpui::{App, KeyBinding, actions};
 
@@ -30,6 +31,8 @@ actions!(
         Score7,
         Score8,
         Score9,
+        ToggleCommandPalette,
+        ToggleAppearance,
     ]
 );
 
@@ -69,5 +72,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-7", Score7, c),
         KeyBinding::new("secondary-8", Score8, c),
         KeyBinding::new("secondary-9", Score9, c),
+        KeyBinding::new("secondary-k", ToggleCommandPalette, c),
+        KeyBinding::new("secondary-shift-l", ToggleAppearance, c),
     ]);
 }

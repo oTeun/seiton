@@ -6038,6 +6038,31 @@ dependencies = [
 [[package]]
 name = "seiton-torrent"
 version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "chrono",
+ "flate2",
+ "open",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "seiton-core",
+ "seiton-library",
+ "seiton-mapping",
+ "seiton-matching",
+ "seiton-parse",
+ "seiton-store",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "shlex 1.3.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "seiton-ui"

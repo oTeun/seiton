@@ -2,8 +2,9 @@
 //! actions behind confirmations.
 
 use gpui::{
-    Context, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Context, Div, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    px,
 };
 use seiton_core::{EntryPatch, ScoreFormat};
 use seiton_store::{HistoryKind, QueueAction};
@@ -91,6 +92,23 @@ fn line(
 }
 
 impl Shell {
+    /// HIST-03 "Merge": keep the queued changes locally without sending them; refused while
+    /// an update is in flight.
+    pub(crate) fn merge_queue(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            match s.services.store.queue_merge() {
+                Ok(Some(n)) => {
+                    s.queue_len = 0;
+                    s.reload_list();
+                    s.flash(format!("{n} queued changes kept locally."), false);
+                }
+                Ok(None) => s.flash("Please wait until the current update is sent.", false),
+                Err(e) => s.flash(format!("Could not merge the queue: {e}"), true),
+            }
+            cx.notify();
+        });
+    }
+
     pub(crate) fn history_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let state = self.state.read(cx);
         let store = &state.services.store;
@@ -159,6 +177,9 @@ impl Shell {
             })
             .collect();
         let queue_len = queue.len();
+        // HIST-03: no queue edits while an update is being sent.
+        let busy = queue.iter().any(|q| q.in_flight)
+            || matches!(state.activity, seiton_sync::Activity::Pushing { .. });
         let (has_queue, has_history) = (!queue_items.is_empty(), !history_items.is_empty());
 
         let mut body = div().flex().flex_col().gap(px(10.0));
@@ -177,14 +198,21 @@ impl Shell {
                             this.state.read(cx).services.sync.synchronize();
                         }),
                     ))
-                    .child(
+                    .child(if busy {
+                        div()
+                            .text_size(px(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child("Sending updates...")
+                            .into_any_element()
+                    } else {
                         btn_ghost(theme, "Clear queue...")
                             .id("clear-queue")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.confirm = Some(Confirm::ClearQueue);
                                 cx.notify();
-                            })),
-                    )
+                            }))
+                            .into_any_element()
+                    })
                 }),
         );
         body = if has_queue {

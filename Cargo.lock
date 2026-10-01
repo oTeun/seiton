@@ -5798,6 +5798,7 @@ dependencies = [
  "raw-window-handle",
  "seiton-anilist",
  "seiton-core",
+ "seiton-import",
  "seiton-library",
  "seiton-mapping",
  "seiton-matching",

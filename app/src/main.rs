@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod airing;
 mod chrome;
 mod desktop;
 mod geometry;
@@ -17,6 +18,7 @@ mod shell;
 mod sidebar;
 mod state;
 mod status;
+mod system;
 
 use gpui::{
     App, AppContext as _, TitlebarOptions, WindowDecorations, WindowOptions, point, px, size,
@@ -116,14 +118,8 @@ fn main() {
         open_main_window(state.clone(), cx);
         startup_mark("window open");
         desktop::init(&state, show_requests, cx);
-        // SHELL-04: clicking one of our notifications brings the window back.
-        let clicks = seiton_platform::shell::notification_clicks();
-        cx.spawn(async move |cx| {
-            while clicks.recv().await.is_ok() {
-                cx.update(desktop::show_main_window);
-            }
-        })
-        .detach();
+        // SHELL-04/09/10/12, SYNC-11, AIR-06: notification clicks, title, updates, airing.
+        system::init(&state, cx);
         startup_mark("tray ready");
         playing::start_player(&state, cx);
         startup_mark("player watching");

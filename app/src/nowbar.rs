@@ -47,6 +47,7 @@ impl Shell {
                             div()
                                 .text_size(ui_size(layout::TEXT_SMALL))
                                 .text_color(theme.text_muted)
+                                .truncate()
                                 .child("Pick the anime, or right-click it in your list and choose \"This is what's playing\"."),
                         ),
                 )
@@ -133,6 +134,7 @@ impl Shell {
         };
 
         let buttons = div()
+            .flex_none()
             .flex()
             .flex_row()
             .gap(px(6.0))

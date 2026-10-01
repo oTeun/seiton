@@ -99,12 +99,13 @@ impl Shell {
             .child(player);
 
         if recognized.is_none() && unrecognized.is_none() {
-            return body.child(empty_state(
+            // Centred under the 720 px cards above, not the whole page.
+            return body.child(div().max_w(px(720.0)).flex().child(empty_state(
                 theme,
                 Icon::Play,
                 "Nothing playing",
                 "Play an episode in mpv (or use Play next on a list entry) and it shows up here.",
-            ));
+            )));
         }
 
         // ---- recognition details ----

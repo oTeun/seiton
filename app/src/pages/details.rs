@@ -280,8 +280,8 @@ impl Render for DetailsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(theme.text_muted)
-                .child("Loading...")
+                .font_family(seiton_ui::typography::Typography::of(cx).family.clone())
+                .child(super::loading_row(&theme, "details-loading", "Loading..."))
                 .into_any_element();
         };
         let source = crate::posters::poster_for(&self.state, &anime, cx);

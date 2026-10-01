@@ -516,6 +516,7 @@ impl Shell {
             .child(sync)
             .child(section_title(theme, "Application"))
             .child(app)
+            .child(self.settings_list(theme, cx))
             .child(self.settings_more(theme, cx))
     }
 }

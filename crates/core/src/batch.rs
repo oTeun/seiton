@@ -203,10 +203,7 @@ mod tests {
 
     #[test]
     fn notes_score_status() {
-        assert_eq!(
-            run(BatchEdit::Notes("  hi ".into())).unwrap().notes,
-            "hi"
-        );
+        assert_eq!(run(BatchEdit::Notes("  hi ".into())).unwrap().notes, "hi");
         assert_eq!(run(BatchEdit::Notes(String::new())), None);
         assert_eq!(run(BatchEdit::Score(70)).unwrap().score, 70);
         assert_eq!(run(BatchEdit::Score(200)).unwrap().score, 100);

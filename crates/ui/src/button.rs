@@ -12,6 +12,8 @@ use crate::theme::{Theme, layout, wash};
 
 fn base_button() -> Div {
     div()
+        // Buttons keep their label on one line; rows shrink their text, not the button.
+        .flex_none()
         .flex()
         .flex_row()
         .items_center()

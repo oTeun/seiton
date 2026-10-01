@@ -193,9 +193,17 @@ impl Shell {
             ));
 
         let mut body = div().flex().flex_col().gap(px(14.0)).child(summary);
-        body = body
-            .child(section_title(theme, "Continue watching"))
-            .child(self.card_strip(theme, "cw", watching, cx));
+        body = body.child(section_title(theme, "Continue watching"));
+        body = if watching.is_empty() {
+            body.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child("Nothing in Watching. Start something from Planning or Search."),
+            )
+        } else {
+            body.child(self.card_strip(theme, "cw", watching, cx))
+        };
         if !upcoming.is_empty() {
             body = body
                 .child(section_title(theme, "Airing this week"))

@@ -23,6 +23,7 @@ mod connectivity;
 mod engine;
 mod events;
 mod images;
+mod seasons;
 
 pub use api::{AniListApi, BoxFuture};
 pub use caches::{
@@ -35,4 +36,7 @@ pub use events::{Activity, AuthState, Result, SyncError, SyncEvent};
 pub use images::{
     HttpImages, ImageCache, ImageRequest, ImageResponse, ImageTransport, RETRY_COOLDOWN_SECS,
     file_name_for,
+};
+pub use seasons::{
+    SEASON_MAX_MISSING, SeasonOutcome, in_season, review_season, season_key, season_needs_refresh,
 };

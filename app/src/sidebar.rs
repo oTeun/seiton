@@ -156,12 +156,26 @@ impl Shell {
                 Page::Search,
                 cx,
             ))
+            .child(simple(
+                "nav-seasons",
+                Icon::Grid,
+                "Seasons",
+                Page::Seasons,
+                cx,
+            ))
             .child(
                 simple("nav-history", Icon::History, "History", Page::History, cx)
                     .when(queue_len > 0, |el| {
                         el.child(badge_accent(&theme, queue_len.to_string()))
                     }),
             )
+            .child(simple(
+                "nav-statistics",
+                Icon::Star,
+                "Statistics",
+                Page::Statistics,
+                cx,
+            ))
             .child(simple(
                 "nav-library",
                 Icon::Folder,

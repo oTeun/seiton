@@ -97,6 +97,33 @@ impl Store {
         })
     }
 
+    /// Cached anime that started, or have their AniList season, in one of `years` (the
+    /// Seasons page adds these to a season's results, SEAS-05).
+    pub fn anime_in_years(&self, years: &[u16]) -> Result<Vec<Anime>> {
+        if years.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = years
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT data, fetched_at FROM anime
+             WHERE start_year IN ({list}) OR season_year IN ({list}) ORDER BY id"
+        );
+        self.read(|c| {
+            let mut st = c.prepare(&sql)?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (d, f) = row?;
+                out.push(parse(d, f)?);
+            }
+            Ok(out)
+        })
+    }
+
     /// Ids whose metadata is past its TTL (DATA-10: airing 1 h, finished 7 d). Callers must
     /// not refetch while offline.
     pub fn stale_anime_ids(&self, now: i64, ttls: &CacheTtls) -> Result<Vec<AnimeId>> {
@@ -188,5 +215,34 @@ impl Store {
             }
             Ok(out)
         })
+    }
+}
+
+#[cfg(test)]
+mod year_tests {
+    use crate::Store;
+    use seiton_core::{Anime, AnimeId, FuzzyDate, SeasonName};
+
+    #[test]
+    fn anime_in_years_matches_start_or_season_year() {
+        let s = Store::open_in_memory().unwrap();
+        let mut a = Anime::new(AnimeId(1));
+        a.start_date = FuzzyDate::new(2023, 12, 1);
+        let mut b = Anime::new(AnimeId(2));
+        b.season = Some(SeasonName::Winter);
+        b.season_year = Some(2024);
+        let mut c = Anime::new(AnimeId(3));
+        c.start_date = FuzzyDate::new(2020, 4, 1);
+        s.upsert_animes(&[a, b, c], 5).unwrap();
+        let ids = |years: &[u16]| -> Vec<u32> {
+            s.anime_in_years(years)
+                .unwrap()
+                .iter()
+                .map(|a| a.id.0)
+                .collect()
+        };
+        assert_eq!(ids(&[2023, 2024]), vec![1, 2]);
+        assert_eq!(ids(&[2020]), vec![3]);
+        assert!(ids(&[]).is_empty());
     }
 }

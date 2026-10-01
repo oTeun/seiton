@@ -1193,7 +1193,7 @@ impl TorrentService {
         url: &str,
         query_key: &str,
         query: Option<String>,
-    ) -> Result<FeedData, (String, Option<FeedData>)> {
+    ) -> Result<FeedData, (String, Option<Box<FeedData>>)> {
         let snap = self.inner.db.snapshot(&source.id, query_key).ok().flatten();
         let now = self.now();
         let cached = |err: String| {
@@ -1201,7 +1201,7 @@ impl TorrentService {
                 error: Some(err.clone()),
                 ..self.data_from_snapshot(source, s, query.clone())
             });
-            (err, d)
+            (err, d.map(Box::new))
         };
         let fetched = fetch_feed(
             self.inner.http.as_ref(),
@@ -1300,7 +1300,7 @@ impl TorrentService {
             }
             Err((message, cached)) => {
                 if let Some(d) = cached {
-                    self.state().latest = Some(d.clone());
+                    self.state().latest = Some((*d).clone());
                     if !showing_search {
                         let feed = self.examine_data(&d);
                         self.show(feed);
@@ -1381,7 +1381,7 @@ impl TorrentService {
             Ok(d) => d,
             Err((msg, cached)) => {
                 self.emit(TorrentEvent::Status(msg.clone()));
-                cached.unwrap_or(FeedData {
+                cached.map(|d| *d).unwrap_or(FeedData {
                     source_id: source.id.clone(),
                     query: Some(title.clone()),
                     error: Some(msg),

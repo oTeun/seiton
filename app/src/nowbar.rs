@@ -72,53 +72,15 @@ impl Shell {
             if !open {
                 return Some(unrecognized.into_any_element());
             }
-            let mut list = div()
+            let list = div()
                 .mt(px(6.0))
-                .flex()
-                .flex_col()
+                .flex_none()
                 .rounded(px(layout::PANEL_RADIUS))
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.bg)
-                .py(px(4.0));
-            if candidates.is_empty() {
-                list = list.child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .text_color(theme.text_muted)
-                        .child("No similar anime on your list. Try \"Search for more\"."),
-                );
-            }
-            for (i, (id, title, score)) in candidates.into_iter().enumerate() {
-                let score = if score.is_finite() {
-                    format!("{score:.2}")
-                } else {
-                    "synonym".into()
-                };
-                list = list.child(
-                    div()
-                        .id(("np-cand", i))
-                        .flex()
-                        .flex_row()
-                        .gap(px(12.0))
-                        .px(px(12.0))
-                        .py(px(5.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.element_hover))
-                        .child(div().flex_1().truncate().child(title))
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_muted)
-                                .child(format!("score {score}")),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.play.candidates_open = false;
-                            this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
-                        })),
-                );
-            }
+                .overflow_hidden()
+                .child(self.candidate_rows(&theme, "np-cand", candidates, cx));
             return Some(
                 div()
                     .flex()

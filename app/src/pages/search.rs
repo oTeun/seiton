@@ -19,6 +19,7 @@ use seiton_ui::icons::Icon;
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
 use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::typography::ui_size;
 
 use super::empty_state;
 use crate::shell::{ContextMenu, Shell};
@@ -855,7 +856,7 @@ impl Shell {
                     .child(switcher)
                     .child(
                         div()
-                            .text_size(px(layout::TEXT_SMALL))
+                            .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
                             .child(count),
                     ),
@@ -868,7 +869,7 @@ impl Shell {
                     .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(layout::TEXT_SMALL))
+                            .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
                             .child("Sort"),
                     )
@@ -915,7 +916,7 @@ impl Shell {
             .gap(px(14.0))
             .child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child(
                         "Type in the search box at the top and press Enter to search AniList, \
@@ -1050,7 +1051,7 @@ impl Shell {
             .px(px(12.0))
             .border_b_1()
             .border_color(hairline(0.08))
-            .text_size(px(layout::TEXT_SMALL))
+            .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint)
             .child(div().flex_1().min_w_0().child("Title"))
             .child(cell(70.0).child("Type"))

@@ -278,6 +278,11 @@ pub struct Settings {
     pub notifications: NotificationSettings,
     pub content: ContentSettings,
     pub history: HistorySettings,
+    /// SET-APP-02 / UI-16..19.
+    pub appearance: AppearanceSettings,
+    /// UI-21: keybinding overrides by action name (`seiton::PlayNext`); an empty list unbinds.
+    /// Actions not listed keep their default keys.
+    pub shortcuts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// What a double or middle click on a list entry does (LIST-15, SET-APP-03).
@@ -339,6 +344,82 @@ impl Default for ListSettings {
     }
 }
 
+/// Light/dark choice (UI-16).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorScheme {
+    /// Follow the OS appearance.
+    System,
+    Light,
+    /// Seiton is dark-first.
+    #[default]
+    Dark,
+}
+
+/// Accent preset (UI-17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentPreset {
+    /// Zeron indigo.
+    #[default]
+    Zeron,
+    Orange,
+    Amber,
+    Green,
+    Cyan,
+    Blue,
+    Pink,
+}
+
+/// Window and popover material (UI-17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceStyle {
+    #[default]
+    Frosted,
+    Opaque,
+}
+
+/// Reduced motion (UI-19).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReducedMotion {
+    /// Follow the OS accessibility setting.
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    pub color_scheme: ColorScheme,
+    pub accent: AccentPreset,
+    pub surface: SurfaceStyle,
+    /// UI font family; empty = bundled Geist, `.SystemUIFont` = the OS UI font (UI-18).
+    pub font_family: String,
+    /// UI base size in px (rem), 12-20; 16 is the design size (UI-18).
+    pub font_size: u8,
+    pub reduced_motion: ReducedMotion,
+    /// Stop animations while the window is in the background (UI-19).
+    pub pause_in_background: bool,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            color_scheme: ColorScheme::Dark,
+            accent: AccentPreset::Zeron,
+            surface: SurfaceStyle::Frosted,
+            font_family: String::new(),
+            font_size: 16,
+            reduced_motion: ReducedMotion::System,
+            pause_in_background: true,
+        }
+    }
+}
+
 /// SET-APP-08: what happens when Seiton starts (SHELL-09/12). The startup library scan is
 /// [`LibrarySettings::scan_at_startup`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +473,17 @@ pub struct ContentSettings {
 pub struct HistorySettings {
     /// Most history rows kept; 0 keeps everything.
     pub limit: u32,
+}
+
+impl AppearanceSettings {
+    pub const MIN_FONT_SIZE: u8 = 12;
+    pub const MAX_FONT_SIZE: u8 = 20;
+
+    /// Base size clamped to 12-20.
+    pub fn font_size(&self) -> u8 {
+        self.font_size
+            .clamp(Self::MIN_FONT_SIZE, Self::MAX_FONT_SIZE)
+    }
 }
 
 /// Episode mapping provider (MATCH-23).
@@ -596,5 +688,48 @@ impl Session {
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         save_json(path, self)
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn old_files_get_appearance_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"app":{"close_to_tray":true}}"#).unwrap();
+        assert_eq!(s.appearance, AppearanceSettings::default());
+        assert_eq!(s.appearance.color_scheme, ColorScheme::Dark);
+        assert!(s.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn appearance_and_shortcuts_round_trip() {
+        let mut s = Settings::default();
+        s.appearance.color_scheme = ColorScheme::System;
+        s.appearance.accent = AccentPreset::Pink;
+        s.appearance.surface = SurfaceStyle::Opaque;
+        s.appearance.font_size = 18;
+        s.appearance.reduced_motion = ReducedMotion::On;
+        s.shortcuts
+            .insert("seiton::PlayNext".into(), vec!["ctrl-p".into()]);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"color_scheme\":\"system\""));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn font_size_is_clamped() {
+        let big = AppearanceSettings {
+            font_size: 40,
+            ..Default::default()
+        };
+        assert_eq!(big.font_size(), 20);
+        let small = AppearanceSettings {
+            font_size: 3,
+            ..Default::default()
+        };
+        assert_eq!(small.font_size(), 12);
     }
 }

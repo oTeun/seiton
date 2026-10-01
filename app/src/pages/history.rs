@@ -12,6 +12,7 @@ use seiton_ui::badge::badge;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::Icon;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::typography::ui_size;
 
 use super::{empty_state, section_title};
 use crate::shell::{Confirm, Shell};
@@ -75,7 +76,7 @@ fn line(
                 .child(div().truncate().child(title))
                 .child(
                     div()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .truncate()
                         .child(details),
@@ -85,7 +86,7 @@ fn line(
         .child(
             div()
                 .flex_none()
-                .text_size(px(layout::TEXT_SMALL))
+                .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_faint)
                 .child(right),
         )
@@ -139,7 +140,7 @@ impl Shell {
                     div()
                         .max_w(px(260.0))
                         .truncate()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.warning)
                         .child(format!("{} (try {})", e, q.attempts))
                 });
@@ -200,7 +201,7 @@ impl Shell {
                     ))
                     .child(if busy {
                         div()
-                            .text_size(px(layout::TEXT_SMALL))
+                            .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
                             .child("Sending updates...")
                             .into_any_element()
@@ -220,7 +221,7 @@ impl Shell {
         } else {
             body.child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child("Every change has been sent to AniList."),
             )

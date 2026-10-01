@@ -12,6 +12,7 @@ use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::Icon;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::typography::ui_size;
 
 use super::empty_state;
 use crate::shell::{ContextMenu, Shell};
@@ -202,7 +203,7 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(div().text_size(px(layout::TEXT_BODY)).child(format!(
+            .child(div().text_size(ui_size(layout::TEXT_BODY)).child(format!(
                 "{} – {}",
                 label(start),
                 label(end - 1)
@@ -232,7 +233,7 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child("Show all airing")
                     .child(
@@ -296,7 +297,7 @@ impl Shell {
                 })
                 .child(
                     div()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(if is_today {
                             theme.text
@@ -330,8 +331,8 @@ impl Shell {
                         .hover(|s| s.bg(wash(0.05)))
                         .child(
                             div()
-                                .text_size(px(layout::TEXT_SMALL))
-                                .line_height(px(15.0))
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .line_height(ui_size(15.0))
                                 .max_h(px(30.0))
                                 .overflow_hidden()
                                 .text_color(if aired { theme.text_muted } else { theme.text })
@@ -342,7 +343,7 @@ impl Shell {
                         )
                         .child(
                             div()
-                                .text_size(px(layout::TEXT_TINY))
+                                .text_size(ui_size(layout::TEXT_TINY))
                                 .text_color(if behind {
                                     theme.warning
                                 } else {

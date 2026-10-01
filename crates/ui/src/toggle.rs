@@ -21,7 +21,7 @@ pub fn toggle_switch(theme: &Theme, id: impl Into<ElementId>, on: bool) -> Div {
         .top(px(INSET))
         .size(px(THUMB))
         .rounded_full()
-        .bg(theme.text)
+        .bg(theme.thumb)
         // Keyed on `on` so each flip replays the travel from the old side.
         .with_animation(
             (id, if on { "on" } else { "off" }),

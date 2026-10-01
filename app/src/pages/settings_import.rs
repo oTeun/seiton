@@ -7,6 +7,7 @@ use gpui::{
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use super::section_title;
 use super::settings::{setting_row, settings_card};
@@ -20,7 +21,7 @@ fn lines(theme: &Theme, lines: Vec<String>) -> Div {
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .text_size(px(layout::TEXT_SMALL))
+        .text_size(ui_size(layout::TEXT_SMALL))
         .text_color(theme.text_muted)
         .children(
             lines

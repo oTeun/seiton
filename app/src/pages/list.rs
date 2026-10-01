@@ -2,6 +2,7 @@
 //! progress/score edits, context menu, column reorder/resize, multi-selection and tooltips.
 //! Both views are virtualized.
 
+use seiton_ui::typography::ui_size;
 use std::sync::Arc;
 
 use gpui::{
@@ -202,7 +203,7 @@ impl Render for DragGhost {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.float_bg())
-                .text_size(px(layout::TEXT_SMALL))
+                .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text)
                 .child(label.clone()),
             None => div(),
@@ -292,7 +293,7 @@ impl Shell {
             .when(selected_count > 1, |el| {
                 el.child(
                     div()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .child(format!("{selected_count} selected")),
                 )
@@ -355,7 +356,7 @@ impl Shell {
             .gap(px(6.0))
             .child(
                 div()
-                    .text_size(px(layout::TEXT_SMALL))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child("Sort"),
             )
@@ -543,7 +544,7 @@ impl Shell {
             .px(px(12.0))
             .border_b_1()
             .border_color(hairline(0.08))
-            .text_size(px(layout::TEXT_SMALL))
+            .text_size(ui_size(layout::TEXT_SMALL))
             .id("table-header")
             .on_mouse_down(
                 MouseButton::Right,
@@ -718,7 +719,7 @@ impl Shell {
                     div()
                         .w(px(52.0))
                         .flex_none()
-                        .text_size(px(layout::TEXT_SMALL))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
                         .child(progress_text.clone()),
                 )
@@ -800,7 +801,7 @@ impl Shell {
             .px(px(12.0))
             .border_b_1()
             .border_color(hairline(0.05))
-            .text_size(px(layout::TEXT_BODY))
+            .text_size(ui_size(layout::TEXT_BODY))
             .when(selected, |el| el.bg(theme.selected_bg()))
             .when(!selected && highlight, |el| {
                 el.bg(super::list_library::highlight_bg(theme)) // LIST-12

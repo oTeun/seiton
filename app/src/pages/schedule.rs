@@ -291,10 +291,11 @@ impl Shell {
                 .rounded(px(layout::PANEL_RADIUS))
                 .border_1()
                 .border_color(if is_today {
-                    theme.accent
+                    theme.accent.opacity(0.5)
                 } else {
                     hairline(0.06)
                 })
+                .when(is_today, |el| el.bg(theme.accent_strong.opacity(0.06)))
                 .child(
                     div()
                         .text_size(ui_size(layout::TEXT_SMALL))
@@ -306,6 +307,15 @@ impl Shell {
                         })
                         .child(label(d0)),
                 );
+            if items.is_empty() {
+                col = col.child(
+                    div()
+                        .px(px(6.0))
+                        .text_size(ui_size(layout::TEXT_TINY))
+                        .text_color(theme.text_faint)
+                        .child("No episodes"),
+                );
+            }
             for (id, title, ep, at, progress) in items {
                 let in_list = progress.is_some();
                 let progress = progress.unwrap_or(u32::MAX);
@@ -333,7 +343,7 @@ impl Shell {
                             div()
                                 .text_size(ui_size(layout::TEXT_SMALL))
                                 .line_height(ui_size(15.0))
-                                .max_h(px(30.0))
+                                .max_h(ui_size(30.0))
                                 .overflow_hidden()
                                 .text_color(if aired { theme.text_muted } else { theme.text })
                                 .when(show_all && in_list, |el| {
@@ -344,6 +354,7 @@ impl Shell {
                         .child(
                             div()
                                 .text_size(ui_size(layout::TEXT_TINY))
+                                .truncate()
                                 .text_color(if behind {
                                     theme.warning
                                 } else {
@@ -368,7 +379,14 @@ impl Shell {
             }
             columns.push(col.into_any_element());
         }
-        body.child(div().flex().flex_row().gap(px(8.0)).children(columns))
+        body.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(8.0))
+                .children(columns),
+        )
     }
 }
 

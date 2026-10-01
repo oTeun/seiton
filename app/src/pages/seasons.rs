@@ -691,8 +691,8 @@ impl Shell {
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .line_height(px(17.0))
-                    .max_h(px(34.0))
+                    .line_height(ui_size(17.0))
+                    .max_h(ui_size(34.0))
                     .overflow_hidden()
                     .child(item.title.clone()),
             )

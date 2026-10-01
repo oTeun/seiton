@@ -129,10 +129,25 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
         .child(
             div()
                 .max_w(px(360.0))
+                .text_center()
                 .text_size(ui_size(layout::TEXT_BODY))
                 .text_color(theme.text_muted)
                 .child(SharedString::from(hint.to_string())),
         )
+}
+
+/// A spinner with a muted label, for pages and sections waiting on the network.
+pub(crate) fn loading_row(theme: &Theme, id: &'static str, label: &str) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .py(px(4.0))
+        .text_size(ui_size(layout::TEXT_BODY))
+        .text_color(theme.text_muted)
+        .child(seiton_ui::loader::spinner(id, 14.0, theme.text_muted))
+        .child(SharedString::from(label.to_string()))
 }
 
 /// Thin progress bar (LIST-05): unknown totals show a 0.8 ratio.
@@ -177,7 +192,8 @@ pub(crate) fn card(
             div()
                 .text_size(ui_size(layout::TEXT_BODY))
                 .line_height(ui_size(17.0))
-                .max_h(px(34.0))
+                // Two lines, always: captions line up across a row of cards.
+                .h(ui_size(34.0))
                 .overflow_hidden()
                 .child(title),
         )

@@ -145,6 +145,7 @@ impl Shell {
             .child(
                 icon_button(theme, Icon::Trash, true)
                     .id(ElementId::from(SharedString::from(format!("lib-del-{i}"))))
+                    .tooltip(seiton_ui::dialog::text_tooltip("Remove from the library"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.state
                             .update(cx, |s, cx| s.remove_library_folder(&folder, cx))

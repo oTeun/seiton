@@ -5,6 +5,7 @@
 
 mod actions;
 mod airing;
+mod app_menu;
 mod appearance;
 mod chrome;
 mod desktop;
@@ -110,6 +111,7 @@ fn main() {
         appearance::init(&settings.appearance, cx);
         actions::bind_keys(cx);
         keymap::init(&settings.shortcuts, cx);
+        app_menu::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         // Closing the last window ends the process (close-to-tray keeps the window alive).
         cx.on_window_closed(|cx, _| {

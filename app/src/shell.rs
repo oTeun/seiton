@@ -294,14 +294,8 @@ impl Render for Shell {
                     cx.notify();
                 }
             }))
-            .on_action(cx.listener(|this, _: &CopyTitle, _, cx| {
-                let title = this
-                    .selected
-                    .and_then(|id| this.state.read(cx).row(id).map(|r| r.title.to_string()));
-                if let Some(t) = title {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
-                }
-            }))
+            .on_action(cx.listener(|this, _: &CopyTitle, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &Score0, _, cx| this.score_selected(0, cx)))
             .on_action(cx.listener(|this, _: &Score1, _, cx| this.score_selected(1, cx)))
             .on_action(cx.listener(|this, _: &Score2, _, cx| this.score_selected(2, cx)))

@@ -37,6 +37,8 @@ pub struct Shell {
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) confirm: Option<Confirm>,
     pub(crate) pages: crate::pages::PageState,
+    /// Search box text per page (NAV-05).
+    pub(crate) page_texts: crate::searchbox::PageTexts,
     /// A re-render is scheduled for when the status message expires.
     message_timer: bool,
     /// Bumped on every bounds change; only the newest pending save writes (SHELL-02).
@@ -85,7 +87,7 @@ impl Shell {
                     this.filter = input.read(cx).value().to_lowercase().into();
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => this.on_search_enter(cx),
+                InputEvent::PressEnter { secondary, .. } => this.on_search_enter(*secondary, cx),
                 _ => {}
             },
         )
@@ -106,6 +108,7 @@ impl Shell {
             menu: None,
             confirm: None,
             pages: crate::pages::PageState::new(window, cx),
+            page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,
             first_frame: true,
@@ -186,10 +189,11 @@ impl Render for Shell {
             window.request_animation_frame();
         }
         if Some(page) != self.last_page {
-            self.last_page = Some(page);
+            let prev = self.last_page.replace(page);
             self.scroll.set_offset(point(px(0.0), px(0.0)));
             self.select_open = None;
             self.menu = None;
+            self.swap_search_text(prev, page, window, cx);
             self.on_page_changed(page, window, cx);
         }
 
@@ -262,14 +266,19 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
             .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
-                if this.menu.take().is_some() || this.select_open.take().is_some() {
+                if this.menu.take().is_some() {
                     cx.notify();
                     return;
                 }
-                this.search.update(cx, |i, cx| i.set_value("", window, cx));
-                this.filter = SharedString::default();
-                cx.notify();
+                if let Some(key) = this.select_open.take() {
+                    // SRCH-02: Esc on an open search filter clears it.
+                    this.clear_search_filter(key, cx);
+                    cx.notify();
+                    return;
+                }
+                this.clear_search_box(window, cx);
             }))
+            .map(|el| Self::with_nav_shortcuts(el, cx))
             .on_action(cx.listener(|this, _: &IncrementEpisode, _, cx| this.step_selected(1, cx)))
             .on_action(cx.listener(|this, _: &DecrementEpisode, _, cx| this.step_selected(-1, cx)))
             .on_action(cx.listener(|this, _: &OpenDetails, _, cx| {

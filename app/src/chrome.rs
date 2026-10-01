@@ -114,7 +114,10 @@ impl Shell {
                     .occlude()
                     .ml(px(12.0))
                     .w(px(320.0))
-                    .child(seiton_ui::input::search_field(&theme, &self.search)),
+                    .child(
+                        seiton_ui::input::search_field(&theme, &self.search)
+                            .child(self.search_clear_button(&theme, cx)),
+                    ),
             );
 
         div()
@@ -158,7 +161,15 @@ impl Shell {
                 }
             })
             .child(cluster)
-            .child(self.render_caption_buttons(frame, window, &theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .h_full()
+                    // NAV-11: AniList profile / stats links.
+                    .child(self.render_profile_button(&theme, cx))
+                    .child(self.render_caption_buttons(frame, window, &theme)),
+            )
             .into_any_element()
     }
 

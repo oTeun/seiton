@@ -51,10 +51,78 @@ impl Default for AppSettings {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LibrarySettings {
     pub folders: Vec<PathBuf>,
+    /// LIBR-05: look for changed files when Seiton starts.
+    pub scan_at_startup: bool,
+    /// LIBR-05: look for changed files every this many minutes; 0 = never.
+    pub rescan_minutes: u32,
+    /// LIBR-07 / SET-LIB-02: watch the folders and rescan when files change.
+    pub watch_folders: bool,
+    /// SET-ADV-02: smaller files are samples or extras, in MiB (Taiga: 10).
+    pub min_file_size_mb: u32,
+    /// MATCH-17: path regex -> anime, checked before the matcher.
+    pub match_rules: Vec<MatchRule>,
+    /// MATCH-17: file name regex -> episode number expression.
+    pub hydration_rules: Vec<HydrationRule>,
+    /// SET-APP-04 / LIST-12: highlight list rows whose next episode is in the library.
+    pub highlight_available: bool,
+    /// SET-APP-04 / LIST-12: and list them first.
+    pub float_available: bool,
+    /// SET-APP-04 / LIST-11: progress bars mark episodes available in the library.
+    pub progress_available: bool,
+    /// SET-APP-04 / LIST-11: progress bars show how far the anime has aired.
+    pub progress_aired: bool,
+}
+
+impl Default for LibrarySettings {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            scan_at_startup: true,
+            rescan_minutes: 30,
+            watch_folders: true,
+            min_file_size_mb: 10,
+            match_rules: Vec::new(),
+            hydration_rules: Vec::new(),
+            highlight_available: true,
+            float_available: false,
+            progress_available: true,
+            progress_aired: true,
+        }
+    }
+}
+
+impl LibrarySettings {
+    /// Minimum video file size in bytes.
+    pub fn min_file_size(&self) -> u64 {
+        u64::from(self.min_file_size_mb) * 1024 * 1024
+    }
+}
+
+/// A matching rule (MATCH-17, Seanime `matching.rules`): files whose full path (with `/`
+/// separators) matches `pattern` belong to `media_id`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MatchRule {
+    pub pattern: String,
+    pub media_id: u32,
+}
+
+/// A hydration rule (MATCH-17, Seanime `hydration.rules`): for files whose name matches
+/// `pattern` (and, when set, that belong to `media_id`), the episode is `episode`, an integer
+/// expression over the capture groups such as `$1 - 12` or `calc($1 + $2)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HydrationRule {
+    pub pattern: String,
+    /// 0 = any anime.
+    pub media_id: u32,
+    pub episode: String,
+    /// "main" (default), "special" or "nc".
+    pub kind: String,
 }
 
 /// What to do when the watched episode is ahead of the next expected one (SET-REC-02).
@@ -82,7 +150,21 @@ pub struct RecognitionSettings {
     pub ask_confirmation: bool,
     pub ignore_outside_library: bool,
     pub episode_ahead: EpisodeAhead,
+    /// NP-13 / SET-REC-04: notify when media is recognized.
+    pub notify_recognized: bool,
+    /// NP-13 / SET-REC-04: notify when media is not recognized.
+    pub notify_not_recognized: bool,
+    /// SET-REC-04 "go to Now Playing": bring Seiton forward when media is recognized.
+    pub show_on_recognized: bool,
+    /// SET-REC-04: bring Seiton forward when media is not recognized.
+    pub show_on_not_recognized: bool,
+    /// SET-ADV-02: notification text; `%title%`, `%episode%`, `%total%`, `%group%`,
+    /// `%resolution%` and `%file%` are replaced.
+    pub notify_format: String,
 }
+
+/// Default recognition notification text.
+pub const DEFAULT_NOTIFY_FORMAT: &str = "%title% · Episode %episode%";
 
 impl Default for RecognitionSettings {
     fn default() -> Self {
@@ -96,6 +178,11 @@ impl Default for RecognitionSettings {
             ask_confirmation: true,
             ignore_outside_library: false,
             episode_ahead: EpisodeAhead::Confirm,
+            notify_recognized: false,
+            notify_not_recognized: true,
+            show_on_recognized: false,
+            show_on_not_recognized: false,
+            notify_format: DEFAULT_NOTIFY_FORMAT.into(),
         }
     }
 }

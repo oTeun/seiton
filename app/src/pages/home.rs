@@ -41,6 +41,7 @@ impl Shell {
             .map(|r| r.anime.clone())
             .or_else(|| self.pages.search.anime(id));
         let source = anime.and_then(|a| self.poster_of(&a, cx));
+        let playing = super::list_library::is_playing(self.state.read(cx), id);
         div()
             .id(ElementId::from(SharedString::from(format!(
                 "{key}-{}",
@@ -56,6 +57,10 @@ impl Shell {
                 title,
                 caption,
             ))
+            .when(playing, |el| {
+                el.relative()
+                    .child(super::list_library::playing_badge(theme))
+            })
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.select(id, cx);
                 if ev.click_count() >= 1 {
@@ -188,9 +193,17 @@ impl Shell {
             ));
 
         let mut body = div().flex().flex_col().gap(px(14.0)).child(summary);
-        body = body
-            .child(section_title(theme, "Continue watching"))
-            .child(self.card_strip(theme, "cw", watching, cx));
+        body = body.child(section_title(theme, "Continue watching"));
+        body = if watching.is_empty() {
+            body.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child("Nothing in Watching. Start something from Planning or Search."),
+            )
+        } else {
+            body.child(self.card_strip(theme, "cw", watching, cx))
+        };
         if !upcoming.is_empty() {
             body = body
                 .child(section_title(theme, "Airing this week"))

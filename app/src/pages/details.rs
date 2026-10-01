@@ -272,6 +272,9 @@ impl DetailsView {
 impl Render for DetailsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
+        // Its own window: follow the user's font and base size like the main window (UI-18).
+        let typography = seiton_ui::typography::Typography::of(cx);
+        window.set_rem_size(px(typography.base_size));
         let id = self.id;
         let Some(anime) = self.anime(cx) else {
             return div()
@@ -280,8 +283,8 @@ impl Render for DetailsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(theme.text_muted)
-                .child("Loading...")
+                .font_family(typography.family.clone())
+                .child(super::loading_row(&theme, "details-loading", "Loading..."))
                 .into_any_element();
         };
         let source = crate::posters::poster_for(&self.state, &anime, cx);
@@ -530,6 +533,7 @@ impl Render for DetailsView {
                 let date_buttons = div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .gap(px(4.0))
                     .child(date_button("start-today", "Started today", true, false, cx))
                     .child(date_button("start-clear", "Clear start", true, true, cx))
@@ -708,10 +712,12 @@ impl Render for DetailsView {
                 .p(px(12.0))
                 .rounded(px(layout::PANEL_RADIUS))
                 .border_1()
-                .border_color(theme.warning)
+                .border_color(theme.danger.opacity(0.3))
+                .bg(theme.danger.opacity(0.05))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .child(format!("Remove {title} from your AniList list?")),
                 )
                 .child(
@@ -737,6 +743,8 @@ impl Render for DetailsView {
             .size_full()
             .bg(theme.surface_dialog)
             .text_color(theme.text)
+            .font_family(typography.family.clone())
+            .text_size(ui_size(layout::TEXT_BODY))
             .overflow_y_scroll()
             .p(px(20.0))
             .flex()

@@ -926,7 +926,7 @@ impl Shell {
             .child(filters)
             .child(toolbar);
         if st.busy {
-            body = body.child(div().text_color(theme.text_muted).child("Searching..."));
+            body = body.child(super::loading_row(theme, "search-busy", "Searching..."));
         }
         if let Some(e) = &st.error {
             body = body.child(notice_chip(theme, false, e.clone()));
@@ -991,9 +991,7 @@ impl Shell {
                     .flex_row()
                     .justify_center()
                     .child(if loading_more {
-                        div()
-                            .text_color(theme.text_muted)
-                            .child("Loading...")
+                        super::loading_row(theme, "search-more-busy", "Loading...")
                             .into_any_element()
                     } else {
                         btn_ghost(theme, "Load more")
@@ -1069,13 +1067,15 @@ impl Shell {
                     "sr-row-{}",
                     id.0
                 ))))
-                .h(px(34.0))
+                .h(px(36.0))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(16.0))
                 .px(px(12.0))
-                .rounded(px(6.0))
+                .border_b_1()
+                .border_color(hairline(0.05))
+                .text_size(ui_size(layout::TEXT_BODY))
                 .cursor_pointer()
                 .when(selected, |el| el.bg(theme.selected_bg()))
                 .when(!selected, |el| el.hover(|s| s.bg(wash(0.04))))

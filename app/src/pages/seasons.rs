@@ -691,8 +691,8 @@ impl Shell {
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .line_height(px(17.0))
-                    .max_h(px(34.0))
+                    .line_height(ui_size(17.0))
+                    .max_h(ui_size(34.0))
                     .overflow_hidden()
                     .child(item.title.clone()),
             )
@@ -736,8 +736,8 @@ impl Shell {
             text = text.child(
                 div()
                     .text_size(ui_size(layout::TEXT_TINY))
-                    .line_height(px(14.0))
-                    .max_h(px(42.0))
+                    .line_height(ui_size(14.0))
+                    .max_h(ui_size(42.0))
                     .overflow_hidden()
                     .text_color(theme.text_faint)
                     .child(synopsis),
@@ -764,6 +764,9 @@ impl Shell {
                 theme.selected_bg()
             } else {
                 theme.surface_card
+            })
+            .when(!selected, |el| {
+                el.hover(|s| s.border_color(theme.border_strong))
             })
             .child(poster(
                 theme,

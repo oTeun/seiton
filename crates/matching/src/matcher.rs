@@ -214,6 +214,12 @@ impl<'a> Matcher<'a> {
 
     /// Score one file against every candidate and return the best match.
     pub fn match_file(&self, lf: &LocalFile) -> MatchOutcome {
+        self.match_file_excluding(lf, &[])
+    }
+
+    /// [`match_file`](Self::match_file) ignoring the media in `exclude` (the torrent examine
+    /// step retries with the next-best candidate when validation rejects the best one).
+    pub fn match_file_excluding(&self, lf: &LocalFile, exclude: &[AnimeId]) -> MatchOutcome {
         if self.container.is_empty() {
             return MatchOutcome::rejected(MatchReason::NoMedia);
         }
@@ -253,7 +259,9 @@ impl<'a> Matcher<'a> {
 
         // User synonyms take priority over scoring (MATCH-11).
         for ft in &file_titles {
-            if let Some(&idx) = self.container.user_synonyms.get(&ft.normalized) {
+            if let Some(&idx) = self.container.user_synonyms.get(&ft.normalized)
+                && !exclude.contains(&self.container.media[idx].id)
+            {
                 let id = self.container.media[idx].id;
                 return MatchOutcome {
                     media_id: Some(id),
@@ -304,7 +312,7 @@ impl<'a> Matcher<'a> {
         for idx in candidates {
             let media = &self.container.media[idx];
             let titles = &self.container.titles[idx];
-            if titles.is_empty() {
+            if titles.is_empty() || exclude.contains(&media.id) {
                 continue;
             }
             let title_score = title_score(&file_titles, titles);

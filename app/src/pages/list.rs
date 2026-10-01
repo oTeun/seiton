@@ -15,7 +15,7 @@ use seiton_ui::menu::{float, popover_card, select_row};
 use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 
-use super::{card, empty_state, progress_bar};
+use super::{card, empty_state};
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, ListView, Row};
 
@@ -223,6 +223,7 @@ pub fn visible_rows(state: &AppState, group: ListGroup, filter: &str) -> Vec<Arc
         let ord = if asc { ord } else { ord.reverse() };
         ord.then_with(|| title(a).cmp(&title(b)))
     });
+    super::list_library::float_available(state, &mut rows); // LIST-12
     rows
 }
 
@@ -544,6 +545,7 @@ impl Shell {
             total.map_or("?".into(), |t| t.to_string())
         );
         let rewatch = row.entry.status.is_rewatching();
+        let highlight = super::list_library::highlight_row(state, row);
 
         let step = |glyph: Icon, delta: i32, cx: &mut Context<Self>| {
             seiton_ui::button::icon_button(theme, glyph, true)
@@ -565,7 +567,7 @@ impl Shell {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .child(progress_bar(theme, row.entry.progress, total))
+            .child(super::list_library::library_progress_bar(theme, state, row)) // LIST-11
             .child(
                 div()
                     .w(px(52.0))
@@ -647,6 +649,9 @@ impl Shell {
             .border_color(hairline(0.05))
             .text_size(px(layout::TEXT_BODY))
             .when(selected, |el| el.bg(theme.selected_bg()))
+            .when(!selected && highlight, |el| {
+                el.bg(super::list_library::highlight_bg(theme)) // LIST-12
+            })
             .when(!selected, |el| el.hover(|s| s.bg(wash(0.04))))
             .child(
                 div()

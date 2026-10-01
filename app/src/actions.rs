@@ -30,6 +30,8 @@ actions!(
         Score7,
         Score8,
         Score9,
+        PlayRandom,
+        RenameFile,
     ]
 );
 
@@ -69,5 +71,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-7", Score7, c),
         KeyBinding::new("secondary-8", Score8, c),
         KeyBinding::new("secondary-9", Score9, c),
+        // LIBR-06 / NAV-07: play a random anime; LIBR-08: rename the selected library file.
+        KeyBinding::new("secondary-r", PlayRandom, c),
+        KeyBinding::new("f2", RenameFile, c),
     ]);
 }

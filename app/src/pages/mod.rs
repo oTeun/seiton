@@ -47,7 +47,7 @@ impl PageState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
             settings: settings::SettingsForm::new(window, cx),
-            search: search::SearchState::default(),
+            search: search::SearchState::new(window, cx),
             seasons: seasons::SeasonsState::default(),
             stats: statistics::StatsState::default(),
             score_open: None,
@@ -278,7 +278,7 @@ impl Shell {
             Page::Seasons => self.load_season(false, cx),
             Page::Statistics => self.load_stats(cx),
             Page::History => {}
-            Page::Search => {}
+            Page::Search => self.search_page_opened(window, cx),
             Page::Library => {}
             Page::Settings => {
                 let s = self.state.read(cx).settings.clone();
@@ -293,27 +293,32 @@ impl Shell {
         }
     }
 
-    /// Enter in the global search box: on the Search page run the query, elsewhere switch
-    /// to Search with it (NAV-05).
-    pub(crate) fn on_search_enter(&mut self, cx: &mut Context<Self>) {
+    /// Enter in the global search box: on the Search page run the query (an empty box browses
+    /// the filters), elsewhere switch to Search with it (NAV-05). `local` is Ctrl+Enter's
+    /// local-only search (SRCH-05).
+    pub(crate) fn on_search_enter(&mut self, local: bool, cx: &mut Context<Self>) {
         let text = self.search.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        let on_search = matches!(self.state.read(cx).page(), Page::Search);
+        if text.is_empty() && !on_search {
             return;
         }
-        if !matches!(self.state.read(cx).page(), Page::Search) {
+        if !on_search {
+            // The Search page's remembered text becomes this query (NAV-05).
+            self.page_texts.set(Page::Search, text.clone());
             self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
         }
-        self.run_search(text, cx);
+        if local {
+            self.run_local_search(text, cx);
+        } else {
+            self.run_search(text, cx);
+        }
     }
 
     /// F5 (NAV-07): refresh what the page shows.
     pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
         match self.state.read(cx).page() {
             Page::Schedule | Page::Home => self.refresh_schedule(true, cx),
-            Page::Search => {
-                let q = self.pages.search.query.clone();
-                self.run_search(q, cx);
-            }
+            Page::Search => self.search_filters_changed(cx),
             Page::Seasons => self.load_season(true, cx),
             Page::Statistics => self.load_stats(cx),
             // Episode availability scanning arrives with the library (M4); until then F5 on

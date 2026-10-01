@@ -27,7 +27,8 @@ mod seasons;
 
 pub use api::{AniListApi, BoxFuture};
 pub use caches::{
-    SCHEDULE_FUTURE_SECS, SCHEDULE_PAST_SECS, SearchOutcome, SearchSource, search_key,
+    SCHEDULE_FUTURE_SECS, SCHEDULE_PAST_SECS, SearchOutcome, SearchSource, matches_local,
+    search_key, sort_local,
 };
 pub use clock::{Clock, SystemClock, TokioClock};
 pub use connectivity::{Connectivity, ConnectivityTracker, PROBE_MAX_SECS, PROBE_MIN_SECS};

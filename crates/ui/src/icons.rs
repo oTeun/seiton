@@ -71,6 +71,7 @@ icons! {
     Bell => "bell",
     Trash => "trash-bin-minimalistic",
     Cloud => "cloud",
+    User => "user-circle",
     SidebarLeft => "sidebar-minimalistic-left",
     Spinner => "spinner",
 }

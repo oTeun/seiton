@@ -94,7 +94,30 @@ impl Sort {
     }
 }
 
-/// Remote search parameters (SRCH-01/02).
+/// AniList's fixed genre list (`GenreCollection`), for the search genre filter (SRCH-04).
+pub const GENRES: [&str; 19] = [
+    "Action",
+    "Adventure",
+    "Comedy",
+    "Drama",
+    "Ecchi",
+    "Fantasy",
+    "Hentai",
+    "Horror",
+    "Mahou Shoujo",
+    "Mecha",
+    "Music",
+    "Mystery",
+    "Psychological",
+    "Romance",
+    "Sci-Fi",
+    "Slice of Life",
+    "Sports",
+    "Supernatural",
+    "Thriller",
+];
+
+/// Remote search parameters (SRCH-01/02/04).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchParams {
     pub text: Option<String>,
@@ -104,6 +127,8 @@ pub struct SearchParams {
     pub statuses: Vec<AiringStatus>,
     pub genres: Vec<String>,
     pub tags: Vec<String>,
+    /// Minimum weighted average score, 1-100 inclusive (SRCH-04). `None` or 0 = no filter.
+    pub min_score: Option<u8>,
     /// `Some(false)` hides adult titles (recommended default), `None` = no filter.
     pub adult: Option<bool>,
     /// `None`: SEARCH_MATCH with text, else START_DATE_DESC.
@@ -157,6 +182,10 @@ impl SearchParams {
         }
         if !self.tags.is_empty() {
             v.insert("tagIn".into(), json!(self.tags));
+        }
+        // AniList only has a strict `averageScore_greater`; one less makes the minimum inclusive.
+        if let Some(min) = self.min_score.filter(|m| *m > 0) {
+            v.insert("averageScoreGreater".into(), json!(min.min(100) - 1));
         }
         if let Some(a) = self.adult {
             v.insert("isAdult".into(), json!(a));
@@ -328,6 +357,59 @@ mod tests {
             ..Default::default()
         };
         assert!(p.variables().get("search").is_none());
+    }
+
+    #[test]
+    fn search_variables_extra_filters() {
+        let p = SearchParams {
+            genres: vec!["Action".into(), "Drama".into()],
+            tags: vec!["Isekai".into()],
+            min_score: Some(70),
+            adult: Some(true),
+            page: 3,
+            per_page: 50,
+            ..Default::default()
+        };
+        assert_eq!(
+            p.variables(),
+            json!({"page": 3, "perPage": 50, "genreIn": ["Action", "Drama"],
+                   "tagIn": ["Isekai"], "averageScoreGreater": 69, "isAdult": true,
+                   "sort": ["START_DATE_DESC"]})
+        );
+        // No score filter at 0; the top is clamped.
+        let p = SearchParams {
+            min_score: Some(0),
+            ..Default::default()
+        };
+        assert!(p.variables().get("averageScoreGreater").is_none());
+        let p = SearchParams {
+            min_score: Some(255),
+            ..Default::default()
+        };
+        assert_eq!(p.variables()["averageScoreGreater"], 99);
+        // No adult filter at all when `None`.
+        assert!(SearchParams::default().variables().get("isAdult").is_none());
+    }
+
+    #[test]
+    fn search_query_declares_every_variable() {
+        let p = SearchParams {
+            text: Some("x".into()),
+            season: Some(SeasonName::Winter),
+            year: Some(2020),
+            formats: vec![MediaFormat::Tv],
+            statuses: vec![AiringStatus::Finished],
+            genres: vec!["Action".into()],
+            tags: vec!["Isekai".into()],
+            min_score: Some(50),
+            adult: Some(false),
+            ..Default::default()
+        };
+        let query = crate::queries::SEARCH_MEDIA;
+        for key in p.variables().as_object().unwrap().keys() {
+            assert!(query.contains(&format!("${key}:")), "{key} not declared");
+            assert!(query.contains(&format!(": ${key}")), "{key} not used");
+        }
     }
 
     #[test]

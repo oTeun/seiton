@@ -159,6 +159,34 @@ pub const TOGGLE: MotionSpec = MotionSpec::new(180, EASE_OUT);
 /// Every hover wash rides this (CSS `transition-colors`).
 pub const HOVER_FADE: MotionSpec = MotionSpec::new(150, EASE_TAILWIND);
 
+/// The user's reduced-motion preference (UI-19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReduceMotion {
+    /// Follow the OS accessibility setting.
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+/// Whether animations should be static: the preference combined with the OS setting,
+/// plus a pause while the window is in the background when `pause_in_background`.
+/// The app feeds the result to `cx.set_reduce_motion`, which every gpui
+/// `with_animation` honours (end state for oneshots, rest state for loops).
+pub fn resolve_reduced_motion(
+    preference: ReduceMotion,
+    system: bool,
+    pause_in_background: bool,
+    window_active: bool,
+) -> bool {
+    let reduced = match preference {
+        ReduceMotion::System => system,
+        ReduceMotion::On => true,
+        ReduceMotion::Off => false,
+    };
+    reduced || (pause_in_background && !window_active)
+}
+
 /// Linear interpolation.
 pub fn lerp(from: f32, to: f32, t: f32) -> f32 {
     from + (to - from) * t
@@ -317,6 +345,26 @@ mod tests {
         let spec = MotionSpec::new(500, EASE).with_delay(150);
         assert_eq!(spec.progress(0.1), 0.0);
         assert_eq!(spec.progress(1.0), 1.0);
+    }
+
+    #[test]
+    fn reduced_motion_resolution() {
+        use ReduceMotion::*;
+        assert!(resolve_reduced_motion(System, true, false, true));
+        assert!(!resolve_reduced_motion(System, false, false, true));
+        assert!(resolve_reduced_motion(On, false, false, true));
+        assert!(
+            !resolve_reduced_motion(Off, true, false, true),
+            "Off ignores the OS"
+        );
+        assert!(
+            resolve_reduced_motion(Off, false, true, false),
+            "background pauses"
+        );
+        assert!(
+            !resolve_reduced_motion(Off, false, false, false),
+            "pause is opt-in"
+        );
     }
 
     #[test]

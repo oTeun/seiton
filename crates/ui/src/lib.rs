@@ -9,11 +9,13 @@ pub mod badge;
 pub mod button;
 pub mod dialog;
 pub mod frost;
+pub mod fuzzy;
 pub mod icons;
 pub mod input;
 pub mod loader;
 pub mod menu;
 pub mod motion;
+pub mod palette;
 pub mod poster;
 pub mod scroll;
 pub mod tabs;
@@ -23,13 +25,16 @@ pub mod typography;
 
 pub use icons::{Assets, Icon, icon};
 pub use theme::{Theme, hairline, ink, layout, wash};
+pub use typography::ui_size;
 
 use gpui::App;
 
-/// Install everything the UI needs: gpui-base infrastructure, the bundled fonts
-/// and the Zeron Dark theme. Call once at startup, before opening a window.
+/// Install everything the UI needs: gpui-base infrastructure, the bundled fonts,
+/// input styling and the Zeron Dark theme (the app then installs the user's
+/// appearance). Call once at startup, before opening a window.
 pub fn init(cx: &mut App) {
     gpui_base::init(cx);
     typography::register_fonts(cx);
+    input::init(cx);
     Theme::dark().install(cx);
 }

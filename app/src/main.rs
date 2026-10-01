@@ -12,6 +12,7 @@ mod nowbar;
 mod pages;
 mod playing;
 mod posters;
+mod searchbox;
 mod services;
 mod shell;
 mod sidebar;

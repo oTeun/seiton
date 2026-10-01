@@ -30,6 +30,17 @@ actions!(
         Score7,
         Score8,
         Score9,
+        OpenLibraryFolder1,
+        OpenLibraryFolder2,
+        OpenLibraryFolder3,
+        OpenLibraryFolder4,
+        OpenLibraryFolder5,
+        OpenLibraryFolder6,
+        OpenLibraryFolder7,
+        OpenLibraryFolder8,
+        OpenLibraryFolder9,
+        NextListTab,
+        PrevListTab,
     ]
 );
 
@@ -69,5 +80,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-7", Score7, c),
         KeyBinding::new("secondary-8", Score8, c),
         KeyBinding::new("secondary-9", Score9, c),
+        // NAV-08: library folders and status tabs.
+        KeyBinding::new("alt-1", OpenLibraryFolder1, c),
+        KeyBinding::new("alt-2", OpenLibraryFolder2, c),
+        KeyBinding::new("alt-3", OpenLibraryFolder3, c),
+        KeyBinding::new("alt-4", OpenLibraryFolder4, c),
+        KeyBinding::new("alt-5", OpenLibraryFolder5, c),
+        KeyBinding::new("alt-6", OpenLibraryFolder6, c),
+        KeyBinding::new("alt-7", OpenLibraryFolder7, c),
+        KeyBinding::new("alt-8", OpenLibraryFolder8, c),
+        KeyBinding::new("alt-9", OpenLibraryFolder9, c),
+        KeyBinding::new("ctrl-tab", NextListTab, c),
+        KeyBinding::new("ctrl-shift-tab", PrevListTab, c),
     ]);
 }

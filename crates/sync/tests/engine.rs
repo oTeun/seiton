@@ -765,3 +765,49 @@ async fn server_trouble_holds_every_push() {
     assert_eq!(h.svc.connectivity(), Connectivity::Online);
     assert_eq!(h.store.queue_len().unwrap(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn adult_anime_follow_the_setting() {
+    let h = Harness::new(SyncConfig::default());
+    h.api.with(|s| {
+        let mut a = anime(9, "Meshi After Dark");
+        a.is_adult = true;
+        s.anime.insert(AnimeId(9), a);
+    });
+    let q = SearchParams {
+        text: Some("meshi".into()),
+        ..Default::default()
+    };
+    let r = h.svc.search(&q).await.unwrap();
+    assert_eq!(
+        r.anime.iter().map(|a| a.id.0).collect::<Vec<_>>(),
+        [2],
+        "hidden by default"
+    );
+    h.svc.set_config(SyncConfig {
+        show_adult: true,
+        ..Default::default()
+    });
+    let r = h.svc.search(&q).await.unwrap();
+    assert_eq!(r.anime.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_now_sends_a_failed_item_at_once() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.fail
+            .push_back(ApiError::GraphQL("Validation error".into()))
+    });
+    h.start();
+    h.edit(1, |e| e.progress = 1);
+    advance(11).await;
+    assert_eq!(saves(&h), ["save:1"]);
+    assert!(h.svc.retry_now(AnimeId(1)));
+    advance(1).await;
+    assert_eq!(saves(&h), ["save:1", "save:1"]);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+}

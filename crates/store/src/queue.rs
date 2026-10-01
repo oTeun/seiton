@@ -341,6 +341,52 @@ impl Store {
     }
 }
 
+impl Store {
+    /// HIST-03 "Merge": keep every queued change locally without sending it. The local
+    /// entries already hold the edits; queued removals are carried out locally. Refuses
+    /// (returns `None`) while an item is in flight. Returns how many items were merged.
+    pub fn queue_merge(&self) -> Result<Option<usize>> {
+        self.write(|tx| {
+            let busy: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM update_queue WHERE in_flight = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            if busy > 0 {
+                return Ok(None);
+            }
+            tx.execute(
+                "DELETE FROM list_entry WHERE pending_delete = 1
+                   AND anime_id IN (SELECT anime_id FROM update_queue WHERE action = 'delete')",
+                [],
+            )?;
+            tx.execute("UPDATE list_entry SET pending_delete = 0", [])?;
+            Ok(Some(tx.execute("DELETE FROM update_queue", [])?))
+        })
+    }
+
+    /// Whether any queued item is being sent right now (edits to the queue wait).
+    pub fn queue_in_flight(&self) -> Result<bool> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM update_queue WHERE in_flight = 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )? > 0)
+        })
+    }
+
+    /// SYNC-11 "click to retry": make the anime's queued item due at `now`.
+    pub fn queue_retry_now(&self, anime_id: AnimeId, now: i64) -> Result<bool> {
+        self.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE update_queue SET next_attempt_at = ?2 WHERE anime_id = ?1 AND in_flight = 0",
+                params![anime_id.0, now],
+            )? > 0)
+        })
+    }
+}
+
 fn clear_flight(conn: &Connection, id: i64, reset_attempts: bool) -> Result<()> {
     conn.execute(
         "UPDATE update_queue SET in_flight = 0, in_flight_action = NULL,

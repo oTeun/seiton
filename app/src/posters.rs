@@ -8,10 +8,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{App, Context, ImageSource, RenderImage};
+use gpui::{App, Context, Entity, ImageSource, RenderImage};
 use seiton_core::Anime;
 
 use crate::shell::Shell;
+use crate::state::AppState;
 
 /// Widest poster the UI draws, in logical pixels (the details page).
 pub const MAX_POSTER_W: f32 = 150.0;
@@ -196,18 +197,23 @@ impl Shell {
     /// The poster for `anime`, requesting it after this frame when it is not known yet.
     /// Posters load lazily as they are drawn, so an evicted one comes back on scroll.
     pub(crate) fn poster_of(&self, anime: &Anime, cx: &mut Context<Self>) -> Option<ImageSource> {
-        let url = anime.cover_url.as_deref()?;
-        let posters = &self.state.read(cx).posters;
-        if let Some(source) = posters.get(url) {
-            return Some(source);
-        }
-        if posters.is_unknown(url) {
-            let url = url.to_owned();
-            let state = self.state.clone();
-            cx.defer(move |cx| state.update(cx, |s, cx| s.request_poster_urls([url], cx)));
-        }
-        None
+        poster_for(&self.state, anime, cx)
     }
+}
+
+/// The poster for `anime` from any view, requesting it after this frame when unknown.
+pub fn poster_for(state: &Entity<AppState>, anime: &Anime, cx: &mut App) -> Option<ImageSource> {
+    let url = anime.cover_url.as_deref()?;
+    let posters = &state.read(cx).posters;
+    if let Some(source) = posters.get(url) {
+        return Some(source);
+    }
+    if posters.is_unknown(url) {
+        let url = url.to_owned();
+        let state = state.clone();
+        cx.defer(move |cx| state.update(cx, |s, cx| s.request_poster_urls([url], cx)));
+    }
+    None
 }
 
 fn image_bytes(image: &RenderImage) -> usize {

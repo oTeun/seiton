@@ -66,6 +66,9 @@ impl SettingsForm {
 }
 
 /// A settings row: title and hint on the left, control on the right.
+/// SET-ACC-01: AniList's sign-up page.
+const SIGNUP_URL: &str = "https://anilist.co/signup";
+
 pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Div {
     div()
         .flex()
@@ -289,19 +292,32 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
                 )
                 .into_any_element(),
-            _ => btn_primary(
-                theme,
-                if busy {
-                    "Waiting for the browser..."
-                } else {
-                    "Log in with AniList"
-                },
-            )
-            .id("login")
-            .when(!busy, |el| {
-                el.on_click(cx.listener(|this, _, _, cx| this.login_in_browser(cx)))
-            })
-            .into_any_element(),
+            _ => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                // SET-ACC-01: a way to sign up when there is no account yet.
+                .child(
+                    btn_ghost(theme, "Create an account")
+                        .id("signup")
+                        .on_click(|_, _, cx| cx.open_url(SIGNUP_URL)),
+                )
+                .child(
+                    btn_primary(
+                        theme,
+                        if busy {
+                            "Waiting for the browser..."
+                        } else {
+                            "Log in with AniList"
+                        },
+                    )
+                    .id("login")
+                    .when(!busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| this.login_in_browser(cx)))
+                    }),
+                )
+                .into_any_element(),
         };
         let expired_hint = match &auth {
             AuthState::Expired(m) => Some(m.clone()),

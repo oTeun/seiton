@@ -98,6 +98,7 @@ fn action_glyph(name: &str) -> Icon {
         "RemoveSelected" => Icon::Trash,
         "OpenDetails" => Icon::Info,
         "Quit" => Icon::Close,
+        "OpenHelp" => Icon::Info,
         _ => Icon::ChevronRight,
     }
 }

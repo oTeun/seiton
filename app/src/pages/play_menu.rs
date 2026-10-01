@@ -4,12 +4,14 @@
 
 use gpui::{
     Context, Div, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    px,
 };
 use seiton_core::{AnimeId, ListStatus};
+use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::menu_row;
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use crate::shell::Shell;
@@ -41,7 +43,81 @@ fn row(
         .child(label.into())
 }
 
+/// Matcher score as shown next to a candidate (synonym hits score infinity).
+pub fn candidate_score(score: f64) -> String {
+    if score.is_finite() {
+        format!("score {score:.2}")
+    } else {
+        "synonym".into()
+    }
+}
+
 impl Shell {
+    /// NP-12: the matcher's candidates for unrecognized media, each with a "This is it"
+    /// button that sets it as now playing (and learns the parsed title as a synonym).
+    /// Shared by the now-playing bar and the Now Playing page.
+    pub(crate) fn candidate_rows(
+        &mut self,
+        theme: &Theme,
+        key: &'static str,
+        candidates: Vec<(AnimeId, SharedString, f64)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut list = div().flex().flex_col();
+        if candidates.is_empty() {
+            return list.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child("No similar anime on your list. Try \"Search for more\"."),
+            );
+        }
+        let last = candidates.len() - 1;
+        for (i, (id, title, score)) in candidates.into_iter().enumerate() {
+            list = list.child(
+                div()
+                    .id((key, i))
+                    .group("np-candidate")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .when(i < last, |el| el.border_b_1().border_color(hairline(0.05)))
+                    .hover(|s| s.bg(wash(0.04)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child(candidate_score(score)),
+                    )
+                    .child(
+                        btn_ghost(theme, "This is it")
+                            .flex_none()
+                            .py(px(3.0))
+                            .id((key, i + 1000))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pages.play.candidates_open = false;
+                                this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
+                            })),
+                    ),
+            );
+        }
+        list
+    }
+
     pub(crate) fn play_menu_items(
         &self,
         theme: &Theme,

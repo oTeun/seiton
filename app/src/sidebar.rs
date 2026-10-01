@@ -56,7 +56,7 @@ fn nav_row(
             // Children align their labels with the parent's label column.
             None => div().w(px(16.0)).flex_none().into_any_element(),
         })
-        .child(div().flex_1().truncate().child(label.into()))
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 
 impl Shell {

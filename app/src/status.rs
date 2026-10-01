@@ -1,7 +1,10 @@
 //! The 24 px status strip under the content card (NAV-06): sync activity, connectivity and
 //! account on the left (highest-priority message wins), the queue on the right.
 
-use gpui::{IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui::{
+    IntoElement, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _,
+    px,
+};
 use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::badge::{badge, badge_accent};
 use seiton_ui::icons::{Icon, icon};
@@ -103,7 +106,15 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
                 .items_center()
                 .gap(px(8.0))
                 .text_color(theme.text_muted)
-                .child(SharedString::from("Queue"))
+                // NAV-04: the main menu's switches, when off.
+                .when(!s.settings.recognition.detection_enabled, |el| {
+                    el.child(SharedString::from("Detection off"))
+                })
+                .child(SharedString::from(if s.settings.account.sync_enabled {
+                    "Queue"
+                } else {
+                    "Queue (sending paused)"
+                }))
                 .child(if s.queue_len > 0 {
                     badge_accent(theme, s.queue_len.to_string())
                 } else {

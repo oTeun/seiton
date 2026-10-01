@@ -168,14 +168,11 @@ impl Shell {
         let loc = self.pages.browser.location.min(folders.len() - 1);
         let root = folders[loc].clone();
 
-        let mut chips = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        // The folder picker uses the same segmented tabs as the list view switcher.
+        let mut chips = seiton_ui::tabs::tab_bar().flex_wrap();
         for (i, f) in folders.iter().enumerate() {
             let label = f.display().to_string();
-            let chip = if i == loc {
-                btn_primary(theme, label)
-            } else {
-                btn_ghost(theme, label)
-            };
+            let chip = seiton_ui::tabs::tab(theme, label, i == loc);
             chips = chips.child(
                 chip.id(ElementId::from(SharedString::from(format!("lib-loc-{i}"))))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -193,7 +190,9 @@ impl Shell {
             .child(section_title(theme, "Files"))
             .child(chips);
         if !root.is_dir() {
-            return body.child(div().text_color(theme.warning).child(
+            return body.child(seiton_ui::badge::notice_chip(
+                theme,
+                true,
                 "This folder is not available right now; its files are kept until it returns.",
             ));
         }
@@ -206,9 +205,9 @@ impl Shell {
             .py(px(4.0))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint)
-            .child(div().flex_1().child("Name"))
-            .child(div().w(px(220.0)).child("Anime"))
-            .child(div().w(px(70.0)).child("Episode"));
+            .child(div().flex_1().min_w_0().child("Name"))
+            .child(div().w(px(220.0)).flex_none().child("Anime"))
+            .child(div().w(px(70.0)).flex_none().child("Episode"));
         let mut list = div()
             .flex()
             .flex_col()
@@ -220,6 +219,7 @@ impl Shell {
             list = list.child(
                 div()
                     .p(px(12.0))
+                    .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
                     .child("This folder is empty."),
             );
@@ -315,6 +315,7 @@ impl Shell {
         let name_cell: AnyElement = match renaming {
             Some(input) => div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .gap(px(6.0))
@@ -376,6 +377,7 @@ impl Shell {
                     .child(
                         div()
                             .w(px(220.0))
+                            .flex_none()
                             .truncate()
                             .text_color(theme.text_muted)
                             .child(anime_label),
@@ -383,6 +385,8 @@ impl Shell {
                     .child(
                         div()
                             .w(px(70.0))
+                            .flex_none()
+                            .truncate()
                             .text_color(theme.text_muted)
                             .child(episode_label),
                     ),

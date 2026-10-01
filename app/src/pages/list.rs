@@ -687,6 +687,7 @@ impl Shell {
         );
         let rewatch = row.entry.status.is_rewatching();
         let highlight = super::list_library::highlight_row(state, row);
+        let playing = super::list_library::is_playing(state, id);
         let segments = super::list_library::progress_segments(state, row);
 
         let step = |glyph: Icon, delta: i32, cx: &mut Context<Self>| {
@@ -817,7 +818,24 @@ impl Shell {
                     .items_center()
                     .gap(px(6.0))
                     .tooltip(text_tooltip(title_tooltip(row)))
-                    .child(div().truncate().child(row.title.clone()))
+                    // LIST-12: the row of the anime playing in mpv.
+                    .when(playing, |el| {
+                        el.child(
+                            icon(Icon::Play)
+                                .flex_none()
+                                .size(px(12.0))
+                                .text_color(theme.accent),
+                        )
+                    })
+                    .child(
+                        div()
+                            .truncate()
+                            .when(playing, |el| {
+                                el.text_color(theme.accent)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                            })
+                            .child(row.title.clone()),
+                    )
                     .when(rewatch, |el| {
                         el.child(seiton_ui::badge::badge(theme, "Rewatching"))
                     }),
@@ -1014,6 +1032,7 @@ impl Shell {
     fn card_item(&mut self, theme: &Theme, row: &Arc<Row>, cx: &mut Context<Self>) -> AnyElement {
         let id = row.anime.id;
         let selected = self.row_selected(id);
+        let playing = super::list_library::is_playing(self.state.read(cx), id);
         let source = self.poster_of(&row.anime, cx);
         let el = div()
             .id(ElementId::from(SharedString::from(format!(
@@ -1031,7 +1050,11 @@ impl Shell {
                 CARD_W,
                 row.title.clone(),
                 caption(row),
-            ));
+            ))
+            .when(playing, |el| {
+                el.relative()
+                    .child(super::list_library::playing_badge(theme))
+            });
         Self::row_events(el, id, cx).into_any_element()
     }
 }

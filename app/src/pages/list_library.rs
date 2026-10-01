@@ -32,6 +32,36 @@ pub(crate) fn float_available(state: &AppState, rows: &mut [Arc<Row>]) {
     }
 }
 
+/// LIST-12: the anime mpv is playing right now (recognized).
+pub(crate) fn is_playing(state: &AppState, id: seiton_core::AnimeId) -> bool {
+    state
+        .now
+        .recognized
+        .as_ref()
+        .is_some_and(|r| r.anime_id == id)
+}
+
+/// LIST-12: the now-playing mark over a poster's top-left corner (cards on the list and Home).
+pub(crate) fn playing_badge(theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .top(px(6.0))
+        .left(px(6.0))
+        .size(px(22.0))
+        .rounded_full()
+        .bg(theme.accent_strong)
+        .border_1()
+        .border_color(ink(0.2))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            seiton_ui::icons::icon(seiton_ui::icons::Icon::Play)
+                .size(px(11.0))
+                .text_color(gpui::white()),
+        )
+}
+
 /// Background of a highlighted row.
 pub(crate) fn highlight_bg(theme: &Theme) -> gpui::Hsla {
     theme.accent_wash

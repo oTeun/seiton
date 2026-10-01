@@ -16,6 +16,9 @@ use super::empty_state;
 use super::settings::{setting_row, settings_card};
 use crate::shell::Shell;
 
+/// How many matcher candidates the page lists (NP-12).
+const CANDIDATES: usize = 10;
+
 /// Plain-language session phase.
 pub fn phase_text(phase: Phase) -> String {
     let clock = |s: u32| format!("{}:{:02}", s / 60, s % 60);
@@ -96,12 +99,13 @@ impl Shell {
             .child(player);
 
         if recognized.is_none() && unrecognized.is_none() {
-            return body.child(empty_state(
+            // Centred under the 720 px cards above, not the whole page.
+            return body.child(div().max_w(px(720.0)).flex().child(empty_state(
                 theme,
                 Icon::Play,
                 "Nothing playing",
                 "Play an episode in mpv (or use Play next on a list entry) and it shows up here.",
-            ));
+            )));
         }
 
         // ---- recognition details ----
@@ -160,20 +164,43 @@ impl Shell {
             (None, Some(_)) => rec.child(setting_row(
                 theme,
                 "Matched anime",
-                "Right-click the anime in your list and choose \"This is what's playing\".",
+                "Pick it below, or right-click it in your list and choose \"This is what's                  playing\".",
                 value(theme, "Not recognized"),
             )),
             _ => rec,
         };
-        rec = rec.child(setting_row(
-            theme,
-            "Candidates",
-            "Other anime the matcher considered (coming later).",
-            value(theme, "-"),
-        ));
         body = body
             .child(super::section_title(theme, "Recognition"))
             .child(rec);
+
+        // ---- NP-12: candidates for unrecognized media ----
+        if unrecognized.is_some() {
+            let candidates = self
+                .state
+                .update(cx, |s, _| s.unrecognized_candidates(CANDIDATES));
+            let rows = self.candidate_rows(theme, "np-page-cand", candidates, cx);
+            body = body
+                .child(
+                    div()
+                        .max_w(px(720.0))
+                        .flex()
+                        .flex_row()
+                        .items_end()
+                        .justify_between()
+                        .child(super::section_title(theme, "Is it one of these?"))
+                        .child(
+                            btn_ghost(theme, "Search for more")
+                                .id("np-page-search-more")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(q) = this.state.read(cx).unrecognized_query() {
+                                        this.search.update(cx, |i, cx| i.set_value(q, window, cx));
+                                        this.on_search_enter(false, cx);
+                                    }
+                                })),
+                        ),
+                )
+                .child(settings_card(theme).overflow_hidden().child(rows));
+        }
 
         // ---- update session ----
         if let Some(r) = recognized {

@@ -115,6 +115,8 @@ pub struct AppState {
     pub library_busy: bool,
     /// A scan was requested while one was running; run again when it finishes.
     pub(crate) library_rescan: bool,
+    /// Scan progress, watcher, play/recognition extras (LIBR-05..08, NP-10/12/13).
+    pub lib: crate::library_ops::LibraryRuntime,
     pub tray: Option<seiton_platform::tray::Tray>,
     pub window_active: bool,
 }
@@ -150,6 +152,7 @@ impl AppState {
             library: None,
             library_busy: false,
             library_rescan: false,
+            lib: Default::default(),
             tray: None,
             window_active: true,
         };

@@ -10,6 +10,7 @@ pub mod button;
 pub mod dialog;
 pub mod frost;
 pub mod fuzzy;
+pub mod i18n;
 pub mod icons;
 pub mod input;
 pub mod loader;

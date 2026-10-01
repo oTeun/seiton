@@ -463,7 +463,73 @@ impl Shell {
                 el.child(float("language-menu", card, 34.0))
             })
             .into_any_element();
+        // SHELL-13: UI language; the catalog switches at once, already-built text on restart.
+        let ui_langs = seiton_ui::i18n::available(Some(
+            &self.state.read(cx).services.dirs.root().join("locales"),
+        ));
+        let ui_code = settings.app.language.clone();
+        let ui_open = self.select_open == Some("ui-language");
+        let ui_current = ui_langs
+            .iter()
+            .find(|(c, _)| *c == ui_code)
+            .map_or_else(|| "English".to_string(), |(_, n)| n.clone());
+        let ui_language_select = div()
+            .relative()
+            .w(px(160.0))
+            .child(
+                select_trigger(theme, ui_current, ui_open)
+                    .id("ui-language-select")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_open = if this.select_open == Some("ui-language") {
+                            None
+                        } else {
+                            Some("ui-language")
+                        };
+                        cx.notify();
+                    })),
+            )
+            .when(ui_open, |el| {
+                let card = popover_card(theme)
+                    .w(px(160.0))
+                    .children(ui_langs.into_iter().map(|(code, name)| {
+                    let selected = code == ui_code;
+                    select_row(theme, name, selected)
+                        .id(ElementId::from(SharedString::from(format!(
+                            "ui-language-{code}"
+                        ))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_open = None;
+                            let code = code.clone();
+                            this.state.update(cx, |s, cx| {
+                                let dir = s.services.dirs.root().join("locales");
+                                match seiton_ui::i18n::set_language(&code, Some(&dir)) {
+                                    Ok(()) => {
+                                        s.settings.app.language = code;
+                                        s.save_settings();
+                                        s.flash(
+                                            seiton_ui::i18n::tr_owned(
+                                                "Restart Seiton to apply the language everywhere.",
+                                            ),
+                                            false,
+                                        );
+                                    }
+                                    Err(e) => s.flash(e, true),
+                                }
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }))
+                }));
+                el.child(float("ui-language-menu", card, 34.0))
+            })
+            .into_any_element();
         let app = settings_card(theme)
+            .child(setting_row(
+                theme,
+                "Language",
+                "Language of Seiton's menus and pages. Add catalogs in the data folder's locales folder.",
+                ui_language_select,
+            ))
             .child(setting_row(
                 theme,
                 "Title language",

@@ -108,6 +108,13 @@ fn main() {
         services::spawn_sync(&services, &runtime);
         startup_mark("services started");
         seiton_ui::init(cx);
+        // SHELL-13: before any text is built.
+        if let Err(e) = seiton_ui::i18n::set_language(
+            &settings.app.language,
+            Some(&dirs.root().join("locales")),
+        ) {
+            tracing::warn!("language {:?}: {e}", settings.app.language);
+        }
         appearance::init(&settings.appearance, cx);
         actions::bind_keys(cx);
         keymap::init(&settings.shortcuts, cx);

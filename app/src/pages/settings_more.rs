@@ -721,6 +721,8 @@ impl Shell {
             .child(cache)
             .child(section_title(theme, "Network"))
             .child(proxy)
+            .child(self.settings_system(theme, cx))
+            .child(self.settings_import(theme, cx))
             .child(section_title(theme, "About"))
             .child(self.about_section(theme, cx))
     }

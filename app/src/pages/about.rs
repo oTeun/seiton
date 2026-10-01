@@ -52,6 +52,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.open_notices(cx)))
                     .into_any_element(),
             ))
+            .child(self.update_row(theme, cx))
             .child(setting_row(
                 theme,
                 "Data folder",
@@ -62,6 +63,43 @@ impl Shell {
                     .into_any_element(),
             ))
             .child(div().h(px(4.0)))
+    }
+
+    /// SHELL-12: "Check for updates" and the release found, if any (never downloads).
+    fn update_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        use crate::system::{SystemState, UpdateStatus};
+        let status = cx
+            .try_global::<SystemState>()
+            .map(|g| g.update.clone())
+            .unwrap_or_default();
+        let hint = match &status {
+            UpdateStatus::Unknown => "Look for a newer release on GitHub.".to_string(),
+            UpdateStatus::Checking => "Checking...".to_string(),
+            UpdateStatus::UpToDate => format!("Seiton {VERSION} is the latest release."),
+            UpdateStatus::Available(r) => format!(
+                "Seiton {} is available{}. Download it from the release page.",
+                r.version,
+                if r.prerelease { " (pre-release)" } else { "" }
+            ),
+            UpdateStatus::Failed(e) => format!("Could not check: {e}"),
+        };
+        let control = match status {
+            UpdateStatus::Available(r) if !r.url.is_empty() => {
+                let url = r.url.clone();
+                btn_ghost(theme, "Open release page")
+                    .id("about-release")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                    .into_any_element()
+            }
+            _ => btn_ghost(theme, "Check for updates")
+                .id("about-check-updates")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let state = this.state.clone();
+                    crate::system::check_for_updates(&state, true, cx);
+                }))
+                .into_any_element(),
+        };
+        setting_row(theme, "Updates", &hint, control)
     }
 
     /// Write the notices next to the data and open them in the system text viewer.

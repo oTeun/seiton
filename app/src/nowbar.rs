@@ -21,27 +21,109 @@ fn clock(secs: u32) -> String {
 impl Shell {
     pub(crate) fn render_now_playing(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = Theme::of(cx).clone();
+        // NP-12: candidate picker for unrecognized media.
+        let candidates =
+            if self.pages.play.candidates_open && self.state.read(cx).now.unrecognized.is_some() {
+                self.state.update(cx, |s, _| s.unrecognized_candidates(8))
+            } else {
+                Vec::new()
+            };
         let state = self.state.read(cx);
         let now = &state.now;
 
         if let Some(name) = now.unrecognized.clone() {
+            let open = self.pages.play.candidates_open;
+            let unrecognized = bar(&theme)
+                .child(icon(Icon::Warning).size(px(18.0)).text_color(theme.warning))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().child(format!("Not recognized: {name}")))
+                        .child(
+                            div()
+                                .text_size(px(layout::TEXT_SMALL))
+                                .text_color(theme.text_muted)
+                                .child("Pick the anime, or right-click it in your list and choose \"This is what's playing\"."),
+                        ),
+                )
+                .child(
+                    btn_primary(&theme, if open { "Hide" } else { "Choose anime..." })
+                        .id("np-choose")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pages.play.candidates_open = !this.pages.play.candidates_open;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    btn_ghost(&theme, "Search for more")
+                        .id("np-search-more")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pages.play.candidates_open = false;
+                            if let Some(q) = this.state.read(cx).unrecognized_query() {
+                                this.search.update(cx, |i, cx| i.set_value(q, window, cx));
+                                this.on_search_enter(cx);
+                            }
+                        })),
+                );
+            if !open {
+                return Some(unrecognized.into_any_element());
+            }
+            let mut list = div()
+                .mt(px(6.0))
+                .flex()
+                .flex_col()
+                .rounded(px(layout::PANEL_RADIUS))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.bg)
+                .py(px(4.0));
+            if candidates.is_empty() {
+                list = list.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .text_color(theme.text_muted)
+                        .child("No similar anime on your list. Try \"Search for more\"."),
+                );
+            }
+            for (i, (id, title, score)) in candidates.into_iter().enumerate() {
+                let score = if score.is_finite() {
+                    format!("{score:.2}")
+                } else {
+                    "synonym".into()
+                };
+                list = list.child(
+                    div()
+                        .id(("np-cand", i))
+                        .flex()
+                        .flex_row()
+                        .gap(px(12.0))
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.element_hover))
+                        .child(div().flex_1().truncate().child(title))
+                        .child(
+                            div()
+                                .text_size(px(layout::TEXT_SMALL))
+                                .text_color(theme.text_muted)
+                                .child(format!("score {score}")),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pages.play.candidates_open = false;
+                            this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
+                        })),
+                );
+            }
             return Some(
-                bar(&theme)
-                    .child(icon(Icon::Warning).size(px(18.0)).text_color(theme.warning))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().child(format!("Not recognized: {name}")))
-                            .child(
-                                div()
-                                    .text_size(px(layout::TEXT_SMALL))
-                                    .text_color(theme.text_muted)
-                                    .child("Right-click the anime in your list and choose \"This is what's playing\"."),
-                            ),
-                    )
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .child(unrecognized)
                     .into_any_element(),
             );
         }
@@ -52,6 +134,7 @@ impl Shell {
         let source = anime.and_then(|a| self.poster_of(&a, cx));
         let total = rec.total.map_or("?".to_string(), |t| t.to_string());
         let id = rec.anime_id;
+        let changes_status = self.state.read(cx).update_changes_status(id, rec.number);
         let (status, problem): (SharedString, bool) = match phase {
             Phase::Idle => ("".into(), false),
             Phase::Countdown { remaining, paused } => (
@@ -103,6 +186,32 @@ impl Shell {
                             .id("np-cancel")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.cancel_update(cx))
+                            })),
+                    )
+                },
+            )
+            // NP-10: keep the status, or stop asking.
+            .when(
+                matches!(phase, Phase::Confirming(ConfirmReason::Asked)) && changes_status,
+                |el| {
+                    el.child(
+                        btn_ghost(&theme, "Keep status")
+                            .id("np-keep")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state
+                                    .update(cx, |s, cx| s.accept_update_keep_status(cx))
+                            })),
+                    )
+                },
+            )
+            .when(
+                matches!(phase, Phase::Confirming(ConfirmReason::Asked)),
+                |el| {
+                    el.child(
+                        btn_ghost(&theme, "Update, don't ask again")
+                            .id("np-dont-ask")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.accept_update_dont_ask(cx))
                             })),
                     )
                 },

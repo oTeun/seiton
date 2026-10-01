@@ -166,11 +166,26 @@ impl Shell {
                     .gap(px(8.0))
                     .child(section_title(theme, "Library folders"))
                     .child(div().flex_1())
+                    // LIBR-05 scan menu: changed files, or everything again.
                     .child(
-                        btn_ghost(theme, if busy { "Scanning..." } else { "Scan now" })
-                            .id("library-scan")
+                        btn_ghost(
+                            theme,
+                            if busy {
+                                "Scanning..."
+                            } else {
+                                "Scan for changes"
+                            },
+                        )
+                        .id("library-scan")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |s, cx| s.scan_library(false, cx))
+                        })),
+                    )
+                    .child(
+                        btn_ghost(theme, "Full rescan")
+                            .id("library-rescan-all")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.rebuild_library(cx))
+                                this.state.update(cx, |s, cx| s.scan_library(true, cx))
                             })),
                     )
                     .child(
@@ -180,6 +195,58 @@ impl Shell {
                     ),
             )
             .child(card);
+        // MATCH-16: scan progress, or the last scan's summary.
+        let (progress, summary, rule_errors) = {
+            let l = &self.state.read(cx).lib;
+            (l.progress, l.summary.clone(), l.rule_errors.len())
+        };
+        let status = match (progress, summary) {
+            (Some(stage), _) => format!("{}... ({}%)", stage.label(), stage.percent()),
+            (None, Some(s)) => {
+                let mut t = format!(
+                    "{} files: {} recognized, {} not recognized",
+                    s.recognized + s.unrecognized,
+                    s.recognized,
+                    s.unrecognized
+                );
+                if s.locked > 0 {
+                    t.push_str(&format!(", {} locked", s.locked));
+                }
+                if s.ignored > 0 {
+                    t.push_str(&format!(", {} ignored", s.ignored));
+                }
+                if s.shelved > 0 {
+                    t.push_str(&format!(", {} on unavailable drives", s.shelved));
+                }
+                t.push_str(&format!(
+                    " · last scan parsed {} and kept {} in {:.1} s",
+                    s.parsed,
+                    s.unchanged,
+                    s.millis as f64 / 1000.0
+                ));
+                t
+            }
+            (None, None) => String::new(),
+        };
+        if !status.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(px(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(status),
+            );
+        }
+        if rule_errors > 0 {
+            body = body.child(
+                div()
+                    .text_size(px(layout::TEXT_SMALL))
+                    .text_color(theme.warning)
+                    .child(format!(
+                        "{rule_errors} matching rule(s) are invalid; see Settings > Matching rules."
+                    )),
+            );
+        }
+        body = body.child(self.library_browser(theme, cx));
         let state = self.state.read(cx);
         let Some(index) = state.library.clone() else {
             return body.child(div().text_color(theme.text_muted).child(if busy {

@@ -260,6 +260,12 @@ impl Render for Shell {
                     this.state.update(cx, |s, cx| s.play_next(id, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &PlayRandom, _, cx| {
+                this.state.update(cx, |s, cx| s.play_random_anime(cx));
+            }))
+            .on_action(cx.listener(|this, _: &RenameFile, window, cx| {
+                this.rename_selected_file(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
             .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
                 if this.menu.take().is_some() || this.select_open.take().is_some() {

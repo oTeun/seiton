@@ -5,10 +5,14 @@ mod details;
 mod history;
 mod home;
 mod library;
+mod library_browser;
 mod list;
+mod list_library;
+mod play_menu;
 mod schedule;
 mod search;
 mod settings;
+mod settings_library;
 mod settings_more;
 
 use gpui::{
@@ -42,6 +46,12 @@ pub struct PageState {
     pub details_form: details::DetailsForm,
     /// Position of the column show/hide menu (LIST-02), when open.
     pub column_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// Library page file browser (LIBR-08).
+    pub browser: library_browser::LibraryBrowser,
+    /// Play submenu of the context menu and the now-playing candidate picker (LIBR-06, NP-12).
+    pub play: play_menu::PlayMenuState,
+    /// Library settings section fields (MATCH-17, SET-LIB-02, SET-REC-04).
+    pub library_settings: settings_library::LibraryForm,
 }
 
 impl PageState {
@@ -54,6 +64,9 @@ impl PageState {
             details_loaded: None,
             details_form: details::DetailsForm::new(window, cx),
             column_menu: None,
+            browser: Default::default(),
+            play: Default::default(),
+            library_settings: settings_library::LibraryForm::new(window, cx),
         }
     }
 }
@@ -279,6 +292,7 @@ impl Shell {
                     cx,
                 );
                 self.pages.settings.more.sync_from(&s, window, cx);
+                self.pages.library_settings.sync_from(&s, window, cx);
             }
         }
     }
@@ -308,9 +322,11 @@ impl Shell {
                 let q = self.pages.search.query.clone();
                 self.run_search(q, cx);
             }
-            // Episode availability scanning arrives with the library (M4); until then F5 on
-            // the list synchronizes.
-            Page::AnimeList(_) | Page::History | Page::Library | Page::Settings => {
+            // NAV-07: F5 on the list and the library scans for episodes (LIBR-05).
+            Page::AnimeList(_) | Page::Library => {
+                self.state.update(cx, |s, cx| s.scan_library(false, cx));
+            }
+            Page::History | Page::Settings => {
                 self.state.read(cx).services.sync.synchronize();
             }
         }
@@ -442,14 +458,8 @@ impl Shell {
         let unrecognized = state.now.unrecognized.is_some();
         card = card.child(menu_separator());
         if in_list {
-            card = card.child(
-                item("play-next", Some(Icon::Play), "Play next episode".into()).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        this.state.update(cx, |s, cx| s.play_next(id, cx));
-                    }),
-                ),
-            );
+            // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).
+            card = self.play_menu_items(&theme, card, id, cx);
         }
         card = card.child(
             item("open-folder", Some(Icon::Folder), "Open folder".into()).on_click(cx.listener(

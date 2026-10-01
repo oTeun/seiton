@@ -9,7 +9,9 @@ pub enum Page {
     AnimeList(ListGroup),
     Schedule,
     Search,
+    Seasons,
     History,
+    Statistics,
     Library,
     Settings,
 }
@@ -21,7 +23,9 @@ impl Page {
             Page::AnimeList(group) => group.name(),
             Page::Schedule => "Schedule",
             Page::Search => "Search",
+            Page::Seasons => "Seasons",
             Page::History => "History",
+            Page::Statistics => "Statistics",
             Page::Library => "Library",
             Page::Settings => "Settings",
         }

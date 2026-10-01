@@ -14,6 +14,7 @@ pub mod html;
 pub mod ids;
 pub mod score;
 pub mod season;
+pub mod stats;
 
 pub use anime::{Anime, AnimeUserSettings, NextAiring, Relation, Tag, Titles, Trailer};
 pub use date::{FuzzyDate, jst_today};
@@ -24,7 +25,7 @@ pub use enums::{
 };
 pub use ids::{AnimeId, EntryId};
 pub use score::ScoreFormat;
-pub use season::{Season, SeasonName};
+pub use season::{Season, SeasonName, SeasonSelector};
 
 /// Highest plausible episode count (Taiga `kMaxEpisodeCount`).
 pub const MAX_EPISODE_COUNT: u32 = 1900;

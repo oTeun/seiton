@@ -258,6 +258,32 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
+/// SEAS-02/03: Seasons page state. Ids are owned by the app; unknown values fall back to
+/// its defaults.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeasonsViewState {
+    /// Last shown season as `"FALL 2024"`; empty = the current season.
+    pub season: String,
+    /// `airing_status`, `list_status` or `type`.
+    pub group_by: String,
+    /// `airing_date`, `episodes`, `popularity`, `score` or `title`.
+    pub sort_by: String,
+    /// `images` or `details`.
+    pub view: String,
+}
+
+impl Default for SeasonsViewState {
+    fn default() -> Self {
+        Self {
+            season: String::new(),
+            group_by: "type".into(),
+            sort_by: "popularity".into(),
+            view: "images".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
@@ -267,6 +293,8 @@ pub struct Session {
     pub list: ListViewState,
     pub last_page: String,
     pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub seasons: SeasonsViewState,
 }
 
 // ---- file io ----------------------------------------------------------------------------

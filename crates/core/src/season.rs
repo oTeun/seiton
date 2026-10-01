@@ -170,6 +170,85 @@ impl Season {
     }
 }
 
+impl Season {
+    /// Whether a start date falls inside this season (SEAS-05). `None` when the date is too
+    /// vague to tell (no year or no month) or the season is not fully known.
+    pub fn contains(&self, date: &FuzzyDate) -> Option<bool> {
+        if !self.is_known() || date.year == 0 || date.month == 0 {
+            return None;
+        }
+        Some(Season::from_date(date) == *self)
+    }
+
+    /// The Seasons page selector (SEAS-02): the upcoming and current season, then every
+    /// year from the upcoming season's year back to `first_year` with its four seasons, then
+    /// decades (listing their years) back to `first_decade`. Seasons after the upcoming one
+    /// are left out.
+    pub fn selector(current: Season, first_year: u16, first_decade: u16) -> SeasonSelector {
+        let next = current.next();
+        let latest = vec![next, current];
+        let top = next.year.max(current.year);
+        let years = (first_year..=top)
+            .rev()
+            .map(|year| {
+                let seasons = [
+                    SeasonName::Winter,
+                    SeasonName::Spring,
+                    SeasonName::Summer,
+                    SeasonName::Fall,
+                ]
+                .into_iter()
+                .map(|n| Season::new(n, year))
+                .filter(|s| *s <= next)
+                .collect();
+                (year, seasons)
+            })
+            .collect();
+        let last_decade = first_year.saturating_sub(1) / 10 * 10;
+        let decades = (first_decade / 10..=last_decade / 10)
+            .rev()
+            .map(|d| d * 10)
+            .map(|decade| {
+                let years = (decade..=decade + 9)
+                    .rev()
+                    .filter(|y| *y < first_year)
+                    .collect();
+                (decade, years)
+            })
+            .collect();
+        SeasonSelector {
+            latest,
+            years,
+            decades,
+        }
+    }
+
+    /// Stable text form for settings files: `"FALL 2024"`. Unknown parts give `None`.
+    pub fn to_key(&self) -> Option<String> {
+        let name = self.name?;
+        (self.year != 0).then(|| format!("{} {}", name.as_str(), self.year))
+    }
+
+    /// Inverse of [`Season::to_key`].
+    pub fn from_key(key: &str) -> Option<Season> {
+        let (name, year) = key.trim().split_once(' ')?;
+        let name = SeasonName::from_anilist(name)?;
+        let year: u16 = year.trim().parse().ok().filter(|y| *y > 0)?;
+        Some(Season::new(name, year))
+    }
+}
+
+/// Menu structure for choosing a season (see [`Season::selector`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeasonSelector {
+    /// Upcoming, then current season.
+    pub latest: Vec<Season>,
+    /// Newest year first, each with its selectable seasons (Winter..Fall).
+    pub years: Vec<(u16, Vec<Season>)>,
+    /// Newest decade first (`2000` = the 2000s), each with its years newest first.
+    pub decades: Vec<(u16, Vec<u16>)>,
+}
+
 impl Ord for Season {
     fn cmp(&self, other: &Self) -> Ordering {
         if self.year != other.year {
@@ -312,6 +391,61 @@ mod tests {
             }
         );
         assert_eq!(v[5], Season::UNKNOWN);
+    }
+
+    #[test]
+    fn contains_uses_shifted_seasons() {
+        let winter = Season::new(SeasonName::Winter, 2024);
+        assert_eq!(winter.contains(&FuzzyDate::new(2023, 12, 20)), Some(true));
+        assert_eq!(winter.contains(&FuzzyDate::new(2024, 2, 0)), Some(true));
+        assert_eq!(winter.contains(&FuzzyDate::new(2024, 3, 1)), Some(false));
+        assert_eq!(winter.contains(&FuzzyDate::new(2022, 1, 5)), Some(false));
+        assert_eq!(winter.contains(&FuzzyDate::new(2024, 0, 0)), None);
+        assert_eq!(winter.contains(&FuzzyDate::EMPTY), None);
+        assert_eq!(Season::UNKNOWN.contains(&FuzzyDate::new(2024, 1, 1)), None);
+    }
+
+    #[test]
+    fn selector_lists_latest_years_and_decades() {
+        let fall = Season::new(SeasonName::Fall, 2026);
+        let s = Season::selector(fall, 2010, 1960);
+        assert_eq!(s.latest, vec![Season::new(SeasonName::Winter, 2027), fall]);
+        // 2027 (Winter only) down to 2010.
+        assert_eq!(s.years.first().unwrap().0, 2027);
+        assert_eq!(
+            s.years.first().unwrap().1,
+            vec![Season::new(SeasonName::Winter, 2027)]
+        );
+        assert_eq!(s.years[1].0, 2026);
+        assert_eq!(s.years[1].1.len(), 4);
+        assert_eq!(s.years.last().unwrap().0, 2010);
+        assert_eq!(s.years.len(), 18);
+        // 2000s (2009..2000) down to the 1960s.
+        let decades: Vec<u16> = s.decades.iter().map(|d| d.0).collect();
+        assert_eq!(decades, vec![2000, 1990, 1980, 1970, 1960]);
+        assert_eq!(s.decades[0].1.first(), Some(&2009));
+        assert_eq!(s.decades[0].1.last(), Some(&2000));
+        assert_eq!(s.decades[4].1.len(), 10);
+
+        // Summer: next is Fall of the same year, so the top year has all four seasons.
+        let s = Season::selector(Season::new(SeasonName::Summer, 2026), 2010, 1960);
+        assert_eq!(s.years[0].0, 2026);
+        assert_eq!(s.years[0].1.len(), 4);
+        // A first year inside a decade keeps that decade's older years.
+        let s = Season::selector(Season::new(SeasonName::Summer, 2026), 2015, 2000);
+        assert_eq!(s.decades[0], (2010, vec![2014, 2013, 2012, 2011, 2010]));
+        assert_eq!(s.decades.last().unwrap().0, 2000);
+    }
+
+    #[test]
+    fn keys_round_trip() {
+        let s = Season::new(SeasonName::Spring, 2025);
+        assert_eq!(s.to_key().as_deref(), Some("SPRING 2025"));
+        assert_eq!(Season::from_key("SPRING 2025"), Some(s));
+        assert_eq!(Season::from_key(""), None);
+        assert_eq!(Season::from_key("SPRING"), None);
+        assert_eq!(Season::from_key("SPRING 0"), None);
+        assert_eq!(Season::UNKNOWN.to_key(), None);
     }
 
     #[test]

@@ -765,3 +765,64 @@ async fn server_trouble_holds_every_push() {
     assert_eq!(h.svc.connectivity(), Connectivity::Online);
     assert_eq!(h.store.queue_len().unwrap(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn seasons_are_reviewed_and_cached_for_offline() {
+    use seiton_core::{FuzzyDate, Season, SeasonName};
+    let h = Harness::new(SyncConfig::default());
+    let fall = Season::new(SeasonName::Fall, 2023);
+    let in_fall = |id: u32, title: &str, start: FuzzyDate| {
+        let mut a = anime(id, title);
+        a.season = Some(SeasonName::Fall);
+        a.season_year = Some(2023);
+        a.start_date = start;
+        a
+    };
+    h.api.with(|s| {
+        let mut adult = in_fall(12, "Adult", FuzzyDate::new(2023, 10, 1));
+        adult.is_adult = true;
+        for a in [
+            in_fall(10, "In season", FuzzyDate::new(2023, 10, 5)),
+            in_fall(11, "Wrong start", FuzzyDate::new(2023, 6, 1)),
+            adult,
+            in_fall(13, "TBA", FuzzyDate::EMPTY),
+        ] {
+            s.anime.insert(a.id, a);
+        }
+    });
+    // A cached anime the season query does not return, but which starts in the season.
+    let mut local = anime(20, "Local");
+    local.start_date = FuzzyDate::new(2023, 9, 20);
+    h.store.upsert_anime(&local, T0).unwrap();
+
+    let ids = |v: &[Anime]| {
+        let mut ids: Vec<u32> = v.iter().map(|a| a.id.0).collect();
+        ids.sort();
+        ids
+    };
+    let r = h.svc.refresh_season(fall, false).await.unwrap();
+    assert!(r.remote);
+    assert_eq!(ids(&r.anime), [10, 13, 20]);
+    assert_eq!(r.fetched_at, Some(T0));
+
+    // Fresh cache: no new request.
+    let searches = |h: &Harness| h.api.calls().iter().filter(|c| *c == "search").count();
+    let before = searches(&h);
+    let r = h.svc.refresh_season(fall, false).await.unwrap();
+    assert!(!r.remote);
+    assert_eq!(searches(&h), before);
+
+    // Offline, even when forced: the cached season.
+    h.api.with(|s| s.online = false);
+    let r = h.svc.refresh_season(fall, true).await.unwrap();
+    assert!(!r.remote);
+    assert_eq!(ids(&r.anime), [10, 13, 20]);
+    assert_eq!(h.svc.connectivity(), Connectivity::Offline);
+    let r = h.svc.season_cached(fall).unwrap();
+    assert_eq!(ids(&r.anime), [10, 13, 20]);
+
+    // Never downloaded: only cached anime in range.
+    let winter = Season::new(SeasonName::Winter, 2024);
+    let r = h.svc.refresh_season(winter, false).await.unwrap();
+    assert!(r.anime.is_empty() && r.fetched_at.is_none());
+}

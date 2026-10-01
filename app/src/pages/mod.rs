@@ -67,6 +67,8 @@ pub struct PageState {
     pub fonts: settings_appearance::FontPicker,
     /// Settings > Shortcuts recording state (UI-21).
     pub shortcuts: settings_shortcuts::ShortcutsState,
+    /// HIST-02: history row whose inline "Remove?" confirmation is showing.
+    pub history_remove: Option<i64>,
 }
 
 impl PageState {
@@ -84,6 +86,7 @@ impl PageState {
             library_settings: settings_library::LibraryForm::new(window, cx),
             fonts: Default::default(),
             shortcuts: Default::default(),
+            history_remove: None,
         }
     }
 }

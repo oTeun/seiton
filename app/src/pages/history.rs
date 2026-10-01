@@ -9,7 +9,8 @@ use gpui::{
 use seiton_core::{EntryPatch, ScoreFormat};
 use seiton_store::{HistoryKind, QueueAction};
 use seiton_ui::badge::badge;
-use seiton_ui::button::btn_ghost;
+use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::Icon;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -57,6 +58,7 @@ fn line(
 ) -> gpui::Stateful<Div> {
     div()
         .id(ElementId::from(SharedString::from(key)))
+        .group("history-line")
         .flex()
         .flex_row()
         .items_center()
@@ -110,6 +112,17 @@ impl Shell {
         });
     }
 
+    /// HIST-02: delete one history log row.
+    fn remove_history_row(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if let Err(e) = s.services.store.history_remove(id) {
+                s.flash(format!("Could not remove the history entry: {e}"), true);
+            }
+            s.data_version += 1;
+            cx.notify();
+        });
+    }
+
     pub(crate) fn history_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let state = self.state.read(cx);
         let store = &state.services.store;
@@ -159,7 +172,8 @@ impl Shell {
                 )
             })
             .collect();
-        let history_items: Vec<_> = history
+        let pending_remove = self.pages.history_remove;
+        let history_rows: Vec<_> = history
             .iter()
             .map(|h| {
                 let details = match h.kind {
@@ -167,13 +181,70 @@ impl Shell {
                     HistoryKind::Remove => "Removed from list".to_string(),
                     HistoryKind::Update => describe_patch(&h.details, fmt),
                 };
-                line(
-                    theme,
-                    format!("h-{}", h.id),
+                (
+                    h.id,
                     title(h.anime_id),
                     details,
                     seiton_core::format::format_relative_time(h.time, now, ""),
-                    None,
+                )
+            })
+            .collect();
+        // HIST-02: each log row can be removed, behind an inline confirmation.
+        let history_items: Vec<_> = history_rows
+            .into_iter()
+            .map(|(hid, title, details, right)| {
+                let actions = if pending_remove == Some(hid) {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_muted)
+                                .child("Remove this entry?"),
+                        )
+                        .child(
+                            btn_ghost(theme, "Remove")
+                                .text_color(theme.danger)
+                                .py(px(3.0))
+                                .id(("hist-remove-yes", hid as usize))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pages.history_remove = None;
+                                    this.remove_history_row(hid, cx);
+                                })),
+                        )
+                        .child(
+                            btn_ghost(theme, "Cancel")
+                                .py(px(3.0))
+                                .id(("hist-remove-no", hid as usize))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pages.history_remove = None;
+                                    cx.notify();
+                                })),
+                        )
+                } else {
+                    div()
+                        .opacity(0.0)
+                        .group_hover("history-line", |s| s.opacity(1.0))
+                        .child(
+                            icon_button(theme, Icon::Trash, true)
+                                .id(("hist-remove", hid as usize))
+                                .tooltip(text_tooltip("Remove from history"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pages.history_remove = Some(hid);
+                                    cx.notify();
+                                })),
+                        )
+                };
+                line(
+                    theme,
+                    format!("h-{hid}"),
+                    title,
+                    details,
+                    right,
+                    Some(actions),
                 )
             })
             .collect();

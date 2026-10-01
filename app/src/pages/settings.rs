@@ -89,12 +89,15 @@ pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyEl
                         .text_size(ui_size(layout::TEXT_BODY))
                         .child(SharedString::from(title.to_string())),
                 )
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(hint.to_string())),
-                ),
+                // An empty hint adds no line, so one-line rows centre their title.
+                .when(!hint.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(hint.to_string())),
+                    )
+                }),
         )
         .child(control)
 }

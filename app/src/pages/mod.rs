@@ -8,8 +8,10 @@ mod library;
 mod list;
 mod schedule;
 mod search;
+mod seasons;
 mod settings;
 mod settings_more;
+mod statistics;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
@@ -33,6 +35,8 @@ use crate::shell::{Confirm, ContextMenu, Shell};
 pub struct PageState {
     pub settings: settings::SettingsForm,
     pub search: search::SearchState,
+    pub seasons: seasons::SeasonsState,
+    pub stats: statistics::StatsState,
     /// Anime whose inline score popover is open (LIST-07).
     pub score_open: Option<AnimeId>,
     /// Anime shown in the details dialog (MEDIA-09).
@@ -49,6 +53,8 @@ impl PageState {
         Self {
             settings: settings::SettingsForm::new(window, cx),
             search: search::SearchState::default(),
+            seasons: seasons::SeasonsState::default(),
+            stats: statistics::StatsState::default(),
             score_open: None,
             details: None,
             details_loaded: None,
@@ -194,6 +200,16 @@ impl Shell {
                 self.search_body(&theme, cx).into_any_element(),
                 true,
             ),
+            Page::Seasons => (
+                "Anime by airing season".into(),
+                self.seasons_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Statistics => (
+                "Your list in numbers".into(),
+                self.statistics_body(&theme, cx).into_any_element(),
+                true,
+            ),
             Page::History => (
                 "Recent changes and queued updates".into(),
                 self.history_body(&theme, cx).into_any_element(),
@@ -267,6 +283,8 @@ impl Shell {
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
             Page::Home => self.load_home(cx),
             Page::Schedule => self.load_schedule(cx),
+            Page::Seasons => self.load_season(false, cx),
+            Page::Statistics => self.load_stats(cx),
             Page::History => {}
             Page::Search => {}
             Page::Library => {}
@@ -308,6 +326,8 @@ impl Shell {
                 let q = self.pages.search.query.clone();
                 self.run_search(q, cx);
             }
+            Page::Seasons => self.load_season(true, cx),
+            Page::Statistics => self.load_stats(cx),
             // Episode availability scanning arrives with the library (M4); until then F5 on
             // the list synchronizes.
             Page::AnimeList(_) | Page::History | Page::Library | Page::Settings => {
@@ -371,7 +391,8 @@ impl Shell {
         let anime = row
             .as_ref()
             .map(|r| r.anime.clone())
-            .or_else(|| self.pages.search.anime(menu.anime));
+            .or_else(|| self.pages.search.anime(menu.anime))
+            .or_else(|| self.pages.seasons.anime(menu.anime));
         let in_list = row.is_some();
         let id = menu.anime;
 

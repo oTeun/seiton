@@ -682,6 +682,39 @@ async fn search_falls_back_offline() {
         .unwrap();
     assert_eq!(r.source, SearchSource::Local);
     assert_eq!(r.anime.len(), 1);
+    // SRCH-05: the local-only search works online too.
+    h.api.with(|s| s.online = true);
+    let r = h
+        .svc
+        .search_local(&SearchParams {
+            text: Some("dungeon".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(r.source, SearchSource::Local);
+    assert_eq!(r.anime.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_load_more_uses_cached_pages_only() {
+    let h = Harness::new(SyncConfig::default());
+    let page = |page| SearchParams {
+        text: Some("meshi".into()),
+        page,
+        ..Default::default()
+    };
+    h.svc.search(&page(1)).await.unwrap();
+    h.svc.search(&page(2)).await.unwrap();
+    h.api.with(|s| s.online = false);
+    let r = h.svc.search(&page(1)).await.unwrap();
+    assert!(matches!(r.source, SearchSource::Cached { .. }));
+    assert!(r.has_next_page, "page 2 is cached");
+    let r = h.svc.search(&page(2)).await.unwrap();
+    assert!(!r.has_next_page, "page 3 was never fetched");
+    // An uncached later page does not repeat the local results.
+    let r = h.svc.search(&page(3)).await.unwrap();
+    assert_eq!(r.source, SearchSource::Local);
+    assert!(r.anime.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

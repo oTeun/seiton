@@ -27,6 +27,6 @@ pub use convert::ListItem;
 pub use error::{Error, ResponseInfo, classify_response, graphql_error_message};
 pub use ratelimit::{RateLimitConfig, RateLimiter};
 pub use types::{AiringEntry, ExternalLink, FullList, MediaDetails, Page, Viewer};
-pub use vars::{AiringQuery, SearchParams, Sort, SortKey, save_entry_variables};
+pub use vars::{AiringQuery, GENRES, SearchParams, Sort, SortKey, save_entry_variables};
 
 pub type Result<T> = std::result::Result<T, Error>;

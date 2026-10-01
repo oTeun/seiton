@@ -117,6 +117,8 @@ pub struct AppState {
     pub(crate) library_rescan: bool,
     /// Open details windows (MEDIA-12).
     pub details_windows: crate::pages::details::DetailsWindows,
+    /// Scan progress, watcher, play/recognition extras (LIBR-05..08, NP-10/12/13).
+    pub lib: crate::library_ops::LibraryRuntime,
     pub tray: Option<seiton_platform::tray::Tray>,
     pub window_active: bool,
 }
@@ -153,6 +155,7 @@ impl AppState {
             library_busy: false,
             library_rescan: false,
             details_windows: Default::default(),
+            lib: Default::default(),
             tray: None,
             window_active: true,
         };

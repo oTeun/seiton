@@ -714,6 +714,7 @@ impl Shell {
             .gap(px(12.0))
             .child(section_title(theme, "Library"))
             .child(library)
+            .child(self.settings_library(theme, cx))
             .child(section_title(theme, "Recognition"));
         if let Some(e) = error {
             body = body.child(notice_chip(theme, false, e));

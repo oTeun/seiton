@@ -268,7 +268,7 @@ pub fn apply_settings(t: &TaigaSettings, s: &mut Settings) -> Vec<String> {
     );
     set(
         "scan library at startup",
-        put(&mut s.startup.scan_library, t.scan_library),
+        put(&mut s.library.scan_at_startup, t.scan_library),
     );
     set(
         "automatic sync",

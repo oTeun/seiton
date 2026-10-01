@@ -624,6 +624,106 @@ fn session_roundtrip_and_dirs() {
     assert!(DataDirs::resolve(None).is_ok() || std::env::var_os("HOME").is_none());
 }
 
+#[test]
+fn migration_2_keeps_local_files() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrations::run(&mut conn, &migrations::MIGRATIONS[..1]).unwrap();
+    conn.execute(
+        "INSERT INTO local_file(path, media_id, episode, kind) VALUES ('/a.mkv', 1, 2, 'main')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap(),
+        2
+    );
+    let (root, shelved): (String, i64) = conn
+        .query_row("SELECT root, shelved FROM local_file", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((root.as_str(), shelved), ("", 0));
+    conn.execute("INSERT INTO local_dir(path, media_id) VALUES ('/x', 3)", [])
+        .unwrap();
+}
+
+#[test]
+fn local_file_scan_apply_and_actions() {
+    let s = store();
+    let row = |p: &str, root: &str| LocalFileRow {
+        path: p.into(),
+        media_id: Some(A),
+        episode: Some(1),
+        kind: "main".into(),
+        mtime: 7,
+        size: 9,
+        root: root.into(),
+        ..Default::default()
+    };
+    s.local_files_apply(&[row("/r/a.mkv", "/r"), row("/r/b.mkv", "/r")], &[])
+        .unwrap();
+    s.local_files_apply(
+        &[LocalFileRow {
+            shelved: true,
+            ..row("/q/c.mkv", "/q")
+        }],
+        &["/r/b.mkv".into()],
+    )
+    .unwrap();
+    let all = s.local_files().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().any(|f| f.shelved && f.root == "/q"));
+
+    assert!(s.local_file_action("/r/a.mkv", FileAction::Lock).unwrap());
+    assert!(s.local_file_get("/r/a.mkv").unwrap().unwrap().locked);
+    assert!(s.local_file_action("/r/a.mkv", FileAction::Ignore).unwrap());
+    let f = s.local_file_get("/r/a.mkv").unwrap().unwrap();
+    assert!(f.ignored && !f.locked && f.media_id.is_none());
+    // Unmatched files cannot be locked.
+    assert!(!s.local_file_action("/r/a.mkv", FileAction::Lock).unwrap());
+    assert!(
+        s.local_file_action("/r/a.mkv", FileAction::Unignore)
+            .unwrap()
+    );
+    let f = s.local_file_get("/r/a.mkv").unwrap().unwrap();
+    assert!(!f.ignored && f.mtime == 0);
+    s.local_file_set_match("/r/a.mkv", Some(A), Some(4))
+        .unwrap();
+    s.local_file_action("/r/a.mkv", FileAction::Unmatch)
+        .unwrap();
+    let f = s.local_file_get("/r/a.mkv").unwrap().unwrap();
+    assert!(f.media_id.is_none() && !f.locked);
+
+    assert!(s.local_file_rename("/r/a.mkv", "/r/z.mkv").unwrap());
+    assert!(s.local_file_get("/r/a.mkv").unwrap().is_none());
+    assert_eq!(s.local_file_get("/r/z.mkv").unwrap().unwrap().root, "/r");
+
+    s.local_dirs_replace(
+        &["/r".into()],
+        &[LocalDirRow {
+            path: "/r/Show".into(),
+            media_id: A,
+            root: "/r".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(s.local_dirs().unwrap().len(), 1);
+    assert_eq!(s.local_files_retain_roots(&["/q".into()]).unwrap(), 1);
+    assert!(s.local_dirs().unwrap().is_empty());
+    assert_eq!(s.local_files().unwrap().len(), 1);
+}
+
+#[test]
+fn library_settings_defaults() {
+    let l: LibrarySettings = serde_json::from_str(r#"{"folders":["E:/Anime"]}"#).unwrap();
+    assert!(l.scan_at_startup && l.watch_folders);
+    assert_eq!(l.rescan_minutes, 30);
+    assert_eq!(l.min_file_size(), 10 * 1024 * 1024);
+    let r: RecognitionSettings = serde_json::from_str("{}").unwrap();
+    assert!(r.notify_not_recognized && !r.notify_recognized);
+    assert_eq!(r.notify_format, DEFAULT_NOTIFY_FORMAT);
+}
+
 trait Tap: Sized {
     fn tap(mut self, f: impl FnOnce(&mut Self)) -> Self {
         f(&mut self);

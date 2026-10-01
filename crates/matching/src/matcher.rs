@@ -212,17 +212,35 @@ impl<'a> Matcher<'a> {
             .collect()
     }
 
-    /// Score one file against every candidate and return the best match.
-    pub fn match_file(&self, lf: &LocalFile) -> MatchOutcome {
+    /// Best-scoring candidates for a file, highest first (NP-12 candidate picker). A user
+    /// synonym match is returned alone with an infinite score; unscorable files give none.
+    pub fn candidates(&self, lf: &LocalFile, limit: usize) -> Vec<(AnimeId, f64)> {
+        match self.score_all(lf) {
+            Ok(mut scored) => {
+                // Stable: equal scores keep container order.
+                scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+                scored
+                    .into_iter()
+                    .take(limit)
+                    .map(|(i, s)| (self.container.media[i].id, s))
+                    .collect()
+            }
+            Err(o) => o.media_id.map(|id| (id, o.score)).into_iter().collect(),
+        }
+    }
+
+    /// Scores of every candidate media (container index, score), or the final outcome when
+    /// the file cannot be scored or matches a user synonym.
+    fn score_all(&self, lf: &LocalFile) -> Result<Vec<(usize, f64)>, MatchOutcome> {
         if self.container.is_empty() {
-            return MatchOutcome::rejected(MatchReason::NoMedia);
+            return Err(MatchOutcome::rejected(MatchReason::NoMedia));
         }
         if lf.parsed_title().is_empty() {
-            return MatchOutcome::rejected(MatchReason::NoParsedTitle);
+            return Err(MatchOutcome::rejected(MatchReason::NoParsedTitle));
         }
         let variations = lf.title_variations();
         if variations.is_empty() {
-            return MatchOutcome::rejected(MatchReason::NoTitleVariations);
+            return Err(MatchOutcome::rejected(MatchReason::NoTitleVariations));
         }
 
         // Parent-folder titles (not the file's or the closest folder's) are penalized so a
@@ -255,12 +273,12 @@ impl<'a> Matcher<'a> {
         for ft in &file_titles {
             if let Some(&idx) = self.container.user_synonyms.get(&ft.normalized) {
                 let id = self.container.media[idx].id;
-                return MatchOutcome {
+                return Err(MatchOutcome {
                     media_id: Some(id),
                     best: Some(id),
                     score: f64::INFINITY,
                     reason: MatchReason::UserSynonym,
-                };
+                });
             }
         }
 
@@ -300,7 +318,7 @@ impl<'a> Matcher<'a> {
         // Deterministic tie-break: equal scores go to the media listed first in the container.
         candidates.sort_unstable();
 
-        let mut best: Option<(usize, f64)> = None;
+        let mut scored = Vec::with_capacity(candidates.len());
         for idx in candidates {
             let media = &self.container.media[idx];
             let titles = &self.container.titles[idx];
@@ -329,11 +347,23 @@ impl<'a> Matcher<'a> {
                 score += base;
             }
             score += format_score(file_format, media.format);
+            scored.push((idx, score));
+        }
+        Ok(scored)
+    }
+
+    /// Score one file against every candidate and return the best match.
+    pub fn match_file(&self, lf: &LocalFile) -> MatchOutcome {
+        let scored = match self.score_all(lf) {
+            Ok(s) => s,
+            Err(outcome) => return outcome,
+        };
+        let mut best: Option<(usize, f64)> = None;
+        for (idx, score) in scored {
             if best.is_none_or(|(_, b)| score > b) {
                 best = Some((idx, score));
             }
         }
-
         match best {
             Some((idx, score)) => {
                 let id = self.container.media[idx].id;
@@ -656,6 +686,22 @@ mod tests {
         let c = MediaContainer::new([media(20, "Same Title"), media(10, "Same Title")]);
         let f = LocalFile::new("E:/A/Same Title - 01.mkv", &["E:/A"]);
         assert_eq!(Matcher::new(&c).match_file(&f).media_id, Some(AnimeId(20)));
+    }
+
+    #[test]
+    fn candidates_are_ranked() {
+        let c = MediaContainer::new([
+            media(1, "Sousou no Frieren"),
+            media(2, "Sousou no Frieren Movie Special Edition"),
+            media(3, "Completely Unrelated"),
+        ]);
+        let f = LocalFile::new("E:/A/Sousou no Frieren - 01.mkv", &["E:/A"]);
+        let m = Matcher::new(&c);
+        let cands = m.candidates(&f, 5);
+        assert_eq!(cands[0].0, AnimeId(1));
+        assert!(cands.windows(2).all(|w| w[0].1 >= w[1].1));
+        assert!(m.candidates(&f, 1).len() == 1);
+        assert_eq!(m.match_file(&f).media_id, Some(AnimeId(1)));
     }
 
     #[test]

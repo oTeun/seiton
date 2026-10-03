@@ -248,7 +248,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 ## SYNC: AniList service and sync engine
 
 - SYNC-01 [CORE] AniList GraphQL client: Viewer, Media, MediaListCollection (full list), MediaSearch (Page, season/year/format/status/sort), SaveMediaListEntry (dirty fields only), DeleteMediaListEntry (404 = success).
-- SYNC-02 [CORE] Auth: owner registers own AniList client id; login by local loopback redirect (preferred; tiny local server reads implicit-grant token) or token paste; token in OS keyring; Viewer name and score format read; expiry asks re-authorize.
+- SYNC-02 [CORE] Auth: Seiton's own AniList client (id 15298); login by local loopback redirect (preferred; authorization code grant when the build carries the client secret, implicit grant otherwise) or token paste; token in OS keyring; Viewer name and score format read; expiry asks re-authorize.
 - SYNC-03 [CORE] Offline-first dirty-field queue (persisted in SQLite, survives restarts): per-anime bitmask, merged pushes, 10 s settle, 5 min retry, oldest first, add/update/delete, reconcile with in-flight edits, retry count/last error; auto-drains when online (DATA-09).
 - SYNC-04 [CORE] Synchronize: push queue before pull; pull whole list only when queue empty; prune server-missing entries not queued; public-list read by username when unauthenticated.
 - SYNC-05 [CORE] Status/enum mapping (CURRENT/REPEATING, PLANNING, PAUSED...; formats, media status), 0-100 internal score, fuzzy dates, HTML description strip, main-studio split, non-JP native title as synonym.
@@ -310,7 +310,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 ## SET: settings dialog pages (Zeron-styled settings)
 
 - SET-GEN-01 [CORE] Settings shell: page tree, title, sections/cards (ZER `settings/widgets`), OK/Cancel apply-all; persisted in JSON.
-- SET-ACC-01 [CORE] Accounts: AniList login (loopback redirect or token paste, own client id), re-authorize, create-account link, score-format display.
+- SET-ACC-01 [CORE] Accounts: AniList login (loopback redirect or token paste, Seiton's client id), re-authorize, create-account link, score-format display.
 - SET-ACC-02 [CORE] Enable automatic synchronization; sync at startup.
 - SET-ACC-03 [SKIP] Service selector plus Kitsu (email, username, password, tokens) and MAL (username, tokens) groups.
 - SET-APP-01 [CORE] Title language (Romaji default / English / Native).
@@ -355,7 +355,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 8. Discord RPC, HTTP announce and the announce-only format language: SKIP (SHARE-*); the language survives only as TOR-15 (LATER) if torrents need it.
 9. Tray icon, close/minimize-to-tray, start minimized CORE (SHELL-07/08).
 10. MVP platform Windows; no Windows-only APIs outside platform modules (SHELL-24); Linux opaque window accepted; macOS later.
-11. AniList: owner registers own client id; loopback redirect login preferred, token paste fallback (SYNC-02).
+11. AniList: Seiton's registered client (id 15298, secret injected at build time); loopback redirect login preferred, token paste fallback (SYNC-02).
 
 12. Mapping provider (decided): AniZip. Seanime uses its own private undocumented server (URL base64-obscured in constants) and falls back to public AniZip (`https://api.ani.zip`). Recommendation: AniZip behind a `MappingProvider` trait with configurable base URL (MATCH-23). Confirm.
 

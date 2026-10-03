@@ -54,7 +54,11 @@ jobs:
           "Version $version, tag $tag"
 
       # gpui compiles its HLSL shaders with fxc.exe from the Windows SDK in release builds.
+      # The AniList client secret enables the authorization code login; builds without it
+      # (pull requests from forks get no secrets) fall back to the implicit grant.
       - run: cargo build --release -p seiton
+        env:
+          SEITON_ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
 
       - name: Stage files
         shell: pwsh

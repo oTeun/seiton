@@ -6,7 +6,8 @@
 //! * Operations on [`Client`]: viewer, full list, media details, search, airing schedule,
 //!   save (dirty fields only) and delete of list entries.
 //! * [`convert`]: AniList JSON -> `seiton-core` types.
-//! * [`auth`]: implicit-grant login through a loopback listener, or a pasted token.
+//! * [`auth`]: browser login with Seiton's AniList client through a loopback listener
+//!   (authorization code grant, implicit grant without a client secret), or a pasted token.
 
 pub mod api;
 pub mod auth;
@@ -20,7 +21,8 @@ pub mod vars;
 
 pub use api::UserRef;
 pub use auth::{
-    AccessToken, AuthError, LoopbackConfig, LoopbackServer, authorize_url, parse_pasted_token,
+    AccessToken, AuthError, Callback, Grant, LoopbackConfig, LoopbackServer, authorize_url,
+    exchange_code, parse_pasted_token,
 };
 pub use client::{Client, ClientConfig, DEFAULT_ENDPOINT, HttpConfig, ProxyConfig, ProxyKind};
 pub use convert::ListItem;

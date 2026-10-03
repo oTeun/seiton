@@ -353,12 +353,9 @@ impl Shell {
             Page::Torrents => self.torrents_page_opened(cx),
             Page::Settings => {
                 let s = self.state.read(cx).settings.clone();
-                self.pages.settings.sync_from(
-                    s.account.username.clone(),
-                    s.account.client_id.clone(),
-                    window,
-                    cx,
-                );
+                self.pages
+                    .settings
+                    .sync_from(s.account.username.clone(), window, cx);
                 self.pages.settings.more.sync_from(&s, window, cx);
                 self.pages
                     .list

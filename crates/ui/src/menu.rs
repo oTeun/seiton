@@ -155,6 +155,15 @@ pub fn menu_separator() -> Div {
 /// the border. The caller wires `.id(..)`, click, and mounts [`float`] as a
 /// child of a `relative` wrapper when open.
 pub fn select_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
+    field_trigger(theme, label, open, Icon::ChevronDown)
+}
+
+/// A date picker field: like [`select_trigger`] with a calendar glyph.
+pub fn date_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
+    field_trigger(theme, label, open, Icon::Calendar)
+}
+
+fn field_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool, glyph: Icon) -> Div {
     div()
         .h(px(30.0))
         .px(px(10.0))
@@ -175,11 +184,7 @@ pub fn select_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool)
         .text_color(theme.text)
         .cursor_pointer()
         .child(label.into())
-        .child(
-            icon(Icon::ChevronDown)
-                .size(px(14.0))
-                .text_color(theme.text_muted),
-        )
+        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
 }
 
 /// A select option row: label plus a check mark when `selected`.

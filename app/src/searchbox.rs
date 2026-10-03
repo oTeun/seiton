@@ -23,6 +23,7 @@ use crate::shell::Shell;
 fn slot(page: Page) -> Page {
     match page {
         Page::AnimeList(_) => Page::AnimeList(ListGroup::Watching),
+        Page::Anime(_) => Page::Anime(seiton_core::AnimeId(0)),
         p => p,
     }
 }

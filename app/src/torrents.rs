@@ -109,8 +109,6 @@ pub struct TorrentRuntime {
     pub settings: TorrentSettings,
     pub autodl_running: bool,
     pub last_run: Option<RunSummary>,
-    /// Anime whose "Find torrents" drawer the main window should open.
-    pub find_request: Option<AnimeId>,
     /// Torrent title -> anime added to the list as Planning once its download succeeds
     /// (14.6 "Add to my list", D-38).
     pub pending_list_add: HashMap<String, AnimeId>,
@@ -333,12 +331,6 @@ impl AppState {
             }
         }
         self.torrent.version += 1;
-        cx.notify();
-    }
-
-    /// Open the "Find torrents" drawer for `id` in the main window.
-    pub fn find_torrents(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        self.torrent.find_request = Some(id);
         cx.notify();
     }
 }

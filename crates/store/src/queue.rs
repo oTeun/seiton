@@ -53,6 +53,19 @@ pub struct QueueItem {
     pub in_flight: bool,
     /// Action that was in flight when `mark_in_flight` ran.
     pub in_flight_action: Option<QueueAction>,
+    /// Progress AniList last confirmed (`None` for rows from before it was recorded).
+    pub base_progress: Option<u32>,
+}
+
+impl QueueItem {
+    /// Episodes whose watched state is not on AniList yet: between the confirmed and the
+    /// queued progress. `None` when progress is not part of the pending change.
+    pub fn pending_episodes(&self) -> Option<std::ops::RangeInclusive<u32>> {
+        let to = self.patch.progress?;
+        let from = self.base_progress.unwrap_or(to.saturating_sub(1));
+        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+        (hi > lo).then(|| lo + 1..=hi)
+    }
 }
 
 /// Result of [`Store::queue_complete_with_entry`].
@@ -65,7 +78,7 @@ pub struct CompleteOutcome {
 }
 
 const COLS: &str = "id, anime_id, action, dirty, patch, created_at, updated_at, attempts, \
-                    last_error, next_attempt_at, in_flight, in_flight_action";
+                    last_error, next_attempt_at, in_flight, in_flight_action, base_progress";
 
 fn from_row(r: &Row<'_>) -> rusqlite::Result<QueueItem> {
     let bad = |e: String| {
@@ -87,6 +100,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<QueueItem> {
         next_attempt_at: r.get(9)?,
         in_flight: r.get::<_, i64>(10)? != 0,
         in_flight_action: ifa.as_deref().and_then(QueueAction::parse),
+        base_progress: r.get(12)?,
     })
 }
 
@@ -106,25 +120,36 @@ pub(crate) fn get(conn: &Connection, id: i64) -> Result<Option<QueueItem>> {
     ))
 }
 
+/// Queue a change; `base_progress` is the progress AniList has before it.
 pub(crate) fn insert(
     conn: &Connection,
     anime_id: AnimeId,
     action: QueueAction,
     patch: &EntryPatch,
+    base_progress: u32,
     now: i64,
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO update_queue(anime_id, action, dirty, patch, created_at, updated_at,
-                                  next_attempt_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+                                  next_attempt_at, base_progress)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
         params![
             anime_id.0,
             action.as_str(),
             patch.dirty().bits(),
             serde_json::to_string(patch)?,
             now,
-            now + SETTLE_SECS
+            now + SETTLE_SECS,
+            base_progress
         ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn set_base_progress(conn: &Connection, id: i64, progress: u32) -> Result<()> {
+    conn.execute(
+        "UPDATE update_queue SET base_progress = ?2 WHERE id = ?1",
+        params![id, progress],
     )?;
     Ok(())
 }
@@ -304,6 +329,10 @@ impl Store {
                 });
             }
             let patch = item.patch.restricted(keep);
+            // AniList now has the sent progress; later edits are pending from there.
+            if let Some(p) = sent.progress {
+                set_base_progress(tx, id, p)?;
+            }
             tx.execute(
                 "UPDATE update_queue SET action = 'update', dirty = ?2, patch = ?3 WHERE id = ?1",
                 params![id, keep.bits(), serde_json::to_string(&patch)?],

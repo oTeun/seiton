@@ -53,6 +53,10 @@ pub struct Relation {
     pub format: Option<MediaFormat>,
     #[serde(default)]
     pub status: Option<AiringStatus>,
+    /// AniList's preferred title of the related anime (empty in caches from before it was
+    /// fetched).
+    #[serde(default)]
+    pub title: String,
 }
 
 /// Anime metadata as cached from AniList.
@@ -246,6 +250,17 @@ impl Anime {
             .as_ref()
             .filter(|t| t.site.eq_ignore_ascii_case("youtube"))
             .map(|t| t.id.as_str())
+    }
+
+    /// Page of the trailer on its site (YouTube or Dailymotion, the sites AniList uses).
+    pub fn trailer_url(&self) -> Option<String> {
+        let t = self.trailer.as_ref().filter(|t| !t.id.is_empty())?;
+        let id = crate::links::url_encode(&t.id);
+        match t.site.to_ascii_lowercase().as_str() {
+            "youtube" => Some(format!("https://www.youtube.com/watch?v={id}")),
+            "dailymotion" => Some(format!("https://www.dailymotion.com/video/{id}")),
+            _ => None,
+        }
     }
 
     pub fn url(&self) -> String {
@@ -719,11 +734,24 @@ mod tests {
             site: "youtube".into(),
         });
         assert_eq!(a.youtube_trailer_id(), Some("abc"));
+        assert_eq!(
+            a.trailer_url().as_deref(),
+            Some("https://www.youtube.com/watch?v=abc")
+        );
         a.trailer = Some(Trailer {
             id: "abc".into(),
             site: "dailymotion".into(),
         });
         assert_eq!(a.youtube_trailer_id(), None);
+        assert_eq!(
+            a.trailer_url().as_deref(),
+            Some("https://www.dailymotion.com/video/abc")
+        );
+        a.trailer = Some(Trailer {
+            id: "abc".into(),
+            site: "vimeo".into(),
+        });
+        assert_eq!(a.trailer_url(), None);
         a.tags = vec![
             Tag {
                 name: "A".into(),
@@ -784,6 +812,7 @@ mod tests {
             id: AnimeId(22),
             format: Some(MediaFormat::Tv),
             status: None,
+            title: "Sequel".into(),
         });
         let j = serde_json::to_string(&a).unwrap();
         assert_eq!(serde_json::from_str::<Anime>(&j).unwrap(), a);

@@ -10,7 +10,7 @@ use crate::autodl::{
     plan_delayed, plan_run, release_group_to_resolutions, validate_profile, validate_rule,
 };
 use crate::clients::{
-    AddOutcome, AddRequest, ClientBackend, ClientError, QBittorrent, Transmission,
+    AddOutcome, AddRequest, ClientBackend, ClientError, ClientTorrent, QBittorrent, Transmission,
 };
 use crate::download::{
     DownloadOrigin, DownloadRequest, DownloadState, FileSelection, JobError, download_path,
@@ -248,6 +248,17 @@ struct Inner {
 #[derive(Clone)]
 pub struct TorrentService {
     inner: Arc<Inner>,
+}
+
+/// `kv` key of the released-episode hints (7.6): JSON `{media id: episode}`.
+const RELEASED_KEY: &str = "torrent.released_episodes";
+
+/// Transfers panel actions (15.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferAction {
+    Pause,
+    Resume,
+    Remove,
 }
 
 /// Seconds after startup before the first overdue feed check (D-26) / auto-downloader run.
@@ -1026,6 +1037,56 @@ impl TorrentService {
         client.test().await.map_err(|e| e.to_string())
     }
 
+    /// Files inside a `.torrent` link ("Select files...", 14.6). Magnets have no list.
+    pub async fn torrent_files(
+        &self,
+        link: &str,
+    ) -> Result<Vec<crate::magnet::TorrentFileEntry>, String> {
+        if link.is_empty() || link.starts_with("magnet:") {
+            return Err("The file list is only available for .torrent links.".into());
+        }
+        let req = HttpRequest {
+            max_bytes: 5 * 1024 * 1024,
+            ..HttpRequest::get(link).header("Accept", "application/x-bittorrent, */*")
+        };
+        let resp = self.inner.http.send(req).await.map_err(|e| e.to_string())?;
+        validate_torrent_response(
+            link,
+            resp.status,
+            resp.header("content-type"),
+            resp.header("content-disposition").is_some(),
+            &resp.body,
+        )
+        .map(|m| m.files)
+        .map_err(|e| e.message().to_string())
+    }
+
+    /// Torrents in the configured API client (15.4 "Transfers"); `Ok(None)` when the
+    /// client is an external application.
+    pub async fn transfers(&self) -> Result<Option<Vec<ClientTorrent>>, String> {
+        let kind = self.settings_snapshot().download.client;
+        let Some(client) = self.client_for(kind) else {
+            return Ok(None);
+        };
+        client.list().await.map(Some).map_err(|e| e.to_string())
+    }
+
+    /// Pause, resume or remove (keeping the files) a transfer of the API client.
+    pub async fn transfer_action(
+        &self,
+        hash: String,
+        action: TransferAction,
+    ) -> Result<(), String> {
+        let kind = self.settings_snapshot().download.client;
+        let client = self.client_for(kind).ok_or("Not an API client")?;
+        let r = match action {
+            TransferAction::Pause => client.pause(vec![hash]).await,
+            TransferAction::Resume => client.resume(vec![hash]).await,
+            TransferAction::Remove => client.remove(vec![hash], false).await,
+        };
+        r.map_err(|e| e.to_string())
+    }
+
     fn client_for(&self, kind: ClientKind) -> Option<Arc<dyn ClientBackend>> {
         let st = self.state();
         match kind {
@@ -1102,6 +1163,7 @@ impl TorrentService {
             user: &user,
         };
         let mut items = examine(&data.items, &ctx);
+        self.note_released_episodes(&items, &lookup);
         let marks = self.state().marks.clone();
         apply_marks(&mut items, &marks);
         ExaminedFeed {
@@ -1113,6 +1175,51 @@ impl TorrentService {
             error: data.error.clone(),
             items,
         }
+    }
+
+    /// 7.6: raise the persisted "released up to episode N" hint of identified items.
+    fn note_released_episodes(
+        &self,
+        items: &[crate::model::ExaminedItem],
+        lookup: &dyn AnimeLookup,
+    ) {
+        let mut hints = self.released_episodes();
+        let mut changed = false;
+        for it in items {
+            let Some(id) = it.media_id else { continue };
+            let high = it.episode_range().1;
+            let count = lookup
+                .anime(id)
+                .and_then(|a| a.episode_count)
+                .filter(|c| *c > 0);
+            if high == 0 || count.is_some_and(|c| high > c) {
+                continue;
+            }
+            let e = hints.entry(id.0).or_insert(0);
+            if high > *e {
+                *e = high;
+                changed = true;
+            }
+        }
+        if changed && let Ok(json) = serde_json::to_string(&hints) {
+            let _ = self.inner.db.store().kv_set(RELEASED_KEY, &json);
+        }
+    }
+
+    fn released_episodes(&self) -> std::collections::BTreeMap<u32, u32> {
+        self.inner
+            .db
+            .store()
+            .kv_get(RELEASED_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Highest episode of `id` seen released in a torrent feed (7.6, P2 hint).
+    pub fn released_episode(&self, id: MediaId) -> Option<u32> {
+        self.released_episodes().get(&id.0).copied()
     }
 
     fn show(&self, feed: ExaminedFeed) {

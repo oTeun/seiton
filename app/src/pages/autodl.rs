@@ -29,12 +29,12 @@ use super::empty_state;
 use super::settings::{setting_row, settings_card};
 use super::text_field;
 use super::torrents::{
-    TorConfirm, ago, caption, input_field, labeled, list_anime, read_input, select_box, set_input,
-    split_list,
+    TorConfirm, ago, caption, input_field, labeled, read_input, select_box, set_input, split_list,
 };
 use super::torrents_filters::new_input;
 use crate::shell::Shell;
 use crate::state::AppState;
+use seiton_ui::i18n::tr;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AdTab {
@@ -61,6 +61,84 @@ pub struct RuleEditor {
     additional: Entity<InputState>,
     exclude: Entity<InputState>,
     error: Option<String>,
+    /// "Multiple series at once" (13.9): one rule per entry, shared settings.
+    batch: Option<Vec<BatchEntry>>,
+}
+
+/// A batch entry as the editor renders it: (anime, title, destination, comparison title).
+type BatchRow = (
+    AnimeId,
+    SharedString,
+    Entity<InputState>,
+    Entity<InputState>,
+);
+
+/// One anime of the "Multiple series at once" form.
+struct BatchEntry {
+    media_id: AnimeId,
+    title: SharedString,
+    destination: Entity<InputState>,
+    comparison: Entity<InputState>,
+}
+
+/// Anime picker filter (13.9), persisted in `session.json`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerFilter {
+    Airing,
+    AiringUpcoming,
+    All,
+}
+
+impl PickerFilter {
+    fn from_id(s: &str) -> Self {
+        match s {
+            "airing" => PickerFilter::Airing,
+            "all" => PickerFilter::All,
+            _ => PickerFilter::AiringUpcoming,
+        }
+    }
+    fn id(self) -> &'static str {
+        match self {
+            PickerFilter::Airing => "airing",
+            PickerFilter::AiringUpcoming => "airing_upcoming",
+            PickerFilter::All => "all",
+        }
+    }
+    fn next(self) -> Self {
+        match self {
+            PickerFilter::Airing => PickerFilter::AiringUpcoming,
+            PickerFilter::AiringUpcoming => PickerFilter::All,
+            PickerFilter::All => PickerFilter::Airing,
+        }
+    }
+    fn label(self) -> SharedString {
+        match self {
+            PickerFilter::Airing => tr("Showing airing only"),
+            PickerFilter::AiringUpcoming => tr("Showing airing & upcoming"),
+            PickerFilter::All => tr("Showing all"),
+        }
+    }
+    fn accepts(self, s: Option<AiringStatus>) -> bool {
+        match self {
+            PickerFilter::Airing => s == Some(AiringStatus::Releasing),
+            PickerFilter::AiringUpcoming => matches!(
+                s,
+                Some(AiringStatus::Releasing | AiringStatus::NotYetReleased)
+            ),
+            PickerFilter::All => true,
+        }
+    }
+}
+
+fn airing_label(s: Option<AiringStatus>) -> &'static str {
+    match s {
+        Some(AiringStatus::Releasing) => "Airing",
+        Some(AiringStatus::Finished) => "Finished",
+        Some(AiringStatus::NotYetReleased) => "Not yet aired",
+        Some(AiringStatus::Cancelled) => "Cancelled",
+        Some(AiringStatus::Hiatus) => "Hiatus",
+        None => "",
+    }
 }
 
 pub struct ProfileEditor {
@@ -237,10 +315,159 @@ impl Shell {
             rule,
             is_new,
             error: None,
+            batch: None,
         };
         self.pages.torrents.autodl.rule = Some(ed);
         self.pages.torrents.tab = super::torrents::TorTab::AutoDownloader;
         cx.notify();
+    }
+
+    /// "New rule > Multiple series at once" (13.9).
+    fn open_batch_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rule = AutoDlRule {
+            enabled: true,
+            episode_type: EpisodeType::Recent,
+            ..Default::default()
+        };
+        self.open_rule(rule, true, window, cx);
+        if let Some(ed) = self.pages.torrents.autodl.rule.as_mut() {
+            ed.batch = Some(Vec::new());
+        }
+    }
+
+    /// Picked an anime in the rule editor: set it, or add a batch entry.
+    fn pick_rule_anime(&mut self, id: AnimeId, window: &mut Window, cx: &mut Context<Self>) {
+        let dest = self.default_destination(id, cx).display().to_string();
+        let (romaji, title) = {
+            let s = self.state.read(cx);
+            (
+                s.row(id)
+                    .map(|r| r.anime.titles.romaji.clone())
+                    .unwrap_or_default(),
+                s.row(id).map(|r| r.title.clone()).unwrap_or_default(),
+            )
+        };
+        let Some(ed) = self.pages.torrents.autodl.rule.as_ref() else {
+            return;
+        };
+        let filter = ed.anime_filter.clone();
+        let batch = ed.batch.is_some();
+        let (dest_e, cmp_e) = (ed.destination.clone(), ed.comparison_title.clone());
+        set_input(&filter, "", window, cx);
+        if batch {
+            let destination = new_input(window, cx, &dest);
+            let comparison = new_input(window, cx, &romaji);
+            if let Some(entries) = self
+                .pages
+                .torrents
+                .autodl
+                .rule
+                .as_mut()
+                .and_then(|e| e.batch.as_mut())
+                && !entries.iter().any(|e| e.media_id == id)
+            {
+                entries.push(BatchEntry {
+                    media_id: id,
+                    title,
+                    destination,
+                    comparison,
+                });
+            }
+        } else {
+            if let Some(ed) = self.pages.torrents.autodl.rule.as_mut() {
+                ed.rule.media_id = id;
+            }
+            set_input(&dest_e, dest, window, cx);
+            set_input(&cmp_e, romaji, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The anime combobox of the rule editor: list anime with covers, filtered by airing
+    /// status (toggle) and the search text.
+    fn rule_anime_picker(
+        &mut self,
+        theme: &Theme,
+        anime_filter: &Entity<InputState>,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let q = read_input(anime_filter, cx).to_lowercase();
+        let mode = PickerFilter::from_id(&self.state.read(cx).session.torrents.anime_filter);
+        let mut rows: Vec<_> = self
+            .state
+            .read(cx)
+            .rows
+            .iter()
+            .filter(|r| q.is_empty() || r.title.to_lowercase().contains(&q))
+            .filter(|r| mode.accepts(r.anime.status))
+            .cloned()
+            .collect();
+        rows.sort_by_key(|r| r.title.to_lowercase());
+        let total = rows.len();
+        rows.truncate(8);
+        let mut list = div().flex().flex_col();
+        for r in rows {
+            let id = r.anime.id;
+            let source = self.poster_of(&r.anime, cx);
+            list =
+                list.child(
+                    div()
+                        .id(ElementId::from(SharedString::from(format!(
+                            "ad-pick-{}",
+                            id.0
+                        ))))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(wash(0.06)))
+                        .child(seiton_ui::poster::poster(
+                            theme,
+                            ("ad-pick-img", id.0 as usize),
+                            source,
+                            22.0,
+                        ))
+                        .child(div().flex_1().min_w_0().truncate().child(r.title.clone()))
+                        .child(caption(theme, airing_label(r.anime.status)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_rule_anime(id, window, cx)
+                        })),
+                );
+        }
+        if total > 8 {
+            list = list.child(caption(
+                theme,
+                format!("{} more; type to narrow the list.", total - 8),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(labeled(
+                theme,
+                &label,
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(div().flex_1().child(search_field(theme, anime_filter)))
+                    .child(btn_ghost(theme, mode.label()).id("ad-pick-mode").on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.state.update(cx, |s, _| {
+                                s.session.torrents.anime_filter = mode.next().id().into();
+                                s.save_session();
+                            });
+                            cx.notify();
+                        }),
+                    )),
+            ))
+            .child(list)
     }
 
     /// "New rule" (optionally for an anime, pre-filled with a group and resolution).
@@ -290,6 +517,60 @@ impl Shell {
         rule.max_size = r(&ed.max_size);
         rule.additional_terms = split_list(&r(&ed.additional), ';');
         rule.exclude_terms = split_list(&r(&ed.exclude), ',');
+        if let Some(entries) = ed.batch.as_ref() {
+            // "Multiple series at once": one Recent rule per entry; entries without a
+            // destination are skipped (13.9).
+            let parsed = num(&r(&ed.min_seeders)).map_err(|_| "Min seeders must be a number.");
+            let error = match parsed {
+                Err(e) => Some(e.to_string()),
+                Ok(_) if entries.is_empty() => Some("Add at least one anime.".to_string()),
+                Ok(min_seeders) => {
+                    rule.min_seeders = min_seeders;
+                    rule.episode_type = EpisodeType::Recent;
+                    rule.custom_episode_offset = 0;
+                    rule.episode_numbers.clear();
+                    let svc = self.state.read(cx).services.torrents.clone();
+                    let mut errors = Vec::new();
+                    let mut saved = Vec::new();
+                    for e in entries {
+                        let dest = r(&e.destination);
+                        if dest.is_empty() {
+                            continue;
+                        }
+                        let mut one = rule.clone();
+                        one.id = 0;
+                        one.media_id = e.media_id;
+                        one.destination = PathBuf::from(dest);
+                        one.comparison_title = r(&e.comparison);
+                        match svc.save_rule(one) {
+                            Ok(_) => saved.push(e.media_id),
+                            Err(err) => errors.push(format!("{}: {err}", e.title)),
+                        }
+                    }
+                    if let Some(entries) = self
+                        .pages
+                        .torrents
+                        .autodl
+                        .rule
+                        .as_mut()
+                        .and_then(|e| e.batch.as_mut())
+                    {
+                        entries.retain(|e| !saved.contains(&e.media_id));
+                    }
+                    (!errors.is_empty()).then(|| errors.join("\n"))
+                }
+            };
+            match error {
+                None => self.pages.torrents.autodl.rule = None,
+                Some(e) => {
+                    if let Some(ed) = self.pages.torrents.autodl.rule.as_mut() {
+                        ed.error = Some(e);
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
         let parsed = (|| -> Result<(), String> {
             rule.episode_numbers = split_list(&r(&ed.episodes), ',')
                 .iter()
@@ -485,6 +766,13 @@ impl Shell {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_rule(None, None, window, cx)
                             })),
+                    )
+                    .child(
+                        btn_ghost(theme, tr("Multiple series at once"))
+                            .id("ad-new-batch")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_batch_rule(window, cx)),
+                            ),
                     )
                     .child(
                         btn_ghost(
@@ -993,6 +1281,18 @@ impl Shell {
         let rule = ed.rule.clone();
         let is_new = ed.is_new;
         let error = ed.error.clone();
+        let batch: Option<Vec<BatchRow>> = ed.batch.as_ref().map(|v| {
+            v.iter()
+                .map(|e| {
+                    (
+                        e.media_id,
+                        e.title.clone(),
+                        e.destination.clone(),
+                        e.comparison.clone(),
+                    )
+                })
+                .collect()
+        });
         let inputs = (
             ed.anime_filter.clone(),
             ed.destination.clone(),
@@ -1021,9 +1321,23 @@ impl Shell {
             additional,
             exclude,
         ) = inputs;
-        let (anime_title, finished, movie) = {
+        let (anime_title, finished, movie, other_titles) = {
             let s = self.state.read(cx);
             let row = s.row(rule.media_id);
+            // "Most likely" also compares these titles (13.9 preview).
+            let mut others: Vec<String> = Vec::new();
+            if let Some(r) = row {
+                let t = &r.anime.titles;
+                for x in [&t.english, &t.romaji]
+                    .into_iter()
+                    .chain(r.anime.synonyms.iter())
+                {
+                    let x = x.trim();
+                    if !x.is_empty() && !others.iter().any(|o| o.eq_ignore_ascii_case(x)) {
+                        others.push(x.to_string());
+                    }
+                }
+            }
             (
                 row.map(|r| r.title.clone()),
                 row.and_then(|r| r.anime.status) == Some(AiringStatus::Finished),
@@ -1031,8 +1345,10 @@ impl Shell {
                     r.anime.format == Some(seiton_core::MediaFormat::Movie)
                         || r.anime.episodes == Some(1)
                 }),
+                others,
             )
         };
+        let is_batch = batch.is_some();
 
         let edit = |f: Box<dyn Fn(&mut AutoDlRule)>| {
             move |this: &mut Shell,
@@ -1064,65 +1380,122 @@ impl Shell {
                 .child(SharedString::from(label.to_string()))
         };
 
-        // Anime picker (create only).
-        let anime_el: AnyElement = if is_new {
-            let q = read_input(&anime_filter, cx);
-            let matches: Vec<_> = list_anime(self.state.read(cx), &q)
-                .into_iter()
-                .take(if q.is_empty() { 0 } else { 8 })
-                .collect();
+        // Anime picker (create only; adds entries in the batch form).
+        let anime_el: AnyElement = if let Some(entries) = &batch {
+            let mut list = div().flex().flex_col().gap(px(6.0));
+            if entries.is_empty() {
+                list = list.child(caption(
+                    &theme,
+                    tr("Pick the anime to create a rule for, one at a time."),
+                ));
+            }
+            for (id, title, dest, cmp) in entries.iter().cloned() {
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .p(px(8.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(hairline(0.08))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(title),
+                                )
+                                .child(
+                                    icon_button(&theme, Icon::Trash, true)
+                                        .id(ElementId::from(SharedString::from(format!(
+                                            "ad-batch-rm-{}",
+                                            id.0
+                                        ))))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(v) = this
+                                                .pages
+                                                .torrents
+                                                .autodl
+                                                .rule
+                                                .as_mut()
+                                                .and_then(|e| e.batch.as_mut())
+                                            {
+                                                v.retain(|e| e.media_id != id);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(div().flex_1().child(input_field(
+                                    &theme,
+                                    "Destination",
+                                    &dest,
+                                )))
+                                .child(div().flex_1().child(input_field(
+                                    &theme,
+                                    "Comparison title",
+                                    &cmp,
+                                ))),
+                        ),
+                );
+            }
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
-                .child(labeled(
+                .gap(px(8.0))
+                .child(self.rule_anime_picker(
                     &theme,
-                    &format!(
-                        "Anime: {}",
-                        anime_title
-                            .clone()
-                            .unwrap_or_else(|| "(none selected)".into())
-                    ),
-                    search_field(&theme, &anime_filter),
+                    &anime_filter,
+                    tr("Add anime").to_string(),
+                    cx,
                 ))
-                .children(matches.into_iter().map(|(id, title)| {
-                    let (dest_e, cmp_e) = (destination.clone(), comparison.clone());
-                    div()
-                        .id(ElementId::from(SharedString::from(format!(
-                            "ad-pick-{}",
-                            id.0
-                        ))))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(wash(0.06)))
-                        .child(title)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let dest = this.default_destination(id, cx);
-                            let romaji = this
-                                .state
-                                .read(cx)
-                                .row(id)
-                                .map(|r| r.anime.titles.romaji.clone())
-                                .unwrap_or_default();
-                            if let Some(ed) = this.pages.torrents.autodl.rule.as_mut() {
-                                ed.rule.media_id = id;
-                                let filter = ed.anime_filter.clone();
-                                set_input(&filter, "", window, cx);
-                            }
-                            set_input(&dest_e, dest.display().to_string(), window, cx);
-                            set_input(&cmp_e, romaji, window, cx);
-                            cx.notify();
-                        }))
-                }))
+                .child(list)
                 .into_any_element()
+        } else if is_new {
+            self.rule_anime_picker(
+                &theme,
+                &anime_filter,
+                format!(
+                    "Anime: {}",
+                    anime_title
+                        .clone()
+                        .unwrap_or_else(|| "(none selected)".into())
+                ),
+                cx,
+            )
+            .into_any_element()
         } else {
             div()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(anime_title.unwrap_or_else(|| format!("#{}", rule.media_id.0).into()))
                 .into_any_element()
         };
+        let titles_preview = (!is_batch
+            && rule.title_comparison == TitleComparison::Likely
+            && !other_titles.is_empty())
+        .then(|| {
+            caption(
+                &theme,
+                format!(
+                    "{} {}",
+                    tr("Will also use these titles:"),
+                    other_titles.join(", ")
+                ),
+            )
+        });
 
         let profile_opts: Vec<(Option<i64>, SharedString)> =
             std::iter::once((None, "No profile".into()))
@@ -1163,10 +1536,10 @@ impl Shell {
                     .child("Enabled"),
             )
             .child(anime_el)
-            .when(finished, |el| {
+            .when(finished && !is_batch, |el| {
                 el.child(notice_chip(&theme, true, "No longer airing"))
             })
-            .child(labeled(
+            .when(!is_batch, |el| el.child(labeled(
                 &theme,
                 "Destination · folder in your local library where the files will be saved",
                 div()
@@ -1194,8 +1567,11 @@ impl Shell {
                             let _ = this;
                         }),
                     )),
-            ))
-            .child(input_field(&theme, "Comparison title", &comparison))
+            )))
+            .when(!is_batch, |el| {
+                el.child(input_field(&theme, "Comparison title", &comparison))
+            })
+            .children(titles_preview)
             .child(labeled(
                 &theme,
                 "Type of search",
@@ -1224,7 +1600,7 @@ impl Shell {
                         })))),
                     ),
             ))
-            .child(
+            .when(!is_batch, |el| el.child(
                 div()
                     .flex()
                     .flex_col()
@@ -1267,7 +1643,7 @@ impl Shell {
                             &offset,
                         )
                     }),
-            )
+            ))
             .child(labeled(&theme, "Profile", profile_sel))
             .child(
                 div()
@@ -1374,7 +1750,13 @@ impl Shell {
             .id("ad-rule-card")
             .child(dialog_title(
                 &theme,
-                if is_new { "New rule" } else { "Edit rule" },
+                if is_batch {
+                    "New rules: multiple series at once"
+                } else if is_new {
+                    "New rule"
+                } else {
+                    "Edit rule"
+                },
             ))
             .child(
                 div()

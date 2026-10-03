@@ -491,6 +491,8 @@ pub struct Transmission {
     settings: TransmissionSettings,
     password: String,
     session: Mutex<Option<String>>,
+    /// JSON-RPC 2.0 (U-4): set once `session-get` reports `rpc-version-semver >= 6.0.0`.
+    jsonrpc: std::sync::atomic::AtomicBool,
 }
 
 /// Transmission status code -> status (15.2).
@@ -531,12 +533,28 @@ impl Transmission {
             settings,
             password,
             session: Mutex::new(None),
+            jsonrpc: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
+    /// Whether requests use the JSON-RPC 2.0 protocol (Transmission 4.1+, U-4).
+    pub fn uses_jsonrpc(&self) -> bool {
+        self.jsonrpc.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     async fn rpc(&self, method: &str, arguments: Value) -> ClientResult<Value> {
-        let body = serde_json::to_vec(&json!({"method": method, "arguments": arguments, "tag": 1}))
-            .unwrap_or_default();
+        let jsonrpc = self.uses_jsonrpc();
+        let body = if jsonrpc {
+            serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "method": snake_case(method),
+                "params": jsonrpc_params(&arguments),
+                "id": 1,
+            }))
+        } else {
+            serde_json::to_vec(&json!({"method": method, "arguments": arguments, "tag": 1}))
+        }
+        .unwrap_or_default();
         let mut session = self.session.lock().await;
         for _ in 0..2 {
             let mut req = HttpRequest::post(&self.url, "application/json", body.clone());
@@ -568,8 +586,30 @@ impl Transmission {
             }
             let v: Value =
                 serde_json::from_slice(&r.body).map_err(|e| ClientError::Other(e.to_string()))?;
+            if jsonrpc {
+                if let Some(e) = v.get("error") {
+                    let msg = e["message"].as_str().unwrap_or("RPC error").to_string();
+                    return Err(ClientError::Rejected(msg));
+                }
+                return match v.get("result") {
+                    Some(r) => Ok(legacy_keys(r)),
+                    None => Err(ClientError::Other("invalid RPC response".into())),
+                };
+            }
             return match v["result"].as_str() {
-                Some("success") => Ok(v["arguments"].clone()),
+                Some("success") => {
+                    let args = v["arguments"].clone();
+                    if method == "session-get"
+                        && args["rpc-version-semver"]
+                            .as_str()
+                            .and_then(|s| s.split('.').next()?.parse::<u32>().ok())
+                            .is_some_and(|major| major >= 6)
+                    {
+                        self.jsonrpc
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Ok(args)
+                }
                 Some(e) => Err(ClientError::Rejected(e.to_string())),
                 None => Err(ClientError::Other("invalid RPC response".into())),
             };
@@ -577,6 +617,80 @@ impl Transmission {
         Err(ClientError::Other(
             "Transmission session handshake failed".into(),
         ))
+    }
+}
+
+/// `torrent-add` / `hashString` -> `torrent_add` / `hash_string` (JSON-RPC 2.0 names).
+fn snake_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for c in s.chars() {
+        if c == '-' {
+            out.push('_');
+        } else if c.is_ascii_uppercase() {
+            out.push('_');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Classic arguments -> JSON-RPC 2.0 params: snake_case keys and `fields` names.
+fn jsonrpc_params(v: &Value) -> Value {
+    let Value::Object(m) = v else {
+        return v.clone();
+    };
+    Value::Object(
+        m.iter()
+            .map(|(k, v)| {
+                let v = match (k.as_str(), v) {
+                    ("fields", Value::Array(a)) => Value::Array(
+                        a.iter()
+                            .map(|f| {
+                                f.as_str()
+                                    .map_or_else(|| f.clone(), |s| json!(snake_case(s)))
+                            })
+                            .collect(),
+                    ),
+                    _ => v.clone(),
+                };
+                (snake_case(k), v)
+            })
+            .collect(),
+    )
+}
+
+/// JSON-RPC 2.0 result -> the classic key names the parsers read (`hash_string` ->
+/// `hashString`, `torrent_added` -> `torrent-added`).
+fn legacy_keys(v: &Value) -> Value {
+    fn key(k: &str) -> String {
+        if matches!(
+            k,
+            "torrent_added" | "torrent_duplicate" | "rpc_version" | "rpc_version_semver"
+        ) {
+            return k.replace('_', "-");
+        }
+        let mut out = String::with_capacity(k.len());
+        let mut up = false;
+        for c in k.chars() {
+            if c == '_' {
+                up = true;
+            } else if up {
+                out.push(c.to_ascii_uppercase());
+                up = false;
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+    match v {
+        Value::Object(m) => {
+            Value::Object(m.iter().map(|(k, v)| (key(k), legacy_keys(v))).collect())
+        }
+        Value::Array(a) => Value::Array(a.iter().map(legacy_keys).collect()),
+        other => other.clone(),
     }
 }
 
@@ -869,5 +983,48 @@ mod tests {
         assert_eq!(transmission_status(4, false), TorrentStatus::Downloading);
         assert_eq!(transmission_status(2, false), TorrentStatus::Other);
         assert_eq!(base_url("https://box", 0, false), "https://box");
+    }
+
+    #[tokio::test]
+    async fn transmission_jsonrpc_after_semver_6() {
+        let http = Arc::new(FakeHttp::default());
+        http.push(resp(
+            200,
+            &[],
+            r#"{"result":"success","arguments":{"version":"4.1.0","rpc-version-semver":"6.0.0"}}"#,
+        ));
+        http.push(resp(
+            200,
+            &[],
+            r#"{"jsonrpc":"2.0","result":{"torrents":[{"name":"A","hash_string":"AB","percent_done":0.5,"is_finished":false,"status":4,"download_dir":"D"}]},"id":1}"#,
+        ));
+        http.push(resp(
+            200,
+            &[],
+            r#"{"jsonrpc":"2.0","error":{"code":1,"message":"nope"},"id":1}"#,
+        ));
+        let t = Transmission::new(http.clone(), TransmissionSettings::default(), String::new());
+        assert_eq!(t.test().await.unwrap(), "4.1.0");
+        assert!(t.uses_jsonrpc());
+        let list = t.list().await.unwrap();
+        assert_eq!(list[0].hash, "ab");
+        assert_eq!(list[0].status, TorrentStatus::Downloading);
+        assert_eq!(list[0].content_path, "D/A");
+        let body: Value =
+            serde_json::from_slice(http.requests()[1].body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["method"], "torrent_get");
+        assert_eq!(body["jsonrpc"], "2.0");
+        assert!(
+            body["params"]["fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("hash_string"))
+        );
+        assert_eq!(
+            t.pause(vec!["ab".into()]).await,
+            Err(ClientError::Rejected("nope".into()))
+        );
+        assert_eq!(snake_case("delete-local-data"), "delete_local_data");
+        assert_eq!(snake_case("peersSendingToUs"), "peers_sending_to_us");
     }
 }

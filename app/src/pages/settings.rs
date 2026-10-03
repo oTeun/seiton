@@ -443,7 +443,12 @@ impl Shell {
                                 });
                             }))
                     }));
-                el.child(float("language-menu", card, 34.0))
+                el.child(float(
+                    "language-menu",
+                    card,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
             })
             .into_any_element();
         // SHELL-13: UI language; the catalog switches at once, already-built text on restart.
@@ -503,7 +508,12 @@ impl Shell {
                                 cx.notify();
                             }))
                     }));
-                el.child(float("ui-language-menu", card, 34.0))
+                el.child(float(
+                    "ui-language-menu",
+                    card,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
             })
             .into_any_element();
         let app = settings_card(theme)

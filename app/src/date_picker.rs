@@ -6,14 +6,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use seiton_core::FuzzyDate;
 use seiton_ui::calendar::{CalendarAction, CalendarView, calendar};
-use seiton_ui::frost::frosted;
 use seiton_ui::menu::{date_trigger, popover_card};
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::theme::Theme;
 
 use crate::state::AppState;
 
@@ -120,24 +119,17 @@ pub fn date_popover<T: 'static>(
     let cal = calendar(theme, view, selected, today, clearable, |el, action| {
         wire_calendar(el, action, pickers, on_pick.clone(), cx)
     });
-    let card = popover_card(theme)
-        .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+    let card = popover_card(theme).child(cal);
+    seiton_ui::menu::float_at(
+        3,
+        SharedString::from(format!("date-pop-{key}")),
+        card,
+        offset_y,
+        cx.listener(move |this, _, _, cx| {
             pickers(this).dismiss();
             cx.notify();
-        }))
-        .child(cal);
-    deferred(
-        anchored()
-            .anchor(gpui::Anchor::TopLeft)
-            .offset(gpui::point(px(0.0), px(offset_y)))
-            .snap_to_window_with_margin(px(8.0))
-            .child(seiton_ui::motion::menu_in(
-                SharedString::from(format!("date-pop-{key}")),
-                div().child(frosted(layout::CARD_RADIUS, card)),
-            )),
+        }),
     )
-    .priority(3)
-    .into_any_element()
 }
 
 /// A date field: shows `value` (or `placeholder`) and opens a calendar to change it.

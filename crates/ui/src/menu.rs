@@ -2,8 +2,9 @@
 
 use crate::typography::ui_size;
 use gpui::{
-    Anchor, AnyElement, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement as _,
+    MouseDownEvent, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::frost::frosted;
@@ -31,19 +32,69 @@ pub fn popover_card(theme: &Theme) -> Div {
 /// Mount `card` as a floating layer whose top-left sits `offset_y` px below the
 /// top-left of its parent (pass the trigger's height plus a gap), above everything
 /// else, with the frosted backdrop and menu entrance.
-pub fn float(id: impl Into<gpui::ElementId>, card: Div, offset_y: f32) -> AnyElement {
-    deferred(
-        anchored()
-            .anchor(Anchor::TopLeft)
-            .offset(point(px(0.0), px(offset_y)))
-            .snap_to_window_with_margin(px(8.0))
-            .child(crate::motion::menu_in(
-                id,
-                div().child(frosted(layout::CARD_RADIUS, card)),
-            )),
-    )
-    .priority(1)
-    .into_any_element()
+///
+/// While open, a transparent window-sized scrim sits between the card and the
+/// page: a press anywhere outside the card calls `dismiss` and goes no further
+/// (so pressing the trigger again closes instead of closing and reopening), and
+/// hover, clicks and wheel never reach the rows underneath.
+pub fn float(
+    id: impl Into<ElementId>,
+    card: Div,
+    offset_y: f32,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    float_at(1, id, card, offset_y, dismiss)
+}
+
+/// [`float`] at an explicit deferred `priority`, e.g. above modal dialogs.
+pub fn float_at(
+    priority: usize,
+    id: impl Into<ElementId>,
+    card: Div,
+    offset_y: f32,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let id = id.into();
+    let scrim = anchored().position(point(px(0.0), px(0.0))).child(
+        div()
+            .id("menu-scrim")
+            .size(px(SCRIM_SIZE))
+            .occlude()
+            .on_any_mouse_down(move |ev, window, cx| {
+                cx.stop_propagation();
+                dismiss(ev, window, cx);
+            }),
+    );
+    let card = anchored()
+        .anchor(Anchor::TopLeft)
+        .offset(point(px(0.0), px(offset_y)))
+        .snap_to_window_with_margin(px(8.0))
+        .child(crate::motion::menu_in(
+            id,
+            div()
+                .occlude()
+                // A press inside must not reach the row or page that owns the menu.
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .child(frosted(layout::CARD_RADIUS, card)),
+        ));
+    deferred(div().child(scrim).child(card))
+        .priority(priority)
+        .into_any_element()
+}
+
+/// Larger than any window; the scrim snaps to the window origin and overhangs.
+const SCRIM_SIZE: f32 = 16384.0;
+
+/// The scrolling option list inside a select card, for lists that can outgrow
+/// the window (scores, years). `id` must be unique while open.
+pub fn menu_list(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .max_h(px(320.0))
+        .overflow_y_scroll()
 }
 
 /// One menu row (gap 10, px 8, py 6, radius 7, 13 px). `active` paints the

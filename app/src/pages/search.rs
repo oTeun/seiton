@@ -16,7 +16,7 @@ use seiton_sync::{SearchOutcome, SearchSource};
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::Icon;
-use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
+use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
 use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -610,30 +610,24 @@ impl Shell {
             )
             .when(open, |el| {
                 // Long lists (years back to 1940) scroll inside the popover.
-                let mut list = div()
+                let mut list = menu_list(ElementId::from(SharedString::from(format!(
+                    "filter-{key}-list"
+                ))))
+                .child(
+                    select_row(
+                        theme,
+                        format!("Any {}", placeholder.to_lowercase()),
+                        current.is_none(),
+                    )
                     .id(ElementId::from(SharedString::from(format!(
-                        "filter-{key}-list"
+                        "filter-{key}-any"
                     ))))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .max_h(px(320.0))
-                    .overflow_y_scroll()
-                    .child(
-                        select_row(
-                            theme,
-                            format!("Any {}", placeholder.to_lowercase()),
-                            current.is_none(),
-                        )
-                        .id(ElementId::from(SharedString::from(format!(
-                            "filter-{key}-any"
-                        ))))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_open = None;
-                            set(&mut this.pages.search, None);
-                            this.search_filters_changed(cx);
-                        })),
-                    );
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_open = None;
+                        set(&mut this.pages.search, None);
+                        this.search_filters_changed(cx);
+                    })),
+                );
                 for (i, (v, l)) in options.into_iter().enumerate() {
                     let selected = current.as_ref() == Some(&v);
                     list = list.child(
@@ -649,7 +643,12 @@ impl Shell {
                     );
                 }
                 let card = popover_card(theme).w(px(170.0)).child(list);
-                el.child(float(("filter-menu", key.len()), card, 34.0))
+                el.child(float(
+                    ("filter-menu", key.len()),
+                    card,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
             })
     }
 
@@ -839,7 +838,12 @@ impl Shell {
                                 this.set_search_sort(k, cx);
                             }))
                     }));
-                el.child(float("search-sort-menu", card, 34.0))
+                el.child(float(
+                    "search-sort-menu",
+                    card,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
             });
         div()
             .flex()

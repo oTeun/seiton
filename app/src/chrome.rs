@@ -576,16 +576,7 @@ impl Shell {
                             row("mm-exit", Icon::Close, "Exit", shortcut_hint("Quit", cx))
                                 .on_click(|_, _, cx| cx.quit()),
                         );
-                div()
-                    .id("main-menu")
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        if this.select_open == Some(MAIN_MENU) {
-                            this.select_open = None;
-                            cx.notify();
-                        }
-                    }))
-                    .child(float("main-menu-in", card, 30.0))
-                    .into_any_element()
+                float("main-menu-in", card, 30.0, Shell::dismiss_select(cx))
             });
         div()
             .relative()

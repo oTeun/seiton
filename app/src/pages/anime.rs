@@ -24,7 +24,7 @@ use seiton_store::QueueItem;
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary, icon_button};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
+use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
@@ -655,7 +655,12 @@ impl Shell {
                                     .update(cx, |s, cx| s.set_status(id, g.status(), cx));
                             }))
                     }));
-                el.child(float("anime-status-menu", menu, 34.0))
+                el.child(float(
+                    "anime-status-menu",
+                    menu,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
             });
         let current_score = row.entry.score;
         let score_select = div()
@@ -667,23 +672,33 @@ impl Shell {
                     .on_click(cx.listener(toggle("anime-score"))),
             )
             .when(score_open, |el| {
-                let menu = popover_card(theme).w(px(96.0)).max_h(px(300.0)).children(
-                    fmt.steps().into_iter().map(|(v, l)| {
-                        select_row(
-                            theme,
-                            if v == 0 { "-".to_string() } else { l },
-                            v == current_score,
-                        )
-                        .id(ElementId::from(SharedString::from(format!(
-                            "anime-score-{v}"
-                        ))))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_open = None;
-                            this.state.update(cx, |s, cx| s.set_score(id, v, cx));
-                        }))
-                    }),
-                );
-                el.child(float("anime-score-menu", menu, 34.0))
+                let menu =
+                    popover_card(theme)
+                        .w(px(96.0))
+                        .child(menu_list("anime-score-list").children(
+                            fmt.steps().into_iter().map(|(v, l)| {
+                                select_row(
+                                    theme,
+                                    if v == 0 { "-".to_string() } else { l },
+                                    v == current_score,
+                                )
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "anime-score-{v}"
+                                ))))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.select_open = None;
+                                        this.state.update(cx, |s, cx| s.set_score(id, v, cx));
+                                    },
+                                ))
+                            }),
+                        ));
+                el.child(float(
+                    "anime-score-menu",
+                    menu,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
             });
         let total = anime.total_episodes();
         let progress =

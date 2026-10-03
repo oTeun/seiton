@@ -4,8 +4,8 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
 use seiton_store::settings::{
@@ -13,7 +13,7 @@ use seiton_store::settings::{
 };
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
-use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
+use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
@@ -78,17 +78,20 @@ impl Shell {
                     })),
             )
             .when(open, |el| {
-                let card = popover_card(theme).w(px(170.0)).max_h(px(300.0)).children(
-                    options.into_iter().map(|(v, l)| {
-                        select_row(theme, l, v == current)
-                            .id(ElementId::from(SharedString::from(format!("{key}-{l}"))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_open = None;
-                                this.set_appearance(cx, |a| set(a, v));
-                            }))
-                    }),
-                );
-                el.child(float((key, 1usize), card, 34.0))
+                let card =
+                    popover_card(theme)
+                        .w(px(170.0))
+                        .child(menu_list((key, 0usize)).children(options.into_iter().map(
+                            |(v, l)| {
+                                select_row(theme, l, v == current)
+                                    .id(ElementId::from(SharedString::from(format!("{key}-{l}"))))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_open = None;
+                                        this.set_appearance(cx, |a| set(a, v));
+                                    }))
+                            },
+                        )));
+                el.child(float((key, 1usize), card, 34.0, Shell::dismiss_select(cx)))
             })
             .into_any_element()
     }
@@ -193,12 +196,6 @@ impl Shell {
                 });
             let card = popover_card(theme)
                 .w(px(260.0))
-                .id("font-menu")
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.pages.fonts.open = false;
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().p(px(2.0)).child(search_field(theme, &filter)))
                 .child(
                     div()
@@ -210,7 +207,15 @@ impl Shell {
                         .gap(px(2.0))
                         .children(rows),
                 );
-            el = el.child(float("font-menu-float", div().child(card), 34.0));
+            el = el.child(float(
+                "font-menu-float",
+                card,
+                34.0,
+                cx.listener(|this, _, _, cx| {
+                    this.pages.fonts.open = false;
+                    cx.notify();
+                }),
+            ));
         }
         el.into_any_element()
     }

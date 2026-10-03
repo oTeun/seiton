@@ -1,4 +1,4 @@
-//! Settings page (SET-*): account (loopback login / token paste / public username), sync,
+//! Settings page (SET-*): account (browser login / token paste / public username), sync,
 //! application. Later sections (library, recognition, mpv, cache, proxy) are added with the
 //! Settings step of M3.
 
@@ -11,8 +11,10 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
+use seiton_anilist::auth::{CLIENT_ID, client_secret};
 use seiton_anilist::{
-    AccessToken, LoopbackConfig, LoopbackServer, authorize_url, parse_pasted_token,
+    AccessToken, AuthError, Callback, Grant, HttpConfig, LoopbackConfig, LoopbackServer,
+    authorize_url, exchange_code, parse_pasted_token,
 };
 use seiton_core::TitleLanguage;
 use seiton_sync::AuthState;
@@ -30,7 +32,6 @@ use crate::state::AppState;
 /// Text fields of the settings page and login progress.
 pub struct SettingsForm {
     pub username: Entity<InputState>,
-    pub client_id: Entity<InputState>,
     pub token: Entity<InputState>,
     pub login_busy: bool,
     pub login_error: Option<String>,
@@ -39,10 +40,9 @@ pub struct SettingsForm {
 
 impl SettingsForm {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let token = text_field(window, cx, "Paste an access token or the redirect URL");
+        let token = text_field(window, cx, "Paste an access token");
         Self {
             username: text_field(window, cx, "AniList username"),
-            client_id: text_field(window, cx, "Client ID from anilist.co/settings/developer"),
             token,
             login_busy: false,
             login_error: None,
@@ -51,17 +51,9 @@ impl SettingsForm {
     }
 
     /// Load the current values into the fields.
-    pub fn sync_from(
-        &self,
-        user: String,
-        client: String,
-        window: &mut Window,
-        cx: &mut Context<Shell>,
-    ) {
+    pub fn sync_from(&self, user: String, window: &mut Window, cx: &mut Context<Shell>) {
         self.username
             .update(cx, |i, cx| i.set_value(user, window, cx));
-        self.client_id
-            .update(cx, |i, cx| i.set_value(client, window, cx));
     }
 }
 
@@ -151,22 +143,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// SYNC-02: loopback redirect login.
+    /// SYNC-02: loopback redirect login with Seiton's AniList client.
     fn login_in_browser(&mut self, cx: &mut Context<Self>) {
-        let client_id = self
-            .state
-            .read(cx)
-            .settings
-            .account
-            .client_id
-            .trim()
-            .to_string();
-        if client_id.is_empty() {
-            self.pages.settings.login_error =
-                Some("Enter your AniList client ID first (see the hint below).".into());
-            cx.notify();
-            return;
-        }
+        let http = HttpConfig {
+            proxy: crate::services::proxy_config(&self.state.read(cx).settings.proxy),
+            ..HttpConfig::default()
+        };
         self.pages.settings.login_busy = true;
         self.pages.settings.login_error = None;
         let bind = gpui_tokio::Tokio::spawn(cx, async move {
@@ -185,13 +167,24 @@ impl Shell {
                 }
                 Err(_) => return,
             };
-            let url = authorize_url(&client_id, Some(&server.redirect_uri()));
+            let grant = Grant::for_build();
+            let url = authorize_url(CLIENT_ID, &server.redirect_uri(), grant);
             let Ok(wait) = this.update(cx, |_, cx| {
                 cx.open_url(&url);
                 gpui_tokio::Tokio::spawn(cx, async move {
-                    server
-                        .wait_for_token(Duration::from_secs(300), AppState::now)
-                        .await
+                    match server
+                        .wait_for_callback(Duration::from_secs(300), AppState::now)
+                        .await?
+                    {
+                        Callback::Token(token) => Ok(token),
+                        Callback::Code(code) => {
+                            let secret = client_secret().ok_or(AuthError::NoToken)?;
+                            let http = http
+                                .build_client()
+                                .map_err(|e| AuthError::Exchange(e.to_string()))?;
+                            exchange_code(&http, secret, &code, AppState::now()).await
+                        }
+                    }
                 })
             }) else {
                 return;
@@ -272,11 +265,7 @@ impl Shell {
         let viewer = state.viewer.clone();
         let form = &self.pages.settings;
         let (busy, error) = (form.login_busy, form.login_error.clone());
-        let (username, client_id, token) = (
-            form.username.clone(),
-            form.client_id.clone(),
-            form.token.clone(),
-        );
+        let (username, token) = (form.username.clone(), form.token.clone());
 
         // ---- account ----
         let account_status: AnyElement = match (&auth, &viewer) {
@@ -335,25 +324,6 @@ impl Shell {
                 .child(save)
                 .into_any_element()
         };
-        let save_client = btn_ghost(theme, "Save")
-            .id("save-client")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let v = this
-                    .pages
-                    .settings
-                    .client_id
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .to_string();
-                this.state.update(cx, |s, cx| {
-                    s.settings.account.client_id = v;
-                    s.save_settings();
-                    s.flash("Client ID saved.", false);
-                    cx.notify();
-                });
-            }))
-            .into_any_element();
         let save_user = btn_ghost(theme, "Save")
             .id("save-user")
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -387,14 +357,8 @@ impl Shell {
             ))
             .child(setting_row(
                 theme,
-                "Client ID",
-                "Create a client at anilist.co/settings/developer with redirect URL http://127.0.0.1:47653/callback.",
-                field(&client_id, save_client),
-            ))
-            .child(setting_row(
-                theme,
                 "Access token",
-                "Alternative to the browser login: paste the token or the whole redirect URL.",
+                "Alternative to the browser login: paste an AniList access token.",
                 field(&token, use_token),
             ))
             .child(setting_row(

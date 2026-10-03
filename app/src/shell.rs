@@ -31,6 +31,8 @@ pub struct Shell {
     pub(crate) titlebar_should_move: bool,
     /// Which select popover is open (by id), if any.
     pub(crate) select_open: Option<&'static str>,
+    /// The open date picker popover, if any.
+    pub(crate) dates: crate::date_picker::DatePickers,
     /// Lowercased text of the global search box (LIST-08 filter / search query).
     pub(crate) filter: SharedString,
     pub(crate) list_scroll: UniformListScrollHandle,
@@ -120,6 +122,7 @@ impl Shell {
             search,
             titlebar_should_move: false,
             select_open: None,
+            dates: Default::default(),
             filter: SharedString::default(),
             list_scroll: UniformListScrollHandle::new(),
             selected: None,
@@ -224,6 +227,7 @@ impl Render for Shell {
             let prev = self.last_page.replace(page);
             self.scroll.set_offset(point(px(0.0), px(0.0)));
             self.select_open = None;
+            self.dates.close();
             self.menu = None;
             self.swap_search_text(prev, page, window, cx);
             self.on_page_changed(page, window, cx);
@@ -304,7 +308,10 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
             .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
-                if this.menu.take().is_some() || std::mem::take(&mut this.about_open) {
+                if this.menu.take().is_some()
+                    || std::mem::take(&mut this.about_open)
+                    || this.dates.close()
+                {
                     cx.notify();
                     return;
                 }

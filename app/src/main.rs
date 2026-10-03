@@ -8,6 +8,7 @@ mod airing;
 mod app_menu;
 mod appearance;
 mod chrome;
+mod date_picker;
 mod desktop;
 mod geometry;
 mod keymap;

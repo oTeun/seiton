@@ -72,6 +72,7 @@ pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyEl
         .py(px(12.0))
         .border_b_1()
         .border_color(hairline(0.06))
+        .mb(px(-ROW_SEPARATOR_OVERLAP))
         .child(
             div()
                 .flex_1()
@@ -97,8 +98,18 @@ pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyEl
         .child(control)
 }
 
+/// Rows draw their separator as a bottom border and pull the next element up over it by this
+/// much. The last row's separator then lands on the card's own bottom border, where the card's
+/// overflow clip (which stops inside the border) hides it, so the card never shows a double
+/// line at the bottom (#11). Rows outside a card just sit 1px closer together.
+pub(crate) const ROW_SEPARATOR_OVERLAP: f32 = 1.0;
+
 pub(crate) fn settings_card(theme: &Theme) -> Div {
     div()
+        // Clip the last row's separator; never shrink below the content (overflow-hidden items
+        // otherwise have a zero minimum size in flex columns).
+        .overflow_hidden()
+        .flex_shrink_0()
         .max_w(px(720.0))
         .rounded(px(layout::PANEL_RADIUS))
         .border_1()

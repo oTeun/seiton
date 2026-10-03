@@ -9,7 +9,7 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
-use seiton_core::ListStatus;
+use seiton_core::{FuzzyDate, ListStatus};
 use seiton_torrent::filter::{
     self, Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator,
 };
@@ -25,6 +25,7 @@ use seiton_ui::typography::ui_size;
 
 use super::settings::{setting_row, settings_card};
 use super::torrents::{TorConfirm, caption, checkbox, labeled, read_input, select_box, set_input};
+use crate::date_picker::date_popover;
 use crate::shell::Shell;
 
 #[derive(Default)]
@@ -108,10 +109,6 @@ fn value_suggestions(e: Element) -> Vec<String> {
         Element::EpisodeVersion => s(&["2", "3", "4", "0"]),
         Element::EpisodeVideoResolution => s(&["1080p", "720p", "480p", "400p"]),
         Element::EpisodeVideoType => s(&["h264", "x264", "XviD"]),
-        Element::MetaDateStart | Element::MetaDateEnd => {
-            let t = crate::state::AppState::today();
-            vec![format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)]
-        }
         _ => Vec::new(),
     }
 }
@@ -129,6 +126,56 @@ pub(crate) fn new_input(
 }
 
 impl Shell {
+    /// A date condition value: the text field plus a calendar that writes `YYYY-MM-DD`.
+    fn filter_date_input(
+        &self,
+        theme: &Theme,
+        i: usize,
+        input: &Entity<InputState>,
+        current: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = SharedString::from(format!("fe-date-{i}"));
+        let value = FuzzyDate::parse(current);
+        let open = self.dates.view(&key);
+        let input = input.clone();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .child(div().flex_1().min_w_0().child(text_input(theme, &input)))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        icon_button(theme, Icon::Calendar, true)
+                            .id(ElementId::from(key.clone()))
+                            .on_click({
+                                let key = key.clone();
+                                cx.listener(move |this, _, _, cx| {
+                                    this.dates.toggle(key.clone(), value);
+                                    cx.notify();
+                                })
+                            }),
+                    )
+                    .when_some(open, |el, view| {
+                        el.child(date_popover(
+                            theme,
+                            &key,
+                            view,
+                            value,
+                            false,
+                            30.0,
+                            |this: &mut Self| &mut this.dates,
+                            move |_, d, window, cx| set_input(&input, d.to_iso(), window, cx),
+                            cx,
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// Stage a change of the filter list; OK commits it.
     fn tor_filters_save(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
         self.pages.torrents.filters.working = Some(filters);
@@ -916,7 +963,13 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(text_input(theme, &input))
+                        .child(
+                            if matches!(c.element, Element::MetaDateStart | Element::MetaDateEnd) {
+                                self.filter_date_input(theme, i, &input, &current_value, cx)
+                            } else {
+                                text_input(theme, &input).into_any_element()
+                            },
+                        )
                         .when(!suggestions.is_empty(), |el| {
                             el.child(div().flex().flex_row().flex_wrap().gap(px(4.0)).children(
                                 suggestions.into_iter().enumerate().map(|(j, s)| {

@@ -14,6 +14,7 @@ use seiton_core::links::{ExternalLink, parse_external_links, search_links};
 use seiton_core::{AnimeId, FuzzyDate, ListGroup};
 use seiton_store::settings::ListAction;
 use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::calendar::{CalendarView, calendar};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
@@ -24,6 +25,7 @@ use seiton_ui::theme::{Theme, layout};
 use super::columns::Column;
 use super::list::visible_rows;
 use super::selection::Selection;
+use crate::date_picker::{PickFn, wire_calendar};
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
@@ -36,15 +38,35 @@ pub enum MenuSub {
     BatchEdit,
     BatchScore,
     BatchStatus,
+    /// Calendar for "Date started" / "Date completed".
+    BatchDate {
+        completed: bool,
+    },
 }
 
 impl MenuSub {
     fn parent(self) -> Option<MenuSub> {
         match self {
-            MenuSub::BatchScore | MenuSub::BatchStatus => Some(MenuSub::BatchEdit),
+            MenuSub::BatchScore | MenuSub::BatchStatus | MenuSub::BatchDate { .. } => {
+                Some(MenuSub::BatchEdit)
+            }
             _ => None,
         }
     }
+}
+
+/// Date picker key of the batch edit calendar.
+const BATCH_DATE: &str = "batch-date";
+
+/// The started (or completed) date all `rows` share, for the batch calendar.
+fn batch_date(rows: &[std::sync::Arc<crate::state::Row>], completed: bool) -> Option<FuzzyDate> {
+    common_value(rows.iter().map(|r| {
+        if completed {
+            r.entry.completed_at
+        } else {
+            r.entry.started_at
+        }
+    }))
 }
 
 /// Text input dialogs of the batch edit menu.
@@ -710,6 +732,22 @@ impl Shell {
                         cx.listener(move |this, _, _, cx| this.batch(ids.clone(), e.clone(), cx)),
                     )
                 };
+                let pick_date = |key: &'static str,
+                                 completed: bool,
+                                 rows: &[std::sync::Arc<crate::state::Row>],
+                                 cx: &mut Context<Self>| {
+                    let around = batch_date(rows, completed).unwrap_or_default();
+                    Self::row(theme, key.into(), "Pick a date...").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.pages.list.menu_sub = Some(MenuSub::BatchDate { completed });
+                            this.dates.open_at(
+                                BATCH_DATE,
+                                CalendarView::around(around, AppState::today()),
+                            );
+                            cx.notify();
+                        },
+                    ))
+                };
                 card = card
                     .child(menu_heading(theme, "Date started"))
                     .child(edit(
@@ -726,6 +764,7 @@ impl Shell {
                         ids.clone(),
                         cx,
                     ))
+                    .child(pick_date("batch-start-pick", false, &rows, cx))
                     .child(menu_heading(theme, "Date completed"))
                     .child(edit(
                         "batch-done-clear",
@@ -748,6 +787,7 @@ impl Shell {
                         ids.clone(),
                         cx,
                     ))
+                    .child(pick_date("batch-done-pick", true, &rows, cx))
                     .child(menu_separator());
                 for (key, label, kind) in [
                     ("batch-episode", "Episode...", BatchInput::Episode),
@@ -787,6 +827,47 @@ impl Shell {
                             })),
                     );
                 }
+            }
+            MenuSub::BatchDate { completed } => {
+                let selected = batch_date(&rows, completed).unwrap_or_default();
+                let today = AppState::today();
+                let view = self
+                    .dates
+                    .view(BATCH_DATE)
+                    .unwrap_or_else(|| CalendarView::around(selected, today));
+                let on_pick: PickFn<Self> = std::rc::Rc::new(move |this, d, _, cx| {
+                    let edit = if completed {
+                        BatchEdit::SetCompleted(d)
+                    } else {
+                        BatchEdit::SetStarted(d)
+                    };
+                    this.batch(ids.clone(), edit, cx)
+                });
+                card = card
+                    .child(menu_heading(
+                        theme,
+                        if completed {
+                            "Date completed"
+                        } else {
+                            "Date started"
+                        },
+                    ))
+                    .child(div().px(px(4.0)).child(calendar(
+                        theme,
+                        view,
+                        selected,
+                        today,
+                        false,
+                        |el, action| {
+                            wire_calendar(
+                                el,
+                                action,
+                                |this: &mut Self| &mut this.dates,
+                                on_pick.clone(),
+                                cx,
+                            )
+                        },
+                    )));
             }
             MenuSub::BatchScore => {
                 let common = common_value(rows.iter().map(|r| r.entry.score));

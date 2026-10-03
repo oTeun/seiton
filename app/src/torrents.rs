@@ -109,9 +109,6 @@ pub struct TorrentRuntime {
     pub settings: TorrentSettings,
     pub autodl_running: bool,
     pub last_run: Option<RunSummary>,
-    /// Torrent title -> anime added to the list as Planning once its download succeeds
-    /// (14.6 "Add to my list", D-38).
-    pub pending_list_add: HashMap<String, AnimeId>,
     /// Last "is the API client reachable" probe: (ok, version or error, checked at).
     pub client_status: Option<(bool, String, i64)>,
     pub client_probe_running: bool,
@@ -289,12 +286,17 @@ impl AppState {
                 }
             }
             TorrentEvent::DownloadsChanged => self.torrent.downloads = svc.downloads(),
-            TorrentEvent::DownloadFinished { title, ok, message } => {
+            TorrentEvent::DownloadFinished {
+                ok,
+                message,
+                add_to_list,
+                ..
+            } => {
                 self.torrent.downloads = svc.downloads();
                 self.torrent.archive = svc.archive();
-                // 14.6: "Add to my list (Planning)" applies after a successful download.
-                if let Some(id) = self.torrent.pending_list_add.remove(&title)
-                    && ok
+                // 14.6: "Add to my list (Planning)" applies after a successful download; the
+                // job carries the choice, so it survives a restart (#8).
+                if let Some(id) = add_to_list
                     && self.row(id).is_none()
                     && let Ok(Some(anime)) = self.services.store.get_anime(id)
                 {

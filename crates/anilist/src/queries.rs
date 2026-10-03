@@ -30,7 +30,7 @@ popularity
 isAdult
 trailer { id site }
 nextAiringEpisode { airingAt episode }
-relations { edges { relationType(version: 2) node { id type format status } } }
+relations { edges { relationType(version: 2) node { id type format status title { userPreferred } } } }
 siteUrl
 updatedAt
 "#

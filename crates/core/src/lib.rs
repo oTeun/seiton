@@ -10,6 +10,7 @@ pub mod date;
 pub mod edit;
 pub mod entry;
 pub mod enums;
+pub mod episodes;
 pub mod export;
 pub mod filter;
 pub mod format;

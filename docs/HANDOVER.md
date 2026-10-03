@@ -112,8 +112,4 @@ Taiga's `res/menu.xml` is missing from the shallow clone; a copy is in `docs/rec
   - The agent must pass `cargo test`, `clippy --all-targets -D warnings` and `fmt --check` for its crate, and must **not commit**.
 - **The lead reviews and commits.** After each agent finishes, the lead re-runs its tests, skims the key files, commits only that crate's paths, and pushes. The lead owns the root `Cargo.toml`, `Cargo.lock` and the docs.
 - **Pure crates stay free of gpui and IO.** That keeps them testable headlessly; follow the dependency direction in ARCHITECTURE.md.
-- **Commit trailers** used on this branch:
-  ```
-  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-  Claude-Session: <session url>
-  ```
+- **No AI attribution in commits or PRs:** no `Co-Authored-By: Claude` or session trailers (owner preference).

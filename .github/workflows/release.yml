@@ -1,25 +1,32 @@
-name: Release build
+name: Release
 
-# Windows release binary and portable zip. Runs on version tags, on main, on demand, and on
-# pull requests that change this workflow (fat LTO makes it too slow for every PR).
+# GitHub flow releases (see CONTRIBUTING.md):
+# - every push to main publishes release v<major>.<minor>.<run number> with the Windows
+#   installer and the portable zip, marked latest (Seiton's update check reads it);
+# - every pull request gets a prerelease `pr-<number>` with the same files, rebuilt on each
+#   push and linked from a PR comment; it is deleted when the PR closes.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml"]
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
 
 env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  windows:
-    name: Windows x64 portable zip
+  build:
+    name: Windows installer + portable zip
+    if: github.event_name != 'pull_request' || github.event.action != 'closed'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,27 +34,105 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      # gpui compiles its HLSL shaders with fxc.exe from the Windows SDK in release builds.
-      - run: cargo build --release -p seiton --locked
-      - name: Package
+
+      - name: Version
         shell: pwsh
         run: |
-          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-          $version = ($meta.packages | Where-Object name -eq 'seiton').version
-          $name = "seiton-$version-windows-x64"
-          $dir = "dist/$name"
+          # major.minor come from the workspace Cargo.toml; the patch is the workflow run number.
+          $base = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+)\.(\d+)\.\d+"').Matches[0]
+          $version = "$($base.Groups[1].Value).$($base.Groups[2].Value).${{ github.run_number }}"
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            $version = "$version-pr.${{ github.event.pull_request.number }}"
+            $tag = "pr-${{ github.event.pull_request.number }}"
+          } else {
+            $tag = "v$version"
+          }
+          # Stamp the version into the binary (About page, update check).
+          (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$version`"" | Set-Content Cargo.toml
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "TAG=$tag" >> $env:GITHUB_ENV
+          "Version $version, tag $tag"
+
+      # gpui compiles its HLSL shaders with fxc.exe from the Windows SDK in release builds.
+      - run: cargo build --release -p seiton
+
+      - name: Stage files
+        shell: pwsh
+        run: |
+          $dir = "dist/seiton"
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item target/release/seiton.exe $dir/
           Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, README.md $dir/
-          # Portable mode: settings, database and logs live in a `data` folder next to the exe.
-          New-Item -ItemType File "$dir/portable" | Out-Null
           $size = (Get-Item "$dir/seiton.exe").Length / 1MB
           "seiton.exe: {0:N1} MB" -f $size
           if ($size -gt 30) { throw "release binary is over the 30 MB budget" }
-          Compress-Archive -Path $dir -DestinationPath "dist/$name.zip"
-          "NAME=$name" >> $env:GITHUB_ENV
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $name = "seiton-$env:VERSION-windows-x64-portable"
+          New-Item -ItemType Directory -Force "dist/$name" | Out-Null
+          Copy-Item dist/seiton/* "dist/$name/"
+          # Portable mode: settings, database and logs live in a `data` folder next to the exe.
+          New-Item -ItemType File "dist/$name/portable" | Out-Null
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress | Out-Null
+          }
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSourceDir=$PWD\dist\seiton" "/DOutputDir=$PWD\dist" installer\seiton.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+          Get-ChildItem dist/*.exe, dist/*.zip | ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.NAME }}
-          path: dist/${{ env.NAME }}.zip
+          name: seiton-${{ env.VERSION }}-windows-x64
+          path: |
+            dist/*.exe
+            dist/*.zip
           if-no-files-found: error
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @(Get-ChildItem dist/*-setup.exe, dist/*.zip | ForEach-Object FullName)
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            # One moving prerelease per PR.
+            gh release delete $env:TAG --yes --cleanup-tag 2>$null
+            $notes = "Test build of #${{ github.event.pull_request.number }} at ${{ github.event.pull_request.head.sha }}. Not for general use; deleted when the PR closes."
+            gh release create $env:TAG @files --prerelease --target ${{ github.event.pull_request.head.sha }} `
+              --title "PR #${{ github.event.pull_request.number }} build ($env:VERSION)" --notes $notes
+          } else {
+            gh release create $env:TAG @files --target ${{ github.sha }} --latest `
+              --title "Seiton $env:VERSION" --generate-notes
+          }
+
+      - name: Comment on the PR
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $url = "${{ github.server_url }}/${{ github.repository }}/releases/tag/$env:TAG"
+          $body = "<!-- seiton-build -->`n**Test build $env:VERSION** for ${{ github.event.pull_request.head.sha }}: [installer and portable zip]($url)"
+          $existing = gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" --jq '.[] | select(.body | startswith("<!-- seiton-build -->")) | .id' | Select-Object -First 1
+          if ($existing) {
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$existing" -f body="$body" | Out-Null
+          } else {
+            gh pr comment ${{ github.event.pull_request.number }} --body "$body"
+          }
+
+  cleanup:
+    name: Delete PR prerelease
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete "pr-${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --yes --cleanup-tag || true

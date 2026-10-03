@@ -314,6 +314,13 @@ impl Render for Shell {
                     cx.notify();
                     return;
                 }
+                // Esc leaves the anime page for where it was opened from (issue #2).
+                if matches!(this.state.read(cx).page(), Page::Anime(_))
+                    && this.search.read(cx).value().is_empty()
+                {
+                    this.state.update(cx, |s, cx| s.go_back(cx));
+                    return;
+                }
                 this.clear_search_box(window, cx);
             }))
             .map(|el| Self::with_nav_shortcuts(el, cx))

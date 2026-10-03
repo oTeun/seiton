@@ -116,20 +116,20 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - LIST-18 [SKIP] Export as MyAnimeList XML (`update_on_import`) — MAL format; AniList-only.
 - LIST-19 [SKIP] Per-status filter dropdown duplicates for Kitsu partial library — Kitsu-only.
 
-## MEDIA: anime context menu and details dialog
+## MEDIA: anime context menu and anime page
 
 - MEDIA-01 [CORE] Context menu core: Details (Enter), Search (fills search box), Refresh (search context), Open on AniList (adult flag honoured), Open folder, Play submenu, Copy.
 - MEDIA-02 [CORE] Add to list submenu (Watching, Completed, Paused, Dropped, Planning) for not-in-list anime; list-status change for entries.
-- MEDIA-03 [CORE] Edit... (single) opens details dialog on List tab; Remove... with confirmation listing titles.
+- MEDIA-03 [CORE] Edit... (single) opens the anime page; Remove... with confirmation listing titles.
 - MEDIA-04 [CORE] Set as now playing... (manual match of unidentified playing media; adds detected title as user synonym) — see MATCH-11.
 - MEDIA-05 [LATER] External search links: AniDB, Anime News Network, Reddit episode discussion, Wikipedia, YouTube (trailer id else search) — convenience.
 - MEDIA-06 [LATER] Batch Edit submenu: date started (clear/set to airing start), date completed (clear/airing end/last updated), Episode..., Notes..., Score, Status — multi-select power feature.
 - MEDIA-07 [LATER] Copy Title(s)/Link(s), Invert selection, "Torrents" submenu entry (Qt stub) — minor.
 - MEDIA-08 [SKIP] Kitsu and MyAnimeList entries in External/Search menus; MAL/Kitsu web-links menus.
-- MEDIA-09 [CORE] Details dialog Details tab: titles, synonyms, type, episodes, duration (non-TV), status, season, score, genres, tags, studios, producers, HTML synopsis, poster click opens AniList, alternative titles header.
-- MEDIA-10 [CORE] List tab (only if in list): episodes watched (max=count), times rewatched, status, score (AniList format), start/finish dates with checkboxes, rewatching, notes; rewatch toggle resets progress, Completed auto-fills progress.
-- MEDIA-11 [CORE] Settings tab: display title override, recognition synonyms (one per line), library folder + Browse.
-- MEDIA-12 [CORE] Dialog behaviour: modeless, multiple open, geometry/splitter persisted, F5 refresh, auto-refetch when stale.
+- MEDIA-09 [CORE] Anime page information: titles, synonyms, type, episodes, duration (non-TV), status, season, score, genres, tags, studios, producers, HTML synopsis, poster click opens AniList, alternative titles header.
+- MEDIA-10 [CORE] Anime page list entry (only if in list, else add buttons): episodes watched (max=count), times rewatched, status, score (AniList format), start/finish dates with checkboxes, rewatching, notes; rewatch toggle resets progress, Completed auto-fills progress.
+- MEDIA-11 [CORE] Anime page recognition settings: display title override, recognition synonyms (one per line), library folder + Browse.
+- MEDIA-12 [CORE] Anime page (issue #2, replaces the details windows): a page of the main window in the back/forward history (Esc / Alt+Left return), banner (blurred cover fallback), F5 refresh, refetch on open when not refreshed in the last 5 minutes, cached data offline; episode list with AniZip titles/air dates, watched, aired/countdown, library file with play, and per-episode sync state (pending / failed with retry) from the update queue.
 - MEDIA-13 [LATER] Torrent-search title override and "use first alternative title to search torrents"; fansub group preference (v1) — tied to TOR.
 - MEDIA-14 [SKIP] Separate v1 "Anime Information" popup vs Now Playing modes — Qt MediaDialog unifies.
 

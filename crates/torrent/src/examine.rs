@@ -763,12 +763,14 @@ mod tests {
             id: s2.id,
             format: Some(MediaFormat::Tv),
             status: Some(seiton_core::AiringStatus::Finished),
+            title: String::new(),
         });
         s2.relations.push(seiton_core::Relation {
             relation_type: seiton_core::RelationType::Prequel,
             id: s1.id,
             format: Some(MediaFormat::Tv),
             status: Some(seiton_core::AiringStatus::Finished),
+            title: String::new(),
         });
         let frieren = anime(
             154587,

@@ -14,8 +14,13 @@ use seiton_core::Anime;
 use crate::shell::Shell;
 use crate::state::AppState;
 
-/// Widest poster the UI draws, in logical pixels (the details page).
+/// Widest poster the UI draws, in logical pixels (the anime page).
 pub const MAX_POSTER_W: f32 = 150.0;
+/// Banners are decoded at most this wide (logical pixels); AniList's are 1900 wide.
+const BANNER_W: f32 = 1400.0;
+/// The blurred cover standing in for a missing banner is decoded this small and stretched:
+/// the upscale does most of the blurring.
+const BLUR_W: u32 = 48;
 /// Decoded thumbnails kept in memory: 24 MB, but never fewer than `MIN_POSTERS` so a large
 /// high-DPI window never evicts cards it is still showing. At 1x a poster is ~135 KB
 /// (~180 fit), at 2x ~540 KB (100 kept, 54 MB).
@@ -43,7 +48,7 @@ pub struct PosterCache {
     running: usize,
     bytes: usize,
     tick: Cell<u64>,
-    scale: f32,
+    pub(crate) scale: f32,
 }
 
 impl Default for PosterCache {
@@ -216,6 +221,77 @@ pub fn poster_for(state: &Entity<AppState>, anime: &Anime, cx: &mut App) -> Opti
     None
 }
 
+/// The anime page banner (issue #2): one image at a time, replaced when another anime opens,
+/// so wide banners never pile up next to the poster budget.
+#[derive(Default)]
+pub struct Banner {
+    /// Image url, and whether it is the blurred-cover fallback.
+    key: Option<(String, bool)>,
+    image: Option<Arc<RenderImage>>,
+}
+
+impl Banner {
+    /// The banner for `url` when it is decoded.
+    pub fn get(&self, url: &str, blur: bool) -> Option<ImageSource> {
+        let (u, b) = self.key.as_ref()?;
+        (u == url && *b == blur)
+            .then(|| self.image.clone().map(ImageSource::Render))
+            .flatten()
+    }
+
+    fn set(&mut self, key: Option<(String, bool)>, image: Option<Arc<RenderImage>>, cx: &mut App) {
+        if let Some(old) = self.image.take() {
+            cx.drop_image(old, None);
+        }
+        self.key = key;
+        self.image = image;
+    }
+}
+
+impl AppState {
+    /// Show `url` as the banner (`blur`: the cover standing in for a missing banner).
+    /// Offline it is only shown from the disk cache.
+    pub fn request_banner(&mut self, url: &str, blur: bool, cx: &mut Context<Self>) {
+        let key = (url.to_owned(), blur);
+        if self.banner.key.as_ref() == Some(&key) {
+            return;
+        }
+        self.banner.set(Some(key.clone()), None, cx);
+        let cached = self.services.images.cached(url);
+        if cached.is_none() && self.connectivity == seiton_sync::Connectivity::Offline {
+            return;
+        }
+        let images = self.services.images.clone();
+        let width = if blur {
+            BLUR_W
+        } else {
+            (BANNER_W * self.posters.scale).ceil() as u32
+        };
+        let url = url.to_owned();
+        let fetch = gpui_tokio::Tokio::spawn(cx, async move {
+            let path = match cached {
+                Some(p) => p,
+                None => images.get(&url, true).await?,
+            };
+            tokio::task::spawn_blocking(move || decode_scaled(&path, width, blur))
+                .await
+                .ok()
+                .flatten()
+        });
+        cx.spawn(async move |this, cx| {
+            let image = fetch.await.ok().flatten();
+            let _ = this.update(cx, |s, cx| {
+                // Still the banner on screen (another anime may have opened meanwhile).
+                if s.banner.key.as_ref() == Some(&key) && image.is_some() {
+                    s.banner.set(Some(key), image, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 fn image_bytes(image: &RenderImage) -> usize {
     (0..image.frame_count())
         .filter_map(|i| image.as_bytes(i))
@@ -225,15 +301,21 @@ fn image_bytes(image: &RenderImage) -> usize {
 
 /// Decode `path` and downscale it to at most `width` device pixels wide, in gpui's BGRA.
 pub fn decode_thumbnail(path: &Path, width: u32) -> Option<Arc<RenderImage>> {
+    decode_scaled(path, width, false)
+}
+
+/// [`decode_thumbnail`], optionally blurred (the banner fallback).
+fn decode_scaled(path: &Path, width: u32, blur: bool) -> Option<Arc<RenderImage>> {
     let bytes = std::fs::read(path).ok()?;
     let img = image::load_from_memory(&bytes)
-        .inspect_err(|e| tracing::debug!("poster {} undecodable: {e}", path.display()))
+        .inspect_err(|e| tracing::debug!("image {} undecodable: {e}", path.display()))
         .ok()?;
     let img = if img.width() > width {
         img.resize(width, u32::MAX, image::imageops::FilterType::Triangle)
     } else {
         img
     };
+    let img = if blur { img.blur(1.5) } else { img };
     let mut rgba = img.into_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);

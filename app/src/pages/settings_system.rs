@@ -91,7 +91,12 @@ impl Shell {
                                 });
                             }))
                     }));
-                el.child(float("history-limit-menu", card, 34.0))
+                el.child(float(
+                    "history-limit-menu",
+                    card,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
             })
             .into_any_element()
     }

@@ -144,6 +144,16 @@ impl Shell {
         self.record_shortcut_key(keystroke, cx) || self.palette_key(keystroke, window, cx)
     }
 
+    /// Outside-press handler for a floated select: closes whichever is open.
+    pub(crate) fn dismiss_select(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(|this, _, _, cx| {
+            this.select_open = None;
+            cx.notify();
+        })
+    }
+
     /// Give the shell keyboard focus so its actions and shortcuts dispatch.
     pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
         window.focus(&self.focus, cx);

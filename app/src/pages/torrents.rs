@@ -129,20 +129,23 @@ pub(crate) fn set_input(
 }
 
 /// Like `seiton_ui::menu::float`, but above modal dialogs (selects inside the torrent
-/// dialogs).
-fn float_top(id: impl Into<ElementId>, card: Div, offset_y: f32) -> AnyElement {
-    deferred(
-        anchored()
-            .anchor(gpui::Anchor::TopLeft)
-            .offset(gpui::point(px(0.0), px(offset_y)))
-            .snap_to_window_with_margin(px(8.0))
-            .child(seiton_ui::motion::menu_in(
-                id,
-                div().child(frosted(layout::CARD_RADIUS, card)),
-            )),
+/// dialogs). An outside press closes the open popover.
+fn float_top(
+    id: impl Into<ElementId>,
+    card: Div,
+    offset_y: f32,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    seiton_ui::menu::float_at(
+        3,
+        id,
+        card,
+        offset_y,
+        cx.listener(|this, _, _, cx| {
+            this.pages.torrents.open = None;
+            cx.notify();
+        }),
     )
-    .priority(3)
-    .into_any_element()
 }
 
 type PickFn<T> = std::rc::Rc<dyn Fn(&mut Shell, T, &mut Window, &mut Context<Shell>)>;
@@ -174,16 +177,11 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
             .id(ElementId::from(SharedString::from(format!("sel-{key}"))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let t = &mut this.pages.torrents;
-                // The mouse down that closed the popover must not reopen it.
-                let just_closed = t.closed.as_ref().is_some_and(|(k, at)| {
-                    k.as_str() == k2.as_ref() && at.elapsed() < Duration::from_millis(400)
-                });
-                t.open = if t.open.as_deref() == Some(k2.as_ref()) || just_closed {
+                t.open = if t.open.as_deref() == Some(k2.as_ref()) {
                     None
                 } else {
                     Some(k2.to_string())
                 };
-                t.closed = None;
                 cx.notify();
             })),
     );
@@ -193,13 +191,6 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
             .w(px(width.max(160.0)))
             .max_h(px(320.0))
             .overflow_y_scroll()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                let t = &mut this.pages.torrents;
-                if let Some(k) = t.open.take() {
-                    t.closed = Some((k, std::time::Instant::now()));
-                }
-                cx.notify();
-            }))
             .children(options.into_iter().enumerate().map(|(i, (v, l))| {
                 let f = on_pick.clone();
                 let selected = &v == current;
@@ -217,6 +208,7 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
             SharedString::from(format!("self-{key}")),
             div().child(card),
             34.0,
+            cx,
         ));
     }
     el.into_any_element()
@@ -395,8 +387,6 @@ pub struct TorrentsUi {
     pub tab: TorTab,
     /// Open select popover.
     pub open: Option<String>,
-    /// Popover closed by a click outside, and when.
-    closed: Option<(String, std::time::Instant)>,
     pub selected: Option<String>,
     last_checked: Option<String>,
     collapsed: [bool; 3],
@@ -422,7 +412,6 @@ impl TorrentsUi {
         Self {
             tab: TorTab::Feed,
             open: None,
-            closed: None,
             selected: None,
             last_checked: None,
             collapsed: [false; 3],
@@ -926,15 +915,11 @@ impl Shell {
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let t = &mut this.pages.torrents;
-                let just_closed = t.closed.as_ref().is_some_and(|(k, at)| {
-                    k.as_str() == KEY && at.elapsed() < Duration::from_millis(400)
-                });
-                t.open = if t.open.as_deref() == Some(KEY) || just_closed {
+                t.open = if t.open.as_deref() == Some(KEY) {
                     None
                 } else {
                     Some(KEY.to_string())
                 };
-                t.closed = None;
                 cx.notify();
             }));
         let mut el = div().relative().child(button);
@@ -952,13 +937,6 @@ impl Shell {
                 .w(px(460.0))
                 .max_h(px(420.0))
                 .overflow_y_scroll()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    let t = &mut this.pages.torrents;
-                    if let Some(k) = t.open.take() {
-                        t.closed = Some((k, std::time::Instant::now()));
-                    }
-                    cx.notify();
-                }))
                 .child(list)
                 .child(
                     div().flex().flex_row().justify_end().p(px(6.0)).child(
@@ -971,7 +949,7 @@ impl Shell {
                             })),
                     ),
                 );
-            el = el.child(float_top("tor-dl-pop-float", div().child(card), 34.0));
+            el = el.child(float_top("tor-dl-pop-float", div().child(card), 34.0, cx));
         }
         el.into_any_element()
     }

@@ -1,6 +1,7 @@
 //! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
 
 mod about;
+mod autodl;
 mod columns;
 pub(crate) mod details;
 mod history;
@@ -24,7 +25,11 @@ mod settings_list;
 mod settings_more;
 mod settings_shortcuts;
 mod settings_system;
+mod settings_torrents;
 mod statistics;
+mod torrent_find;
+mod torrents;
+mod torrents_filters;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
@@ -69,6 +74,8 @@ pub struct PageState {
     pub shortcuts: settings_shortcuts::ShortcutsState,
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
     pub history_remove: Option<i64>,
+    /// Torrents page, filter editor, auto-downloader and find drawer (TOR-*).
+    pub torrents: torrents::TorrentsUi,
 }
 
 impl PageState {
@@ -87,6 +94,7 @@ impl PageState {
             fonts: Default::default(),
             shortcuts: Default::default(),
             history_remove: None,
+            torrents: torrents::TorrentsUi::new(window, cx),
         }
     }
 }
@@ -268,6 +276,11 @@ impl Shell {
                 self.library_body(&theme, cx).into_any_element(),
                 true,
             ),
+            Page::Torrents => (
+                "New releases from torrent feeds".into(),
+                self.torrents_body(&theme, window, cx).into_any_element(),
+                true,
+            ),
             Page::Settings => (
                 "Preferences".into(),
                 self.settings_body(&theme, window, cx).into_any_element(),
@@ -337,6 +350,7 @@ impl Shell {
             Page::History => {}
             Page::Search => self.search_page_opened(window, cx),
             Page::Library | Page::NowPlaying => {}
+            Page::Torrents => self.torrents_page_opened(cx),
             Page::Settings => {
                 let s = self.state.read(cx).settings.clone();
                 self.pages.settings.sync_from(
@@ -350,6 +364,7 @@ impl Shell {
                     .list
                     .sync_links(&s.list.external_links, window, cx);
                 self.pages.library_settings.sync_from(&s, window, cx);
+                self.sync_torrent_settings(window, cx);
             }
         }
     }
@@ -360,6 +375,11 @@ impl Shell {
     pub(crate) fn on_search_enter(&mut self, local: bool, cx: &mut Context<Self>) {
         let text = self.search.read(cx).value().trim().to_string();
         let on_search = matches!(self.state.read(cx).page(), Page::Search);
+        // TOR-05 9.6: Enter on the Torrents page runs a feed search.
+        if self.state.read(cx).page() == Page::Torrents {
+            self.state.read(cx).services.torrents.search(&text);
+            return;
+        }
         if text.is_empty() && !on_search {
             return;
         }
@@ -386,6 +406,8 @@ impl Shell {
             Page::AnimeList(_) | Page::Library => {
                 self.state.update(cx, |s, cx| s.scan_library(false, cx));
             }
+            // TOR-06: F5 checks the feed.
+            Page::Torrents => self.state.read(cx).services.torrents.check_now(),
             Page::History | Page::Settings | Page::NowPlaying => {
                 self.state.read(cx).services.sync.synchronize();
             }
@@ -555,6 +577,34 @@ impl Shell {
                     cx.notify();
                 }),
             ),
+        );
+        // TOR 9.7: per-anime "Find torrents" drawer.
+        card = card.child(
+            item(
+                "find-torrents",
+                Some(Icon::Cloud),
+                "Find torrents...".into(),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.menu = None;
+                this.open_find_torrents(id, window, cx);
+            })),
+        );
+        // TOR 9.6: "Search > torrent feed" with the anime's search title (MEDIA-13).
+        card = card.child(
+            item(
+                "feed-search",
+                Some(Icon::Search),
+                "Search torrent feed".into(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                this.pages.torrents.tab = torrents::TorTab::Feed;
+                this.state.update(cx, |s, cx| {
+                    s.services.torrents.search_anime(id);
+                    s.navigate(Page::Torrents, cx);
+                });
+            })),
         );
         card = self.menu_extra_rows(card, &theme, id, cx);
         if let Some(r) = row {

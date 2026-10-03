@@ -371,6 +371,7 @@ impl Render for Shell {
             .children(self.render_menu(window, cx))
             .children(self.render_column_menu(cx))
             .children(self.render_dialog(window, cx))
+            .children(self.render_torrent_overlays(window, cx))
             .children(self.render_palette(window, cx))
             .children(self.render_about(window, cx))
             .children(Self::render_resize_borders(frame))

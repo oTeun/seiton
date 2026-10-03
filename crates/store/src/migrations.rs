@@ -52,9 +52,10 @@ pub fn run(conn: &mut Connection, migrations: &[Migration]) -> Result<u32> {
     let current = current_version(conn)?;
     let latest = migrations.last().map_or(0, |m| m.version);
     if current > latest {
-        return Err(StoreError::Migration(format!(
-            "database schema {current} is newer than supported {latest}"
-        )));
+        return Err(StoreError::NewerSchema {
+            found: current,
+            supported: latest,
+        });
     }
     for w in migrations.windows(2) {
         if w[0].version >= w[1].version {

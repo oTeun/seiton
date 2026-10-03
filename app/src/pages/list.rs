@@ -16,7 +16,7 @@ use seiton_core::format::{format_date_range, format_name, format_season};
 use seiton_core::{AnimeId, ListGroup};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::{float, menu_heading, popover_card, select_row};
+use seiton_ui::menu::{float, menu_heading, menu_list, popover_card, select_row};
 use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 
@@ -391,7 +391,7 @@ impl Shell {
                                             this.set_sort(k, cx);
                                         }))
                                 }));
-                        el.child(float("sort-menu", card, 34.0))
+                        el.child(float("sort-menu", card, 34.0, Shell::dismiss_select(cx)))
                     }),
             )
             .child(
@@ -766,27 +766,37 @@ impl Shell {
                 }))
                 .when(score_open, |el| {
                     let current = row.entry.score;
-                    let card = popover_card(theme).w(px(96.0)).max_h(px(320.0)).children(
-                        fmt.steps().into_iter().map(|(v, label)| {
-                            select_row(
-                                theme,
-                                if v == 0 { "-".to_string() } else { label },
-                                v == current,
-                            )
-                            .id(ElementId::from(SharedString::from(format!(
-                                "score-{}-{v}",
-                                id.0
-                            ))))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.pages.score_open = None;
-                                    this.state.update(cx, |s, cx| s.set_score(id, v, cx));
-                                },
-                            ))
-                        }),
+                    let card = popover_card(theme).w(px(96.0)).child(
+                        menu_list(("score-list", id.0 as usize)).children(
+                            fmt.steps().into_iter().map(|(v, label)| {
+                                select_row(
+                                    theme,
+                                    if v == 0 { "-".to_string() } else { label },
+                                    v == current,
+                                )
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "score-{}-{v}",
+                                    id.0
+                                ))))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.pages.score_open = None;
+                                        this.state.update(cx, |s, cx| s.set_score(id, v, cx));
+                                    },
+                                ))
+                            }),
+                        ),
                     );
-                    el.child(float(("score-menu", id.0 as usize), card, 22.0))
+                    el.child(float(
+                        ("score-menu", id.0 as usize),
+                        card,
+                        22.0,
+                        cx.listener(|this, _, _, cx| {
+                            this.pages.score_open = None;
+                            cx.notify();
+                        }),
+                    ))
                 })
         };
 

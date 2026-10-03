@@ -456,7 +456,7 @@ impl Shell {
                         })),
                 );
             }
-            wrapper = wrapper.child(float((key, 0usize), card, 34.0));
+            wrapper = wrapper.child(float((key, 0usize), card, 34.0, Shell::dismiss_select(cx)));
         }
         div()
             .flex()
@@ -588,7 +588,7 @@ impl Shell {
                     .overflow_y_scroll()
                     .child(list),
             );
-            wrapper = wrapper.child(float("season-menu", card, 34.0));
+            wrapper = wrapper.child(float("season-menu", card, 34.0, Shell::dismiss_select(cx)));
         }
         wrapper
     }

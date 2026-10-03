@@ -20,7 +20,7 @@ use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary, icon_button};
 use seiton_ui::icons::Icon;
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
+use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
@@ -269,6 +269,16 @@ impl DetailsView {
     }
 }
 
+/// Outside-press handler for a floated select: closes whichever is open.
+fn close_select(
+    cx: &mut Context<DetailsView>,
+) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+    cx.listener(|this, _, _, cx| {
+        this.select_open = None;
+        cx.notify();
+    })
+}
+
 impl Render for DetailsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
@@ -421,7 +431,7 @@ impl Render for DetailsView {
                                             .update(cx, |s, cx| s.set_status(id, g.status(), cx));
                                     }))
                             }));
-                        el.child(float("details-status-menu", card, 34.0))
+                        el.child(float("details-status-menu", card, 34.0, close_select(cx)))
                     });
                 let current_score = row.entry.score;
                 let score_select = div()
@@ -440,25 +450,27 @@ impl Render for DetailsView {
                             })),
                     )
                     .when(score_open, |el| {
-                        let card = popover_card(&theme).w(px(96.0)).max_h(px(300.0)).children(
-                            fmt.steps().into_iter().map(|(v, l)| {
-                                select_row(
-                                    &theme,
-                                    if v == 0 { "-".to_string() } else { l },
-                                    v == current_score,
-                                )
-                                .id(ElementId::from(SharedString::from(format!(
-                                    "details-score-{v}"
-                                ))))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.select_open = None;
-                                        this.state.update(cx, |s, cx| s.set_score(id, v, cx));
-                                    },
-                                ))
-                            }),
+                        let card = popover_card(&theme).w(px(96.0)).child(
+                            menu_list("details-score-list").children(fmt.steps().into_iter().map(
+                                |(v, l)| {
+                                    select_row(
+                                        &theme,
+                                        if v == 0 { "-".to_string() } else { l },
+                                        v == current_score,
+                                    )
+                                    .id(ElementId::from(SharedString::from(format!(
+                                        "details-score-{v}"
+                                    ))))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.select_open = None;
+                                            this.state.update(cx, |s, cx| s.set_score(id, v, cx));
+                                        },
+                                    ))
+                                },
+                            )),
                         );
-                        el.child(float("details-score-menu", card, 34.0))
+                        el.child(float("details-score-menu", card, 34.0, close_select(cx)))
                     });
                 let total = anime.total_episodes();
                 let progress = div()

@@ -385,7 +385,7 @@ impl Shell {
                                 this.update_settings(cx, |s| set(s, v));
                             }))
                     }));
-                el.child(float((key, 0usize), card, 34.0))
+                el.child(float((key, 0usize), card, 34.0, Shell::dismiss_select(cx)))
             })
             .into_any_element()
     }

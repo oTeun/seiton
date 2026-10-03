@@ -1,0 +1,585 @@
+//! `AppState`: the UI-facing snapshot every view reads, built from the store and refreshed by
+//! sync events. One entity, mutated with `cx.notify()`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::{Context, SharedString};
+use seiton_anilist::Viewer;
+use seiton_core::edit::entry_with_episode_watched;
+use seiton_core::{
+    Anime, AnimeId, AnimeUserSettings, FuzzyDate, ListEntry, ListGroup, ListStatus, ScoreFormat,
+    TitleLanguage,
+};
+use seiton_store::settings::ViewMode;
+use seiton_store::{Session, Settings};
+use seiton_sync::{Activity, AuthState, Connectivity, SyncEvent};
+
+use crate::nav::{NavHistory, Page};
+use crate::services::Services;
+
+/// How the Anime List renders its entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListView {
+    Cards,
+    Table,
+}
+
+/// One list entry with its anime and the display title.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub entry: ListEntry,
+    pub anime: Anime,
+    pub title: SharedString,
+}
+
+/// The list as read from the store, before rows are titled and sorted. Read on a worker
+/// thread at startup while the platform initializes.
+pub struct ListSnapshot {
+    user: HashMap<AnimeId, AnimeUserSettings>,
+    entries: Vec<ListEntry>,
+    anime: HashMap<AnimeId, Anime>,
+}
+
+impl ListSnapshot {
+    pub fn read(store: &seiton_store::Store) -> Self {
+        let user = store
+            .all_anime_user()
+            .map(|v| v.into_iter().collect())
+            .unwrap_or_default();
+        let entries: Vec<ListEntry> = store
+            .list_entries()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.pending_delete)
+            .collect();
+        let ids: Vec<AnimeId> = entries.iter().map(|e| e.anime_id).collect();
+        let anime = store
+            .get_animes(&ids)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a.id, a))
+            .collect();
+        Self {
+            user,
+            entries,
+            anime,
+        }
+    }
+}
+
+/// A transient status-bar message (NAV-06).
+#[derive(Clone, Debug)]
+pub struct Message {
+    pub text: SharedString,
+    pub error: bool,
+    pub at: std::time::Instant,
+}
+
+/// How long a status message stays visible.
+pub const MESSAGE_SECS: u64 = 8;
+
+impl Message {
+    pub fn visible(&self) -> bool {
+        self.at.elapsed().as_secs() < MESSAGE_SECS
+    }
+}
+
+pub struct AppState {
+    nav: NavHistory<Page>,
+    pub sidebar_collapsed: bool,
+    /// Whether the "Anime List" group shows its status children.
+    pub list_expanded: bool,
+    pub services: Services,
+    pub settings: Settings,
+    pub session: Session,
+    /// Every list entry not pending removal, sorted by title.
+    pub rows: Vec<Arc<Row>>,
+    pub user: HashMap<AnimeId, AnimeUserSettings>,
+    /// Entries per group, indexed like [`ListGroup::ALL`].
+    pub list_counts: [usize; 5],
+    /// Pending AniList updates (History badge).
+    pub queue_len: usize,
+    pub connectivity: Connectivity,
+    pub auth: AuthState,
+    pub activity: Activity,
+    pub viewer: Option<Viewer>,
+    pub message: Option<Message>,
+    pub posters: crate::posters::PosterCache,
+    /// Bumped when cached data other than the list changes (schedule, metadata).
+    pub data_version: u64,
+    /// Now playing (M4).
+    pub now: crate::playing::NowPlaying,
+    pub recognition_cache: Option<Arc<crate::playing::Recognition>>,
+    pub library: Option<Arc<seiton_library::LibraryIndex>>,
+    pub library_busy: bool,
+    /// A scan was requested while one was running; run again when it finishes.
+    pub(crate) library_rescan: bool,
+    /// Open details windows (MEDIA-12).
+    pub details_windows: crate::pages::details::DetailsWindows,
+    /// Scan progress, watcher, play/recognition extras (LIBR-05..08, NP-10/12/13).
+    pub lib: crate::library_ops::LibraryRuntime,
+    pub tray: Option<seiton_platform::tray::Tray>,
+    pub window_active: bool,
+    /// Torrent page caches (TOR-*), see `torrents.rs`.
+    pub torrent: crate::torrents::TorrentRuntime,
+}
+
+impl AppState {
+    pub fn new(
+        services: Services,
+        settings: Settings,
+        session: Session,
+        list: ListSnapshot,
+    ) -> Self {
+        let sync = services.sync.clone();
+        let mut s = Self {
+            nav: NavHistory::new(Page::Home),
+            sidebar_collapsed: session.sidebar_collapsed,
+            list_expanded: true,
+            services,
+            settings,
+            session,
+            rows: Vec::new(),
+            user: HashMap::new(),
+            list_counts: [0; 5],
+            queue_len: 0,
+            connectivity: sync.connectivity(),
+            auth: sync.auth_state(),
+            activity: Activity::Idle,
+            viewer: sync.viewer(),
+            message: None,
+            posters: Default::default(),
+            data_version: 0,
+            now: crate::playing::NowPlaying::default(),
+            recognition_cache: None,
+            library: None,
+            library_busy: false,
+            library_rescan: false,
+            details_windows: Default::default(),
+            lib: Default::default(),
+            tray: None,
+            window_active: true,
+            torrent: Default::default(),
+        };
+        s.apply_list(list);
+        s.queue_len = s.services.store.queue_len().unwrap_or(0);
+        // NAV-02: Anime List > Watching when non-empty.
+        if s.list_counts[0] > 0 {
+            s.nav = NavHistory::new(Page::AnimeList(ListGroup::Watching));
+        }
+        s
+    }
+
+    // ---- data -----------------------------------------------------------------------------
+
+    pub fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    }
+
+    pub fn title_language(&self) -> TitleLanguage {
+        self.settings.app.title_language
+    }
+
+    pub fn score_format(&self) -> ScoreFormat {
+        self.viewer
+            .as_ref()
+            .map_or(ScoreFormat::Point100, |v| v.score_format)
+    }
+
+    pub fn title_of(&self, anime: &Anime) -> SharedString {
+        SharedString::from(
+            anime
+                .preferred_title(self.title_language(), self.user.get(&anime.id))
+                .to_owned(),
+        )
+    }
+
+    /// Re-read the list from the store.
+    pub fn reload_list(&mut self) {
+        let snapshot = ListSnapshot::read(&self.services.store);
+        self.apply_list(snapshot);
+        self.torrent_list_changed();
+    }
+
+    fn apply_list(&mut self, snapshot: ListSnapshot) {
+        let ListSnapshot {
+            user,
+            entries,
+            mut anime,
+        } = snapshot;
+        self.user = user;
+        let mut rows: Vec<Arc<Row>> = entries
+            .into_iter()
+            .map(|entry| {
+                let anime = anime
+                    .remove(&entry.anime_id)
+                    .unwrap_or_else(|| Anime::new(entry.anime_id));
+                let mut title = self.title_of(&anime);
+                if title.is_empty() {
+                    title = format!("#{}", anime.id).into();
+                }
+                Arc::new(Row {
+                    entry,
+                    anime,
+                    title,
+                })
+            })
+            .collect();
+        rows.sort_by_cached_key(|r| r.title.to_lowercase());
+        let mut counts = [0; 5];
+        for r in &rows {
+            counts[r.entry.status.group() as usize] += 1;
+        }
+        self.rows = rows;
+        self.list_counts = counts;
+        self.recognition_cache = None;
+    }
+
+    pub fn rows_in(&self, group: ListGroup) -> impl Iterator<Item = &Arc<Row>> {
+        self.rows
+            .iter()
+            .filter(move |r| r.entry.status.group() == group)
+    }
+
+    pub fn row(&self, id: AnimeId) -> Option<&Arc<Row>> {
+        self.rows.iter().find(|r| r.anime.id == id)
+    }
+
+    // ---- edits (local first; the sync engine pushes the queue) -----------------------------
+
+    /// The user's local date.
+    pub fn today() -> FuzzyDate {
+        let offset = chrono::Local::now().offset().local_minus_utc();
+        seiton_core::date::local_today(Self::now(), offset)
+    }
+
+    /// Apply `f` to the entry (a fresh Planning entry if absent) and queue the change.
+    pub fn edit_entry(
+        &mut self,
+        id: AnimeId,
+        f: impl FnOnce(&mut ListEntry),
+        cx: &mut Context<Self>,
+    ) {
+        let store = &self.services.store;
+        let mut e = store
+            .get_entry(id)
+            .ok()
+            .flatten()
+            .filter(|e| !e.pending_delete)
+            .unwrap_or_else(|| ListEntry::new(id));
+        f(&mut e);
+        self.save_entry(id, e, cx);
+    }
+
+    fn save_entry(&mut self, id: AnimeId, e: ListEntry, cx: &mut Context<Self>) {
+        match self.services.store.apply_edit(id, &e, Self::now()) {
+            Ok(_) => {
+                self.services.sync.queue_changed(id);
+                self.reload_list();
+            }
+            Err(err) => self.flash(format!("Could not save: {err}"), true),
+        }
+        cx.notify();
+    }
+
+    /// Set progress with Taiga's side effects (start/finish dates, status).
+    pub fn set_episode(&mut self, id: AnimeId, number: u32, cx: &mut Context<Self>) {
+        let Some(row) = self.row(id).cloned() else {
+            return;
+        };
+        let total = row.anime.total_episodes();
+        let number = total.map_or(number, |t| number.min(t));
+        let e = if number > row.entry.progress {
+            entry_with_episode_watched(&row.anime, Some(&row.entry), number, Self::today())
+        } else {
+            let mut e = row.entry.clone();
+            e.progress = number;
+            e
+        };
+        self.save_entry(id, e, cx);
+    }
+
+    pub fn increment(&mut self, id: AnimeId, delta: i32, cx: &mut Context<Self>) {
+        if let Some(row) = self.row(id) {
+            let n = (row.entry.progress as i64 + delta as i64).max(0) as u32;
+            self.set_episode(id, n, cx);
+        }
+    }
+
+    pub fn set_score(&mut self, id: AnimeId, score: u8, cx: &mut Context<Self>) {
+        self.edit_entry(id, |e| e.score = score, cx);
+    }
+
+    pub fn set_status(&mut self, id: AnimeId, status: ListStatus, cx: &mut Context<Self>) {
+        let today = Self::today();
+        let total = self.row(id).and_then(|r| r.anime.total_episodes());
+        self.edit_entry(
+            id,
+            |e| {
+                e.status = status;
+                if status == ListStatus::Completed {
+                    // MEDIA-10: Completed fills progress and the finish date.
+                    if let Some(t) = total {
+                        e.progress = t;
+                    }
+                    if e.completed_at.is_empty() {
+                        e.completed_at = today;
+                    }
+                }
+                if status == ListStatus::Current && e.started_at.is_empty() {
+                    e.started_at = today;
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Add an anime (from search/schedule) to the list with `status` (MEDIA-02).
+    pub fn add_to_list(&mut self, anime: &Anime, status: ListStatus, cx: &mut Context<Self>) {
+        let _ = self.services.store.upsert_anime(anime, Self::now());
+        self.set_status(anime.id, status, cx);
+    }
+
+    /// Remove from the list (queued as a delete).
+    pub fn remove(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        let Some(mut e) = self.services.store.get_entry(id).ok().flatten() else {
+            return;
+        };
+        e.pending_delete = true;
+        self.save_entry(id, e, cx);
+    }
+
+    // ---- sync events ----------------------------------------------------------------------
+
+    pub fn on_sync_event(&mut self, ev: SyncEvent, cx: &mut Context<Self>) {
+        match ev {
+            SyncEvent::Connectivity(c) => {
+                if c != Connectivity::Offline && self.connectivity == Connectivity::Offline {
+                    self.posters.forget_missing();
+                }
+                self.connectivity = c;
+                self.services
+                    .torrents
+                    .set_online(c != Connectivity::Offline);
+            }
+            SyncEvent::Auth(a) => {
+                self.auth = a;
+                self.viewer = self.services.sync.viewer();
+                self.services.torrents.set_config(self.torrent_config());
+            }
+            SyncEvent::Activity(a) => self.activity = a,
+            SyncEvent::QueueChanged { len } => {
+                self.queue_len = len;
+                crate::system::after_queue_changed(self);
+            }
+            SyncEvent::EntryChanged(_) | SyncEvent::ListReplaced(_) => {
+                self.viewer = self.services.sync.viewer();
+                self.reload_list();
+            }
+            SyncEvent::AnimeUpdated(_) => {
+                self.data_version += 1;
+                self.reload_list();
+            }
+            SyncEvent::AnimeRemoved { title, .. } => {
+                self.flash(format!("Anime removed from database: {title}"), false);
+                self.reload_list();
+            }
+            SyncEvent::ScheduleUpdated => self.data_version += 1,
+            SyncEvent::UpdateFailed { anime_id, error } => {
+                let title = self
+                    .row(anime_id)
+                    .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());
+                self.flash(format!("Update failed for {title}: {error}"), true);
+                crate::system::on_update_failed(self, anime_id, &error, cx);
+            }
+            SyncEvent::QueuedWhileUnauthenticated(id) => {
+                let title = self
+                    .row(id)
+                    .map_or_else(|| format!("#{id}"), |r| r.title.to_string());
+                self.flash(format!("{title} is queued for update."), false);
+            }
+            SyncEvent::Error(e) => self.flash(e, true),
+        }
+        cx.notify();
+    }
+
+    pub fn flash(&mut self, text: impl Into<SharedString>, error: bool) {
+        self.message = Some(Message {
+            text: text.into(),
+            error,
+            at: std::time::Instant::now(),
+        });
+    }
+
+    // ---- posters ---------------------------------------------------------------------------
+
+    /// Start downloads for covers not yet known (six at a time).
+    pub fn request_posters<'a>(
+        &mut self,
+        anime: impl IntoIterator<Item = &'a Anime>,
+        cx: &mut Context<Self>,
+    ) {
+        let urls: Vec<String> = anime
+            .into_iter()
+            .filter_map(|a| a.cover_url.clone())
+            .collect();
+        self.request_poster_urls(urls, cx);
+    }
+
+    /// Fetch (when needed) and decode covers not decoded or loading yet.
+    pub fn request_poster_urls(
+        &mut self,
+        urls: impl IntoIterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
+        let online = self.connectivity != Connectivity::Offline;
+        for url in urls {
+            if self.posters.is_pending_or_ready(&url) {
+                continue;
+            }
+            let cached = self.services.images.cached(&url);
+            if cached.is_none() && !online {
+                self.posters.set_missing(url);
+                continue;
+            }
+            self.posters.enqueue(url, cached);
+        }
+        self.pump_posters(cx);
+    }
+
+    /// Start queued poster jobs, newest request first, so the cards on screen load before
+    /// the ones scrolled past (those still finish later and land in the disk cache).
+    fn pump_posters(&mut self, cx: &mut Context<Self>) {
+        while let Some((url, cached)) = self.posters.next_job() {
+            let images = self.services.images.clone();
+            let width = self.posters.thumb_width();
+            let key = url.clone();
+            let fetch = gpui_tokio::Tokio::spawn(cx, async move {
+                let path = match cached {
+                    Some(p) => p,
+                    None => images.get(&url, true).await?,
+                };
+                tokio::task::spawn_blocking(move || crate::posters::decode_thumbnail(&path, width))
+                    .await
+                    .ok()
+                    .flatten()
+            });
+            cx.spawn(async move |this, cx| {
+                let result = fetch.await.ok().flatten();
+                let _ = this.update(cx, |s, cx| {
+                    s.posters.job_done();
+                    match result {
+                        Some(image) => s.posters.insert(key, image, cx),
+                        // Failed or offline: allow a retry on a later request.
+                        None => s.posters.set_missing(key),
+                    }
+                    s.pump_posters(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    // ---- navigation -----------------------------------------------------------------------
+
+    pub fn page(&self) -> Page {
+        self.nav.current()
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.nav.can_go_back()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.nav.can_go_forward()
+    }
+
+    pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.nav.visit(page) {
+            if matches!(page, Page::AnimeList(_)) {
+                self.list_expanded = true;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.nav.go_back() {
+            cx.notify();
+        }
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if self.nav.go_forward() {
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        self.session.sidebar_collapsed = self.sidebar_collapsed;
+        self.save_session();
+        cx.notify();
+    }
+
+    pub fn toggle_list_expanded(&mut self, cx: &mut Context<Self>) {
+        self.list_expanded = !self.list_expanded;
+        cx.notify();
+    }
+
+    pub fn list_view(&self) -> ListView {
+        match self.session.list.view_mode {
+            ViewMode::Cards => ListView::Cards,
+            ViewMode::Table => ListView::Table,
+        }
+    }
+
+    pub fn set_list_view(&mut self, view: ListView, cx: &mut Context<Self>) {
+        let mode = match view {
+            ListView::Cards => ViewMode::Cards,
+            ListView::Table => ViewMode::Table,
+        };
+        if self.session.list.view_mode != mode {
+            self.session.list.view_mode = mode;
+            self.save_session();
+            cx.notify();
+        }
+    }
+
+    pub fn save_session(&self) {
+        if let Err(e) = self.session.save(&self.services.dirs.session_path()) {
+            tracing::warn!("could not save session: {e}");
+        }
+    }
+
+    pub fn save_settings(&self) {
+        if let Err(e) = self.settings.save(&self.services.dirs.settings_path()) {
+            tracing::warn!("could not save settings: {e}");
+        }
+        self.services
+            .sync
+            .set_config(crate::services::sync_config(&self.settings));
+        self.services.torrents.set_config(self.torrent_config());
+    }
+}
+
+/// Spawn the task that feeds sync events into the state.
+pub fn pump_events(
+    state: &gpui::Entity<AppState>,
+    events: async_channel::Receiver<SyncEvent>,
+    cx: &mut gpui::App,
+) {
+    let weak = state.downgrade();
+    cx.spawn(async move |cx| {
+        while let Ok(ev) = events.recv().await {
+            if weak.update(cx, |s, cx| s.on_sync_event(ev, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}

@@ -1,0 +1,661 @@
+//! The sync service: account, background loop, queue drain and list pull (SYNC-02/03/04/09,
+//! DATA-09).
+
+use crate::api::AniListApi;
+use crate::clock::Clock;
+use crate::connectivity::{Connectivity, ConnectivityTracker};
+use crate::events::{Activity, AuthState, Result, SyncError, SyncEvent};
+use seiton_anilist::{AccessToken, Error as ApiError, UserRef, Viewer};
+use seiton_core::AnimeId;
+use seiton_mapping::MappingProvider;
+use seiton_store::{CacheTtls, QueueAction, RETRY_SECS, Store};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::Notify;
+
+/// Store key of the cached viewer (so the account is known offline).
+pub const VIEWER_KEY: &str = "anilist.viewer";
+
+/// Engine options (from `Settings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncConfig {
+    /// SET-ACC-02: push queued edits automatically.
+    pub sync_enabled: bool,
+    /// Pull the list when the engine starts.
+    pub sync_at_startup: bool,
+    /// Public list to read when no account is connected.
+    pub username: String,
+    pub ttls: CacheTtls,
+    /// Most anime refreshed per stale-metadata pass.
+    pub metadata_batch: usize,
+    /// SYNC-12: include adult anime in search and the all-airing schedule.
+    pub show_adult: bool,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        SyncConfig {
+            sync_enabled: true,
+            sync_at_startup: true,
+            username: String::new(),
+            ttls: CacheTtls::default(),
+            metadata_batch: 25,
+            show_adult: false,
+        }
+    }
+}
+
+pub(crate) struct State {
+    pub config: SyncConfig,
+    pub conn: ConnectivityTracker,
+    pub auth: AuthState,
+    pub viewer: Option<Viewer>,
+    /// A list pull is wanted at or after this time.
+    pub pull_at: Option<i64>,
+    /// Refresh stale metadata on the next online tick (after a reconnect).
+    pub refresh_stale: bool,
+    /// Rate limit or server trouble: no queue pushes before this time.
+    pub hold_until: Option<i64>,
+    pub shutdown: bool,
+}
+
+pub(crate) struct Inner {
+    pub store: Store,
+    pub api: Arc<dyn AniListApi>,
+    pub mapping: Arc<dyn MappingProvider>,
+    pub clock: Arc<dyn Clock>,
+    pub events: async_channel::Sender<SyncEvent>,
+    pub wake: Notify,
+    pub state: Mutex<State>,
+}
+
+/// Offline-first sync engine. Cheap to clone; clones share everything.
+///
+/// Spawn [`run`](Self::run) once on the tokio runtime; call the other methods from anywhere.
+/// All network work refreshes the store; the UI renders from the store and listens to the
+/// [`SyncEvent`] stream.
+#[derive(Clone)]
+pub struct SyncService {
+    pub(crate) inner: Arc<Inner>,
+}
+
+/// How a failed request should be handled.
+enum Failure {
+    Offline,
+    RateLimited(i64),
+    Unauthorized(String),
+    /// Server trouble: back off, the next item would fail too.
+    Degraded,
+    /// This request is bad (validation, not found...): other items can proceed.
+    Permanent,
+}
+
+fn classify(e: &ApiError) -> Failure {
+    match e {
+        ApiError::Offline(_) => Failure::Offline,
+        ApiError::RateLimited { retry_after } => {
+            Failure::RateLimited(retry_after.map_or(60, |d| d.as_secs().max(1) as i64))
+        }
+        ApiError::Unauthorized(m) => Failure::Unauthorized(m.clone()),
+        ApiError::Server { .. } | ApiError::CloudflareBlock { .. } => Failure::Degraded,
+        _ => Failure::Permanent,
+    }
+}
+
+impl SyncService {
+    /// Create the service and the event stream the UI consumes.
+    pub fn new(
+        store: Store,
+        api: Arc<dyn AniListApi>,
+        mapping: Arc<dyn MappingProvider>,
+        clock: Arc<dyn Clock>,
+        config: SyncConfig,
+    ) -> (Self, async_channel::Receiver<SyncEvent>) {
+        let (tx, rx) = async_channel::unbounded();
+        let viewer = store
+            .kv_get(VIEWER_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<Viewer>(&s).ok());
+        let svc = SyncService {
+            inner: Arc::new(Inner {
+                store,
+                api,
+                mapping,
+                clock,
+                events: tx,
+                wake: Notify::new(),
+                state: Mutex::new(State {
+                    config,
+                    conn: ConnectivityTracker::default(),
+                    auth: AuthState::LoggedOut,
+                    viewer,
+                    pull_at: None,
+                    refresh_stale: false,
+                    hold_until: None,
+                    shutdown: false,
+                }),
+            }),
+        };
+        (svc, rx)
+    }
+
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        self.inner.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn now(&self) -> i64 {
+        self.inner.clock.now()
+    }
+
+    pub(crate) fn emit(&self, e: SyncEvent) {
+        let _ = self.inner.events.try_send(e);
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    fn wake(&self) {
+        self.inner.wake.notify_one();
+    }
+
+    // ---- account --------------------------------------------------------------------------
+
+    /// Startup: install the stored token (from the keyring) without touching the network.
+    pub fn restore_session(&self, token: Option<AccessToken>) {
+        let now = self.now();
+        let auth = match token {
+            None => AuthState::LoggedOut,
+            Some(t) if t.is_expired(now) => AuthState::Expired(SyncError::TokenExpired.to_string()),
+            Some(t) => {
+                self.inner.api.set_token(Some(t.token));
+                AuthState::LoggedIn
+            }
+        };
+        self.set_auth(auth);
+    }
+
+    /// Log in with a token (loopback redirect or pasted): verifies it with a `Viewer` query and
+    /// caches the viewer. Requires connectivity.
+    pub async fn login(&self, token: AccessToken) -> Result<Viewer> {
+        if token.is_expired(self.now()) {
+            return Err(SyncError::TokenExpired);
+        }
+        self.inner.api.set_token(Some(token.token));
+        match self.inner.api.viewer().await {
+            Ok(v) => {
+                self.note_success();
+                self.save_viewer(&v)?;
+                self.set_auth(AuthState::LoggedIn);
+                self.synchronize();
+                Ok(v)
+            }
+            Err(e) => {
+                self.inner.api.set_token(None);
+                if e.is_offline() {
+                    self.note_offline();
+                }
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Forget the token and the cached viewer. Queued edits stay queued.
+    pub fn logout(&self) -> Result<()> {
+        self.inner.api.set_token(None);
+        self.inner.store.kv_delete(VIEWER_KEY)?;
+        self.state().viewer = None;
+        self.set_auth(AuthState::LoggedOut);
+        Ok(())
+    }
+
+    pub fn auth_state(&self) -> AuthState {
+        self.state().auth.clone()
+    }
+
+    pub fn viewer(&self) -> Option<Viewer> {
+        self.state().viewer.clone()
+    }
+
+    fn set_auth(&self, auth: AuthState) {
+        let changed = {
+            let mut s = self.state();
+            let changed = s.auth != auth;
+            s.auth = auth.clone();
+            changed
+        };
+        if changed {
+            self.emit(SyncEvent::Auth(auth));
+        }
+        self.wake();
+    }
+
+    fn save_viewer(&self, v: &Viewer) -> Result<()> {
+        let json = serde_json::to_string(v).unwrap_or_default();
+        self.inner.store.kv_set(VIEWER_KEY, &json)?;
+        self.state().viewer = Some(v.clone());
+        Ok(())
+    }
+
+    /// The viewer, fetched once if unknown.
+    async fn ensure_viewer(&self) -> std::result::Result<Viewer, ApiError> {
+        if let Some(v) = self.viewer() {
+            return Ok(v);
+        }
+        let v = self.inner.api.viewer().await?;
+        let _ = self.save_viewer(&v);
+        Ok(v)
+    }
+
+    // ---- commands -------------------------------------------------------------------------
+
+    /// "Synchronize" (Ctrl+S): push queued edits, then pull the list. Probes at once when
+    /// offline.
+    pub fn synchronize(&self) {
+        let now = self.now();
+        {
+            let mut s = self.state();
+            s.pull_at = Some(now);
+            s.conn.probe_now(now);
+        }
+        self.wake();
+    }
+
+    /// Tell the engine a local edit was queued (`Store::apply_edit`); it re-plans its wake-up.
+    pub fn queue_changed(&self, anime_id: AnimeId) {
+        if !self.inner.api.has_token() {
+            self.emit(SyncEvent::QueuedWhileUnauthenticated(anime_id));
+        }
+        self.emit_queue_len();
+        self.wake();
+    }
+
+    /// SYNC-11: send the anime's queued update now (click on a failure notification).
+    pub fn retry_now(&self, anime_id: AnimeId) -> bool {
+        let now = self.now();
+        let found = self
+            .inner
+            .store
+            .queue_retry_now(anime_id, now)
+            .unwrap_or(false);
+        {
+            let mut s = self.state();
+            s.hold_until = None;
+            s.conn.probe_now(now);
+        }
+        self.wake();
+        found
+    }
+
+    /// The OS reports a network change: probe now instead of waiting for the backoff.
+    pub fn network_changed(&self) {
+        let now = self.now();
+        self.state().conn.probe_now(now);
+        self.wake();
+    }
+
+    pub fn set_config(&self, config: SyncConfig) {
+        self.state().config = config;
+        self.wake();
+    }
+
+    pub fn config(&self) -> SyncConfig {
+        self.state().config.clone()
+    }
+
+    pub fn connectivity(&self) -> Connectivity {
+        self.state().conn.state()
+    }
+
+    /// Stop [`run`](Self::run) after the current step.
+    pub fn shutdown(&self) {
+        self.state().shutdown = true;
+        self.wake();
+    }
+
+    pub(crate) fn emit_queue_len(&self) {
+        if let Ok(len) = self.inner.store.queue_len() {
+            self.emit(SyncEvent::QueueChanged { len });
+        }
+    }
+
+    // ---- connectivity bookkeeping ----------------------------------------------------------
+
+    pub(crate) fn note_success(&self) {
+        let recovered = self.state().conn.on_success();
+        if recovered {
+            self.state().refresh_stale = true;
+            self.emit(SyncEvent::Connectivity(Connectivity::Online));
+        }
+    }
+
+    pub(crate) fn note_offline(&self) {
+        let now = self.now();
+        let was = {
+            let mut s = self.state();
+            let was = s.conn.state();
+            s.conn.on_offline(now);
+            was
+        };
+        if was != Connectivity::Offline {
+            self.emit(SyncEvent::Connectivity(Connectivity::Offline));
+        }
+    }
+
+    pub(crate) fn note_degraded(&self) {
+        let was = {
+            let mut s = self.state();
+            let was = s.conn.state();
+            s.conn.on_degraded();
+            was
+        };
+        if was == Connectivity::Online {
+            self.emit(SyncEvent::Connectivity(Connectivity::Degraded));
+        }
+    }
+
+    pub(crate) fn is_online(&self) -> bool {
+        self.state().conn.is_online()
+    }
+
+    /// Bookkeeping for a failed AniList call made outside the queue.
+    pub(crate) fn note_error(&self, e: &ApiError) {
+        match classify(e) {
+            Failure::Offline => self.note_offline(),
+            Failure::Unauthorized(m) => self.set_auth(AuthState::Expired(m)),
+            Failure::Degraded => self.note_degraded(),
+            Failure::RateLimited(_) | Failure::Permanent => {}
+        }
+    }
+
+    fn can_push(&self) -> bool {
+        let now = self.now();
+        let s = self.state();
+        s.hold_until.is_none_or(|h| h <= now)
+            && s.config.sync_enabled
+            && s.auth == AuthState::LoggedIn
+            && s.conn.is_online()
+            && self.inner.api.has_token()
+    }
+
+    // ---- loop ---------------------------------------------------------------------------------
+
+    /// The background loop. Idle costs nothing: it sleeps until the next queue item is due, the
+    /// next offline probe, a pull request, or a wake-up from a command.
+    pub async fn run(&self) {
+        {
+            let now = self.now();
+            let mut s = self.state();
+            let has_account = self.inner.api.has_token() || !s.config.username.is_empty();
+            if s.config.sync_at_startup && s.config.sync_enabled && has_account {
+                s.pull_at = Some(now);
+            }
+        }
+        self.emit_queue_len();
+        loop {
+            if self.state().shutdown {
+                break;
+            }
+            self.tick().await;
+            if self.state().shutdown {
+                break;
+            }
+            let sleep = self.next_wake().map(|at| {
+                let secs = (at - self.now()).max(0) as u64;
+                // Re-check at least hourly so long sleeps survive clock jumps (suspend).
+                Duration::from_secs(secs.min(3600))
+            });
+            match sleep {
+                Some(d) => {
+                    tokio::select! {
+                        _ = self.inner.wake.notified() => {}
+                        _ = tokio::time::sleep(d) => {}
+                    }
+                }
+                None => self.inner.wake.notified().await,
+            }
+        }
+    }
+
+    /// Everything that is due right now.
+    pub(crate) async fn tick(&self) {
+        let now = self.now();
+        let probe_due = self
+            .state()
+            .conn
+            .next_probe_at()
+            .is_some_and(|at| at <= now);
+        if probe_due {
+            if self.inner.api.probe().await {
+                self.note_success();
+            } else {
+                self.note_offline();
+            }
+        }
+        if !self.is_online() {
+            return;
+        }
+        if self.can_push() {
+            self.drain_queue().await;
+        }
+        let pull_due = self.state().pull_at.is_some_and(|at| at <= self.now());
+        if pull_due && self.is_online() {
+            self.pull_list().await;
+        }
+        let refresh = std::mem::take(&mut self.state().refresh_stale);
+        if refresh
+            && self.is_online()
+            && let Err(e) = self.refresh_stale_metadata().await
+        {
+            tracing::debug!("stale refresh: {e}");
+        }
+    }
+
+    /// Unix time of the next thing to do, `None` = wait for a command.
+    pub(crate) fn next_wake(&self) -> Option<i64> {
+        let now = self.now();
+        let (probe, pull, hold) = {
+            let s = self.state();
+            (
+                s.conn.next_probe_at(),
+                s.pull_at,
+                s.hold_until.filter(|&h| h > now),
+            )
+        };
+        if probe.is_some() {
+            return probe;
+        }
+        [self.queue_due(), pull, hold].into_iter().flatten().min()
+    }
+
+    /// When the next queued item may be sent (`None` when nothing can be pushed).
+    fn queue_due(&self) -> Option<i64> {
+        if !self.can_push() {
+            return None;
+        }
+        self.inner.store.queue_list().ok().and_then(|items| {
+            items
+                .iter()
+                .filter(|i| !i.in_flight)
+                .map(|i| i.next_attempt_at)
+                .min()
+        })
+    }
+
+    // ---- queue ----------------------------------------------------------------------------
+
+    /// Send due queue items, oldest first (SYNC-03). Stops at the first failure that would hit
+    /// every item (offline, rate limit, server trouble, expired token).
+    pub(crate) async fn drain_queue(&self) {
+        let store = &self.inner.store;
+        loop {
+            if !self.can_push() {
+                break;
+            }
+            let now = self.now();
+            let item = match store.queue_next_due(now) {
+                Ok(Some(i)) => i,
+                Ok(None) => break,
+                Err(e) => {
+                    self.emit(SyncEvent::Error(e.to_string()));
+                    break;
+                }
+            };
+            let item = match store.queue_mark_in_flight(item.id) {
+                Ok(i) => i,
+                Err(e) => {
+                    self.emit(SyncEvent::Error(e.to_string()));
+                    break;
+                }
+            };
+            let remaining = store.queue_len().unwrap_or(1);
+            self.emit(SyncEvent::Activity(Activity::Pushing { remaining }));
+
+            let remote_id = store
+                .get_entry(item.anime_id)
+                .ok()
+                .flatten()
+                .and_then(|e| e.remote_id);
+            let result = match item.action {
+                QueueAction::Delete => match self.ensure_viewer().await {
+                    Ok(v) => self
+                        .inner
+                        .api
+                        .delete_entry(v.id, item.anime_id, remote_id)
+                        .await
+                        .map(|()| None),
+                    Err(e) => Err(e),
+                },
+                QueueAction::Add | QueueAction::Update => self
+                    .inner
+                    .api
+                    .save_entry(item.anime_id, remote_id, item.patch.clone())
+                    .await
+                    .map(Some),
+            };
+
+            match result {
+                Ok(server) => {
+                    self.note_success();
+                    match store.queue_complete_with_entry(item.id, &item.patch, server.as_ref()) {
+                        Ok(_) => self.emit(SyncEvent::EntryChanged(item.anime_id)),
+                        Err(e) => self.emit(SyncEvent::Error(e.to_string())),
+                    }
+                    self.emit_queue_len();
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let now = self.now();
+                    let (retry_at, stop) = match classify(&e) {
+                        Failure::Offline => {
+                            self.note_offline();
+                            // Not the item's fault: due again as soon as we are back.
+                            (now, true)
+                        }
+                        Failure::RateLimited(wait) => {
+                            // The limit is per client: hold every push, not just this item.
+                            self.state().hold_until = Some(now + wait);
+                            (now + wait, true)
+                        }
+                        Failure::Unauthorized(m) => {
+                            self.set_auth(AuthState::Expired(m));
+                            (now + RETRY_SECS, true)
+                        }
+                        Failure::Degraded => {
+                            self.note_degraded();
+                            self.state().hold_until = Some(now + RETRY_SECS);
+                            self.emit(SyncEvent::UpdateFailed {
+                                anime_id: item.anime_id,
+                                error: msg.clone(),
+                            });
+                            (now + RETRY_SECS, true)
+                        }
+                        Failure::Permanent => {
+                            self.emit(SyncEvent::UpdateFailed {
+                                anime_id: item.anime_id,
+                                error: msg.clone(),
+                            });
+                            (now + RETRY_SECS, false)
+                        }
+                    };
+                    if let Err(e) = store.queue_fail(item.id, &msg, retry_at) {
+                        self.emit(SyncEvent::Error(e.to_string()));
+                    }
+                    if stop {
+                        break;
+                    }
+                }
+            }
+        }
+        self.emit(SyncEvent::Activity(Activity::Idle));
+    }
+
+    // ---- list pull ------------------------------------------------------------------------
+
+    /// Download the list and replace the local one (SYNC-04). With an account, the pull waits
+    /// until every queued edit has been pushed (push before pull); without one, the public list
+    /// of the configured username is read and queued entries keep their local values.
+    pub(crate) async fn pull_list(&self) {
+        let store = &self.inner.store;
+        let logged_in = self.state().auth == AuthState::LoggedIn && self.inner.api.has_token();
+        let username = self.state().config.username.clone();
+
+        let user = if logged_in {
+            if store.queue_len().unwrap_or(0) > 0 {
+                // Items not yet due (settling, retry wait) or failing: pull once they are sent.
+                // (Never reuse the current `pull_at`: it is due, and the loop would spin.)
+                let now = self.now();
+                let next = self.queue_due().filter(|&t| t > now);
+                self.state().pull_at = Some(next.unwrap_or(now + RETRY_SECS));
+                return;
+            }
+            match self.ensure_viewer().await {
+                Ok(v) => UserRef::Id(v.id),
+                Err(e) => return self.pull_failed(&e),
+            }
+        } else if !username.is_empty() {
+            UserRef::Name(username)
+        } else {
+            self.state().pull_at = None;
+            return;
+        };
+
+        self.emit(SyncEvent::Activity(Activity::Synchronizing));
+        let result = self.inner.api.fetch_list(user).await;
+        let items = match result {
+            Ok(items) => items,
+            Err(e) => return self.pull_failed(&e),
+        };
+        self.note_success();
+        let now = self.now();
+        let animes: Vec<_> = items.iter().map(|i| i.anime.clone()).collect();
+        let entries: Vec<_> = items.into_iter().map(|i| i.entry).collect();
+        let res = store
+            .upsert_animes(&animes, now)
+            .and_then(|()| store.replace_list_from_server(&entries));
+        self.state().pull_at = None;
+        match res {
+            Ok(stats) => self.emit(SyncEvent::ListReplaced(stats)),
+            Err(e) => self.emit(SyncEvent::Error(e.to_string())),
+        }
+        self.emit(SyncEvent::Activity(Activity::Idle));
+    }
+
+    fn pull_failed(&self, e: &ApiError) {
+        self.note_error(e);
+        let now = self.now();
+        let retry = match classify(e) {
+            // Retried by the probe loop once we are back online.
+            Failure::Offline => Some(now),
+            Failure::RateLimited(wait) => Some(now + wait),
+            Failure::Degraded => Some(now + RETRY_SECS),
+            Failure::Unauthorized(_) | Failure::Permanent => {
+                self.emit(SyncEvent::Error(e.to_string()));
+                None
+            }
+        };
+        self.state().pull_at = retry;
+        self.emit(SyncEvent::Activity(Activity::Idle));
+    }
+}

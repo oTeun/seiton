@@ -1,0 +1,111 @@
+//! gpui actions and their default keybindings (NAV-03, NAV-05, NAV-07, LIST-06/07/09, UI-20).
+//! Users remap them in Settings > Shortcuts (UI-21, `keymap.rs`), which reads these defaults.
+
+use gpui::{App, KeyBinding, actions};
+
+actions!(
+    seiton,
+    [
+        GoBack,
+        GoForward,
+        ToggleSidebar,
+        OpenSearch,
+        OpenSettings,
+        Quit,
+        Synchronize,
+        PlayNext,
+        Refresh,
+        ClearSearch,
+        IncrementEpisode,
+        DecrementEpisode,
+        OpenDetails,
+        RemoveSelected,
+        CopyTitle,
+        SelectAll,
+        Score0,
+        Score1,
+        Score2,
+        Score3,
+        Score4,
+        Score5,
+        Score6,
+        Score7,
+        Score8,
+        Score9,
+        OpenLibraryFolder1,
+        OpenLibraryFolder2,
+        OpenLibraryFolder3,
+        OpenLibraryFolder4,
+        OpenLibraryFolder5,
+        OpenLibraryFolder6,
+        OpenLibraryFolder7,
+        OpenLibraryFolder8,
+        OpenLibraryFolder9,
+        NextListTab,
+        PrevListTab,
+        PlayRandom,
+        RenameFile,
+        ToggleCommandPalette,
+        ToggleAppearance,
+        OpenHelp,
+    ]
+);
+
+/// Key context the shell root sets so these bindings only fire inside it.
+pub const SHELL_CONTEXT: &str = "Shell";
+
+/// Bind the default keys. `secondary` is Cmd on macOS and Ctrl elsewhere. Bindings of a
+/// focused text input take precedence (its context is deeper), so Enter/Delete/Ctrl+C keep
+/// their editing meaning inside the search box.
+pub fn bind_keys(cx: &mut App) {
+    let c = Some(SHELL_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("alt-left", GoBack, c),
+        KeyBinding::new("alt-right", GoForward, c),
+        KeyBinding::new("secondary-b", ToggleSidebar, c),
+        KeyBinding::new("secondary-f", OpenSearch, c),
+        KeyBinding::new("f3", OpenSearch, c),
+        KeyBinding::new("secondary-,", OpenSettings, c),
+        KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new("secondary-s", Synchronize, c),
+        KeyBinding::new("secondary-n", PlayNext, c),
+        KeyBinding::new("f5", Refresh, c),
+        KeyBinding::new("escape", ClearSearch, c),
+        KeyBinding::new("secondary-=", IncrementEpisode, c),
+        KeyBinding::new("secondary-+", IncrementEpisode, c),
+        KeyBinding::new("secondary--", DecrementEpisode, c),
+        KeyBinding::new("enter", OpenDetails, c),
+        KeyBinding::new("delete", RemoveSelected, c),
+        KeyBinding::new("secondary-c", CopyTitle, c),
+        KeyBinding::new("secondary-a", SelectAll, c),
+        KeyBinding::new("secondary-0", Score0, c),
+        KeyBinding::new("secondary-1", Score1, c),
+        KeyBinding::new("secondary-2", Score2, c),
+        KeyBinding::new("secondary-3", Score3, c),
+        KeyBinding::new("secondary-4", Score4, c),
+        KeyBinding::new("secondary-5", Score5, c),
+        KeyBinding::new("secondary-6", Score6, c),
+        KeyBinding::new("secondary-7", Score7, c),
+        KeyBinding::new("secondary-8", Score8, c),
+        KeyBinding::new("secondary-9", Score9, c),
+        // NAV-08: library folders and status tabs.
+        KeyBinding::new("alt-1", OpenLibraryFolder1, c),
+        KeyBinding::new("alt-2", OpenLibraryFolder2, c),
+        KeyBinding::new("alt-3", OpenLibraryFolder3, c),
+        KeyBinding::new("alt-4", OpenLibraryFolder4, c),
+        KeyBinding::new("alt-5", OpenLibraryFolder5, c),
+        KeyBinding::new("alt-6", OpenLibraryFolder6, c),
+        KeyBinding::new("alt-7", OpenLibraryFolder7, c),
+        KeyBinding::new("alt-8", OpenLibraryFolder8, c),
+        KeyBinding::new("alt-9", OpenLibraryFolder9, c),
+        KeyBinding::new("ctrl-tab", NextListTab, c),
+        KeyBinding::new("ctrl-shift-tab", PrevListTab, c),
+        // LIBR-06 / NAV-07: play a random anime; LIBR-08: rename the selected library file.
+        KeyBinding::new("secondary-r", PlayRandom, c),
+        KeyBinding::new("f2", RenameFile, c),
+        KeyBinding::new("secondary-k", ToggleCommandPalette, c),
+        KeyBinding::new("secondary-shift-l", ToggleAppearance, c),
+        // NAV-07: F1 opens the help (the README on GitHub).
+        KeyBinding::new("f1", OpenHelp, c),
+    ]);
+}

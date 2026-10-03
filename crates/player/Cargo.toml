@@ -1,0 +1,17 @@
+[package]
+name = "seiton-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "mpv IPC, launcher and the now-playing update session"
+
+[dependencies]
+seiton-core.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+async-channel = "2"
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros", "process"] }

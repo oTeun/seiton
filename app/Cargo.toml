@@ -1,0 +1,37 @@
+[package]
+name = "seiton"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+seiton-ui.workspace = true
+seiton-core.workspace = true
+seiton-store.workspace = true
+seiton-anilist.workspace = true
+seiton-mapping.workspace = true
+seiton-sync.workspace = true
+seiton-platform.workspace = true
+seiton-player.workspace = true
+seiton-library.workspace = true
+seiton-matching.workspace = true
+seiton-import.workspace = true
+seiton-torrent.workspace = true
+raw-window-handle = "0.6"
+async-channel = "2"
+chrono.workspace = true
+tokio = { version = "1", features = ["rt", "sync"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+tracing-appender = "0.2"
+
+gpui = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55275b111ac349d5640d9cda" }
+gpui_platform = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55275b111ac349d5640d9cda", features = [
+    "wayland",
+    "x11",
+    "font-kit",
+    "runtime_shaders",
+] }
+gpui_tokio = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55275b111ac349d5640d9cda" }
+gpui-base = { git = "https://github.com/zeronsh/gpui-component", rev = "103f13da91ff2c7c52941bdc2b1910f29716dc19" }
+tracing.workspace = true

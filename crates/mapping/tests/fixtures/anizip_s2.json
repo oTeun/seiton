@@ -1,0 +1,10 @@
+{
+  "titles": {"en": "Season Two"},
+  "episodes": {
+    "1": {"seasonNumber": 2, "episodeNumber": 1, "absoluteEpisodeNumber": 13, "title": {"en": "A"}, "episode": "1"},
+    "2": {"seasonNumber": 2, "episodeNumber": 2, "absoluteEpisodeNumber": 14, "title": {"en": "B"}, "episode": "2"}
+  },
+  "episodeCount": 12,
+  "specialCount": 0,
+  "mappings": {"anilist_id": "2001", "themoviedb_id": 5, "mal_id": null}
+}

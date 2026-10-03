@@ -1,0 +1,67 @@
+; Seiton Windows installer (Inno Setup 6). Built by .github/workflows/release.yml:
+;   iscc /DAppVersion=0.1.42 /DSourceDir=dist\seiton /DOutputDir=dist installer\seiton.iss
+; Per-user install (no admin prompt) into %LOCALAPPDATA%\Programs\Seiton. Settings, the
+; database and logs live in the user data folder, so upgrades and uninstalls keep them.
+
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+#ifndef NumericVersion
+  ; Windows file-version field: digits and dots only (no "-pr.1" suffix).
+  #define NumericVersion AppVersion
+#endif
+#ifndef SourceDir
+  #define SourceDir "..\target\release"
+#endif
+#ifndef OutputDir
+  #define OutputDir "..\dist"
+#endif
+
+[Setup]
+; Stable id: never change it, upgrades find the previous install through it.
+AppId={{6F1B7C2E-3A9D-4F51-9C1E-5E7A2B8D4C10}
+AppName=Seiton
+AppVersion={#AppVersion}
+AppVerName=Seiton {#AppVersion}
+AppPublisher=Seiton contributors
+AppPublisherURL=https://github.com/oTeun/seiton
+AppSupportURL=https://github.com/oTeun/seiton/issues
+DefaultDirName={localappdata}\Programs\Seiton
+DefaultGroupName=Seiton
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir={#OutputDir}
+OutputBaseFilename=seiton-{#AppVersion}-windows-x64-setup
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+LicenseFile={#SourceDir}\LICENSE
+UninstallDisplayIcon={app}\seiton.exe
+UninstallDisplayName=Seiton
+; Seiton keeps running in the tray; close it before replacing the exe.
+CloseApplications=yes
+RestartApplications=no
+VersionInfoVersion={#NumericVersion}
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "{#SourceDir}\seiton.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+; The AppUserModelID matches the one Seiton registers for its notifications (seiton-platform).
+Name: "{autoprograms}\Seiton"; Filename: "{app}\seiton.exe"; AppUserModelID: "Seiton.Seiton"
+Name: "{autodesktop}\Seiton"; Filename: "{app}\seiton.exe"; AppUserModelID: "Seiton.Seiton"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\seiton.exe"; Description: "{cm:LaunchProgram,Seiton}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{cmd}"; Parameters: "/C taskkill /IM seiton.exe /F"; Flags: runhidden; RunOnceId: "StopSeiton"

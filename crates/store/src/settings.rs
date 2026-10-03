@@ -1,0 +1,755 @@
+//! `settings.json` and `session.json`: serde structs whose every field has a default, so old
+//! or partial files load fine. Written atomically (temp file + rename).
+
+use crate::cache::CacheTtls;
+use crate::error::{Result, StoreError};
+use seiton_core::{AiringStatus, MediaFormat, SeasonName, TitleLanguage};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountSettings {
+    pub username: String,
+    /// AniList API client id registered by the owner (implicit grant). Its redirect URL must
+    /// be `http://127.0.0.1:47653/callback` for the loopback login; token paste works with any.
+    pub client_id: String,
+    /// SET-ACC-02: automatic synchronization.
+    pub sync_enabled: bool,
+    pub sync_at_startup: bool,
+}
+
+impl Default for AccountSettings {
+    fn default() -> Self {
+        Self {
+            username: String::new(),
+            client_id: String::new(),
+            sync_enabled: true,
+            sync_at_startup: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub title_language: TitleLanguage,
+    pub close_to_tray: bool,
+    pub minimize_to_tray: bool,
+    pub start_minimized: bool,
+    /// SHELL-13: UI language code (`nl`); empty = English.
+    pub language: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            title_language: TitleLanguage::Romaji,
+            language: String::new(),
+            close_to_tray: false,
+            minimize_to_tray: false,
+            start_minimized: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibrarySettings {
+    pub folders: Vec<PathBuf>,
+    /// LIBR-05: look for changed files when Seiton starts.
+    pub scan_at_startup: bool,
+    /// LIBR-05: look for changed files every this many minutes; 0 = never.
+    pub rescan_minutes: u32,
+    /// LIBR-07 / SET-LIB-02: watch the folders and rescan when files change.
+    pub watch_folders: bool,
+    /// SET-ADV-02: smaller files are samples or extras, in MiB (Taiga: 10).
+    pub min_file_size_mb: u32,
+    /// MATCH-17: path regex -> anime, checked before the matcher.
+    pub match_rules: Vec<MatchRule>,
+    /// MATCH-17: file name regex -> episode number expression.
+    pub hydration_rules: Vec<HydrationRule>,
+    /// SET-APP-04 / LIST-12: highlight list rows whose next episode is in the library.
+    pub highlight_available: bool,
+    /// SET-APP-04 / LIST-12: and list them first.
+    pub float_available: bool,
+    /// SET-APP-04 / LIST-11: progress bars mark episodes available in the library.
+    pub progress_available: bool,
+    /// SET-APP-04 / LIST-11: progress bars show how far the anime has aired.
+    pub progress_aired: bool,
+}
+
+impl Default for LibrarySettings {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            scan_at_startup: true,
+            rescan_minutes: 30,
+            watch_folders: true,
+            min_file_size_mb: 10,
+            match_rules: Vec::new(),
+            hydration_rules: Vec::new(),
+            highlight_available: true,
+            float_available: false,
+            progress_available: true,
+            progress_aired: true,
+        }
+    }
+}
+
+impl LibrarySettings {
+    /// Minimum video file size in bytes.
+    pub fn min_file_size(&self) -> u64 {
+        u64::from(self.min_file_size_mb) * 1024 * 1024
+    }
+}
+
+/// A matching rule (MATCH-17, Seanime `matching.rules`): files whose full path (with `/`
+/// separators) matches `pattern` belong to `media_id`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MatchRule {
+    pub pattern: String,
+    pub media_id: u32,
+}
+
+/// A hydration rule (MATCH-17, Seanime `hydration.rules`): for files whose name matches
+/// `pattern` (and, when set, that belong to `media_id`), the episode is `episode`, an integer
+/// expression over the capture groups such as `$1 - 12` or `calc($1 + $2)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HydrationRule {
+    pub pattern: String,
+    /// 0 = any anime.
+    pub media_id: u32,
+    pub episode: String,
+    /// "main" (default), "special" or "nc".
+    pub kind: String,
+}
+
+/// What to do when the watched episode is ahead of the next expected one (SET-REC-02).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpisodeAhead {
+    Allow,
+    #[default]
+    Confirm,
+    Ignore,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecognitionSettings {
+    pub detection_enabled: bool,
+    /// mpv IPC poll interval, 1-60 s (see [`RecognitionSettings::poll_interval`]).
+    pub poll_interval_secs: u32,
+    /// Countdown before updating the list.
+    pub update_delay_secs: u32,
+    pub wait_for_close: bool,
+    /// Percent watched that triggers the update.
+    pub percent_threshold: u8,
+    pub pause_countdown_while_paused: bool,
+    pub ask_confirmation: bool,
+    pub ignore_outside_library: bool,
+    pub episode_ahead: EpisodeAhead,
+    /// NP-13 / SET-REC-04: notify when media is recognized.
+    pub notify_recognized: bool,
+    /// NP-13 / SET-REC-04: notify when media is not recognized.
+    pub notify_not_recognized: bool,
+    /// SET-REC-04 "go to Now Playing": bring Seiton forward when media is recognized.
+    pub show_on_recognized: bool,
+    /// SET-REC-04: bring Seiton forward when media is not recognized.
+    pub show_on_not_recognized: bool,
+    /// SET-ADV-02: notification text; `%title%`, `%episode%`, `%total%`, `%group%`,
+    /// `%resolution%` and `%file%` are replaced.
+    pub notify_format: String,
+}
+
+/// Default recognition notification text.
+pub const DEFAULT_NOTIFY_FORMAT: &str = "%title% · Episode %episode%";
+
+impl Default for RecognitionSettings {
+    fn default() -> Self {
+        Self {
+            detection_enabled: true,
+            poll_interval_secs: 3,
+            update_delay_secs: 120,
+            wait_for_close: false,
+            percent_threshold: 80,
+            pause_countdown_while_paused: true,
+            ask_confirmation: true,
+            ignore_outside_library: false,
+            episode_ahead: EpisodeAhead::Confirm,
+            notify_recognized: false,
+            notify_not_recognized: true,
+            show_on_recognized: false,
+            show_on_not_recognized: false,
+            notify_format: DEFAULT_NOTIFY_FORMAT.into(),
+        }
+    }
+}
+
+impl RecognitionSettings {
+    /// Poll interval clamped to 1-60 s.
+    pub fn poll_interval(&self) -> u32 {
+        self.poll_interval_secs.clamp(1, 60)
+    }
+    /// Threshold clamped to 1-100.
+    pub fn percent(&self) -> u8 {
+        self.percent_threshold.clamp(1, 100)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MpvSettings {
+    /// Executable path; `None` = look up `mpv` on PATH.
+    pub path: Option<PathBuf>,
+    /// Pipe (Windows) or socket (Unix) name.
+    pub ipc_name: String,
+    pub extra_args: Vec<String>,
+}
+
+impl Default for MpvSettings {
+    fn default() -> Self {
+        Self {
+            path: None,
+            ipc_name: "seiton-mpv".into(),
+            extra_args: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyKind {
+    #[default]
+    None,
+    Http,
+    Socks5,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxySettings {
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+}
+
+impl ProxySettings {
+    /// URL form (`http://user:pass@host:port`), `None` when disabled or incomplete.
+    pub fn url(&self) -> Option<String> {
+        if self.kind == ProxyKind::None || self.host.is_empty() {
+            return None;
+        }
+        let scheme = if self.kind == ProxyKind::Socks5 {
+            "socks5"
+        } else {
+            "http"
+        };
+        let auth = if self.username.is_empty() {
+            String::new()
+        } else {
+            format!("{}:{}@", self.username, self.password)
+        };
+        let port = if self.port == 0 {
+            String::new()
+        } else {
+            format!(":{}", self.port)
+        };
+        Some(format!("{scheme}://{auth}{}{port}", self.host))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub account: AccountSettings,
+    pub app: AppSettings,
+    pub library: LibrarySettings,
+    pub recognition: RecognitionSettings,
+    pub mpv: MpvSettings,
+    pub cache: CacheTtls,
+    pub proxy: ProxySettings,
+    pub mapping: MappingSettings,
+    pub list: ListSettings,
+    pub startup: StartupSettings,
+    pub notifications: NotificationSettings,
+    pub content: ContentSettings,
+    pub history: HistorySettings,
+    /// SET-APP-02 / UI-16..19.
+    pub appearance: AppearanceSettings,
+    /// UI-21: keybinding overrides by action name (`seiton::PlayNext`); an empty list unbinds.
+    /// Actions not listed keep their default keys.
+    pub shortcuts: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// What a double or middle click on a list entry does (LIST-15, SET-APP-03).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListAction {
+    Nothing,
+    /// Open the details dialog at the entry's list fields.
+    EditDetails,
+    OpenFolder,
+    PlayNext,
+    /// Open the details dialog (anime information).
+    #[default]
+    Info,
+    /// Open the anime's AniList page in the browser.
+    AnimePage,
+}
+
+impl ListAction {
+    pub const ALL: [ListAction; 6] = [
+        ListAction::Nothing,
+        ListAction::EditDetails,
+        ListAction::OpenFolder,
+        ListAction::PlayNext,
+        ListAction::Info,
+        ListAction::AnimePage,
+    ];
+
+    /// Taiga's labels.
+    pub fn label(self) -> &'static str {
+        match self {
+            ListAction::Nothing => "Do nothing",
+            ListAction::EditDetails => "Edit details",
+            ListAction::OpenFolder => "Open folder",
+            ListAction::PlayNext => "Play next episode",
+            ListAction::Info => "View anime info",
+            ListAction::AnimePage => "View anime page",
+        }
+    }
+}
+
+/// Anime list behaviour (SET-APP-03) and the external links menu (SET-APP-06).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListSettings {
+    pub double_click: ListAction,
+    pub middle_click: ListAction,
+    /// `Name|URL` lines, `-` for a separator.
+    pub external_links: String,
+}
+
+impl Default for ListSettings {
+    fn default() -> Self {
+        Self {
+            double_click: ListAction::Info,
+            middle_click: ListAction::PlayNext,
+            external_links: seiton_core::links::DEFAULT_EXTERNAL_LINKS.to_owned(),
+        }
+    }
+}
+
+/// Light/dark choice (UI-16).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorScheme {
+    /// Follow the OS appearance.
+    System,
+    Light,
+    /// Seiton is dark-first.
+    #[default]
+    Dark,
+}
+
+/// Accent preset (UI-17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentPreset {
+    /// Zeron indigo.
+    #[default]
+    Zeron,
+    Orange,
+    Amber,
+    Green,
+    Cyan,
+    Blue,
+    Pink,
+}
+
+/// Window and popover material (UI-17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceStyle {
+    #[default]
+    Frosted,
+    Opaque,
+}
+
+/// Reduced motion (UI-19).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReducedMotion {
+    /// Follow the OS accessibility setting.
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    pub color_scheme: ColorScheme,
+    pub accent: AccentPreset,
+    pub surface: SurfaceStyle,
+    /// UI font family; empty = bundled Geist, `.SystemUIFont` = the OS UI font (UI-18).
+    pub font_family: String,
+    /// UI base size in px (rem), 12-20; 16 is the design size (UI-18).
+    pub font_size: u8,
+    pub reduced_motion: ReducedMotion,
+    /// Stop animations while the window is in the background (UI-19).
+    pub pause_in_background: bool,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            color_scheme: ColorScheme::Dark,
+            accent: AccentPreset::Zeron,
+            surface: SurfaceStyle::Frosted,
+            font_family: String::new(),
+            font_size: 16,
+            reduced_motion: ReducedMotion::System,
+            pause_in_background: true,
+        }
+    }
+}
+
+/// SET-APP-08: what happens when Seiton starts (SHELL-09/12). The startup library scan is
+/// [`LibrarySettings::scan_at_startup`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartupSettings {
+    /// Start Seiton when the user logs in (Run key / XDG autostart / LaunchAgent).
+    pub autostart: bool,
+    /// Ask GitHub for a newer release at startup (never downloads anything).
+    pub check_updates: bool,
+}
+
+impl Default for StartupSettings {
+    fn default() -> Self {
+        Self {
+            autostart: false,
+            check_updates: true,
+        }
+    }
+}
+
+/// Desktop notifications beyond recognition (AIR-06, SYNC-11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    /// A new episode of a Watching/Rewatching entry aired.
+    pub new_episodes: bool,
+    /// An update was rejected by AniList (click retries).
+    pub failed_updates: bool,
+    /// Torrent notifications: new torrents, auto-downloader, download errors (TOR-06).
+    pub torrents: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            new_episodes: false,
+            failed_updates: true,
+            torrents: true,
+        }
+    }
+}
+
+/// SYNC-12: adult content.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContentSettings {
+    /// Show adult (isAdult / Hentai) anime in search, seasons and the airing schedule.
+    pub show_adult: bool,
+}
+
+/// HIST-04: history retention.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistorySettings {
+    /// Most history rows kept; 0 keeps everything.
+    pub limit: u32,
+}
+
+impl AppearanceSettings {
+    pub const MIN_FONT_SIZE: u8 = 12;
+    pub const MAX_FONT_SIZE: u8 = 20;
+
+    /// Base size clamped to 12-20.
+    pub fn font_size(&self) -> u8 {
+        self.font_size
+            .clamp(Self::MIN_FONT_SIZE, Self::MAX_FONT_SIZE)
+    }
+}
+
+/// Episode mapping provider (MATCH-23).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MappingSettings {
+    /// AniZip-compatible base URL; empty = `https://api.ani.zip`.
+    pub base_url: String,
+}
+
+// ---- session ----------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    #[default]
+    Table,
+    Cards,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnState {
+    pub id: String,
+    pub width: u32,
+    pub visible: bool,
+}
+
+impl Default for ColumnState {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            width: 0,
+            visible: true,
+        }
+    }
+}
+
+/// LIST-10: list page state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListViewState {
+    pub sort_column: String,
+    pub sort_ascending: bool,
+    pub view_mode: ViewMode,
+    pub columns: Vec<ColumnState>,
+    /// Last selected status tab (AniList status string).
+    pub tab: String,
+}
+
+impl Default for ListViewState {
+    fn default() -> Self {
+        Self {
+            sort_column: "title".into(),
+            sort_ascending: true,
+            view_mode: ViewMode::Table,
+            columns: Vec::new(),
+            tab: "CURRENT".into(),
+        }
+    }
+}
+
+/// SRCH-01/02/04: search page filters, sort and view. The session holds `None` until the
+/// user changes one, so the app can apply its seasonal defaults (this year and season, TV,
+/// Average descending, Cards).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchViewState {
+    pub view_mode: ViewMode,
+    /// Sort key id used while browsing without text (the app's search sort ids).
+    pub sort: String,
+    pub sort_ascending: bool,
+    pub year: Option<u16>,
+    pub season: Option<SeasonName>,
+    pub format: Option<MediaFormat>,
+    pub status: Option<AiringStatus>,
+    /// Local list-status filter id; empty = any.
+    pub list_filter: String,
+    pub genre: Option<String>,
+    pub tags: Vec<String>,
+    pub min_score: Option<u8>,
+    /// Include adult titles.
+    pub adult: bool,
+}
+
+impl Default for SearchViewState {
+    fn default() -> Self {
+        Self {
+            view_mode: ViewMode::Cards,
+            sort: "average".into(),
+            sort_ascending: false,
+            year: None,
+            season: None,
+            format: None,
+            status: None,
+            list_filter: String::new(),
+            genre: None,
+            tags: Vec::new(),
+            min_score: None,
+            adult: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowState {
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
+}
+
+/// SEAS-02/03: Seasons page state. Ids are owned by the app; unknown values fall back to
+/// its defaults.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeasonsViewState {
+    /// Last shown season as `"FALL 2024"`; empty = the current season.
+    pub season: String,
+    /// `airing_status`, `list_status` or `type`.
+    pub group_by: String,
+    /// `airing_date`, `episodes`, `popularity`, `score` or `title`.
+    pub sort_by: String,
+    /// `images` or `details`.
+    pub view: String,
+}
+
+impl Default for SeasonsViewState {
+    fn default() -> Self {
+        Self {
+            season: String::new(),
+            group_by: "type".into(),
+            sort_by: "popularity".into(),
+            view: "images".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub window: WindowState,
+    /// Size and position of the last details window (MEDIA-12).
+    pub details_window: WindowState,
+    pub list: ListViewState,
+    pub last_page: String,
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub seasons: SeasonsViewState,
+    /// `None` until the search page is first changed (see [`SearchViewState`]).
+    pub search: Option<SearchViewState>,
+    #[serde(default)]
+    pub torrents: TorrentsViewState,
+}
+
+/// TOR-05: Torrents page state. Column ids are owned by the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TorrentsViewState {
+    /// Feed table columns (width 0 = default); missing columns use their defaults.
+    pub columns: Vec<ColumnState>,
+    /// "Show hidden (N)": list items discarded by a "hide" filter.
+    pub show_hidden: bool,
+    /// Auto-downloader anime picker: `airing`, `all`, else airing & upcoming.
+    pub anime_filter: String,
+}
+
+// ---- file io ----------------------------------------------------------------------------
+
+/// Read JSON from `path`; a missing file yields `T::default()`. A corrupt file is an error
+/// (callers may back it up and fall back to defaults).
+pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(StoreError::io(path, e)),
+    }
+}
+
+/// Atomic write: temp file in the same directory, fsync, rename over the target.
+pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = dir {
+        std::fs::create_dir_all(dir).map_err(|e| StoreError::io(dir, e))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let bytes = serde_json::to_vec_pretty(value)?;
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        StoreError::io(path, e)
+    })
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Result<Settings> {
+        load_json(path)
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        save_json(path, self)
+    }
+}
+
+impl Session {
+    pub fn load(path: &Path) -> Result<Session> {
+        load_json(path)
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        save_json(path, self)
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn old_files_get_appearance_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"app":{"close_to_tray":true}}"#).unwrap();
+        assert_eq!(s.appearance, AppearanceSettings::default());
+        assert_eq!(s.appearance.color_scheme, ColorScheme::Dark);
+        assert!(s.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn appearance_and_shortcuts_round_trip() {
+        let mut s = Settings::default();
+        s.appearance.color_scheme = ColorScheme::System;
+        s.appearance.accent = AccentPreset::Pink;
+        s.appearance.surface = SurfaceStyle::Opaque;
+        s.appearance.font_size = 18;
+        s.appearance.reduced_motion = ReducedMotion::On;
+        s.shortcuts
+            .insert("seiton::PlayNext".into(), vec!["ctrl-p".into()]);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"color_scheme\":\"system\""));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn font_size_is_clamped() {
+        let big = AppearanceSettings {
+            font_size: 40,
+            ..Default::default()
+        };
+        assert_eq!(big.font_size(), 20);
+        let small = AppearanceSettings {
+            font_size: 3,
+            ..Default::default()
+        };
+        assert_eq!(small.font_size(), 12);
+    }
+}

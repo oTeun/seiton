@@ -1,0 +1,174 @@
+//! Tray icon with Open / Settings / Exit and a recognized/unrecognized badge (SHELL-07,
+//! NP-14). Windows and macOS use `tray-icon`; on Linux (SNI support varies, LATER) the tray
+//! is a no-op and the app keeps a normal window.
+//!
+//! Create it on the main thread after the UI event loop runs; events arrive on the channel
+//! returned by [`Tray::new`].
+
+/// What the user did in the tray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayEvent {
+    /// Left click on the icon or "Open Seiton".
+    Open,
+    Settings,
+    Exit,
+}
+
+/// Badge on the icon (Qt Taiga: green when the playing media is recognized, red when not).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrayBadge {
+    #[default]
+    None,
+    Recognized,
+    Unrecognized,
+}
+
+/// 32x32 RGBA icon: an indigo disc with a white ring, plus an optional status dot.
+pub fn icon_rgba(badge: TrayBadge) -> Vec<u8> {
+    const N: i32 = 32;
+    let mut px = vec![0u8; (N * N * 4) as usize];
+    let dot = match badge {
+        TrayBadge::None => None,
+        TrayBadge::Recognized => Some([0x22, 0xc5, 0x5e]),
+        TrayBadge::Unrecognized => Some([0xef, 0x44, 0x44]),
+    };
+    for y in 0..N {
+        for x in 0..N {
+            let (fx, fy) = (x as f32 + 0.5 - 16.0, y as f32 + 0.5 - 16.0);
+            let r = (fx * fx + fy * fy).sqrt();
+            let mut c = [0u8, 0, 0, 0];
+            if r <= 15.0 {
+                c = [0x63, 0x66, 0xf1, 0xff];
+                if (7.0..=10.0).contains(&r) {
+                    c = [0xff, 0xff, 0xff, 0xff];
+                }
+            }
+            if let Some(d) = dot {
+                let (dx, dy) = (x as f32 + 0.5 - 25.0, y as f32 + 0.5 - 25.0);
+                let dr = (dx * dx + dy * dy).sqrt();
+                if dr <= 7.0 {
+                    c = if dr <= 5.5 {
+                        [d[0], d[1], d[2], 0xff]
+                    } else {
+                        [0x10, 0x10, 0x14, 0xff]
+                    };
+                }
+            }
+            let i = ((y * N + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&c);
+        }
+    }
+    px
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod imp {
+    use super::{TrayBadge, TrayEvent, icon_rgba};
+    use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+    use tray_icon::{
+        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    };
+
+    pub struct Tray {
+        icon: TrayIcon,
+        badge: TrayBadge,
+    }
+
+    fn icon(badge: TrayBadge) -> Option<Icon> {
+        Icon::from_rgba(icon_rgba(badge), 32, 32).ok()
+    }
+
+    impl Tray {
+        pub fn new() -> Result<(Tray, async_channel::Receiver<TrayEvent>), String> {
+            let (tx, rx) = async_channel::unbounded();
+            let open = MenuItem::with_id(MenuId::new("open"), "Open Seiton", true, None);
+            let settings = MenuItem::with_id(MenuId::new("settings"), "Settings", true, None);
+            let exit = MenuItem::with_id(MenuId::new("exit"), "Exit", true, None);
+            let menu = Menu::new();
+            menu.append_items(&[&open, &settings, &PredefinedMenuItem::separator(), &exit])
+                .map_err(|e| e.to_string())?;
+            let tray = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_menu_on_left_click(false)
+                .with_tooltip("Seiton")
+                .with_icon(icon(TrayBadge::None).ok_or("icon")?)
+                .build()
+                .map_err(|e| e.to_string())?;
+            let menu_tx = tx.clone();
+            MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+                let ev = match e.id.as_ref() {
+                    "open" => TrayEvent::Open,
+                    "settings" => TrayEvent::Settings,
+                    "exit" => TrayEvent::Exit,
+                    _ => return,
+                };
+                let _ = menu_tx.try_send(ev);
+            }));
+            TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = e
+                {
+                    let _ = tx.try_send(TrayEvent::Open);
+                }
+            }));
+            Ok((
+                Tray {
+                    icon: tray,
+                    badge: TrayBadge::None,
+                },
+                rx,
+            ))
+        }
+
+        /// Tooltip text, e.g. "Watching: Frieren #14" (v1).
+        pub fn set_tooltip(&self, text: &str) {
+            let _ = self.icon.set_tooltip(Some(text));
+        }
+
+        pub fn set_badge(&mut self, badge: TrayBadge) {
+            if badge != self.badge {
+                self.badge = badge;
+                let _ = self.icon.set_icon(icon(badge));
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod imp {
+    use super::{TrayBadge, TrayEvent};
+
+    /// No tray on this platform yet.
+    pub struct Tray;
+
+    impl Tray {
+        pub fn new() -> Result<(Tray, async_channel::Receiver<TrayEvent>), String> {
+            Err("tray icons are not supported on this platform yet".into())
+        }
+        pub fn set_tooltip(&self, _text: &str) {}
+        pub fn set_badge(&mut self, _badge: TrayBadge) {}
+    }
+}
+
+pub use imp::Tray;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icons_have_a_disc_and_a_badge() {
+        let plain = icon_rgba(TrayBadge::None);
+        assert_eq!(plain.len(), 32 * 32 * 4);
+        let px = |v: &[u8], x: usize, y: usize| v[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4].to_vec();
+        assert_eq!(px(&plain, 0, 0)[3], 0, "transparent corner");
+        assert_eq!(px(&plain, 16, 2), [0x63, 0x66, 0xf1, 0xff]);
+        let ok = icon_rgba(TrayBadge::Recognized);
+        assert_eq!(px(&ok, 25, 25), [0x22, 0xc5, 0x5e, 0xff]);
+        let bad = icon_rgba(TrayBadge::Unrecognized);
+        assert_eq!(px(&bad, 25, 25), [0xef, 0x44, 0x44, 0xff]);
+    }
+}

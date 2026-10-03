@@ -1,0 +1,34 @@
+[package]
+name = "seiton-torrent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Torrent feeds, filters, auto-downloader and BitTorrent client integration (docs/specs/TORRENTS.md)"
+
+[dependencies]
+seiton-core.workspace = true
+seiton-parse.workspace = true
+seiton-matching.workspace = true
+seiton-mapping.workspace = true
+seiton-library.workspace = true
+seiton-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+regex.workspace = true
+chrono.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
+async-channel = "2"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "socks"] }
+sha1_smol = "1"
+base64 = "0.22"
+flate2 = "1"
+percent-encoding = "2"
+open = "5"
+shlex = "1.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "test-util"] }
+tempfile = "3"

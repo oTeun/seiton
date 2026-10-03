@@ -1,0 +1,693 @@
+//! Incremental library scans over the persistent index (LIBR-05, LIBR-10, MATCH-16..18).
+//!
+//! A scan walks the folders, then [`plan_scan`] compares what it found with the stored rows:
+//! unchanged matched files (same size and mtime) are kept without parsing, locked and ignored
+//! files are kept as the user left them, files of an unavailable library folder are shelved
+//! (kept, not deleted), and only new, changed or still unmatched files are parsed and matched.
+//! [`prepare_scan`] parses and matches (applying the user's matching rules and folder
+//! assignments); the caller may then fetch [`crate::missing_data`] for
+//! [`PreparedScan::files`]; [`finish_scan`] hydrates, applies the episode rules and returns
+//! the rows to store plus the new index.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use seiton_core::AnimeId;
+use seiton_matching::{
+    EpisodeData, FileKind, Hydrator, LocalFile, MatchReason, Matcher, MediaContainer,
+    normalize_path, value_contains_ignored_keywords,
+};
+use seiton_store::{LocalDirRow, LocalFileRow};
+
+use crate::rules::CompiledRules;
+use crate::{LibraryIndex, ScanOptions};
+
+/// A video file found on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredFile {
+    pub path: PathBuf,
+    /// The library folder it was found under.
+    pub root: PathBuf,
+    pub size: u64,
+    /// Unix seconds.
+    pub mtime: i64,
+}
+
+/// Every video file under the folders with its size and mtime (LIBR-02 filters).
+pub fn discover_files<P: AsRef<Path>>(folders: &[P], opts: &ScanOptions) -> Vec<DiscoveredFile> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for root in folders {
+        let root = root.as_ref();
+        if !root.is_dir() {
+            continue;
+        }
+        let walker = walkdir::WalkDir::new(root)
+            .follow_links(true)
+            .into_iter()
+            .filter_entry(|e| {
+                let name = e.file_name().to_string_lossy();
+                e.depth() == 0 || !name.starts_with('.')
+            });
+        for entry in walker.flatten() {
+            if entry.file_type().is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy();
+            if name.starts_with("._") || !seiton_matching::is_video_file(&name) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.len() < opts.min_file_size {
+                continue;
+            }
+            let path = entry.into_path();
+            if !seen.insert(normalize_path(&path.to_string_lossy())) {
+                continue;
+            }
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            out.push(DiscoveredFile {
+                path,
+                root: root.to_path_buf(),
+                size: meta.len(),
+                mtime,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// What a scan does with each file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScanPlan {
+    /// Stored rows that stay as they are (refreshed size/mtime/root).
+    pub keep: Vec<LocalFileRow>,
+    /// Files to parse and match.
+    pub parse: Vec<DiscoveredFile>,
+    /// Stored paths to delete (gone from disk, or their library folder was removed).
+    pub remove: Vec<String>,
+    /// Rows kept while their library folder is unavailable.
+    pub shelve: Vec<LocalFileRow>,
+}
+
+fn key(p: &str) -> String {
+    normalize_path(p).trim_end_matches('/').to_string()
+}
+
+/// Compare stored rows with the files on disk. `roots` are the configured library folders
+/// with whether each is available now. `force` parses every file that is not locked or
+/// ignored (a full rescan).
+pub fn plan_scan(
+    existing: Vec<LocalFileRow>,
+    discovered: Vec<DiscoveredFile>,
+    roots: &[(PathBuf, bool)],
+    force: bool,
+) -> ScanPlan {
+    let mut stored: HashMap<String, LocalFileRow> =
+        existing.into_iter().map(|r| (key(&r.path), r)).collect();
+    let mut plan = ScanPlan::default();
+    for d in discovered {
+        let path = d.path.to_string_lossy().into_owned();
+        let root = d.root.to_string_lossy().into_owned();
+        match stored.remove(&key(&path)) {
+            Some(row) => {
+                let unchanged = row.size == d.size && row.mtime == d.mtime;
+                if row.path != path {
+                    plan.remove.push(row.path.clone());
+                }
+                let keep = row.locked
+                    || row.ignored
+                    || (!force && unchanged && row.media_id.is_some() && !row.kind.is_empty());
+                if keep {
+                    plan.keep.push(LocalFileRow {
+                        path,
+                        root,
+                        size: d.size,
+                        mtime: d.mtime,
+                        shelved: false,
+                        ..row
+                    });
+                } else {
+                    plan.parse.push(d);
+                }
+            }
+            None => plan.parse.push(d),
+        }
+    }
+    let root_state: HashMap<String, bool> = roots
+        .iter()
+        .map(|(p, available)| (key(&p.to_string_lossy()), *available))
+        .collect();
+    let mut rest: Vec<LocalFileRow> = stored.into_values().collect();
+    rest.sort_by(|a, b| a.path.cmp(&b.path));
+    for row in rest {
+        match root_state.get(&key(&row.root)) {
+            // The drive is not there: keep the file until it comes back.
+            Some(false) => plan.shelve.push(LocalFileRow {
+                shelved: true,
+                ..row
+            }),
+            _ => plan.remove.push(row.path),
+        }
+    }
+    plan
+}
+
+/// Scan stages for progress reporting (MATCH-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanStage {
+    Discovering,
+    Matching,
+    Fetching,
+    Hydrating,
+    Saving,
+    Done,
+}
+
+impl ScanStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            ScanStage::Discovering => "Looking for files",
+            ScanStage::Matching => "Matching files",
+            ScanStage::Fetching => "Fetching episode data",
+            ScanStage::Hydrating => "Assigning episodes",
+            ScanStage::Saving => "Saving",
+            ScanStage::Done => "Done",
+        }
+    }
+
+    /// Rough overall percentage at the start of the stage.
+    pub fn percent(self) -> u8 {
+        match self {
+            ScanStage::Discovering => 0,
+            ScanStage::Matching => 30,
+            ScanStage::Fetching => 60,
+            ScanStage::Hydrating => 75,
+            ScanStage::Saving => 90,
+            ScanStage::Done => 100,
+        }
+    }
+}
+
+/// What a scan did (MATCH-16 scan summary).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanSummary {
+    /// Video files found on disk.
+    pub found: usize,
+    /// Files parsed and matched this time.
+    pub parsed: usize,
+    /// Files kept without parsing.
+    pub unchanged: usize,
+    pub removed: usize,
+    pub shelved: usize,
+    /// Recognized files in the index (after the scan).
+    pub recognized: usize,
+    pub unrecognized: usize,
+    pub locked: usize,
+    pub ignored: usize,
+    /// Folders identified as an anime.
+    pub folders: usize,
+    pub millis: u64,
+}
+
+impl ScanSummary {
+    pub fn message(&self) -> String {
+        let mut s = format!(
+            "Library scanned: {} of {} files recognized",
+            self.recognized,
+            self.recognized + self.unrecognized
+        );
+        if self.parsed > 0 && self.unchanged > 0 {
+            s.push_str(&format!(" ({} new or changed)", self.parsed));
+        }
+        if self.removed > 0 {
+            s.push_str(&format!(", {} removed", self.removed));
+        }
+        if self.shelved > 0 {
+            s.push_str(&format!(", {} on unavailable drives", self.shelved));
+        }
+        s
+    }
+}
+
+/// Parsed and matched files waiting for hydration.
+pub struct PreparedScan {
+    plan: ScanPlan,
+    files: Vec<LocalFile>,
+    sources: Vec<DiscoveredFile>,
+    /// Files whose anime came from a matching rule.
+    ruled: HashSet<usize>,
+    dirs: Vec<LocalDirRow>,
+    scanned_roots: Vec<String>,
+    found: usize,
+    started: Instant,
+}
+
+impl PreparedScan {
+    /// The files to hydrate (for [`crate::missing_data`]).
+    pub fn files(&self) -> &[LocalFile] {
+        &self.files
+    }
+}
+
+/// Folders below `root` that contain `file`, closest last.
+fn dirs_between(root: &Path, file: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut cur = file.parent();
+    while let Some(d) = cur {
+        if d == root || !d.starts_with(root) {
+            break;
+        }
+        out.push(d.to_path_buf());
+        cur = d.parent();
+    }
+    out.reverse();
+    out
+}
+
+/// LIBR-10 (Taiga `OnDirectory`): identify folders by their name alone, without episode
+/// checks. Keyword folders ("Extras", "Specials") are skipped.
+pub fn identify_dirs(files: &[DiscoveredFile], container: &MediaContainer) -> Vec<LocalDirRow> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::new();
+    let matcher = Matcher::new(container);
+    for f in files {
+        for dir in dirs_between(&f.root, &f.path) {
+            if !seen.insert(dir.clone()) {
+                continue;
+            }
+            let name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if name.is_empty() || value_contains_ignored_keywords(&name) {
+                continue;
+            }
+            let lf = LocalFile::from_parts(&dir.to_string_lossy(), &name, &[] as &[&str]);
+            let o = matcher.match_file(&lf);
+            if let (Some(id), MatchReason::Scored | MatchReason::UserSynonym) =
+                (o.media_id, o.reason)
+            {
+                out.push(LocalDirRow {
+                    path: dir.to_string_lossy().into_owned(),
+                    media_id: id,
+                    root: f.root.to_string_lossy().into_owned(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Discover, plan, parse and match. `progress` is told about stage changes.
+pub fn prepare_scan(
+    existing: Vec<LocalFileRow>,
+    folders: &[PathBuf],
+    opts: &ScanOptions,
+    container: &MediaContainer,
+    rules: &CompiledRules,
+    force: bool,
+    progress: &mut dyn FnMut(ScanStage),
+) -> PreparedScan {
+    let started = Instant::now();
+    progress(ScanStage::Discovering);
+    let roots: Vec<(PathBuf, bool)> = folders.iter().map(|f| (f.clone(), f.is_dir())).collect();
+    let available: Vec<PathBuf> = roots
+        .iter()
+        .filter(|(_, a)| *a)
+        .map(|(p, _)| p.clone())
+        .collect();
+    let discovered = discover_files(&available, opts);
+    let found = discovered.len();
+    progress(ScanStage::Matching);
+    let dirs = identify_dirs(&discovered, container);
+    let plan = plan_scan(existing, discovered, &roots, force);
+
+    let root_strings: Vec<String> = folders
+        .iter()
+        .map(|f| f.to_string_lossy().into_owned())
+        .collect();
+    let sources = plan.parse.clone();
+    let mut files: Vec<LocalFile> = sources
+        .iter()
+        .map(|d| LocalFile::new(&d.path.to_string_lossy(), &root_strings))
+        .collect();
+    let mut ruled = HashSet::new();
+    for (i, f) in files.iter_mut().enumerate() {
+        if let Some(id) = rules.match_path(&f.path) {
+            f.media_id = Some(id);
+            ruled.insert(i);
+        }
+    }
+    Matcher::new(container).match_files(&mut files);
+    // Files the matcher could not place belong to the closest identified folder, when they
+    // carry an episode number.
+    let dir_of: HashMap<String, AnimeId> =
+        dirs.iter().map(|d| (key(&d.path), d.media_id)).collect();
+    for (f, src) in files.iter_mut().zip(&sources) {
+        if f.media_id.is_none() && f.parsed_episode().is_some() && !f.is_probably_nc() {
+            f.media_id = dirs_between(&src.root, &src.path)
+                .iter()
+                .rev()
+                .find_map(|d| dir_of.get(&key(&d.to_string_lossy())).copied());
+        }
+    }
+    let scanned_roots = available
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    PreparedScan {
+        plan,
+        files,
+        sources,
+        ruled,
+        dirs,
+        scanned_roots,
+        found,
+        started,
+    }
+}
+
+/// The finished scan: rows to store and the new index.
+pub struct ScanOutcome {
+    /// Rows to upsert (every row of the new index, plus shelved ones).
+    pub put: Vec<LocalFileRow>,
+    pub remove: Vec<String>,
+    /// Identified folders of `scanned_roots` (other roots keep theirs).
+    pub dirs: Vec<LocalDirRow>,
+    pub scanned_roots: Vec<String>,
+    pub index: LibraryIndex,
+    pub summary: ScanSummary,
+}
+
+fn parsed_json(f: &LocalFile) -> serde_json::Value {
+    serde_json::json!({
+        "title": f.parsed.title,
+        "episode": f.parsed.episode,
+        "group": f.parsed.release_group,
+        "folder": f.folder_title(),
+    })
+}
+
+/// Hydrate the parsed files, apply episode rules and assemble the result.
+pub fn finish_scan(
+    prepared: PreparedScan,
+    container: &MediaContainer,
+    data: &dyn EpisodeData,
+    rules: &CompiledRules,
+    other_dirs: Vec<LocalDirRow>,
+) -> ScanOutcome {
+    let PreparedScan {
+        plan,
+        mut files,
+        sources,
+        ruled,
+        dirs,
+        scanned_roots,
+        found,
+        started,
+    } = prepared;
+    Hydrator::new(container, data).hydrate(&mut files);
+    let mut new_rows = Vec::with_capacity(files.len());
+    for (i, (mut f, src)) in files.into_iter().zip(sources).enumerate() {
+        if let Some(hit) = rules.hydrate(&f.name, f.media_id) {
+            if f.media_id.is_none() {
+                f.media_id = hit.media;
+            }
+            if f.media_id.is_some() {
+                f.metadata.episode = hit.episode;
+                f.metadata.kind = Some(hit.kind);
+            }
+        }
+        // A rule-matched file whose anime is not in the container was not hydrated.
+        if ruled.contains(&i) && f.metadata.kind.is_none() {
+            f.metadata.kind = Some(FileKind::Main);
+            f.metadata.episode = f.parsed_episode().unwrap_or(1).max(0);
+        }
+        let matched = f.media_id.is_some() && f.metadata.kind.is_some();
+        new_rows.push(LocalFileRow {
+            path: src.path.to_string_lossy().into_owned(),
+            parsed: parsed_json(&f),
+            media_id: if matched { f.media_id } else { None },
+            episode: (matched && f.metadata.episode >= 0).then_some(f.metadata.episode as u32),
+            kind: if matched {
+                f.metadata.kind.map_or("", FileKind::as_str).to_string()
+            } else {
+                String::new()
+            },
+            locked: false,
+            ignored: false,
+            mtime: src.mtime,
+            size: src.size,
+            root: src.root.to_string_lossy().into_owned(),
+            shelved: false,
+        });
+    }
+    let parsed = new_rows.len();
+    let ScanPlan {
+        keep,
+        remove,
+        shelve,
+        ..
+    } = plan;
+    let unchanged = keep.len();
+    let shelved = shelve.len();
+    let mut put = keep;
+    put.extend(new_rows);
+    put.extend(shelve);
+    put.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut all_dirs = other_dirs;
+    all_dirs.retain(|d| !scanned_roots.contains(&d.root));
+    all_dirs.extend(dirs.iter().cloned());
+    let index = LibraryIndex::from_rows(put.clone(), all_dirs);
+    let summary = ScanSummary {
+        found,
+        parsed,
+        unchanged,
+        removed: remove.len(),
+        shelved,
+        recognized: index.files().len(),
+        unrecognized: index.unmatched().len(),
+        locked: put.iter().filter(|r| r.locked).count(),
+        ignored: put.iter().filter(|r| r.ignored).count(),
+        folders: dirs.len(),
+        millis: started.elapsed().as_millis() as u64,
+    };
+    ScanOutcome {
+        put,
+        remove,
+        dirs,
+        scanned_roots,
+        index,
+        summary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seiton_core::MediaFormat;
+    use seiton_matching::{MatchMedia, NoEpisodeData};
+    use seiton_store::settings::{HydrationRule, MatchRule};
+
+    fn row(path: &str, root: &str, size: u64, mtime: i64, media: Option<u32>) -> LocalFileRow {
+        LocalFileRow {
+            path: path.into(),
+            root: root.into(),
+            size,
+            mtime,
+            media_id: media.map(AnimeId),
+            episode: media.map(|_| 1),
+            kind: if media.is_some() {
+                "main".into()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn found(path: &str, root: &str, size: u64, mtime: i64) -> DiscoveredFile {
+        DiscoveredFile {
+            path: path.into(),
+            root: root.into(),
+            size,
+            mtime,
+        }
+    }
+
+    #[test]
+    fn incremental_plan() {
+        let existing = vec![
+            row("E:/A/same.mkv", "E:/A", 10, 1, Some(1)),
+            row("E:/A/changed.mkv", "E:/A", 10, 1, Some(1)),
+            row("E:/A/unmatched.mkv", "E:/A", 10, 1, None),
+            LocalFileRow {
+                locked: true,
+                ..row("E:/A/locked.mkv", "E:/A", 10, 1, Some(2))
+            },
+            LocalFileRow {
+                ignored: true,
+                ..row("E:/A/ignored.mkv", "E:/A", 10, 1, None)
+            },
+            row("E:/A/gone.mkv", "E:/A", 10, 1, Some(1)),
+            row("F:/B/offline.mkv", "F:/B", 10, 1, Some(1)),
+            row("G:/C/removed-root.mkv", "G:/C", 10, 1, Some(1)),
+        ];
+        let disk = vec![
+            found("E:/A/same.mkv", "E:/A", 10, 1),
+            found("E:/A/changed.mkv", "E:/A", 11, 2),
+            found("E:/A/unmatched.mkv", "E:/A", 10, 1),
+            found("E:/A/locked.mkv", "E:/A", 12, 3),
+            found("E:/A/ignored.mkv", "E:/A", 10, 1),
+            found("E:/A/new.mkv", "E:/A", 10, 1),
+        ];
+        let roots = [("E:/A".into(), true), ("F:/B".into(), false)];
+        let p = plan_scan(existing.clone(), disk.clone(), &roots, false);
+        let names = |v: &[LocalFileRow]| v.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            names(&p.keep),
+            ["E:/A/same.mkv", "E:/A/locked.mkv", "E:/A/ignored.mkv"]
+        );
+        assert_eq!(p.keep[1].size, 12);
+        let parse: Vec<_> = p.parse.iter().map(|d| d.path.clone()).collect();
+        assert_eq!(
+            parse,
+            [
+                PathBuf::from("E:/A/changed.mkv"),
+                "E:/A/unmatched.mkv".into(),
+                "E:/A/new.mkv".into()
+            ]
+        );
+        assert_eq!(names(&p.shelve), ["F:/B/offline.mkv"]);
+        assert!(p.shelve[0].shelved);
+        assert_eq!(p.remove, ["E:/A/gone.mkv", "G:/C/removed-root.mkv"]);
+
+        // A full rescan parses everything except locked and ignored files.
+        let f = plan_scan(existing, disk, &roots, true);
+        assert_eq!(names(&f.keep), ["E:/A/locked.mkv", "E:/A/ignored.mkv"]);
+        assert_eq!(f.parse.len(), 4);
+    }
+
+    #[test]
+    fn case_only_path_change_replaces_the_row() {
+        let p = plan_scan(
+            vec![row("e:/a/Show.mkv", "E:/A", 1, 1, Some(1))],
+            vec![found("E:/A/Show.mkv", "E:/A", 1, 1)],
+            &[("E:/A".into(), true)],
+            false,
+        );
+        assert_eq!(p.keep[0].path, "E:/A/Show.mkv");
+        assert_eq!(p.remove, ["e:/a/Show.mkv"]);
+    }
+
+    fn write(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"12345678").unwrap();
+    }
+
+    #[test]
+    fn scan_with_rules_folders_and_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        write(&root.join("Sousou no Frieren/[SubsPlease] Sousou no Frieren - 01.mkv"));
+        write(&root.join("Sousou no Frieren/02.mkv"));
+        write(&root.join("Mystery/Mystery Show - 30.mkv"));
+        write(&root.join("Other/Completely Unknown - 01.mkv"));
+        let container = MediaContainer::new([
+            MatchMedia {
+                id: AnimeId(154587),
+                romaji: "Sousou no Frieren".into(),
+                episodes: Some(28),
+                format: Some(MediaFormat::Tv),
+                ..Default::default()
+            },
+            MatchMedia {
+                id: AnimeId(99),
+                romaji: "Something Else".into(),
+                episodes: Some(12),
+                format: Some(MediaFormat::Tv),
+                ..Default::default()
+            },
+        ]);
+        let (rules, errors) = CompiledRules::compile(
+            &[MatchRule {
+                pattern: "/Mystery/".into(),
+                media_id: 99,
+            }],
+            &[HydrationRule {
+                pattern: r"Mystery Show - (\d+)".into(),
+                media_id: 99,
+                episode: "$1 - 24".into(),
+                kind: String::new(),
+            }],
+        );
+        assert!(errors.is_empty());
+        let opts = ScanOptions { min_file_size: 1 };
+        let folders = vec![root.clone()];
+        let mut stages = Vec::new();
+        let prep = prepare_scan(
+            Vec::new(),
+            &folders,
+            &opts,
+            &container,
+            &rules,
+            false,
+            &mut |s| stages.push(s),
+        );
+        assert_eq!(stages, [ScanStage::Discovering, ScanStage::Matching]);
+        assert_eq!(prep.files().len(), 4);
+        let out = finish_scan(prep, &container, &NoEpisodeData, &rules, Vec::new());
+        assert_eq!(out.index.available(AnimeId(154587)), [1, 2]);
+        assert_eq!(out.index.available(AnimeId(99)), [6]);
+        assert_eq!(out.summary.recognized, 3);
+        assert_eq!(out.summary.unrecognized, 1);
+        assert!(out.dirs.iter().any(|d| d.media_id == AnimeId(154587)));
+        assert!(
+            out.index
+                .folder_of(AnimeId(154587))
+                .unwrap()
+                .ends_with("Sousou no Frieren")
+        );
+
+        // Second scan: nothing changed, only the unmatched file is parsed again.
+        let prep = prepare_scan(
+            out.put.clone(),
+            &folders,
+            &opts,
+            &container,
+            &rules,
+            false,
+            &mut |_| {},
+        );
+        assert_eq!(prep.files().len(), 1);
+        let again = finish_scan(prep, &container, &NoEpisodeData, &rules, Vec::new());
+        assert_eq!(again.summary.unchanged, 3);
+        assert_eq!(again.index.available(AnimeId(99)), [6]);
+        assert!(again.summary.message().contains("3 of 4"));
+
+        // The folder disappears (unplugged drive): its files are shelved, not removed.
+        let gone = vec![root.join("missing-drive")];
+        let rows: Vec<LocalFileRow> = again
+            .put
+            .iter()
+            .cloned()
+            .map(|mut r| {
+                r.root = gone[0].to_string_lossy().into_owned();
+                r
+            })
+            .collect();
+        let prep = prepare_scan(rows, &gone, &opts, &container, &rules, false, &mut |_| {});
+        let off = finish_scan(prep, &container, &NoEpisodeData, &rules, Vec::new());
+        assert_eq!(off.summary.shelved, 4);
+        assert!(off.remove.is_empty());
+        assert!(off.index.files().is_empty());
+    }
+}

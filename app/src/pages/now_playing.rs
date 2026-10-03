@@ -199,7 +199,7 @@ impl Shell {
                                 })),
                         ),
                 )
-                .child(settings_card(theme).overflow_hidden().child(rows));
+                .child(settings_card(theme).child(rows));
         }
 
         // ---- update session ----

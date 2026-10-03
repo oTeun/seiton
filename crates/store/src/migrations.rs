@@ -22,6 +22,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "library_index",
         sql: include_str!("sql/002_library_index.sql"),
     },
+    Migration {
+        version: 3,
+        name: "queue_base_progress",
+        sql: include_str!("sql/003_queue_base_progress.sql"),
+    },
 ];
 
 pub fn latest_version() -> u32 {

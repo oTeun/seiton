@@ -97,7 +97,7 @@ fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
 }
 
 impl Shell {
-    /// Open the drawer for an anime (details window button, anime context menu).
+    /// Open the drawer for an anime (anime page button, anime context menu).
     pub(crate) fn open_find_torrents(
         &mut self,
         id: AnimeId,
@@ -114,10 +114,7 @@ impl Shell {
         });
         let Some(view) = view else {
             self.state.update(cx, |s, cx| {
-                s.flash(
-                    "This anime is not cached yet; open its details first.",
-                    true,
-                );
+                s.flash("This anime is not cached yet; open its page first.", true);
                 cx.notify();
             });
             return;

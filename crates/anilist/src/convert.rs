@@ -107,6 +107,7 @@ struct RelNode {
     kind: Option<String>,
     format: Option<String>,
     status: Option<String>,
+    title: Option<TitleDto>,
 }
 
 #[derive(Deserialize, Default)]
@@ -254,6 +255,10 @@ impl MediaDto {
                         .status
                         .as_deref()
                         .and_then(seiton_core::AiringStatus::from_anilist),
+                    title: node
+                        .title
+                        .and_then(|t| nonempty(t.user_preferred))
+                        .unwrap_or_default(),
                 })
             })
             .collect();
@@ -608,7 +613,7 @@ mod tests {
           "nextAiringEpisode": null,
           "relations": {"edges": [
               {"relationType": "ADAPTATION", "node": {"id": 118586, "type": "MANGA", "format": "MANGA", "status": "RELEASING"}},
-              {"relationType": "SEQUEL", "node": {"id": 182255, "type": "ANIME", "format": "TV", "status": "NOT_YET_RELEASED"}},
+              {"relationType": "SEQUEL", "node": {"id": 182255, "type": "ANIME", "format": "TV", "status": "NOT_YET_RELEASED", "title": {"userPreferred": "Sousou no Frieren 2nd Season"}}},
               {"relationType": "WEIRD_NEW", "node": {"id": 5, "type": "ANIME", "format": "SOMETHING", "status": "FINISHED"}}]},
           "siteUrl": "https://anilist.co/anime/154587", "updatedAt": 1699999999
         })
@@ -649,7 +654,9 @@ mod tests {
             a.relations[0].status,
             Some(seiton_core::AiringStatus::NotYetReleased)
         );
+        assert_eq!(a.relations[0].title, "Sousou no Frieren 2nd Season");
         assert_eq!(a.relations[1].relation_type, RelationType::Other);
+        assert_eq!(a.relations[1].title, "");
         assert_eq!(a.relations[1].format, None);
     }
 

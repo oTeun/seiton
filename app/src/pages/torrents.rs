@@ -2051,9 +2051,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if let Some(id) = self.state.update(cx, |s, _| s.torrent.find_request.take()) {
-            self.open_find_torrents(id, window, cx);
-        }
         let mut out: Vec<AnyElement> = Vec::new();
         out.extend(self.render_feed_menu(cx));
         out.extend(self.render_feed_column_menu(cx));

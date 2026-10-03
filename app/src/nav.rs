@@ -1,5 +1,6 @@
 //! Pages and browser-style navigation history (NAV-03).
 
+use seiton_core::AnimeId;
 pub use seiton_core::ListGroup;
 
 /// A navigable page.
@@ -18,6 +19,8 @@ pub enum Page {
     /// TOR-05: torrent feeds, downloads and the auto-downloader.
     Torrents,
     Settings,
+    /// One anime: information, list entry and episodes (issue #2).
+    Anime(AnimeId),
 }
 
 impl Page {
@@ -34,6 +37,7 @@ impl Page {
             Page::Library => "Library",
             Page::Torrents => "Torrents",
             Page::Settings => "Settings",
+            Page::Anime(_) => "Anime",
         }
     }
 }

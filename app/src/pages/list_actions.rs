@@ -685,6 +685,7 @@ impl Shell {
                         self.pages
                             .search
                             .anime(anime)
+                            .or_else(|| self.pages.anime.anime(anime))
                             .map(|a| (a.clone(), state.title_of(&a).to_string()))
                     });
                 if let Some((a, title)) = found {

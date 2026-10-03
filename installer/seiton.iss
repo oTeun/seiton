@@ -6,6 +6,10 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+#ifndef NumericVersion
+  ; Windows file-version field: digits and dots only (no "-pr.1" suffix).
+  #define NumericVersion AppVersion
+#endif
 #ifndef SourceDir
   #define SourceDir "..\target\release"
 #endif
@@ -40,7 +44,7 @@ UninstallDisplayName=Seiton
 ; Seiton keeps running in the tray; close it before replacing the exe.
 CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumericVersion}
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

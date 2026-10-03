@@ -100,7 +100,13 @@ pub fn client_offline(client: &str) -> Notification {
     Notification {
         kind: NotificationKind::ClientOffline,
         title: "Seiton".into(),
-        body: format!("Cannot reach {client}; downloads are queued."),
+        body: if client == "qBittorrent" {
+            "Cannot reach qBittorrent; downloads are queued. Start it and turn on its Web UI \
+             (Tools > Options > Web UI)."
+                .into()
+        } else {
+            format!("Cannot reach {client}; downloads are queued.")
+        },
     }
 }
 

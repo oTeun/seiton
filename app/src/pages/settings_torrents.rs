@@ -606,14 +606,10 @@ impl Shell {
             "st-client",
             260.0,
             &client,
-            [
-                ClientKind::External,
-                ClientKind::QBittorrent,
-                ClientKind::Transmission,
-            ]
-            .iter()
-            .map(|k| (*k, SharedString::from(k.label())))
-            .collect(),
+            ClientKind::ALL
+                .iter()
+                .map(|k| (*k, SharedString::from(k.label())))
+                .collect(),
             |this, v, _, cx| this.tor_set(cx, |s| s.download.client = v),
             cx,
         );
@@ -740,7 +736,8 @@ impl Shell {
             .child(setting_row(
                 theme,
                 "BitTorrent client",
-                "qBittorrent and Transmission are reached over their web interfaces.",
+                "qBittorrent (recommended) and Transmission are reached over their web \
+                 interfaces, so downloads start right away in the anime folder.",
                 client_sel,
             ));
         if client == ClientKind::External {

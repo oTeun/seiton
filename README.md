@@ -15,8 +15,8 @@ Written in Rust. Windows first, Linux supported, macOS later.
 
 ## Building
 
-Requires a recent stable Rust (the GPUI fork needs 1.95 or newer). On Linux install the GPUI
-system packages first:
+Requires rustup; the Rust version is pinned in `rust-toolchain.toml` and installed automatically.
+On Linux install the GPUI system packages first:
 
 ```sh
 sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \

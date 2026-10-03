@@ -65,6 +65,14 @@ pub struct RuleEditor {
     batch: Option<Vec<BatchEntry>>,
 }
 
+/// A batch entry as the editor renders it: (anime, title, destination, comparison title).
+type BatchRow = (
+    AnimeId,
+    SharedString,
+    Entity<InputState>,
+    Entity<InputState>,
+);
+
 /// One anime of the "Multiple series at once" form.
 struct BatchEntry {
     media_id: AnimeId,
@@ -1273,14 +1281,7 @@ impl Shell {
         let rule = ed.rule.clone();
         let is_new = ed.is_new;
         let error = ed.error.clone();
-        let batch: Option<
-            Vec<(
-                AnimeId,
-                SharedString,
-                Entity<InputState>,
-                Entity<InputState>,
-            )>,
-        > = ed.batch.as_ref().map(|v| {
+        let batch: Option<Vec<BatchRow>> = ed.batch.as_ref().map(|v| {
             v.iter()
                 .map(|e| {
                     (

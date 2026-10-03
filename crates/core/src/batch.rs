@@ -13,12 +13,16 @@ pub enum BatchEdit {
     ClearStarted,
     /// Date started: set to the date the anime started airing.
     StartedFromAiring,
+    /// Date started: set to a picked date.
+    SetStarted(FuzzyDate),
     /// Date completed: clear.
     ClearCompleted,
     /// Date completed: set to the date the anime finished airing.
     CompletedFromAiring,
     /// Date completed: set to the entry's last update (local date).
     CompletedFromLastUpdate,
+    /// Date completed: set to a picked date.
+    SetCompleted(FuzzyDate),
     /// Episodes watched (clamped to the total when known).
     Episode(u32),
     Notes(String),
@@ -46,7 +50,9 @@ pub fn apply_batch(
             }
             e.started_at = anime.start_date;
         }
+        BatchEdit::SetStarted(d) => e.started_at = *d,
         BatchEdit::ClearCompleted => e.completed_at = FuzzyDate::EMPTY,
+        BatchEdit::SetCompleted(d) => e.completed_at = *d,
         BatchEdit::CompletedFromAiring => {
             if anime.end_date.is_empty() {
                 return None;
@@ -140,6 +146,9 @@ mod tests {
 
     #[test]
     fn dates() {
+        let d = FuzzyDate::new(2023, 5, 17);
+        assert_eq!(run(BatchEdit::SetStarted(d)).unwrap().started_at, d);
+        assert_eq!(run(BatchEdit::SetCompleted(d)).unwrap().completed_at, d);
         assert_eq!(
             run(BatchEdit::ClearStarted).unwrap().started_at,
             FuzzyDate::EMPTY

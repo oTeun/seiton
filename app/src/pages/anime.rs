@@ -31,6 +31,7 @@ use seiton_ui::typography::ui_size;
 
 use super::list_actions::MenuSub;
 use super::{section_title, text_field};
+use crate::date_picker::date_field;
 use crate::nav::Page;
 use crate::shell::{Confirm, ContextMenu, Shell};
 use crate::state::AppState;
@@ -730,56 +731,38 @@ impl Shell {
                     value: seiton_core::FuzzyDate,
                     start: bool,
                     cx: &mut Context<Self>| {
-            let set = move |clear: bool| {
-                move |this: &mut Self,
-                      _: &gpui::ClickEvent,
-                      _: &mut Window,
-                      cx: &mut Context<Self>| {
-                    let v = if clear {
-                        seiton_core::FuzzyDate::EMPTY
-                    } else {
-                        AppState::today()
-                    };
-                    this.state.update(cx, |s, cx| {
-                        s.edit_entry(
-                            id,
-                            |e| {
-                                if start {
-                                    e.started_at = v;
-                                } else {
-                                    e.completed_at = v;
-                                }
-                            },
-                            cx,
-                        )
-                    })
-                }
+            let key = if start {
+                "anime-started"
+            } else {
+                "anime-completed"
             };
-            let key = if start { "start" } else { "finish" };
             labelled(
                 label,
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(div().min_w(px(84.0)).child(value.display("-")))
-                    .child(
-                        btn_ghost(theme, "Today")
-                            .id(ElementId::from(SharedString::from(format!(
-                                "anime-{key}-today"
-                            ))))
-                            .on_click(cx.listener(set(false))),
-                    )
-                    .when(!value.is_empty(), |el| {
-                        el.child(
-                            btn_ghost(theme, "Clear")
-                                .id(ElementId::from(SharedString::from(format!(
-                                    "anime-{key}-clear"
-                                ))))
-                                .on_click(cx.listener(set(true))),
-                        )
-                    }),
+                div().child(date_field(
+                    theme,
+                    key,
+                    self.dates.view(key),
+                    value,
+                    "Not set",
+                    130.0,
+                    |this: &mut Self| &mut this.dates,
+                    move |this, d, _, cx| {
+                        this.state.update(cx, |s, cx| {
+                            s.edit_entry(
+                                id,
+                                |e| {
+                                    if start {
+                                        e.started_at = d;
+                                    } else {
+                                        e.completed_at = d;
+                                    }
+                                },
+                                cx,
+                            )
+                        })
+                    },
+                    cx,
+                )),
             )
         };
         let rewatch = btn_ghost(

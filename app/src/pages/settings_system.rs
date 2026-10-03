@@ -170,6 +170,19 @@ impl Shell {
                     |s, v| s.notifications.failed_updates = v,
                     cx,
                 ),
+            ))
+            .child(setting_row(
+                theme,
+                "Torrents",
+                "Notify about new torrents, the auto-downloader, download errors and an \
+                 unreachable torrent client.",
+                self.system_toggle(
+                    theme,
+                    "notify-torrents",
+                    s.notifications.torrents,
+                    |s, v| s.notifications.torrents = v,
+                    cx,
+                ),
             ));
 
         let content = settings_card(theme).child(setting_row(

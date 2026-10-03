@@ -1,7 +1,7 @@
 //! Torrent filters (TOR-03/04, SET-TOR-03): the filter list of Settings > Torrents (10.6,
 //! 11.3) with import/export (8.8), and the filter editor: preset page, options and
-//! conditions, anime scope (10.1-10.5). Changes apply immediately (Seiton settings save as
-//! you go).
+//! conditions, anime scope (10.1-10.5). The list is edited on a working copy that OK
+//! commits and Cancel discards (11, 11.3: Taiga's `feed_filters_` + `SetFilters` on OK).
 
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
@@ -31,7 +31,21 @@ use crate::shell::Shell;
 pub struct FilterUi {
     pub editor: Option<FilterEditor>,
     pub message: Option<String>,
+    /// Uncommitted filter list (`None` = the saved filters).
+    pub working: Option<Vec<Filter>>,
 }
+
+/// Scope page groups (10.5): watching first, then the other list statuses.
+const SCOPE_GROUPS: [(&str, &[ListStatus]); 5] = [
+    (
+        "Currently watching",
+        &[ListStatus::Current, ListStatus::Repeating],
+    ),
+    ("Completed", &[ListStatus::Completed]),
+    ("On hold", &[ListStatus::Paused]),
+    ("Dropped", &[ListStatus::Dropped]),
+    ("Plan to watch", &[ListStatus::Planning]),
+];
 
 pub struct FilterEditor {
     /// Index in the list; `None` = a new filter.
@@ -45,6 +59,8 @@ pub struct FilterEditor {
     values: Vec<Entity<InputState>>,
     anime_filter: Entity<InputState>,
     error: Option<String>,
+    /// Expanded scope groups (only Currently watching at first, 10.5).
+    scope_open: [bool; 5],
 }
 
 fn action_icon(a: FilterAction) -> &'static str {
@@ -113,11 +129,31 @@ pub(crate) fn new_input(
 }
 
 impl Shell {
+    /// Stage a change of the filter list; OK commits it.
     fn tor_filters_save(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, _| {
-            s.services.torrents.set_filters(filters);
-            s.torrent.filters = s.services.torrents.filters();
-        });
+        self.pages.torrents.filters.working = Some(filters);
+        cx.notify();
+    }
+
+    /// The filters being edited: the working copy, else the saved list.
+    pub(crate) fn tor_filters_current(&self, cx: &gpui::App) -> Vec<Filter> {
+        self.pages
+            .torrents
+            .filters
+            .working
+            .clone()
+            .unwrap_or_else(|| self.state.read(cx).torrent.filters.clone())
+    }
+
+    /// OK: save the working copy.
+    fn tor_filters_commit(&mut self, cx: &mut Context<Self>) {
+        if let Some(filters) = self.pages.torrents.filters.working.take() {
+            self.state.update(cx, |s, _| {
+                s.services.torrents.set_filters(filters);
+                s.torrent.filters = s.services.torrents.filters();
+            });
+            self.pages.torrents.filters.message = Some("Filters saved.".into());
+        }
         cx.notify();
     }
 
@@ -128,7 +164,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let filter = index
-            .and_then(|i| self.state.read(cx).torrent.filters.get(i).cloned())
+            .and_then(|i| self.tor_filters_current(cx).get(i).cloned())
             .unwrap_or_default();
         let name = new_input(window, cx, &filter.name);
         let values = filter
@@ -146,6 +182,7 @@ impl Shell {
             values,
             anime_filter,
             error: None,
+            scope_open: [true, false, false, false, false],
         });
         cx.notify();
     }
@@ -177,7 +214,7 @@ impl Shell {
         if ed.filter.conditions.is_empty() {
             return;
         }
-        let mut filters = self.state.read(cx).torrent.filters.clone();
+        let mut filters = self.tor_filters_current(cx);
         match ed.index {
             Some(i) if i < filters.len() => filters[i] = ed.filter,
             _ => filters.push(ed.filter),
@@ -197,7 +234,7 @@ impl Shell {
         match result {
             Ok(r) => {
                 let n = r.filters.len();
-                let mut filters = self.state.read(cx).torrent.filters.clone();
+                let mut filters = self.tor_filters_current(cx);
                 filters.extend(r.filters);
                 self.tor_filters_save(filters, cx);
                 let mut msg = format!("Imported {n} filters.");
@@ -240,7 +277,7 @@ impl Shell {
     }
 
     fn export_filters(&mut self, json: bool, cx: &mut Context<Self>) {
-        let filters = self.state.read(cx).torrent.filters.clone();
+        let filters = self.tor_filters_current(cx);
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -274,10 +311,9 @@ impl Shell {
 
     /// Settings > Torrents > Filters (11.3).
     pub(crate) fn torrent_filters_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (filters, settings) = {
-            let t = &self.state.read(cx).torrent;
-            (t.filters.clone(), t.settings.clone())
-        };
+        let filters = self.tor_filters_current(cx);
+        let dirty = self.pages.torrents.filters.working.is_some();
+        let settings = self.state.read(cx).torrent.settings.clone();
         let enabled = settings.filter.enabled;
         let n = filters.len();
         let mut list = div().flex().flex_col();
@@ -300,7 +336,7 @@ impl Shell {
                         checkbox(theme, on)
                             .id(ElementId::from(SharedString::from(format!("tf-on-{i}"))))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut fs = this.state.read(cx).torrent.filters.clone();
+                                let mut fs = this.tor_filters_current(cx);
                                 if let Some(f) = fs.get_mut(i) {
                                     f.enabled = !f.enabled;
                                 }
@@ -326,7 +362,7 @@ impl Shell {
                         icon_button(theme, Icon::ChevronUp, i > 0)
                             .id(ElementId::from(SharedString::from(format!("tf-up-{i}"))))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut fs = this.state.read(cx).torrent.filters.clone();
+                                let mut fs = this.tor_filters_current(cx);
                                 if i > 0 && i < fs.len() {
                                     fs.swap(i, i - 1);
                                     this.tor_filters_save(fs, cx);
@@ -337,7 +373,7 @@ impl Shell {
                         icon_button(theme, Icon::ChevronDown, i + 1 < n)
                             .id(ElementId::from(SharedString::from(format!("tf-down-{i}"))))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut fs = this.state.read(cx).torrent.filters.clone();
+                                let mut fs = this.tor_filters_current(cx);
                                 if i + 1 < fs.len() {
                                     fs.swap(i, i + 1);
                                     this.tor_filters_save(fs, cx);
@@ -355,7 +391,7 @@ impl Shell {
                         icon_button(theme, Icon::Trash, true)
                             .id(ElementId::from(SharedString::from(format!("tf-del-{i}"))))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut fs = this.state.read(cx).torrent.filters.clone();
+                                let mut fs = this.tor_filters_current(cx);
                                 if i < fs.len() {
                                     fs.remove(i);
                                     this.tor_filters_save(fs, cx);
@@ -398,7 +434,7 @@ impl Shell {
                     btn_ghost(theme, "Copy share string")
                         .id("tf-share")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let filters = this.state.read(cx).torrent.filters.clone();
+                            let filters = this.tor_filters_current(cx);
                             this.pages.torrents.filters.message =
                                 Some(match filter_io::encode_share_string(&filters, "Seiton") {
                                     Ok(s) => {
@@ -476,6 +512,35 @@ impl Shell {
                     .clone()
                     .map(|m| div().px(px(16.0)).pb(px(10.0)).child(caption(theme, m))),
             )
+            .when(dirty, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .border_t_1()
+                        .border_color(hairline(0.06))
+                        .child(caption(theme, "The filter list has unsaved changes."))
+                        .child(div().flex_1())
+                        .child(
+                            btn_ghost(theme, "Cancel")
+                                .id("tf-cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pages.torrents.filters.working = None;
+                                    this.pages.torrents.filters.message = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            btn_primary(theme, "OK").id("tf-ok").on_click(
+                                cx.listener(|this, _, _, cx| this.tor_filters_commit(cx)),
+                            ),
+                        ),
+                )
+            })
     }
 
     // ---- editor --------------------------------------------------------------------------
@@ -977,6 +1042,7 @@ impl Shell {
         };
         let ids = ed.filter.anime_ids.clone();
         let search = ed.anime_filter.clone();
+        let scope_open = ed.scope_open;
         let q = read_input(&search, cx).to_lowercase();
         let s = self.state.read(cx);
         let titles: Vec<String> = ids
@@ -990,45 +1056,94 @@ impl Shell {
             .rows
             .iter()
             .filter(|r| q.is_empty() || r.title.to_lowercase().contains(&q))
-            .map(|r| (r.anime.id, r.title.clone(), r.entry.status))
+            .map(|r| (r.anime.id, r.title.clone(), r.entry.status, r.anime.status))
             .collect();
-        // Watching first, like Taiga's expanded group.
-        rows.sort_by_key(|(_, t, st)| {
-            (
-                !matches!(st, ListStatus::Current | ListStatus::Repeating),
-                t.to_lowercase(),
-            )
-        });
+        rows.sort_by_key(|(_, t, _, _)| t.to_lowercase());
         let mut list = div().flex().flex_col();
-        for (id, title, st) in rows.into_iter().take(300) {
-            let on = ids.contains(&id);
+        for (gi, (label, statuses)) in SCOPE_GROUPS.iter().enumerate() {
+            let group: Vec<_> = rows
+                .iter()
+                .filter(|(_, _, st, _)| statuses.contains(st))
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            // A search shows every group expanded.
+            let open = scope_open[gi] || !q.is_empty();
+            let checked = group.iter().filter(|(id, ..)| ids.contains(id)).count();
             list = list.child(
                 div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "fe-sc-{}",
-                        id.0
-                    ))))
+                    .id(ElementId::from(SharedString::from(format!("fe-sg-{gi}"))))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .py(px(4.0))
+                    .gap(px(6.0))
+                    .py(px(5.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(wash(0.03)))
-                    .child(checkbox(theme, on))
-                    .child(div().flex_1().truncate().child(title))
-                    .child(caption(theme, seiton_core::format::list_status_name(st)))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(
+                        seiton_ui::icons::icon(if open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        })
+                        .size(px(12.0))
+                        .text_color(theme.text_faint),
+                    )
+                    .child(SharedString::from(if checked > 0 {
+                        format!("{label} ({}, {checked} selected)", group.len())
+                    } else {
+                        format!("{label} ({})", group.len())
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
-                            if let Some(p) = ed.filter.anime_ids.iter().position(|x| *x == id) {
-                                ed.filter.anime_ids.remove(p);
-                            } else {
-                                ed.filter.anime_ids.push(id);
-                            }
+                            ed.scope_open[gi] = !ed.scope_open[gi];
                         }
                         cx.notify();
                     })),
             );
+            if !open {
+                continue;
+            }
+            for (id, title, _, airing) in group.into_iter().take(300) {
+                let id = *id;
+                let on = ids.contains(&id);
+                let dot = match airing {
+                    Some(seiton_core::AiringStatus::Releasing) => theme.success,
+                    Some(seiton_core::AiringStatus::Finished) => theme.accent,
+                    Some(seiton_core::AiringStatus::NotYetReleased) => theme.warning,
+                    _ => seiton_ui::theme::ink(0.2),
+                };
+                list = list.child(
+                    div()
+                        .id(ElementId::from(SharedString::from(format!(
+                            "fe-sc-{}",
+                            id.0
+                        ))))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .py(px(4.0))
+                        .pl(px(18.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(wash(0.03)))
+                        .child(checkbox(theme, on))
+                        .child(div().size(px(7.0)).flex_none().rounded_full().bg(dot))
+                        .child(div().flex_1().truncate().child(title.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                                if let Some(p) = ed.filter.anime_ids.iter().position(|x| *x == id) {
+                                    ed.filter.anime_ids.remove(p);
+                                } else {
+                                    ed.filter.anime_ids.push(id);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
         }
         let limited = if titles.is_empty() {
             "Currently limited to: (nothing)".to_string()

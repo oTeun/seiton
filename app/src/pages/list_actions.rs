@@ -473,7 +473,12 @@ impl Shell {
                         };
                     }
                 }
-                el.child(float("list-more-menu", card, 34.0))
+                el.child(float(
+                    "list-more-menu",
+                    card,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
             })
     }
 

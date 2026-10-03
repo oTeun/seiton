@@ -6,9 +6,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_core::ListGroup;
 use seiton_ui::dialog::text_tooltip;
@@ -278,16 +277,7 @@ impl Shell {
                     );
                 }
             }
-            div()
-                .id("profile-menu")
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    if this.select_open == Some(KEY) {
-                        this.select_open = None;
-                        cx.notify();
-                    }
-                }))
-                .child(float("profile-menu-in", card, 30.0))
-                .into_any_element()
+            float("profile-menu-in", card, 30.0, Shell::dismiss_select(cx))
         });
         div()
             .relative()

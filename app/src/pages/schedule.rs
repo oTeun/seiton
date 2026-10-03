@@ -7,14 +7,17 @@ use gpui::{
     MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     div, prelude::FluentBuilder as _, px,
 };
+use seiton_core::FuzzyDate;
 use seiton_sync::Connectivity;
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::Icon;
+use seiton_ui::menu::date_trigger;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::empty_state;
+use crate::date_picker::date_popover;
 use crate::shell::{ContextMenu, Shell};
 
 /// "in 3h 20m", "in 2d 4h", "2h ago".
@@ -67,7 +70,59 @@ fn week_bounds(now: i64, offset: i32) -> [i64; 8] {
     std::array::from_fn(|i| local_midnight(monday + Duration::days(i as i64)))
 }
 
+/// Weeks from the current week to the week of `date`.
+fn week_offset(now: i64, date: FuzzyDate) -> Option<i32> {
+    let monday =
+        |d: chrono::NaiveDate| d - Duration::days(d.weekday().num_days_from_monday() as i64);
+    let picked =
+        chrono::NaiveDate::from_ymd_opt(date.year.into(), date.month.into(), date.day.into())?;
+    let weeks = (monday(picked) - monday(local_date(now))).num_weeks();
+    i32::try_from(weeks).ok()
+}
+
 impl Shell {
+    /// The week range label, opening a calendar that jumps to the week of the picked day.
+    fn week_picker(
+        &self,
+        theme: &Theme,
+        label: String,
+        week_start: i64,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const KEY: &str = "schedule-week";
+        let d = local_date(week_start);
+        let monday = FuzzyDate::new(d.year() as u16, d.month() as u8, d.day() as u8);
+        let open = self.dates.view(KEY);
+        div()
+            .relative()
+            .child(
+                date_trigger(theme, label, open.is_some())
+                    .id(KEY)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dates.toggle(KEY, monday);
+                        cx.notify();
+                    })),
+            )
+            .when_some(open, |el, view| {
+                el.child(date_popover(
+                    theme,
+                    KEY,
+                    view,
+                    FuzzyDate::EMPTY,
+                    false,
+                    34.0,
+                    |this: &mut Self| &mut this.dates,
+                    |this, date, _, cx| {
+                        if let Some(w) = week_offset(crate::state::AppState::now(), date) {
+                            this.pages.search.schedule_week = w;
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ))
+            })
+    }
+
     pub(crate) fn load_schedule(&mut self, cx: &mut Context<Self>) {
         self.refresh_schedule(false, cx);
     }
@@ -203,11 +258,12 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(div().text_size(ui_size(layout::TEXT_BODY)).child(format!(
-                "{} – {}",
-                label(start),
-                label(end - 1)
-            )))
+            .child(self.week_picker(
+                theme,
+                format!("{} – {}", label(start), label(end - 1)),
+                start,
+                cx,
+            ))
             .child(
                 icon_button(theme, Icon::ChevronRight, true)
                     .id("week-next")
@@ -216,16 +272,6 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .when(offset != 0, |el| {
-                el.child(
-                    btn_ghost(theme, "This week")
-                        .id("week-today")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.search.schedule_week = 0;
-                            cx.notify();
-                        })),
-                )
-            })
             .child(div().flex_1())
             .child(
                 div()
@@ -392,8 +438,9 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_date, relative_airing, week_bounds};
+    use super::{local_date, relative_airing, week_bounds, week_offset};
     use chrono::Datelike as _;
+    use seiton_core::FuzzyDate;
 
     #[test]
     fn week_is_seven_local_days_from_monday() {
@@ -406,6 +453,21 @@ mod tests {
         }
         assert_eq!(local_date(b[0]).weekday(), chrono::Weekday::Mon);
         assert_eq!(week_bounds(now, 1)[0], b[7]);
+    }
+
+    #[test]
+    fn picked_day_maps_to_its_week() {
+        let now = 1_727_700_000; // late September 2024
+        let d = |t: i64| {
+            let d = local_date(t);
+            FuzzyDate::new(d.year() as u16, d.month() as u8, d.day() as u8)
+        };
+        for offset in [-60, -1, 0, 1, 3] {
+            let b = week_bounds(now, offset);
+            assert_eq!(week_offset(now, d(b[0])), Some(offset));
+            assert_eq!(week_offset(now, d(b[6])), Some(offset));
+        }
+        assert_eq!(week_offset(now, FuzzyDate::new(2024, 2, 30)), None);
     }
 
     #[test]

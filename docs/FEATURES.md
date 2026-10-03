@@ -87,7 +87,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## AIR: airing schedule page
 
-- AIR-01 [CORE] Schedule page: weekly calendar (7 day columns, local timezone, today highlighted, prev/next week) of airing times for list entries (Watching/Planning by default, status filter).
+- AIR-01 [CORE] Schedule page: weekly calendar (7 day columns, local timezone, today highlighted, prev/next week, date picker to jump to any week) of airing times for list entries (Watching/Planning by default, status filter).
 - AIR-02 [CORE] Toggle to show all currently airing anime (AniList AiringSchedule, paginated), with "in my list" marker and text filter.
 - AIR-03 [CORE] Per-entry episode number, air time, countdown (d/h/m, ticks locally), aired/upcoming state, watched-behind indicator.
 - AIR-04 [CORE] Cached offline (DATA-11): last schedule shown with "as of" stamp and offline banner; refresh per DATA-10 policy.
@@ -123,11 +123,11 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - MEDIA-03 [CORE] Edit... (single) opens details dialog on List tab; Remove... with confirmation listing titles.
 - MEDIA-04 [CORE] Set as now playing... (manual match of unidentified playing media; adds detected title as user synonym) — see MATCH-11.
 - MEDIA-05 [LATER] External search links: AniDB, Anime News Network, Reddit episode discussion, Wikipedia, YouTube (trailer id else search) — convenience.
-- MEDIA-06 [LATER] Batch Edit submenu: date started (clear/set to airing start), date completed (clear/airing end/last updated), Episode..., Notes..., Score, Status — multi-select power feature.
+- MEDIA-06 [LATER] Batch Edit submenu: date started (clear/set to airing start/pick a date), date completed (clear/airing end/last updated/pick a date), Episode..., Notes..., Score, Status — multi-select power feature.
 - MEDIA-07 [LATER] Copy Title(s)/Link(s), Invert selection, "Torrents" submenu entry (Qt stub) — minor.
 - MEDIA-08 [SKIP] Kitsu and MyAnimeList entries in External/Search menus; MAL/Kitsu web-links menus.
 - MEDIA-09 [CORE] Details dialog Details tab: titles, synonyms, type, episodes, duration (non-TV), status, season, score, genres, tags, studios, producers, HTML synopsis, poster click opens AniList, alternative titles header.
-- MEDIA-10 [CORE] List tab (only if in list): episodes watched (max=count), times rewatched, status, score (AniList format), start/finish dates with checkboxes, rewatching, notes; rewatch toggle resets progress, Completed auto-fills progress.
+- MEDIA-10 [CORE] List tab (only if in list): episodes watched (max=count), times rewatched, status, score (AniList format), start/finish dates (date pickers), rewatching, notes; rewatch toggle resets progress, Completed auto-fills progress.
 - MEDIA-11 [CORE] Settings tab: display title override, recognition synonyms (one per line), library folder + Browse.
 - MEDIA-12 [CORE] Dialog behaviour: modeless, multiple open, geometry/splitter persisted, F5 refresh, auto-refetch when stale.
 - MEDIA-13 [LATER] Torrent-search title override and "use first alternative title to search torrents"; fansub group preference (v1) — tied to TOR.

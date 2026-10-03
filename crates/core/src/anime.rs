@@ -53,6 +53,10 @@ pub struct Relation {
     pub format: Option<MediaFormat>,
     #[serde(default)]
     pub status: Option<AiringStatus>,
+    /// AniList's preferred title of the related anime (empty in caches from before it was
+    /// fetched).
+    #[serde(default)]
+    pub title: String,
 }
 
 /// Anime metadata as cached from AniList.
@@ -784,6 +788,7 @@ mod tests {
             id: AnimeId(22),
             format: Some(MediaFormat::Tv),
             status: None,
+            title: "Sequel".into(),
         });
         let j = serde_json::to_string(&a).unwrap();
         assert_eq!(serde_json::from_str::<Anime>(&j).unwrap(), a);

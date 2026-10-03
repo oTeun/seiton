@@ -634,7 +634,7 @@ fn migration_2_keeps_local_files() {
     )
     .unwrap();
     assert_eq!(
-        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap(),
+        migrations::run(&mut conn, &migrations::MIGRATIONS[..2]).unwrap(),
         2
     );
     let (root, shelved): (String, i64) = conn
@@ -787,4 +787,63 @@ fn new_settings_have_defaults() {
     assert!(!s.content.show_adult);
     assert_eq!(s.history.limit, 0);
     assert!(s.notifications.failed_updates && !s.notifications.new_episodes);
+}
+
+#[test]
+fn queue_remembers_confirmed_progress_for_pending_episodes() {
+    let s = synced(3);
+    s.apply_edit(A, &watching(A, 4), 100).unwrap();
+    s.apply_edit(A, &watching(A, 6), 101).unwrap();
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.base_progress, Some(3));
+    assert_eq!(q.pending_episodes(), Some(4..=6));
+
+    // Sent 6; episode 7 is watched while the request is in flight.
+    let sent = s.queue_mark_in_flight(q.id).unwrap();
+    s.apply_edit(A, &watching(A, 7), 102).unwrap();
+    s.queue_complete(sent.id, &sent.patch).unwrap();
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.pending_episodes(), Some(7..=7));
+
+    // Undoing below the confirmed progress marks the unwatched episodes.
+    let fresh = synced(5);
+    fresh.apply_edit(A, &watching(A, 3), 100).unwrap();
+    let q = fresh.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.pending_episodes(), Some(4..=5));
+
+    // A score-only change leaves every episode synced; a new add has nothing on AniList.
+    let mut scored = watching(A, 5);
+    scored.score = 80;
+    let other = synced(5);
+    other.apply_edit(A, &scored, 100).unwrap();
+    assert_eq!(
+        other.queue_item(A).unwrap().unwrap().pending_episodes(),
+        None
+    );
+    let added = store();
+    added.apply_edit(A, &watching(A, 2), 100).unwrap();
+    assert_eq!(
+        added.queue_item(A).unwrap().unwrap().pending_episodes(),
+        Some(1..=2)
+    );
+}
+
+#[test]
+fn migration_3_keeps_queued_rows() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrations::run(&mut conn, &migrations::MIGRATIONS[..2]).unwrap();
+    conn.execute(
+        "INSERT INTO update_queue(anime_id, action, patch, created_at, updated_at)
+         VALUES (1, 'update', '{\"progress\":4}', 1, 1)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap(),
+        3
+    );
+    let base: Option<u32> = conn
+        .query_row("SELECT base_progress FROM update_queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(base, None);
 }

@@ -1,9 +1,10 @@
 //! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
 
 mod about;
+mod anime;
+mod anime_episodes;
 mod autodl;
 mod columns;
-pub(crate) mod details;
 mod history;
 mod home;
 mod library;
@@ -76,6 +77,8 @@ pub struct PageState {
     pub history_remove: Option<i64>,
     /// Torrents page, filter editor, auto-downloader and find drawer (TOR-*).
     pub torrents: torrents::TorrentsUi,
+    /// The anime page (issue #2).
+    pub anime: anime::AnimePage,
 }
 
 impl PageState {
@@ -95,6 +98,7 @@ impl PageState {
             shortcuts: Default::default(),
             history_remove: None,
             torrents: torrents::TorrentsUi::new(window, cx),
+            anime: anime::AnimePage::new(window, cx),
         }
     }
 }
@@ -227,6 +231,10 @@ impl Shell {
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let page = self.state.read(cx).page();
+        // The anime page draws its own banner header.
+        if let Page::Anime(id) = page {
+            return self.anime_page(id, window, cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Home => (
                 "Welcome back".into(),
@@ -286,6 +294,7 @@ impl Shell {
                 self.settings_body(&theme, window, cx).into_any_element(),
                 true,
             ),
+            Page::Anime(_) => unreachable!("drawn above"),
         };
         let header = div()
             .flex_none()
@@ -351,6 +360,7 @@ impl Shell {
             Page::Search => self.search_page_opened(window, cx),
             Page::Library | Page::NowPlaying => {}
             Page::Torrents => self.torrents_page_opened(cx),
+            Page::Anime(id) => self.anime_page_opened(id, window, cx),
             Page::Settings => {
                 let s = self.state.read(cx).settings.clone();
                 self.pages.settings.sync_from(
@@ -408,6 +418,7 @@ impl Shell {
             }
             // TOR-06: F5 checks the feed.
             Page::Torrents => self.state.read(cx).services.torrents.check_now(),
+            Page::Anime(id) => self.refresh_anime(id, cx),
             Page::History | Page::Settings | Page::NowPlaying => {
                 self.state.read(cx).services.sync.synchronize();
             }
@@ -442,13 +453,6 @@ impl Shell {
         }
     }
 
-    pub(crate) fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        self.menu = None;
-        let hint = self.pages.search.anime(id);
-        details::open(&self.state, id, hint, cx);
-        cx.notify();
-    }
-
     pub(crate) fn open_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
         self.selected = Some(menu.anime);
         self.menu = Some(menu);
@@ -474,7 +478,8 @@ impl Shell {
             .as_ref()
             .map(|r| r.anime.clone())
             .or_else(|| self.pages.search.anime(menu.anime))
-            .or_else(|| self.pages.seasons.anime(menu.anime));
+            .or_else(|| self.pages.seasons.anime(menu.anime))
+            .or_else(|| self.pages.anime.anime(menu.anime));
         let in_list = row.is_some();
         let id = menu.anime;
 

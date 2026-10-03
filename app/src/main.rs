@@ -47,12 +47,18 @@ pub fn startup_mark(stage: &str) {
     }
 }
 
+/// Report a startup failure where the user sees it: release builds have no console.
+fn startup_failed(message: &str) {
+    eprintln!("{message}");
+    seiton_platform::shell::error_box("Seiton", message);
+}
+
 fn main() {
     STARTED.get_or_init(std::time::Instant::now);
     let dirs = match services::data_dirs() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Seiton cannot create its data directory: {e}");
+            startup_failed(&format!("Seiton cannot create its data directory: {e}"));
             std::process::exit(1);
         }
     };
@@ -103,7 +109,10 @@ fn main() {
             Ok(p) => p,
             Err(e) => {
                 tracing::error!("startup failed: {e}");
-                eprintln!("Seiton could not start: {e}");
+                startup_failed(&format!(
+                    "Seiton could not start: {e}\n\nData folder: {}",
+                    dirs.root().display()
+                ));
                 cx.quit();
                 return;
             }

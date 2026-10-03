@@ -47,7 +47,13 @@ fn migrations_apply_in_order_and_are_idempotent() {
     assert_eq!(migrations::run(&mut conn, &ms).unwrap(), 2);
     conn.execute("INSERT INTO t2 VALUES (1)", []).unwrap();
     // Database newer than the build is refused.
-    assert!(migrations::run(&mut conn, &ms[..1]).is_err());
+    assert!(matches!(
+        migrations::run(&mut conn, &ms[..1]),
+        Err(StoreError::NewerSchema {
+            found: 2,
+            supported: 1
+        })
+    ));
     // A failing migration rolls back and reports.
     let bad = [
         ms[0],
@@ -846,4 +852,99 @@ fn migration_3_keeps_queued_rows() {
         .query_row("SELECT base_progress FROM update_queue", [], |r| r.get(0))
         .unwrap();
     assert_eq!(base, None);
+}
+
+#[test]
+fn test_build_tags() {
+    assert_eq!(test_build_tag("0.1.30-pr.30").as_deref(), Some("pr-30"));
+    assert_eq!(test_build_tag("0.1.32"), None);
+    assert_eq!(test_build_tag("0.1.0-pr."), None);
+    assert_eq!(test_build_tag("0.1.0-pr.3/../x"), None);
+}
+
+#[test]
+fn migrating_keeps_a_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("seiton.sqlite");
+    {
+        let mut conn = rusqlite::Connection::open(&db).unwrap();
+        migrations::run(&mut conn, &migrations::MIGRATIONS[..2]).unwrap();
+    }
+    Store::open(&db).unwrap();
+    let bak = backup_path(&db, 2);
+    assert_eq!(bak, dir.path().join("seiton.sqlite.v2.bak"));
+    let conn = rusqlite::Connection::open(&bak).unwrap();
+    assert_eq!(migrations::current_version(&conn).unwrap(), 2);
+    drop(conn); // Windows cannot delete an open file.
+    // Already current: no new backup.
+    std::fs::remove_file(&bak).unwrap();
+    Store::open(&db).unwrap();
+    assert!(!bak.exists());
+}
+
+#[test]
+fn test_build_dir_is_seeded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = DataDirs::at(dir.path());
+    let store = Store::open(main.db_path()).unwrap();
+    store.apply_edit(A, &watching(A, 3), 100).unwrap();
+    store
+        .image_put(&ImageMeta {
+            url: "https://img/a.jpg".into(),
+            etag: None,
+            last_modified: None,
+            path: main.images_dir().join("a.jpg").to_string_lossy().into(),
+            bytes: 1,
+            fetched_at: 0,
+            failed_at: None,
+        })
+        .unwrap();
+    std::fs::write(main.settings_path(), "{}").unwrap();
+    std::fs::create_dir_all(main.logs_dir()).unwrap();
+    std::fs::write(main.logs_dir().join("seiton.log"), "x").unwrap();
+    std::fs::create_dir_all(main.root().join("locales")).unwrap();
+    std::fs::write(main.root().join("locales").join("nl.json"), "{}").unwrap();
+
+    let test = main.test_build("pr-30");
+    assert!(test.root().starts_with(main.root()));
+    assert!(test.seed_from(&main).unwrap());
+    assert!(test.settings_path().is_file());
+    assert!(test.root().join("locales").join("nl.json").is_file());
+    assert!(!test.logs_dir().exists());
+    let copy = Store::open(test.db_path()).unwrap();
+    assert!(copy.get_entry(A).unwrap().is_some());
+    assert!(copy.image_get("https://img/a.jpg").unwrap().is_none());
+    assert!(main_has_image(&store));
+
+    // Seeded once: later changes to the main dir are not copied again.
+    std::fs::write(main.root().join("later.json"), "{}").unwrap();
+    assert!(!test.seed_from(&main).unwrap());
+    assert!(!test.root().join("later.json").exists());
+    // Test builds are not copied into each other.
+    let other = main.test_build("pr-31");
+    assert!(other.seed_from(&main).unwrap());
+    assert!(!other.root().join("test-builds").exists());
+}
+
+fn main_has_image(store: &Store) -> bool {
+    store.image_get("https://img/a.jpg").unwrap().is_some()
+}
+
+#[test]
+fn test_build_skips_a_newer_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = DataDirs::at(dir.path());
+    {
+        let mut conn = rusqlite::Connection::open(main.db_path()).unwrap();
+        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap();
+        conn.execute(
+            "INSERT INTO schema_version(version, name) VALUES (999, 'future')",
+            [],
+        )
+        .unwrap();
+    }
+    let test = main.test_build("pr-1");
+    assert!(test.seed_from(&main).unwrap());
+    assert!(!test.db_path().exists());
+    Store::open(test.db_path()).unwrap();
 }

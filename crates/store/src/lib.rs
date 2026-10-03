@@ -13,18 +13,20 @@ mod list;
 pub mod migrations;
 mod paths;
 pub mod queue;
+mod seed;
 pub mod settings;
 
 pub use cache::{CacheKind, CacheSize, CacheTtls, is_stale};
 pub use caches::{
     AiringRow, CachedMapping, CachedSearch, FileAction, ImageMeta, LocalDirRow, LocalFileRow,
 };
-pub use db::Store;
+pub use db::{Store, backup_path};
 pub use error::{Result, StoreError};
 pub use history::{HistoryKind, HistoryRow};
 pub use list::{EditOutcome, ServerMergeStats};
 pub use paths::DataDirs;
 pub use queue::{CompleteOutcome, QueueAction, QueueItem, RETRY_SECS, SETTLE_SECS};
+pub use seed::test_build_tag;
 pub use settings::{Session, Settings};
 
 #[cfg(test)]

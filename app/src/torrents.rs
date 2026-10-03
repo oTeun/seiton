@@ -81,6 +81,8 @@ pub struct FeedRow {
     pub date: SharedString,
     pub pub_date: Option<i64>,
     pub description: SharedString,
+    /// `file_name.ext` of the parsed release (9.3 column 9).
+    pub filename: SharedString,
     pub new_episode: bool,
     pub media_id: Option<AnimeId>,
     pub airing: seiton_torrent::model::SeriesStatus,
@@ -109,6 +111,14 @@ pub struct TorrentRuntime {
     pub last_run: Option<RunSummary>,
     /// Anime whose "Find torrents" drawer the main window should open.
     pub find_request: Option<AnimeId>,
+    /// Torrent title -> anime added to the list as Planning once its download succeeds
+    /// (14.6 "Add to my list", D-38).
+    pub pending_list_add: HashMap<String, AnimeId>,
+    /// Last "is the API client reachable" probe: (ok, version or error, checked at).
+    pub client_status: Option<(bool, String, i64)>,
+    pub client_probe_running: bool,
+    /// Client transfers (15.4), polled while the Downloads tab is visible.
+    pub transfers: Option<Result<Vec<seiton_torrent::clients::ClientTorrent>, String>>,
     /// Bumped whenever a cache changes.
     pub version: u64,
     lookup: Option<Arc<SnapshotLookup>>,
@@ -154,10 +164,10 @@ impl AppState {
         let feed = self.services.torrents.feed();
         let lookup = self.torrent_lookup();
         let offset = chrono::Local::now().offset().local_minus_utc();
+        // Hidden items are kept for "Show hidden (N)"; the page filters them out.
         self.torrent.rows = feed
             .items
             .iter()
-            .filter(|it| it.state != ItemState::DiscardedHidden)
             .map(|it| {
                 let anime = it.media_id.and_then(|id| lookup.anime(id));
                 FeedRow {
@@ -193,6 +203,11 @@ impl AppState {
                         .take(255)
                         .collect::<String>()
                         .into(),
+                    filename: if it.parsed.file_extension.is_empty() {
+                        it.parsed.file_name.clone().into()
+                    } else {
+                        format!("{}.{}", it.parsed.file_name, it.parsed.file_extension).into()
+                    },
                     new_episode: it.new_episode,
                     media_id: it.media_id,
                     airing: anime.map(|a| a.airing_status).unwrap_or_default(),
@@ -261,6 +276,8 @@ impl AppState {
                     self.torrent.new_results = false;
                 }
             }
+            // The app's notification switch covers every torrent notification.
+            TorrentEvent::Notify(_) if !self.settings.notifications.torrents => {}
             TorrentEvent::Notify(n) => {
                 if n.kind == NotificationKind::NewTorrents {
                     seiton_platform::shell::notify_with_action(
@@ -274,9 +291,17 @@ impl AppState {
                 }
             }
             TorrentEvent::DownloadsChanged => self.torrent.downloads = svc.downloads(),
-            TorrentEvent::DownloadFinished { ok, message, .. } => {
+            TorrentEvent::DownloadFinished { title, ok, message } => {
                 self.torrent.downloads = svc.downloads();
                 self.torrent.archive = svc.archive();
+                // 14.6: "Add to my list (Planning)" applies after a successful download.
+                if let Some(id) = self.torrent.pending_list_add.remove(&title)
+                    && ok
+                    && self.row(id).is_none()
+                    && let Ok(Some(anime)) = self.services.store.get_anime(id)
+                {
+                    self.add_to_list(&anime, seiton_core::ListStatus::Planning, cx);
+                }
                 if ok {
                     self.torrent_status(message, true);
                 } else {

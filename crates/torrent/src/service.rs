@@ -1762,6 +1762,13 @@ impl TorrentService {
                     )
                 })
                 .collect();
+            // #37: downloads still on their way count as handled, manual ones included.
+            let downloading: Vec<(MediaId, u32, u32)> = self
+                .downloads()
+                .into_iter()
+                .filter(|d| !matches!(d.state, DownloadState::Failed | DownloadState::Cancelled))
+                .filter_map(|d| Some((d.media_id?, d.episode?.0, d.episode?.1)))
+                .collect();
             actions = plan_run(&RunInput {
                 rules: &rules,
                 profiles: &profiles,
@@ -1770,6 +1777,7 @@ impl TorrentService {
                 lookup: &lookup,
                 offsets: &offsets,
                 items: &items,
+                downloading: &downloading,
                 strict_season_check: s.autodl.strict_season_check,
                 now,
             });

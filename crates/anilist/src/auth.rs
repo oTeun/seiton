@@ -1,9 +1,12 @@
-//! AniList implicit-grant login (SYNC-02).
+//! AniList login (SYNC-02) with Seiton's registered AniList client.
 //!
-//! AniList returns the token in the URL *fragment* (`#access_token=...`), which browsers never
-//! send to a server. The loopback listener therefore serves a tiny page whose script moves the
-//! fragment into the query string of a second request to the same listener, which captures it.
-//! A pasted token (or a pasted redirect URL) is accepted as a fallback.
+//! Release builds carry the client secret (`SEITON_ANILIST_CLIENT_SECRET` at build time) and use
+//! the authorization code grant: AniList redirects to the loopback listener with `?code=...`,
+//! which is exchanged for a token at [`TOKEN_URL`]. Builds without the secret (local and fork
+//! builds) fall back to the implicit grant: the token arrives in the URL *fragment*, which
+//! browsers never send to a server, so the listener serves a tiny page whose script moves the
+//! fragment into the query string of a second request. A pasted token (or a pasted redirect
+//! URL) is accepted as a fallback for both.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -11,6 +14,20 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const AUTHORIZE_URL: &str = "https://anilist.co/api/v2/oauth/authorize";
+pub const TOKEN_URL: &str = "https://anilist.co/api/v2/oauth/token";
+
+/// Seiton's AniList API client. Its redirect URL is [`REDIRECT_URI`].
+pub const CLIENT_ID: &str = "15298";
+/// The redirect URL registered for [`CLIENT_ID`]; AniList requires an exact match.
+pub const REDIRECT_URI: &str = "http://127.0.0.1:47653/callback";
+
+/// The client secret baked in at build time, if any (empty counts as none, e.g. CI builds of
+/// pull requests from forks, which get no secrets).
+pub fn client_secret() -> Option<&'static str> {
+    option_env!("SEITON_ANILIST_CLIENT_SECRET")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
 
 /// AniList tokens live one year (used when the response carries no `expires_in`).
 pub const DEFAULT_TOKEN_LIFETIME_SECS: i64 = 365 * 24 * 3600;
@@ -25,21 +42,129 @@ pub enum AuthError {
     NoToken,
     #[error("local login listener failed: {0}")]
     Io(String),
+    #[error("could not get a token from AniList: {0}")]
+    Exchange(String),
 }
 
-/// Login URL to open in the browser. `redirect_uri` is optional: AniList uses the redirect URL
-/// registered for the client, so pass it only if the app registration needs it repeated.
-pub fn authorize_url(client_id: &str, redirect_uri: Option<&str>) -> String {
-    let mut u = url::Url::parse(AUTHORIZE_URL).expect("static url");
-    {
-        let mut q = u.query_pairs_mut();
-        q.append_pair("client_id", client_id);
-        q.append_pair("response_type", "token");
-        if let Some(r) = redirect_uri {
-            q.append_pair("redirect_uri", r);
+/// OAuth grant used for the browser login.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grant {
+    /// `response_type=code`, then [`exchange_code`] (needs the client secret).
+    AuthorizationCode,
+    /// `response_type=token`: the token comes back in the redirect fragment.
+    Implicit,
+}
+
+impl Grant {
+    /// Authorization code when this build has the client secret, else implicit.
+    pub fn for_build() -> Self {
+        if client_secret().is_some() {
+            Grant::AuthorizationCode
+        } else {
+            Grant::Implicit
         }
     }
+}
+
+/// Login URL to open in the browser. `redirect_uri` must exactly match the one registered for
+/// the client.
+pub fn authorize_url(client_id: &str, redirect_uri: &str, grant: Grant) -> String {
+    let mut u = url::Url::parse(AUTHORIZE_URL).expect("static url");
+    u.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair(
+            "response_type",
+            match grant {
+                Grant::AuthorizationCode => "code",
+                Grant::Implicit => "token",
+            },
+        );
     u.into()
+}
+
+/// What the browser brought back to the loopback listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Callback {
+    /// Authorization code grant: still to be exchanged with [`exchange_code`].
+    Code(String),
+    /// Implicit grant: ready to use.
+    Token(AccessToken),
+}
+
+/// Exchange an authorization code for an access token (POST to [`TOKEN_URL`]).
+pub async fn exchange_code(
+    http: &reqwest::Client,
+    client_secret: &str,
+    code: &str,
+    now_unix: i64,
+) -> Result<AccessToken, AuthError> {
+    exchange_code_at(
+        http,
+        TOKEN_URL,
+        CLIENT_ID,
+        client_secret,
+        REDIRECT_URI,
+        code,
+        now_unix,
+    )
+    .await
+}
+
+/// [`exchange_code`] against any token endpoint and client (tests).
+pub async fn exchange_code_at(
+    http: &reqwest::Client,
+    token_url: &str,
+    client_id: &str,
+    client_secret: &str,
+    redirect_uri: &str,
+    code: &str,
+    now_unix: i64,
+) -> Result<AccessToken, AuthError> {
+    let body = serde_json::json!({
+        "grant_type": "authorization_code",
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "redirect_uri": redirect_uri,
+        "code": code,
+    });
+    let resp = http
+        .post(token_url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| AuthError::Exchange(e.without_url().to_string()))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| AuthError::Exchange(e.without_url().to_string()))?;
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let field = |k: &str| {
+        json.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+    };
+    if status.is_success()
+        && let Some(token) = field("access_token")
+    {
+        let mut t = AccessToken::from_expires_in(
+            token.to_owned(),
+            json.get("expires_in").and_then(serde_json::Value::as_i64),
+            now_unix,
+        );
+        if t.expires_at.is_none() {
+            t.expires_at = jwt_expiry(&t.token).or(Some(now_unix + DEFAULT_TOKEN_LIFETIME_SECS));
+        }
+        return Ok(t);
+    }
+    let reason = field("error_description")
+        .or_else(|| field("message"))
+        .or_else(|| field("hint"))
+        .or_else(|| field("error"))
+        .map_or_else(|| format!("HTTP {}", status.as_u16()), str::to_owned);
+    Err(AuthError::Exchange(reason))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,7 +293,7 @@ impl Default for LoopbackConfig {
     }
 }
 
-/// Local one-shot listener that captures the implicit-grant token.
+/// Local one-shot listener that captures the authorization code or the implicit-grant token.
 pub struct LoopbackServer {
     listener: TcpListener,
     path: String,
@@ -198,7 +323,7 @@ impl LoopbackServer {
         self.addr
     }
 
-    /// The redirect URI to register on AniList and to open the login with.
+    /// The redirect URI to open the login with ([`REDIRECT_URI`] with the default config).
     pub fn redirect_uri(&self) -> String {
         format!("http://127.0.0.1:{}{}", self.addr.port(), self.path)
     }
@@ -207,12 +332,12 @@ impl LoopbackServer {
         format!("{}/token", self.path)
     }
 
-    /// Serve until a token (or an OAuth error) arrives, or `timeout` passes.
-    pub async fn wait_for_token(
+    /// Serve until a code or token (or an OAuth error) arrives, or `timeout` passes.
+    pub async fn wait_for_callback(
         self,
         timeout: Duration,
         now_unix: impl Fn() -> i64,
-    ) -> Result<AccessToken, AuthError> {
+    ) -> Result<Callback, AuthError> {
         let fut = async {
             loop {
                 let (stream, _) = self
@@ -231,38 +356,59 @@ impl LoopbackServer {
     }
 
     /// Handle one connection; `Some` when it carried the final outcome.
-    async fn handle(
-        &self,
-        mut stream: TcpStream,
-        now: i64,
-    ) -> Option<Result<AccessToken, AuthError>> {
+    async fn handle(&self, mut stream: TcpStream, now: i64) -> Option<Result<Callback, AuthError>> {
         let target = tokio::time::timeout(Duration::from_secs(5), read_request_target(&mut stream))
             .await
             .ok()
             .flatten()?;
         let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
-        if path == self.path {
+        let code_or_error = || {
+            url::form_urlencoded::parse(query.as_bytes()).any(|(k, _)| k == "code" || k == "error")
+        };
+        let result = if path == self.path && code_or_error() {
+            // Authorization code grant: everything is in the query.
+            code_from_params(query)
+        } else if path == self.path {
+            // Implicit grant: the token is in the fragment, only the page's script can see it.
             respond(&mut stream, 200, &landing_page(&self.capture_path())).await;
-            None
+            return None;
         } else if path == self.capture_path() {
-            let result = token_from_params(query, now);
-            let (code, html) = match &result {
-                Ok(_) => (
-                    200,
-                    done_page("Signed in", "You can close this tab and return to Seiton."),
-                ),
-                Err(AuthError::Denied(e)) => (400, done_page("Login failed", e)),
-                Err(_) => (
-                    400,
-                    done_page("Login failed", "No access token was returned."),
-                ),
-            };
-            respond(&mut stream, code, &html).await;
-            Some(result)
+            token_from_params(query, now).map(Callback::Token)
         } else {
             respond(&mut stream, 404, &done_page("Not found", "")).await;
-            None
+            return None;
+        };
+        let (code, html) = match &result {
+            Ok(_) => (
+                200,
+                done_page("Signed in", "You can close this tab and return to Seiton."),
+            ),
+            Err(AuthError::Denied(e)) => (400, done_page("Login failed", e)),
+            Err(_) => (
+                400,
+                done_page("Login failed", "AniList returned no authorization."),
+            ),
+        };
+        respond(&mut stream, code, &html).await;
+        Some(result)
+    }
+}
+
+/// Parse the `code=..` (or `error=..`) query of an authorization code redirect.
+fn code_from_params(params: &str) -> Result<Callback, AuthError> {
+    let (mut code, mut error) = (None, None);
+    for (k, v) in url::form_urlencoded::parse(params.as_bytes()) {
+        match k.as_ref() {
+            "code" => code = Some(v.into_owned()),
+            "error_description" | "message" => error = Some(v.into_owned()),
+            "error" if error.is_none() => error = Some(v.into_owned()),
+            _ => {}
         }
+    }
+    match (code, error) {
+        (Some(c), _) if !c.is_empty() => Ok(Callback::Code(c)),
+        (_, Some(e)) => Err(AuthError::Denied(e)),
+        _ => Err(AuthError::NoToken),
     }
 }
 
@@ -343,13 +489,17 @@ mod tests {
 
     #[test]
     fn authorize_url_shape() {
-        let u = authorize_url("1234", None);
         assert_eq!(
-            u,
-            "https://anilist.co/api/v2/oauth/authorize?client_id=1234&response_type=token"
+            authorize_url(CLIENT_ID, REDIRECT_URI, Grant::AuthorizationCode),
+            "https://anilist.co/api/v2/oauth/authorize?client_id=15298\
+             &redirect_uri=http%3A%2F%2F127.0.0.1%3A47653%2Fcallback&response_type=code"
         );
-        let u = authorize_url("1", Some("http://127.0.0.1:47653/callback"));
-        assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A47653%2Fcallback"));
+        assert!(
+            authorize_url("1", REDIRECT_URI, Grant::Implicit).ends_with("&response_type=token")
+        );
+        // The listener's default redirect is the registered one.
+        assert_eq!(LoopbackConfig::default().port, 47653);
+        assert!(REDIRECT_URI.ends_with(&LoopbackConfig::default().path));
     }
 
     #[test]
@@ -403,7 +553,7 @@ mod tests {
             server.redirect_uri(),
             format!("http://127.0.0.1:{}/callback", addr.port())
         );
-        let waiter = tokio::spawn(server.wait_for_token(Duration::from_secs(10), || 5000));
+        let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 5000));
 
         // 1. Browser lands on the callback: gets the fragment-forwarding page.
         let page = get(addr, "/callback").await;
@@ -421,9 +571,144 @@ mod tests {
         )
         .await;
         assert!(ok.starts_with("HTTP/1.1 200"));
-        let tok = waiter.await.unwrap().unwrap();
+        let Callback::Token(tok) = waiter.await.unwrap().unwrap() else {
+            panic!("expected a token");
+        };
         assert_eq!(tok.token, "abc.def.ghi");
         assert_eq!(tok.expires_at, Some(5000 + 3600));
+    }
+
+    #[tokio::test]
+    async fn loopback_captures_authorization_code() {
+        let server = LoopbackServer::bind(&LoopbackConfig {
+            port: 0,
+            path: "/callback".into(),
+        })
+        .await
+        .unwrap();
+        let addr = server.local_addr();
+        let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 0));
+        let ok = get(addr, "/callback?code=def50200abc%2B1").await;
+        assert!(ok.starts_with("HTTP/1.1 200"));
+        assert!(ok.contains("Signed in"));
+        assert_eq!(
+            waiter.await.unwrap(),
+            Ok(Callback::Code("def50200abc+1".into()))
+        );
+
+        let server = LoopbackServer::bind(&LoopbackConfig {
+            port: 0,
+            path: "/callback".into(),
+        })
+        .await
+        .unwrap();
+        let addr = server.local_addr();
+        let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 0));
+        let r = get(
+            addr,
+            "/callback?error=access_denied&error_description=The+user+denied+the+request",
+        )
+        .await;
+        assert!(r.starts_with("HTTP/1.1 400"));
+        assert_eq!(
+            waiter.await.unwrap(),
+            Err(AuthError::Denied("The user denied the request".into()))
+        );
+    }
+
+    /// One-shot token endpoint: replies `status`/`body` and returns the request it got.
+    async fn token_endpoint(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/api/v2/oauth/token",
+            listener.local_addr().unwrap()
+        );
+        let handle = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = s.read(&mut buf).await.unwrap();
+                data.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&data).to_string();
+                if let Some(i) = text.find("\r\n\r\n") {
+                    let len = text[..i]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= i + 4 + len {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&data).to_string()
+        });
+        (url, handle)
+    }
+
+    #[tokio::test]
+    async fn exchange_posts_code_and_reads_token() {
+        let (url, req) = token_endpoint(
+            "200 OK",
+            r#"{"token_type":"Bearer","expires_in":31536000,"access_token":"jwt.tok.en","refresh_token":"r"}"#,
+        )
+        .await;
+        let http = reqwest::Client::new();
+        let t = exchange_code_at(&http, &url, "15298", "s3cret", REDIRECT_URI, "abc", 1000)
+            .await
+            .unwrap();
+        assert_eq!(t.token, "jwt.tok.en");
+        assert_eq!(t.expires_at, Some(1000 + 31_536_000));
+
+        let req = req.await.unwrap();
+        assert!(req.starts_with("POST /api/v2/oauth/token "));
+        let body: serde_json::Value =
+            serde_json::from_str(req.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "grant_type": "authorization_code",
+                "client_id": "15298",
+                "client_secret": "s3cret",
+                "redirect_uri": REDIRECT_URI,
+                "code": "abc",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn exchange_reports_errors() {
+        let (url, _req) = token_endpoint(
+            "400 Bad Request",
+            r#"{"error":"invalid_request","error_description":"The authorization code has expired","hint":"x"}"#,
+        )
+        .await;
+        let r = exchange_code_at(&reqwest::Client::new(), &url, "1", "s", "r", "c", 0).await;
+        assert_eq!(
+            r,
+            Err(AuthError::Exchange(
+                "The authorization code has expired".into()
+            ))
+        );
+
+        let (url, _req) = token_endpoint("500 Internal Server Error", "oops").await;
+        let r = exchange_code_at(&reqwest::Client::new(), &url, "1", "s", "r", "c", 0).await;
+        assert_eq!(r, Err(AuthError::Exchange("HTTP 500".into())));
     }
 
     #[tokio::test]
@@ -436,7 +721,7 @@ mod tests {
         .unwrap();
         let addr = server.local_addr();
         assert!(server.redirect_uri().ends_with("/cb"));
-        let waiter = tokio::spawn(server.wait_for_token(Duration::from_secs(10), || 0));
+        let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 0));
         let r = get(addr, "/cb/token?error=access_denied&error_description=No").await;
         assert!(r.starts_with("HTTP/1.1 400"));
         assert_eq!(waiter.await.unwrap(), Err(AuthError::Denied("No".into())));
@@ -447,7 +732,9 @@ mod tests {
         })
         .await
         .unwrap();
-        let r = server.wait_for_token(Duration::from_millis(50), || 0).await;
+        let r = server
+            .wait_for_callback(Duration::from_millis(50), || 0)
+            .await;
         assert_eq!(r, Err(AuthError::Timeout));
     }
 }

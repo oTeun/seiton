@@ -12,9 +12,6 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct AccountSettings {
     pub username: String,
-    /// AniList API client id registered by the owner (implicit grant). Its redirect URL must
-    /// be `http://127.0.0.1:47653/callback` for the loopback login; token paste works with any.
-    pub client_id: String,
     /// SET-ACC-02: automatic synchronization.
     pub sync_enabled: bool,
     pub sync_at_startup: bool,
@@ -24,7 +21,6 @@ impl Default for AccountSettings {
     fn default() -> Self {
         Self {
             username: String::new(),
-            client_id: String::new(),
             sync_enabled: true,
             sync_at_startup: true,
         }

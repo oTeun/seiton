@@ -58,7 +58,7 @@ iscc /DAppVersion=0.1.0 /DSourceDir=<folder with seiton.exe, LICENSE, THIRD_PART
 
 ## Architecture and rules
 
-Read `docs/ARCHITECTURE.md` and `docs/HANDOVER.md` first. In short:
+Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` ("Decisions"). In short:
 
 - Pure logic in `seiton-core`/`seiton-parse`/`seiton-matching`; IO in the service crates;
   gpui only in `seiton-ui` and the app. OS-specific code only in `seiton-platform`.
@@ -67,6 +67,22 @@ Read `docs/ARCHITECTURE.md` and `docs/HANDOVER.md` first. In short:
 - UI: Zeron theme tokens from `seiton_ui::theme`; text sizes via
   `.text_size(ui_size(layout::TEXT_*))`, never `px()` for text.
 - Budgets: cold start < 400 ms, < 120 MB RSS with 1000 entries, release exe < 30 MB
-  (the release workflow fails above 30 MB).
+  (the release workflow fails above 30 MB). Last measured (2026-09, `seed --bulk 1000`):
+  exe 16 MB; first frame 376-396 ms from `main` (~310 ms of it is gpui's D3D/DirectWrite
+  init and window creation; `--debug` logs `startup:` stages); ~75 MB idle, ~105 MB after
+  scrolling 501 cards.
 - After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with
   `python scripts/crate_notices.py`.
+
+## Reference sources
+
+Seiton ports behaviour from these projects; clone them outside the repo when you need them.
+`docs/recon/` already quotes the relevant constants and algorithms with source paths (and has
+Taiga's `res/menu.xml`, which shallow clones miss), so check it first.
+
+```sh
+git clone --depth 1 https://github.com/erengy/taiga    # src/v1 = legacy app, src/gui = Qt rewrite
+git clone --depth 1 https://github.com/zeronsh/zeron   # MIT; design reference only
+git clone --depth 1 https://github.com/5rahim/seanime  # internal/library/{scanner,anime}, internal/util/comparison
+git clone https://github.com/5rahim/habari && git -C habari checkout v0.1.12
+```

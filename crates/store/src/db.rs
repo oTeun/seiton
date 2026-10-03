@@ -4,7 +4,7 @@
 use crate::error::{Result, StoreError};
 use crate::migrations;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -36,6 +36,40 @@ fn configure(conn: &Connection, wal: bool) -> Result<()> {
     Ok(())
 }
 
+/// `seiton.sqlite.v2.bak`: the copy kept before migrating a schema-2 database.
+pub fn backup_path(db: &Path, version: u32) -> PathBuf {
+    let mut name = db.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".v{version}.bak"));
+    db.with_file_name(name)
+}
+
+/// Write a consistent copy of `conn`'s database to `to` (which must not exist).
+pub(crate) fn snapshot(conn: &Connection, to: &Path) -> Result<()> {
+    conn.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+    Ok(())
+}
+
+/// Before migrating an existing database, keep it as [`backup_path`] so the build that
+/// wrote it can still be restored. A failed backup is logged; it never blocks startup.
+fn backup_before_migrating(conn: &Connection, path: &Path) {
+    let current = match migrations::current_version(conn) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("schema version unreadable, no backup: {e}");
+            return;
+        }
+    };
+    if current == 0 || current >= migrations::latest_version() {
+        return;
+    }
+    let bak = backup_path(path, current);
+    let _ = std::fs::remove_file(&bak);
+    match snapshot(conn, &bak) {
+        Ok(()) => tracing::info!("backed up schema {current} to {}", bak.display()),
+        Err(e) => tracing::warn!("backup before migrating failed: {e}"),
+    }
+}
+
 impl Store {
     /// Open (creating and migrating) the database file at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Store> {
@@ -45,6 +79,7 @@ impl Store {
         }
         let mut writer = Connection::open(path)?;
         configure(&writer, true)?;
+        backup_before_migrating(&writer, path);
         migrations::run(&mut writer, migrations::MIGRATIONS)?;
         let mut readers = Vec::with_capacity(READERS);
         for _ in 0..READERS {

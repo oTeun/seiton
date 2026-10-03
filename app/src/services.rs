@@ -74,8 +74,17 @@ pub fn data_dirs() -> Result<DataDirs, String> {
             .and_then(|exe| exe.parent().map(PathBuf::from))
             .and_then(|dir| DataDirs::portable_override(&dir))
     });
-    let dirs = DataDirs::resolve(portable.as_deref()).map_err(|e| e.to_string())?;
+    let mut dirs = DataDirs::resolve(portable.as_deref()).map_err(|e| e.to_string())?;
     dirs.ensure().map_err(|e| e.to_string())?;
+    // A PR test build works on its own copy of the data, so it can never migrate the
+    // database the installed Seiton (or another test build) uses.
+    if portable.is_none()
+        && let Some(tag) = seiton_store::test_build_tag(env!("CARGO_PKG_VERSION"))
+    {
+        let test = dirs.test_build(&tag);
+        test.seed_from(&dirs).map_err(|e| e.to_string())?;
+        dirs = test;
+    }
     Ok(dirs)
 }
 

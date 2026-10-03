@@ -1,6 +1,7 @@
-//! Now Playing page (NAV-12): what mpv plays, how the file name was parsed and matched, and
-//! the update session (phase and its buttons). The bar under the content stays the compact
-//! view; this page shows the details.
+//! Now Playing page (NAV-12): the anime that is playing (poster, episode, playback progress
+//! and the list update), candidates when it was not recognized, and a collapsed Details
+//! section with the file, parse and match (#28). The bar under the content stays the compact
+//! view.
 
 use gpui::{
     Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
@@ -8,7 +9,8 @@ use gpui::{
 };
 use seiton_player::{ConfirmReason, DenyReason, Phase};
 use seiton_ui::button::{btn_ghost, btn_primary};
-use seiton_ui::icons::Icon;
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
@@ -58,6 +60,19 @@ fn value(theme: &Theme, text: impl Into<SharedString>) -> gpui::AnyElement {
         .into_any_element()
 }
 
+/// `m:ss`, or `h:mm:ss` from an hour.
+pub fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Poster width of the hero area.
+const POSTER_W: f32 = 120.0;
+
 impl Shell {
     pub(crate) fn now_playing_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let state = self.state.read(cx);
@@ -66,112 +81,194 @@ impl Shell {
         let phase = now.phase();
         let recognized = now.recognized.clone();
         let unrecognized = now.unrecognized.clone();
+        let position = now.position;
         let (path, media_title) = now.media.clone().unwrap_or((None, None));
         let detection = state.settings.recognition.detection_enabled;
+        let anime = recognized.as_ref().and_then(|r| {
+            state
+                .row(r.anime_id)
+                .map(|row| row.anime.clone())
+                .or_else(|| state.services.store.get_anime(r.anime_id).ok().flatten())
+        });
+        let details_open = self.pages.play.details_open;
 
         let mut body = div().flex().flex_col().gap(px(12.0));
-        let player = settings_card(theme)
-            .child(setting_row(
-                theme,
-                "mpv",
-                if detection {
-                    "Seiton listens to mpv's IPC pipe for what is playing."
-                } else {
-                    "Detection is turned off in Settings > Recognition."
-                },
-                value(
-                    theme,
-                    if connected {
-                        "Connected"
-                    } else {
-                        "Not running"
-                    },
-                ),
-            ))
-            .when_some(path.clone(), |el, p| {
-                el.child(setting_row(theme, "File", "", value(theme, p)))
-            })
-            .when_some(media_title.clone(), |el, t| {
-                el.child(setting_row(theme, "Media title", "", value(theme, t)))
-            });
-        body = body
-            .child(super::section_title(theme, "Player"))
-            .child(player);
 
         if recognized.is_none() && unrecognized.is_none() {
-            // Centred under the 720 px cards above, not the whole page.
+            // Only say something when the user can act on it.
+            let hint = if !detection {
+                "Detection is turned off in Settings > Recognition."
+            } else if connected {
+                "mpv is open. Play an episode and it shows up here."
+            } else {
+                "Play an episode in mpv (or use Play next on a list entry) and it shows up here."
+            };
             return body.child(div().max_w(px(720.0)).flex().child(empty_state(
                 theme,
                 Icon::Play,
                 "Nothing playing",
-                "Play an episode in mpv (or use Play next on a list entry) and it shows up here.",
+                hint,
             )));
         }
 
-        // ---- recognition details ----
         let name = path
             .as_deref()
             .and_then(|p| std::path::Path::new(p).file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .or(media_title.clone())
             .unwrap_or_default();
-        let parsed = seiton_matching::ParsedData::parse(&name);
-        let or_dash = |s: &str| {
-            if s.is_empty() {
-                "-".to_string()
-            } else {
-                s.to_string()
-            }
-        };
-        let episode = if parsed.episode_range.is_empty() {
-            or_dash(&parsed.episode)
-        } else {
-            parsed.episode_range.join("-")
-        };
-        let mut rec = settings_card(theme)
-            .child(setting_row(
-                theme,
-                "Parsed title",
-                "From the file name (habari parser).",
-                value(theme, or_dash(&parsed.title)),
-            ))
-            .child(setting_row(theme, "Episode", "", value(theme, episode)))
-            .child(setting_row(
-                theme,
-                "Season",
-                "",
-                value(theme, or_dash(&parsed.season)),
-            ))
-            .child(setting_row(
-                theme,
-                "Release group",
-                "",
-                value(theme, or_dash(&parsed.release_group)),
-            ));
-        rec = match (&recognized, &unrecognized) {
-            (Some(r), _) => {
-                let id = r.anime_id;
-                rec.child(setting_row(
+
+        // ---- hero: poster, title, episode, progress and the update action ----
+        let progress = position.map(|(t, d)| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(super::progress_bar(
                     theme,
-                    "Matched anime",
-                    &format!("AniList #{}", id.0),
-                    btn_ghost(theme, r.title.clone())
-                        .id("np-page-details")
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
-                        .into_any_element(),
+                    t.max(0.0) as u32,
+                    Some(d.max(0.0) as u32),
                 ))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .child(format!("{} / {}", clock(t), clock(d))),
+                )
+        });
+        let hero = match &recognized {
+            Some(r) => {
+                let id = r.anime_id;
+                let total = r.total.map_or("?".to_string(), |t| t.to_string());
+                let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
+                let problem = matches!(phase, Phase::Confirming(ConfirmReason::SkipsAhead));
+                let update_now = matches!(
+                    phase,
+                    Phase::Countdown { .. } | Phase::WaitingForClose | Phase::Confirming(_)
+                );
+                let buttons = div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .when(update_now, |el| {
+                        el.child(
+                            btn_primary(theme, "Update now")
+                                .id("np-page-update")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.accept_update(cx))
+                                })),
+                        )
+                    })
+                    // Cancelled from the now bar: still possible to update from here.
+                    .when(matches!(phase, Phase::Cancelled), |el| {
+                        el.child(
+                            btn_ghost(theme, "Update")
+                                .id("np-page-update-late")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.accept_update(cx))
+                                })),
+                        )
+                    });
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(20.0))
+                    .child(
+                        div()
+                            .id("np-page-poster")
+                            .flex_none()
+                            .cursor_pointer()
+                            .child(poster(
+                                theme,
+                                ("np-page-poster-img", id.0 as usize),
+                                source,
+                                POSTER_W,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("np-page-title")
+                                    .cursor_pointer()
+                                    .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(r.title.clone())
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.open_details(id, cx)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_TITLE))
+                                    .text_color(theme.text_muted)
+                                    .child(format!("Episode {} / {total}", r.number)),
+                            )
+                            .children(progress)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .child(buttons)
+                                    .child(
+                                        div()
+                                            .text_size(ui_size(layout::TEXT_SMALL))
+                                            .text_color(if problem {
+                                                theme.warning
+                                            } else {
+                                                theme.text_muted
+                                            })
+                                            .child(phase_text(phase)),
+                                    ),
+                            ),
+                    )
             }
-            (None, Some(_)) => rec.child(setting_row(
-                theme,
-                "Matched anime",
-                "Pick it below, or right-click it in your list and choose \"This is what's                  playing\".",
-                value(theme, "Not recognized"),
-            )),
-            _ => rec,
+            None => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Not recognized"),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(name.clone())),
+                )
+                .children(progress)
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .child(
+                            "Pick it below, or right-click it in your list and choose \
+                             \"This is what's playing\".",
+                        ),
+                ),
         };
-        body = body
-            .child(super::section_title(theme, "Recognition"))
-            .child(rec);
+        body = body.child(
+            settings_card(theme)
+                .max_w(px(720.0))
+                .child(div().p(px(16.0)).child(hero)),
+        );
 
         // ---- NP-12: candidates for unrecognized media ----
         if unrecognized.is_some() {
@@ -202,59 +299,99 @@ impl Shell {
                 .child(settings_card(theme).overflow_hidden().child(rows));
         }
 
-        // ---- update session ----
-        if let Some(r) = recognized {
-            let total = r.total.map_or("?".to_string(), |t| t.to_string());
-            let buttons = div()
+        // ---- details: file, parse and match, collapsed by default ----
+        body = body.child(
+            div()
+                .id("np-page-details-toggle")
+                .max_w(px(720.0))
                 .flex()
                 .flex_row()
-                .gap(px(6.0))
-                .when(
-                    matches!(
-                        phase,
-                        Phase::Countdown { .. } | Phase::WaitingForClose | Phase::Confirming(_)
-                    ),
-                    |el| {
-                        el.child(
-                            btn_primary(theme, "Update now")
-                                .id("np-page-update")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.accept_update(cx))
-                                })),
-                        )
-                        .child(
-                            btn_ghost(theme, "Cancel")
-                                .id("np-page-cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.cancel_update(cx))
-                                })),
-                        )
-                    },
-                )
-                .when(matches!(phase, Phase::Cancelled), |el| {
-                    el.child(
-                        btn_ghost(theme, "Update")
-                            .id("np-page-update-late")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.accept_update(cx))
-                            })),
-                    )
-                })
-                .into_any_element();
-            body = body
-                .child(super::section_title(theme, "List update"))
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .hover(|s| s.text_color(theme.text))
                 .child(
-                    settings_card(theme)
-                        .child(setting_row(
-                            theme,
-                            &format!("Episode {}/{}", r.number, total),
-                            &phase_text(phase),
-                            buttons,
-                        ))
-                        .child(div().h(px(4.0))),
-                );
+                    icon(if details_open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    })
+                    .size(px(12.0)),
+                )
+                .child("Details")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pages.play.details_open = !this.pages.play.details_open;
+                    cx.notify();
+                })),
+        );
+        if !details_open {
+            return body;
         }
-        body
+        let parsed = seiton_matching::ParsedData::parse(&name);
+        let or_dash = |s: &str| {
+            if s.is_empty() {
+                "-".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        let episode = if parsed.episode_range.is_empty() {
+            or_dash(&parsed.episode)
+        } else {
+            parsed.episode_range.join("-")
+        };
+        let matched = match &recognized {
+            Some(r) => format!("{} (AniList #{})", r.title, r.anime_id.0),
+            None => "Not recognized".into(),
+        };
+        let details = settings_card(theme)
+            .child(setting_row(
+                theme,
+                "mpv",
+                "",
+                value(
+                    theme,
+                    if connected {
+                        "Connected"
+                    } else {
+                        "Not running"
+                    },
+                ),
+            ))
+            .when_some(path, |el, p| {
+                el.child(setting_row(theme, "File", "", value(theme, p)))
+            })
+            .when_some(media_title, |el, t| {
+                el.child(setting_row(theme, "Media title", "", value(theme, t)))
+            })
+            .child(setting_row(
+                theme,
+                "Parsed title",
+                "",
+                value(theme, or_dash(&parsed.title)),
+            ))
+            .child(setting_row(theme, "Episode", "", value(theme, episode)))
+            .child(setting_row(
+                theme,
+                "Season",
+                "",
+                value(theme, or_dash(&parsed.season)),
+            ))
+            .child(setting_row(
+                theme,
+                "Release group",
+                "",
+                value(theme, or_dash(&parsed.release_group)),
+            ))
+            .child(setting_row(
+                theme,
+                "Matched anime",
+                "",
+                value(theme, matched),
+            ));
+        body.child(details)
     }
 }
 
@@ -272,5 +409,13 @@ mod tests {
             "Updating in 1:15"
         );
         assert!(phase_text(Phase::Denied(DenyReason::OutsideLibrary)).contains("library"));
+    }
+
+    #[test]
+    fn clocks() {
+        assert_eq!(clock(754.9), "12:34");
+        assert_eq!(clock(5.0), "0:05");
+        assert_eq!(clock(3725.0), "1:02:05");
+        assert_eq!(clock(-3.0), "0:00");
     }
 }

@@ -13,7 +13,6 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
-use seiton_core::AnimeId;
 use seiton_store::settings::ColumnState;
 use seiton_torrent::download::DownloadState;
 use seiton_torrent::model::{FilterTrace, SeriesStatus};
@@ -2243,16 +2242,6 @@ impl Shell {
             div().child(card),
         ))
     }
-}
-
-/// Anime the user can pick in torrent dialogs: list entries, sorted by title.
-pub(crate) fn list_anime(s: &AppState, filter: &str) -> Vec<(AnimeId, SharedString)> {
-    let f = filter.to_lowercase();
-    s.rows
-        .iter()
-        .filter(|r| f.is_empty() || r.title.to_lowercase().contains(&f))
-        .map(|r| (r.anime.id, r.title.clone()))
-        .collect()
 }
 
 /// A text input with a label (dialog forms).

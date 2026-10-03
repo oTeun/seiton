@@ -9,11 +9,12 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::InputState;
+use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
 use seiton_torrent::AnimeLookup as _;
 use seiton_torrent::download::FileSelection;
 use seiton_torrent::filter;
+use seiton_torrent::magnet::TorrentFileEntry;
 use seiton_torrent::repo::AnimePrefs;
 use seiton_torrent::search::{
     DownloadInfo, SmartSearchOptions, TorrentPreview, download_info, provider_settings,
@@ -23,6 +24,7 @@ use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::dialog::{dialog_card, dialog_title, modal, text_tooltip};
+use seiton_ui::i18n::tr;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
@@ -56,6 +58,26 @@ pub struct FindDrawer {
     use_first_synonym: bool,
     fansub: String,
     generation: u64,
+    /// "Search across providers" (9.7): extra providers after the main one.
+    across: bool,
+    extra: Vec<String>,
+    /// Bumped on every query/episode edit; a search runs 500 ms after the last one.
+    debounce: u64,
+    /// "Select files..." (14.6) for the selected result.
+    files: Option<FilesView>,
+    /// "Add to my list (Planning)" (14.6, D-38); shown when the anime is not in the list.
+    add_to_list: bool,
+    in_list: bool,
+    api_client: bool,
+}
+
+struct FilesView {
+    /// Result index the list belongs to.
+    index: usize,
+    loading: bool,
+    files: Result<Vec<TorrentFileEntry>, String>,
+    /// Unchecked file indices (sent as `Deselect`).
+    unchecked: Vec<u32>,
 }
 
 fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
@@ -119,13 +141,31 @@ impl Shell {
         let smart = provider_settings(&provider, has_search).can_smart_search;
         let prefs = svc.anime_prefs(id);
         let dest = self.default_destination(id, cx);
+        let (in_list, api_client) = {
+            let s = self.state.read(cx);
+            (
+                s.row(id).is_some(),
+                s.torrent.settings.download.client != seiton_torrent::ClientKind::External,
+            )
+        };
+        let query = new_input(window, cx, "");
+        let episode_input = new_input(window, cx, &episode.to_string());
+        // Query and episode searches are debounced by 500 ms (9.7).
+        for input in [&query, &episode_input] {
+            cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.debounce_find(cx);
+                }
+            })
+            .detach();
+        }
         self.pages.torrents.find = Some(FindDrawer {
             media_id: id,
             title: view.preferred_title.clone().into(),
             provider,
             smart,
-            query: new_input(window, cx, ""),
-            episode: new_input(window, cx, &episode.to_string()),
+            query,
+            episode: episode_input,
             resolution: String::new(),
             batch,
             best: false,
@@ -142,17 +182,96 @@ impl Shell {
             use_first_synonym: prefs.use_first_synonym,
             fansub: filter::fansub_preference_text(&svc.fansub_groups(id)),
             generation: 0,
+            across: false,
+            extra: Vec::new(),
+            debounce: 0,
+            files: None,
+            add_to_list: !in_list,
+            in_list,
+            api_client,
         });
         self.run_find(false, cx);
+    }
+
+    fn debounce_find(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.pages.torrents.find.as_mut() else {
+            return;
+        };
+        d.debounce += 1;
+        let ticket = d.debounce;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .pages
+                    .torrents
+                    .find
+                    .as_ref()
+                    .is_some_and(|d| d.debounce == ticket)
+                {
+                    this.run_find(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// "Select files...": read the file list of the selected result's `.torrent`.
+    fn load_find_files(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.pages.torrents.find.as_mut() else {
+            return;
+        };
+        let Some(&index) = d.selected.first() else {
+            return;
+        };
+        let Some(link) = d.results.get(index).map(|p| p.torrent.item.link.clone()) else {
+            return;
+        };
+        d.files = Some(FilesView {
+            index,
+            loading: true,
+            files: Ok(Vec::new()),
+            unchecked: Vec::new(),
+        });
+        let svc = self.state.read(cx).services.torrents.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, async move { svc.torrent_files(&link).await });
+        cx.spawn(async move |this, cx| {
+            let r = match task.await {
+                Ok(r) => r,
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(f) = this
+                    .pages
+                    .torrents
+                    .find
+                    .as_mut()
+                    .and_then(|d| d.files.as_mut())
+                    .filter(|f| f.index == index)
+                {
+                    f.loading = false;
+                    f.files = r;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn run_find(&mut self, fresh: bool, cx: &mut Context<Self>) {
         let Some(d) = self.pages.torrents.find.as_mut() else {
             return;
         };
+        let mut providers = vec![d.provider.clone()];
+        if d.across {
+            providers.extend(d.extra.iter().filter(|p| **p != d.provider).cloned());
+        }
         let req = SearchRequest {
             media_id: d.media_id,
-            providers: vec![d.provider.clone()],
+            providers,
             smart: d.smart,
             options: SmartSearchOptions {
                 query: d.query.read(cx).value().trim().to_string(),
@@ -213,11 +332,29 @@ impl Shell {
             return;
         }
         let dest = read_input(&d.destination, cx);
-        let selection = (d.smart_select && torrents.len() == 1 && torrents[0].is_batch)
-            .then(|| FileSelection::Episodes(d.info.episodes_to_download.clone()));
+        let smart = d.smart_select && torrents.len() == 1 && torrents[0].is_batch;
+        let deselect = d
+            .files
+            .as_ref()
+            .filter(|f| torrents.len() == 1 && d.selected.first() == Some(&f.index))
+            .map(|f| f.unchecked.clone())
+            .filter(|u| !u.is_empty());
+        let selection = if smart {
+            Some(FileSelection::Episodes(d.info.episodes_to_download.clone()))
+        } else {
+            deselect.map(FileSelection::Deselect)
+        };
         let n = torrents.len();
         let media = d.media_id;
+        let add_to_list = d.add_to_list && !d.in_list;
         self.state.update(cx, |s, cx| {
+            if add_to_list {
+                for t in &torrents {
+                    s.torrent
+                        .pending_list_add
+                        .insert(t.item.title.clone(), media);
+                }
+            }
             s.services.torrents.download_results(
                 &torrents,
                 Some(media),
@@ -350,6 +487,48 @@ impl Shell {
                 .child(smart_el)
                 .into_any_element()
         };
+        let across_el = switch(
+            "find-across",
+            "Search across providers",
+            d.across,
+            true,
+            |d| d.across = !d.across,
+            cx,
+        );
+        let extra_chips = d.across.then(|| {
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .child(caption(&theme, tr("Also search:")))
+                .children(sources.iter().filter(|(id, _, _)| *id != d.provider).map(
+                    |(id, name, _)| {
+                        let on = d.extra.contains(id);
+                        let id2 = id.clone();
+                        if on {
+                            badge_accent(&theme, name.clone())
+                        } else {
+                            badge(&theme, name.clone())
+                        }
+                        .id(ElementId::from(SharedString::from(format!(
+                            "find-extra-{id}"
+                        ))))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(d) = this.pages.torrents.find.as_mut() {
+                                if let Some(p) = d.extra.iter().position(|x| *x == id2) {
+                                    d.extra.remove(p);
+                                } else {
+                                    d.extra.push(id2.clone());
+                                }
+                            }
+                            this.run_find(false, cx);
+                        }))
+                    },
+                ))
+        });
         let options = div()
             .flex()
             .flex_row()
@@ -358,6 +537,7 @@ impl Shell {
             .gap(px(10.0))
             .child(labeled(&theme, "Provider", provider_sel))
             .child(smart_el)
+            .child(across_el)
             .when(d.smart, |el| {
                 el.child(
                     div()
@@ -471,6 +651,10 @@ impl Shell {
                             } else {
                                 d.selected.push(i);
                             }
+                            // The file list belongs to a single selected torrent.
+                            if d.selected.len() != 1 {
+                                d.files = None;
+                            }
                         }
                         cx.notify();
                     })),
@@ -499,6 +683,100 @@ impl Shell {
             && d.info.can_batch
             && !d.info.episodes_to_download.is_empty()
             && !d.info.batch_all;
+        // "Select files..." (14.6): API clients, one torrent, no smart select.
+        let can_pick_files = n == 1
+            && d.api_client
+            && !(can_smart_select && d.smart_select)
+            && d.results.get(d.selected[0]).is_some_and(|p| {
+                !p.torrent.item.link.is_empty() && !p.torrent.item.link.starts_with("magnet:")
+            });
+        let files_view = d
+            .files
+            .as_ref()
+            .filter(|f| n == 1 && f.index == d.selected[0])
+            .map(|f| {
+                let body: AnyElement = if f.loading {
+                    caption(&theme, tr("Reading the torrent file...")).into_any_element()
+                } else {
+                    match &f.files {
+                        Err(e) => notice_chip(&theme, true, e.clone()).into_any_element(),
+                        Ok(files) => {
+                            let total = files.len();
+                            let kept = total - f.unchecked.len().min(total);
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(caption(&theme, format!("{kept} of {total} files selected")))
+                                .child(
+                                    div()
+                                        .id("find-files")
+                                        .max_h(px(180.0))
+                                        .overflow_y_scroll()
+                                        .children(files.iter().map(|file| {
+                                            let idx = file.index;
+                                            let on = !f.unchecked.contains(&idx);
+                                            div()
+                                                .id(ElementId::from(SharedString::from(format!(
+                                                    "find-file-{idx}"
+                                                ))))
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .py(px(3.0))
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(wash(0.03)))
+                                                .child(checkbox(&theme, on))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(ui_size(layout::TEXT_SMALL))
+                                                        .child(SharedString::from(
+                                                            file.path.clone(),
+                                                        )),
+                                                )
+                                                .child(caption(
+                                                    &theme,
+                                                    seiton_torrent::util::format_size(file.size),
+                                                ))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(f) = this
+                                                        .pages
+                                                        .torrents
+                                                        .find
+                                                        .as_mut()
+                                                        .and_then(|d| d.files.as_mut())
+                                                    {
+                                                        if let Some(p) = f
+                                                            .unchecked
+                                                            .iter()
+                                                            .position(|x| *x == idx)
+                                                        {
+                                                            f.unchecked.remove(p);
+                                                        } else {
+                                                            f.unchecked.push(idx);
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                        })),
+                                )
+                                .into_any_element()
+                        }
+                    }
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .p(px(8.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(hairline(0.08))
+                    .child(body)
+            });
         let footer = div()
             .flex()
             .flex_col()
@@ -513,6 +791,35 @@ impl Shell {
                     |d| d.smart_select = !d.smart_select,
                     cx,
                 ))
+            })
+            .when(can_pick_files && files_view.is_none(), |el| {
+                el.child(
+                    div().flex().flex_row().child(
+                        btn_ghost(&theme, tr("Select files..."))
+                            .id("find-select-files")
+                            .on_click(cx.listener(|this, _, _, cx| this.load_find_files(cx))),
+                    ),
+                )
+            })
+            .children(files_view.filter(|_| can_pick_files))
+            .when(!d.in_list, |el| {
+                el.child(
+                    div()
+                        .id("find-add-list")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .child(checkbox(&theme, d.add_to_list))
+                        .child(caption(&theme, tr("Add to my list (Planning)")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(d) = this.pages.torrents.find.as_mut() {
+                                d.add_to_list = !d.add_to_list;
+                            }
+                            cx.notify();
+                        })),
+                )
             })
             .child(
                 div()
@@ -647,6 +954,7 @@ impl Shell {
             .id("find-card")
             .child(dialog_title(&theme, format!("Find torrents · {}", d.title)))
             .child(options)
+            .children(extra_chips)
             .child(query_row)
             .child(status)
             .child(

@@ -1,0 +1,184 @@
+//! Seiton: a lightweight, offline-first anime tracker.
+
+// No console window for release builds on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod actions;
+mod airing;
+mod app_menu;
+mod appearance;
+mod chrome;
+mod desktop;
+mod geometry;
+mod keymap;
+mod library_ops;
+mod nav;
+mod nowbar;
+mod pages;
+mod palette;
+mod playing;
+mod posters;
+mod searchbox;
+mod services;
+mod shell;
+mod sidebar;
+mod state;
+mod status;
+mod system;
+mod torrents;
+
+use gpui::{
+    App, AppContext as _, TitlebarOptions, WindowDecorations, WindowOptions, point, px, size,
+};
+use seiton_ui::theme::{Theme, layout};
+
+use crate::actions::Quit;
+use crate::shell::Shell;
+use crate::state::AppState;
+
+/// Process start, for the cold-start budget (first frame logged by the shell).
+pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Log how long startup took to reach `stage` (`--debug` shows it).
+pub fn startup_mark(stage: &str) {
+    if let Some(start) = STARTED.get() {
+        tracing::info!("startup: {stage} at {} ms", start.elapsed().as_millis());
+    }
+}
+
+fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
+    let dirs = match services::data_dirs() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("Seiton cannot create its data directory: {e}");
+            std::process::exit(1);
+        }
+    };
+    let _log_guard = services::init_logging(&dirs);
+    let settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
+        tracing::warn!("settings.json unreadable, using defaults: {e}");
+        seiton_store::Settings::default()
+    });
+    let session = seiton_store::Session::load(&dirs.session_path()).unwrap_or_default();
+
+    startup_mark("settings loaded");
+    let preparing = std::thread::spawn({
+        let (dirs, settings) = (dirs.clone(), settings.clone());
+        move || {
+            let prepared = services::prepare(dirs, &settings);
+            startup_mark("store and list read");
+            prepared
+        }
+    });
+    let app = gpui_platform::application().with_assets(seiton_ui::Assets);
+    startup_mark("platform created");
+    app.run(move |cx: &mut App| {
+        startup_mark("gpui running");
+        gpui_tokio::init(cx);
+        let runtime = gpui_tokio::Tokio::handle(cx);
+        // SHELL-01: a second launch shows the running window and exits.
+        let instance = services::instance_name(dirs.root());
+        let show_requests = match runtime.block_on(seiton_platform::instance::claim(&instance)) {
+            Ok(seiton_platform::instance::Claim::Secondary) => {
+                cx.quit();
+                return;
+            }
+            Ok(seiton_platform::instance::Claim::Primary(rx)) => Some(rx),
+            Err(e) => {
+                tracing::warn!("single instance check failed: {e}");
+                None
+            }
+        };
+        let prepared = preparing
+            .join()
+            .unwrap_or_else(|_| Err("startup thread panicked".into()));
+        let services::Prepared {
+            services,
+            events,
+            torrent_events,
+            list,
+        } = match prepared {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::error!("startup failed: {e}");
+                eprintln!("Seiton could not start: {e}");
+                cx.quit();
+                return;
+            }
+        };
+        services::spawn_sync(&services, &runtime);
+        startup_mark("services started");
+        seiton_ui::init(cx);
+        // SHELL-13: before any text is built.
+        if let Err(e) = seiton_ui::i18n::set_language(
+            &settings.app.language,
+            Some(&dirs.root().join("locales")),
+        ) {
+            tracing::warn!("language {:?}: {e}", settings.app.language);
+        }
+        appearance::init(&settings.appearance, cx);
+        actions::bind_keys(cx);
+        keymap::init(&settings.shortcuts, cx);
+        app_menu::init(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        // Closing the last window ends the process (close-to-tray keeps the window alive).
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let state = cx.new(|_| AppState::new(services, settings, session, list));
+        startup_mark("list loaded");
+        state::pump_events(&state, events, cx);
+        torrents::start(&state, torrent_events, &runtime, cx);
+        open_main_window(state.clone(), cx);
+        startup_mark("window open");
+        desktop::init(&state, show_requests, cx);
+        // SHELL-04/09/10/12, SYNC-11, AIR-06: notification clicks, title, updates, airing.
+        system::init(&state, cx);
+        startup_mark("tray ready");
+        playing::start_player(&state, cx);
+        startup_mark("player watching");
+        state.update(cx, |s, cx| s.start_library(cx));
+        startup_mark("app ready");
+        cx.activate(true);
+    });
+}
+
+fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
+    startup_mark("opening window");
+    let window_bounds = geometry::initial_bounds(&state.read(cx).session.window, cx);
+    let (min_w, min_h) = layout::WINDOW_MIN_SIZE;
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        window_min_size: Some(size(px(min_w), px(min_h))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Seiton".into()),
+            // We draw our own titlebar; macOS keeps its traffic lights, inset to
+            // centre on the 38 px strip (see `layout::TITLEBAR_TOP_PAD`).
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.0), px(14.0))),
+        }),
+        app_owns_titlebar_drag: true,
+        // Linux: request client-side decorations; the shell draws the caption
+        // buttons and resize strips itself.
+        window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+        window_background: Theme::of(cx).window_background(),
+        app_id: Some("seiton".into()),
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        startup_mark("native window created");
+        appearance::observe_window(window, cx);
+        let shell = cx.new(|cx| Shell::new(state, window, cx));
+        shell.update(cx, |shell, cx| {
+            shell.focus(window, cx);
+            shell.track_geometry(window, cx);
+        });
+        shell
+    })
+    .expect("failed to open the main window");
+}

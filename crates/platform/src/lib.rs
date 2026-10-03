@@ -1,0 +1,17 @@
+//! seiton-platform: everything OS-specific lives here (SHELL-24).
+//!
+//! * [`secrets`]: the AniList token in the OS credential store (Windows Credential Manager,
+//!   macOS Keychain, Linux keyutils); never on disk in plain text.
+//! * [`tray`]: tray icon, menu and recognized badge (Windows/macOS; no-op on Linux for now).
+//! * [`instance`]: single instance via a named pipe / Unix socket.
+//! * [`shell`]: desktop notifications and "open folder".
+//! * [`autostart`]: start at login (Run key / XDG autostart / LaunchAgent).
+//! * [`window`]: native hide/show for close/minimize-to-tray.
+
+pub mod accessibility;
+pub mod autostart;
+pub mod instance;
+pub mod secrets;
+pub mod shell;
+pub mod tray;
+pub mod window;

@@ -1,0 +1,790 @@
+use super::*;
+use crate::migrations::{self, Migration};
+use crate::settings::*;
+use seiton_core::{
+    Anime, AnimeId, AnimeUserSettings, DirtyFields, EntryPatch, ListEntry, ListStatus,
+};
+
+const A: AnimeId = AnimeId(1);
+
+fn store() -> Store {
+    Store::open_in_memory().unwrap()
+}
+
+fn watching(id: AnimeId, progress: u32) -> ListEntry {
+    let mut e = ListEntry::new(id);
+    e.status = ListStatus::Current;
+    e.progress = progress;
+    e
+}
+
+/// Store with entry `A` already synced (remote id set, no queue).
+fn synced(progress: u32) -> Store {
+    let s = store();
+    let mut e = watching(A, progress);
+    e.remote_id = Some(seiton_core::EntryId(99));
+    s.replace_list_from_server(&[e]).unwrap();
+    s
+}
+
+#[test]
+fn migrations_apply_in_order_and_are_idempotent() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let ms = [
+        Migration {
+            version: 1,
+            name: "a",
+            sql: "CREATE TABLE t1(x);",
+        },
+        Migration {
+            version: 2,
+            name: "b",
+            sql: "CREATE TABLE t2(x);",
+        },
+    ];
+    assert_eq!(migrations::run(&mut conn, &ms[..1]).unwrap(), 1);
+    assert_eq!(migrations::run(&mut conn, &ms).unwrap(), 2);
+    assert_eq!(migrations::run(&mut conn, &ms).unwrap(), 2);
+    conn.execute("INSERT INTO t2 VALUES (1)", []).unwrap();
+    // Database newer than the build is refused.
+    assert!(migrations::run(&mut conn, &ms[..1]).is_err());
+    // A failing migration rolls back and reports.
+    let bad = [
+        ms[0],
+        ms[1],
+        Migration {
+            version: 3,
+            name: "c",
+            sql: "CREATE TABLE t3(x); BOGUS;",
+        },
+    ];
+    assert!(migrations::run(&mut conn, &bad).is_err());
+    assert_eq!(migrations::current_version(&conn).unwrap(), 2);
+    assert!(conn.prepare("SELECT * FROM t3").is_err());
+}
+
+#[test]
+fn file_store_persists_and_uses_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db").join("s.sqlite");
+    {
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), migrations::latest_version());
+        s.apply_edit(A, &watching(A, 1), 100).unwrap();
+        assert_eq!(s.get_entry(A).unwrap().unwrap().progress, 1);
+        s.kv_set("k", "v").unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.queue_len().unwrap(), 1);
+    assert_eq!(s.kv_get("k").unwrap().as_deref(), Some("v"));
+    assert_eq!(s.kv_get("nope").unwrap(), None);
+}
+
+#[test]
+fn edit_appends_history_and_queue_add() {
+    let s = store();
+    let out = s.apply_edit(A, &watching(A, 1), 100).unwrap();
+    assert_eq!(out.action, Some(QueueAction::Add));
+    assert!(
+        out.dirty
+            .contains(DirtyFields::STATUS | DirtyFields::PROGRESS)
+    );
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.action, QueueAction::Add);
+    assert_eq!(q.next_attempt_at, 100 + SETTLE_SECS);
+    assert_eq!(q.dirty, q.patch.dirty());
+    let h = s.history_list(10).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].kind, HistoryKind::Add);
+    assert_eq!(h[0].episode, Some(1));
+    // No-op edit changes nothing.
+    let out = s.apply_edit(A, &watching(A, 1), 101).unwrap();
+    assert!(out.patch.is_empty());
+    assert_eq!(s.history_list(10).unwrap().len(), 1);
+}
+
+#[test]
+fn edits_merge_into_pending_item() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 100).unwrap();
+    let mut e = watching(A, 3);
+    e.score = 80;
+    s.apply_edit(A, &e, 105).unwrap();
+    assert_eq!(s.queue_len().unwrap(), 1);
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.action, QueueAction::Update);
+    assert_eq!(q.patch.progress, Some(3));
+    assert_eq!(q.patch.score, Some(80));
+    assert_eq!(q.dirty, DirtyFields::PROGRESS | DirtyFields::SCORE);
+    assert_eq!(q.created_at, 100);
+    assert_eq!(q.updated_at, 105);
+    assert_eq!(s.history_list(10).unwrap().len(), 2);
+    // Settle: not due until 10 s after the last edit.
+    assert!(s.queue_next_due(114).unwrap().is_none());
+    assert!(s.queue_next_due(115).unwrap().is_some());
+}
+
+#[test]
+fn add_then_delete_collapses() {
+    let s = store();
+    s.apply_edit(A, &watching(A, 1), 100).unwrap();
+    let mut del = watching(A, 1);
+    del.pending_delete = true;
+    let out = s.apply_edit(A, &del, 101).unwrap();
+    assert!(out.collapsed);
+    assert_eq!(s.queue_len().unwrap(), 0);
+    assert!(s.get_entry(A).unwrap().is_none());
+}
+
+#[test]
+fn delete_supersedes_pending_update_and_can_be_readded() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 100).unwrap();
+    let mut del = watching(A, 2);
+    del.pending_delete = true;
+    let out = s.apply_edit(A, &del, 101).unwrap();
+    assert_eq!(out.action, Some(QueueAction::Delete));
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.action, QueueAction::Delete);
+    assert!(q.patch.is_empty());
+    assert!(s.get_entry(A).unwrap().unwrap().pending_delete);
+    // Re-add before the delete is sent: becomes an update carrying the full entry.
+    let out = s.apply_edit(A, &watching(A, 5), 102).unwrap();
+    assert_eq!(out.action, Some(QueueAction::Update));
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.action, QueueAction::Update);
+    assert_eq!(q.patch.progress, Some(5));
+    assert!(q.patch.status.is_some());
+    let e = s.get_entry(A).unwrap().unwrap();
+    assert!(!e.pending_delete);
+    assert!(e.remote_id.is_some());
+}
+
+#[test]
+fn delete_completes_and_removes_entry() {
+    let s = synced(1);
+    let mut del = watching(A, 1);
+    del.pending_delete = true;
+    s.apply_edit(A, &del, 100).unwrap();
+    let item = s.queue_next_due(200).unwrap().unwrap();
+    let sent = s.queue_mark_in_flight(item.id).unwrap();
+    assert!(s.queue_next_due(200).unwrap().is_none());
+    let out = s.queue_complete(sent.id, &sent.patch).unwrap();
+    assert!(out.removed);
+    assert!(s.get_entry(A).unwrap().is_none());
+    assert_eq!(s.queue_len().unwrap(), 0);
+}
+
+#[test]
+fn readd_while_delete_in_flight_becomes_add() {
+    let s = synced(1);
+    let mut del = watching(A, 1);
+    del.pending_delete = true;
+    s.apply_edit(A, &del, 100).unwrap();
+    let sent = s
+        .queue_mark_in_flight(s.queue_item(A).unwrap().unwrap().id)
+        .unwrap();
+    s.apply_edit(A, &watching(A, 4), 101).unwrap();
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.action, QueueAction::Add);
+    assert!(s.get_entry(A).unwrap().unwrap().remote_id.is_none());
+    let out = s.queue_complete(sent.id, &sent.patch).unwrap();
+    assert!(!out.removed);
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.action, QueueAction::Add);
+    assert!(!q.in_flight);
+    assert_eq!(s.get_entry(A).unwrap().unwrap().progress, 4);
+}
+
+#[test]
+fn complete_only_clears_fields_not_reedited() {
+    let s = synced(1);
+    let mut e = watching(A, 2);
+    e.score = 70;
+    s.apply_edit(A, &e, 100).unwrap();
+    let id = s.queue_item(A).unwrap().unwrap().id;
+    let sent = s.queue_mark_in_flight(id).unwrap();
+    // Edit progress again while in flight; score untouched.
+    s.apply_edit(A, &watching(A, 3).tap(|x| x.score = 70), 101)
+        .unwrap();
+    let mut server = watching(A, 2);
+    server.score = 70;
+    server.remote_id = Some(seiton_core::EntryId(99));
+    let out = s
+        .queue_complete_with_entry(id, &sent.patch, Some(&server))
+        .unwrap();
+    assert!(!out.removed);
+    assert_eq!(out.remaining, DirtyFields::PROGRESS);
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(
+        q.patch,
+        EntryPatch {
+            progress: Some(3),
+            ..Default::default()
+        }
+    );
+    assert!(!q.in_flight);
+    assert_eq!(q.attempts, 0);
+    // Local keeps the newer progress.
+    assert_eq!(s.get_entry(A).unwrap().unwrap().progress, 3);
+    // Second round completes cleanly.
+    let sent2 = s.queue_mark_in_flight(id).unwrap();
+    assert!(s.queue_complete(id, &sent2.patch).unwrap().removed);
+    assert_eq!(s.queue_len().unwrap(), 0);
+}
+
+#[test]
+fn complete_add_adopts_remote_id_and_second_edit_becomes_update() {
+    let s = store();
+    s.apply_edit(A, &watching(A, 1), 100).unwrap();
+    let id = s.queue_item(A).unwrap().unwrap().id;
+    let sent = s.queue_mark_in_flight(id).unwrap();
+    s.apply_edit(A, &watching(A, 2), 101).unwrap();
+    let mut server = watching(A, 1);
+    server.remote_id = Some(seiton_core::EntryId(5));
+    s.queue_complete_with_entry(id, &sent.patch, Some(&server))
+        .unwrap();
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(q.action, QueueAction::Update);
+    let e = s.get_entry(A).unwrap().unwrap();
+    assert_eq!(e.remote_id, Some(seiton_core::EntryId(5)));
+    assert_eq!(e.progress, 2);
+}
+
+#[test]
+fn fail_records_error_and_retry() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 100).unwrap();
+    let id = s.queue_item(A).unwrap().unwrap().id;
+    s.queue_mark_in_flight(id).unwrap();
+    s.queue_fail(id, "boom", 100 + RETRY_SECS).unwrap();
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(
+        (q.attempts, q.last_error.as_deref(), q.in_flight),
+        (1, Some("boom"), false)
+    );
+    assert!(s.queue_next_due(200).unwrap().is_none());
+    assert!(s.queue_next_due(400).unwrap().is_some());
+    assert!(s.queue_fail(9999, "x", 0).is_err());
+}
+
+#[test]
+fn queue_orders_oldest_first_and_clear_is_explicit() {
+    let s = store();
+    for (i, id) in [3u32, 1, 2].into_iter().enumerate() {
+        s.apply_edit(AnimeId(id), &watching(AnimeId(id), 1), 100 + i as i64)
+            .unwrap();
+    }
+    let ids: Vec<u32> = s
+        .queue_list()
+        .unwrap()
+        .iter()
+        .map(|q| q.anime_id.0)
+        .collect();
+    assert_eq!(ids, [3, 1, 2]);
+    assert_eq!(
+        s.queue_next_due(1000).unwrap().unwrap().anime_id,
+        AnimeId(3)
+    );
+    // Cache clearing never touches the queue.
+    for k in CacheKind::ALL {
+        s.clear_cache(k).unwrap();
+    }
+    assert_eq!(s.queue_len().unwrap(), 3);
+    assert_eq!(s.queue_clear().unwrap(), 3);
+    assert_eq!(s.queue_len().unwrap(), 0);
+}
+
+#[test]
+fn in_flight_reset_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite");
+    {
+        let s = Store::open(&path).unwrap();
+        s.apply_edit(A, &watching(A, 1), 100).unwrap();
+        s.queue_mark_in_flight(s.queue_item(A).unwrap().unwrap().id)
+            .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert!(!s.queue_item(A).unwrap().unwrap().in_flight);
+    assert!(s.queue_next_due(1000).unwrap().is_some());
+}
+
+#[test]
+fn server_merge_keeps_queued_and_prunes_missing() {
+    let s = store();
+    let mk = |id: u32, p: u32| {
+        let mut e = watching(AnimeId(id), p);
+        e.remote_id = Some(seiton_core::EntryId(id as u64));
+        e
+    };
+    s.replace_list_from_server(&[mk(1, 1), mk(2, 1), mk(3, 1), mk(4, 1)])
+        .unwrap();
+    // 2 has a pending local edit, 3 is queued for deletion, 4 gets pruned.
+    s.apply_edit(AnimeId(2), &watching(AnimeId(2), 9), 100)
+        .unwrap();
+    let mut del = watching(AnimeId(3), 1);
+    del.pending_delete = true;
+    s.apply_edit(AnimeId(3), &del, 100).unwrap();
+    let stats = s
+        .replace_list_from_server(&[mk(1, 5), mk(2, 5), mk(5, 2)])
+        .unwrap();
+    assert_eq!(
+        stats,
+        ServerMergeStats {
+            upserted: 2,
+            kept_local: 1,
+            pruned: 1
+        }
+    );
+    let p = |id: u32| s.get_entry(AnimeId(id)).unwrap().map(|e| e.progress);
+    assert_eq!(p(1), Some(5));
+    assert_eq!(p(2), Some(9)); // local kept
+    assert!(s.get_entry(AnimeId(3)).unwrap().unwrap().pending_delete); // queued: not pruned
+    assert_eq!(p(4), None);
+    assert_eq!(p(5), Some(2));
+}
+
+#[test]
+fn invalidate_skips_queued() {
+    let s = synced(1);
+    s.upsert_anime(&Anime::new(A), 10).unwrap();
+    s.apply_edit(A, &watching(A, 2), 100).unwrap();
+    assert!(!s.invalidate_anime(A).unwrap());
+    assert!(s.get_anime(A).unwrap().is_some());
+    s.queue_clear().unwrap();
+    assert!(s.invalidate_anime(A).unwrap());
+    assert!(s.get_anime(A).unwrap().is_none());
+}
+
+#[test]
+fn anime_roundtrip_and_ttl() {
+    let s = store();
+    let mut fin = Anime::new(AnimeId(10));
+    fin.status = Some(seiton_core::AiringStatus::Finished);
+    fin.titles.romaji = "Finished".into();
+    let mut air = Anime::new(AnimeId(11));
+    air.status = Some(seiton_core::AiringStatus::Releasing);
+    s.upsert_animes(&[fin.clone(), air], 1000).unwrap();
+    let got = s.get_anime(AnimeId(10)).unwrap().unwrap();
+    assert_eq!(got.titles.romaji, "Finished");
+    assert_eq!(got.fetched_at, 1000);
+    let ttls = CacheTtls::default();
+    assert!(s.stale_anime_ids(1000 + 3599, &ttls).unwrap().is_empty());
+    assert_eq!(
+        s.stale_anime_ids(1000 + 3600, &ttls).unwrap(),
+        [AnimeId(11)]
+    );
+    let week = 7 * 24 * 3600;
+    assert_eq!(s.stale_anime_ids(1000 + week, &ttls).unwrap().len(), 2);
+    assert!(is_stale(0, 10, 5));
+    assert!(!is_stale(100, 10, 109));
+    assert!(is_stale(100, 10, 110));
+    assert_eq!(
+        s.get_animes(&[AnimeId(11), AnimeId(99), AnimeId(10)])
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn anime_user_settings() {
+    let s = store();
+    let u = AnimeUserSettings {
+        display_title: "T".into(),
+        synonyms: vec!["a".into(), "b".into()],
+        folder: "/x".into(),
+    };
+    s.set_anime_user(A, &u).unwrap();
+    assert_eq!(s.get_anime_user(A).unwrap(), Some(u));
+    s.set_anime_user(A, &AnimeUserSettings::default()).unwrap();
+    assert_eq!(s.get_anime_user(A).unwrap(), None);
+}
+
+#[test]
+fn caches_and_clear_per_kind() {
+    let s = store();
+    s.search_cache_put("naruto", &[AnimeId(2), AnimeId(1)], 50)
+        .unwrap();
+    assert_eq!(
+        s.search_cache_get("naruto").unwrap().unwrap().ids,
+        [AnimeId(2), AnimeId(1)]
+    );
+    s.airing_replace(
+        &[
+            AiringRow {
+                anime_id: A,
+                episode: 3,
+                airing_at: 200,
+            },
+            AiringRow {
+                anime_id: AnimeId(2),
+                episode: 1,
+                airing_at: 100,
+            },
+        ],
+        60,
+    )
+    .unwrap();
+    assert_eq!(s.airing_between(0, 150).unwrap().len(), 1);
+    assert_eq!(s.airing_fetched_at().unwrap(), Some(60));
+    s.mapping_put(A, &serde_json::json!({"a": 1}), 70).unwrap();
+    assert_eq!(s.mapping_get(A).unwrap().unwrap().data["a"], 1);
+    s.image_put(&ImageMeta {
+        url: "u".into(),
+        path: "/p".into(),
+        bytes: 123,
+        etag: Some("e".into()),
+        fetched_at: 5,
+        ..Default::default()
+    })
+    .unwrap();
+    s.image_mark_failed("u", 9).unwrap();
+    let m = s.image_get("u").unwrap().unwrap();
+    assert_eq!(
+        (m.bytes, m.failed_at, m.etag.as_deref()),
+        (123, Some(9), Some("e"))
+    );
+    s.upsert_anime(&Anime::new(A), 1).unwrap();
+    s.apply_edit(A, &watching(A, 1), 1).unwrap();
+
+    let sizes: std::collections::HashMap<_, _> = s.cache_sizes().unwrap().into_iter().collect();
+    assert_eq!(
+        sizes[&CacheKind::Images],
+        CacheSize {
+            rows: 1,
+            bytes: 123
+        }
+    );
+    assert_eq!(sizes[&CacheKind::Search].rows, 1);
+    assert_eq!(sizes[&CacheKind::Schedule].rows, 2);
+    assert_eq!(sizes[&CacheKind::History].rows, 1);
+
+    assert_eq!(
+        s.clear_cache(CacheKind::Images).unwrap(),
+        [std::path::PathBuf::from("/p")]
+    );
+    assert!(s.image_get("u").unwrap().is_none());
+    s.clear_cache(CacheKind::Search).unwrap();
+    s.clear_cache(CacheKind::Schedule).unwrap();
+    s.clear_cache(CacheKind::Mapping).unwrap();
+    assert!(s.search_cache_get("naruto").unwrap().is_none());
+    assert!(s.mapping_get(A).unwrap().is_none());
+    // Queued anime metadata survives a metadata clear; entries and queue untouched.
+    s.clear_cache(CacheKind::Metadata).unwrap();
+    assert!(s.get_anime(A).unwrap().is_some());
+    s.clear_cache(CacheKind::History).unwrap();
+    assert!(s.history_list(5).unwrap().is_empty());
+    assert_eq!(s.queue_len().unwrap(), 1);
+    assert!(s.get_entry(A).unwrap().is_some());
+}
+
+#[test]
+fn local_files() {
+    let s = store();
+    let f = LocalFileRow {
+        path: "/a/b.mkv".into(),
+        parsed: serde_json::json!({"title": "b"}),
+        kind: "main".into(),
+        mtime: 5,
+        size: 10,
+        ..Default::default()
+    };
+    s.local_file_put(&f).unwrap();
+    assert_eq!(s.local_file_get("/a/b.mkv").unwrap().unwrap(), f);
+    assert!(
+        s.local_file_set_match("/a/b.mkv", Some(A), Some(3))
+            .unwrap()
+    );
+    let g = s.local_file_get("/a/b.mkv").unwrap().unwrap();
+    assert!(g.locked);
+    assert_eq!(g.media_id, Some(A));
+    assert_eq!(s.local_files_for_media(A).unwrap().len(), 1);
+    s.local_file_set_ignored("/a/b.mkv", true).unwrap();
+    assert!(s.local_file_get("/a/b.mkv").unwrap().unwrap().ignored);
+    s.local_file_delete("/a/b.mkv").unwrap();
+    assert!(s.local_files().unwrap().is_empty());
+}
+
+#[test]
+fn history_ops() {
+    let s = store();
+    s.apply_edit(A, &watching(A, 1), 100).unwrap();
+    s.apply_edit(A, &watching(A, 2), 200).unwrap();
+    let h = s.history_list(10).unwrap();
+    assert_eq!(h[0].episode, Some(2));
+    assert_eq!(s.history_recent_anime(5).unwrap(), [A]);
+    assert!(s.history_remove(h[0].id).unwrap());
+    assert_eq!(s.history_clear().unwrap(), 1);
+}
+
+#[test]
+fn settings_defaults_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sub").join("settings.json");
+    // Missing file -> defaults.
+    let mut s = Settings::load(&path).unwrap();
+    assert_eq!(s, Settings::default());
+    assert_eq!(s.recognition.percent_threshold, 80);
+    assert!(s.recognition.pause_countdown_while_paused);
+    assert!(s.account.sync_enabled);
+    s.account.username = "me".into();
+    s.library.folders.push("/anime".into());
+    s.mpv.extra_args = vec!["--fs".into()];
+    s.proxy = ProxySettings {
+        kind: ProxyKind::Socks5,
+        host: "h".into(),
+        port: 1080,
+        ..Default::default()
+    };
+    s.cache.search_secs = 5;
+    s.save(&path).unwrap();
+    assert!(!path.with_extension("json.tmp").exists());
+    assert_eq!(Settings::load(&path).unwrap(), s);
+    assert_eq!(s.proxy.url().as_deref(), Some("socks5://h:1080"));
+}
+
+#[test]
+fn settings_fill_missing_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{"recognition":{"percent_threshold":60},"account":{"username":"x"},"unknown":1}"#,
+    )
+    .unwrap();
+    let s = Settings::load(&path).unwrap();
+    assert_eq!(s.recognition.percent_threshold, 60);
+    assert_eq!(s.recognition.update_delay_secs, 120);
+    assert!(s.recognition.detection_enabled);
+    assert_eq!(s.account.username, "x");
+    assert!(s.account.sync_enabled);
+    assert_eq!(s.mpv.ipc_name, "seiton-mpv");
+    assert_eq!(s.cache, CacheTtls::default());
+    // Corrupt file is an error, not silent defaults.
+    std::fs::write(&path, "{nope").unwrap();
+    assert!(Settings::load(&path).is_err());
+    let r = RecognitionSettings {
+        poll_interval_secs: 500,
+        ..Default::default()
+    };
+    assert_eq!(r.poll_interval(), 60);
+}
+
+#[test]
+fn list_settings_defaults_and_serde() {
+    let s = ListSettings::default();
+    assert_eq!(s.double_click, ListAction::Info);
+    assert_eq!(s.middle_click, ListAction::PlayNext);
+    assert!(s.external_links.contains("trace.moe"));
+    let parsed: Settings =
+        serde_json::from_str(r#"{"list":{"double_click":"open_folder"}}"#).unwrap();
+    assert_eq!(parsed.list.double_click, ListAction::OpenFolder);
+    assert_eq!(parsed.list.middle_click, ListAction::PlayNext);
+    // An emptied links list stays empty.
+    let parsed: Settings = serde_json::from_str(r#"{"list":{"external_links":""}}"#).unwrap();
+    assert!(parsed.list.external_links.is_empty());
+    assert_eq!(ListAction::ALL.len(), 6);
+    assert_eq!(ListAction::AnimePage.label(), "View anime page");
+}
+
+#[test]
+fn session_roundtrip_and_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = DataDirs::resolve(Some(dir.path())).unwrap();
+    dirs.ensure().unwrap();
+    let mut s = Session::load(&dirs.session_path()).unwrap();
+    s.list.sort_column = "score".into();
+    s.list.view_mode = ViewMode::Cards;
+    assert!(s.search.is_none(), "search state starts unset");
+    s.search = Some(crate::settings::SearchViewState {
+        year: Some(2024),
+        season: Some(seiton_core::SeasonName::Fall),
+        tags: vec!["Isekai".into()],
+        ..Default::default()
+    });
+    s.save(&dirs.session_path()).unwrap();
+    let loaded = Session::load(&dirs.session_path()).unwrap();
+    assert_eq!(loaded.list.view_mode, ViewMode::Cards);
+    assert_eq!(loaded.search, s.search);
+    // SRCH-02 defaults: Cards, Average descending.
+    let d = crate::settings::SearchViewState::default();
+    assert_eq!(
+        (d.view_mode, d.sort.as_str(), d.sort_ascending),
+        (ViewMode::Cards, "average", false)
+    );
+    assert_eq!(dirs.db_path().parent().unwrap(), dir.path());
+    assert!(DataDirs::portable_override(dir.path()).is_none());
+    std::fs::write(dir.path().join("portable"), "").unwrap();
+    assert_eq!(
+        DataDirs::portable_override(dir.path()),
+        Some(dir.path().join("data"))
+    );
+    assert!(DataDirs::resolve(None).is_ok() || std::env::var_os("HOME").is_none());
+}
+
+#[test]
+fn migration_2_keeps_local_files() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrations::run(&mut conn, &migrations::MIGRATIONS[..1]).unwrap();
+    conn.execute(
+        "INSERT INTO local_file(path, media_id, episode, kind) VALUES ('/a.mkv', 1, 2, 'main')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap(),
+        2
+    );
+    let (root, shelved): (String, i64) = conn
+        .query_row("SELECT root, shelved FROM local_file", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((root.as_str(), shelved), ("", 0));
+    conn.execute("INSERT INTO local_dir(path, media_id) VALUES ('/x', 3)", [])
+        .unwrap();
+}
+
+#[test]
+fn local_file_scan_apply_and_actions() {
+    let s = store();
+    let row = |p: &str, root: &str| LocalFileRow {
+        path: p.into(),
+        media_id: Some(A),
+        episode: Some(1),
+        kind: "main".into(),
+        mtime: 7,
+        size: 9,
+        root: root.into(),
+        ..Default::default()
+    };
+    s.local_files_apply(&[row("/r/a.mkv", "/r"), row("/r/b.mkv", "/r")], &[])
+        .unwrap();
+    s.local_files_apply(
+        &[LocalFileRow {
+            shelved: true,
+            ..row("/q/c.mkv", "/q")
+        }],
+        &["/r/b.mkv".into()],
+    )
+    .unwrap();
+    let all = s.local_files().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().any(|f| f.shelved && f.root == "/q"));
+
+    assert!(s.local_file_action("/r/a.mkv", FileAction::Lock).unwrap());
+    assert!(s.local_file_get("/r/a.mkv").unwrap().unwrap().locked);
+    assert!(s.local_file_action("/r/a.mkv", FileAction::Ignore).unwrap());
+    let f = s.local_file_get("/r/a.mkv").unwrap().unwrap();
+    assert!(f.ignored && !f.locked && f.media_id.is_none());
+    // Unmatched files cannot be locked.
+    assert!(!s.local_file_action("/r/a.mkv", FileAction::Lock).unwrap());
+    assert!(
+        s.local_file_action("/r/a.mkv", FileAction::Unignore)
+            .unwrap()
+    );
+    let f = s.local_file_get("/r/a.mkv").unwrap().unwrap();
+    assert!(!f.ignored && f.mtime == 0);
+    s.local_file_set_match("/r/a.mkv", Some(A), Some(4))
+        .unwrap();
+    s.local_file_action("/r/a.mkv", FileAction::Unmatch)
+        .unwrap();
+    let f = s.local_file_get("/r/a.mkv").unwrap().unwrap();
+    assert!(f.media_id.is_none() && !f.locked);
+
+    assert!(s.local_file_rename("/r/a.mkv", "/r/z.mkv").unwrap());
+    assert!(s.local_file_get("/r/a.mkv").unwrap().is_none());
+    assert_eq!(s.local_file_get("/r/z.mkv").unwrap().unwrap().root, "/r");
+
+    s.local_dirs_replace(
+        &["/r".into()],
+        &[LocalDirRow {
+            path: "/r/Show".into(),
+            media_id: A,
+            root: "/r".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(s.local_dirs().unwrap().len(), 1);
+    assert_eq!(s.local_files_retain_roots(&["/q".into()]).unwrap(), 1);
+    assert!(s.local_dirs().unwrap().is_empty());
+    assert_eq!(s.local_files().unwrap().len(), 1);
+}
+
+#[test]
+fn library_settings_defaults() {
+    let l: LibrarySettings = serde_json::from_str(r#"{"folders":["E:/Anime"]}"#).unwrap();
+    assert!(l.scan_at_startup && l.watch_folders);
+    assert_eq!(l.rescan_minutes, 30);
+    assert_eq!(l.min_file_size(), 10 * 1024 * 1024);
+    let r: RecognitionSettings = serde_json::from_str("{}").unwrap();
+    assert!(r.notify_not_recognized && !r.notify_recognized);
+    assert_eq!(r.notify_format, DEFAULT_NOTIFY_FORMAT);
+}
+
+trait Tap: Sized {
+    fn tap(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+}
+impl Tap for ListEntry {}
+
+// ---- HIST-03/04, SYNC-11 ----------------------------------------------------------------
+
+#[test]
+fn history_trim_keeps_newest() {
+    let s = store();
+    for t in 0..5 {
+        s.history_insert(A, 100 + t, HistoryKind::Update, &EntryPatch::default())
+            .unwrap();
+    }
+    assert_eq!(s.history_trim(0).unwrap(), 0, "0 keeps everything");
+    assert_eq!(s.history_trim(3).unwrap(), 2);
+    let times: Vec<i64> = s.history_list(10).unwrap().iter().map(|h| h.time).collect();
+    assert_eq!(times, [104, 103, 102]);
+}
+
+#[test]
+fn queue_merge_applies_locally() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 10).unwrap();
+    let b = AnimeId(2);
+    let mut e = watching(b, 3);
+    e.remote_id = Some(seiton_core::EntryId(5));
+    s.replace_list_from_server(&[s.get_entry(A).unwrap().unwrap(), e.clone()])
+        .unwrap();
+    e.pending_delete = true;
+    s.apply_edit(b, &e, 11).unwrap();
+    assert_eq!(s.queue_len().unwrap(), 2);
+    assert_eq!(s.queue_merge().unwrap(), Some(2));
+    assert_eq!(s.queue_len().unwrap(), 0);
+    assert_eq!(s.get_entry(A).unwrap().unwrap().progress, 2, "edit kept");
+    assert_eq!(s.get_entry(b).unwrap(), None, "removal carried out");
+}
+
+#[test]
+fn queue_merge_waits_for_flight_and_retry_now() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 10).unwrap();
+    let item = s.queue_item(A).unwrap().unwrap();
+    s.queue_fail(item.id, "boom", 1_000).unwrap();
+    assert!(s.queue_next_due(500).unwrap().is_none());
+    assert!(s.queue_retry_now(A, 500).unwrap());
+    assert!(s.queue_next_due(500).unwrap().is_some());
+    s.queue_mark_in_flight(item.id).unwrap();
+    assert!(s.queue_in_flight().unwrap());
+    assert_eq!(s.queue_merge().unwrap(), None);
+    assert_eq!(s.queue_len().unwrap(), 1);
+}
+
+#[test]
+fn new_settings_have_defaults() {
+    let s: Settings = serde_json::from_str("{}").unwrap();
+    assert!(s.startup.check_updates && !s.startup.autostart);
+    assert!(!s.content.show_adult);
+    assert_eq!(s.history.limit, 0);
+    assert!(s.notifications.failed_updates && !s.notifications.new_episodes);
+}

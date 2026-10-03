@@ -1,0 +1,222 @@
+//! Startup wiring: data dir, logging, store, AniList client, sync engine, image cache
+//! (ARCHITECTURE "Runtime model"). Everything here is created once in `main`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use seiton_anilist::{AccessToken, Client, ClientConfig, HttpConfig, ProxyConfig, ProxyKind};
+use seiton_mapping::AniZipProvider;
+use seiton_store::settings::{ProxyKind as StoreProxyKind, ProxySettings};
+use seiton_store::{DataDirs, Settings, Store};
+use seiton_sync::{HttpImages, ImageCache, SyncConfig, SyncEvent, SyncService, SystemClock};
+
+/// Long-lived service handles (cheap to clone).
+#[derive(Clone)]
+pub struct Services {
+    pub dirs: DataDirs,
+    pub store: Store,
+    pub sync: SyncService,
+    pub images: ImageCache,
+    /// Torrent feeds, filters, auto-downloader and clients (TOR-*).
+    pub torrents: seiton_torrent::TorrentService,
+}
+
+pub fn sync_config(settings: &Settings) -> SyncConfig {
+    SyncConfig {
+        sync_enabled: settings.account.sync_enabled,
+        sync_at_startup: settings.account.sync_at_startup,
+        username: settings.account.username.clone(),
+        ttls: settings.cache.clone(),
+        show_adult: settings.content.show_adult,
+        ..SyncConfig::default()
+    }
+}
+
+pub fn proxy_config(p: &ProxySettings) -> ProxyConfig {
+    let kind = match p.kind {
+        StoreProxyKind::None => return ProxyConfig::System,
+        StoreProxyKind::Http => ProxyKind::Http,
+        StoreProxyKind::Socks5 => ProxyKind::Socks5,
+    };
+    if p.host.is_empty() {
+        return ProxyConfig::System;
+    }
+    let opt = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+    ProxyConfig::Custom {
+        kind,
+        host: p.host.clone(),
+        port: p.port,
+        username: opt(&p.username),
+        password: opt(&p.password),
+    }
+}
+
+/// Single-instance endpoint for a data directory: one running Seiton per profile, so a
+/// `--data-dir` profile (or a portable copy) runs beside the default one. FNV-1a keeps the
+/// name stable across builds.
+pub fn instance_name(root: &std::path::Path) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let key = root.to_string_lossy().to_lowercase();
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("seiton-{hash:016x}")
+}
+
+/// Data directory: portable mode when a `portable` file sits next to the executable.
+pub fn data_dirs() -> Result<DataDirs, String> {
+    // `--data-dir <path>` (diagnostics, testing), else portable mode, else the per-OS dir.
+    let mut args = std::env::args().skip_while(|a| a != "--data-dir");
+    let explicit = args.nth(1).map(PathBuf::from);
+    let portable = explicit.or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(PathBuf::from))
+            .and_then(|dir| DataDirs::portable_override(&dir))
+    });
+    let dirs = DataDirs::resolve(portable.as_deref()).map_err(|e| e.to_string())?;
+    dirs.ensure().map_err(|e| e.to_string())?;
+    Ok(dirs)
+}
+
+/// Log filter for the command line (SHELL-06): warnings by default, debug with `--debug`,
+/// everything (trace) from Seiton's crates with `--verbose`.
+pub fn log_filter(args: &[String]) -> &'static str {
+    if args.iter().any(|a| a == "--verbose") {
+        "debug,seiton=trace,seiton_sync=trace,seiton_player=trace,seiton_library=trace,\
+         seiton_matching=trace,seiton_platform=trace,seiton_store=trace,seiton_anilist=trace,\
+         wgpu=warn,naga=warn"
+    } else if args.iter().any(|a| a == "--debug") {
+        "debug,wgpu=warn,naga=warn"
+    } else {
+        "warn"
+    }
+}
+
+/// Daily log file in the data dir (SHELL-05): see [`log_filter`] for `--debug`/`--verbose`.
+/// The returned guard must live as long as the app.
+pub fn init_logging(dirs: &DataDirs) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let filter = log_filter(&std::env::args().collect::<Vec<_>>());
+    let appender = tracing_appender::rolling::daily(dirs.logs_dir(), "seiton.log");
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_writer(writer)
+        .with_ansi(false)
+        .try_init()
+        .ok()?;
+    Some(guard)
+}
+
+/// Build everything and spawn the sync loop on the tokio runtime.
+/// Everything startup needs from disk, built on a worker thread while gpui initializes the
+/// platform (D3D and DirectWrite take most of the cold start).
+pub struct Prepared {
+    pub services: Services,
+    pub events: async_channel::Receiver<SyncEvent>,
+    pub torrent_events: async_channel::Receiver<seiton_torrent::TorrentEvent>,
+    pub list: crate::state::ListSnapshot,
+}
+
+/// Open the store, build the clients, restore the token and read the list. Nothing here
+/// needs the async runtime; `spawn_sync` starts the engine once it exists.
+pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> {
+    let store = Store::open(dirs.db_path()).map_err(|e| e.to_string())?;
+    let http_cfg = HttpConfig {
+        proxy: proxy_config(&settings.proxy),
+        ..HttpConfig::default()
+    };
+    let http = http_cfg.build_client().map_err(|e| e.to_string())?;
+    let api = Client::new(ClientConfig {
+        http: http_cfg,
+        ..ClientConfig::default()
+    })
+    .map_err(|e| e.to_string())?;
+    let mapping_base = if settings.mapping.base_url.trim().is_empty() {
+        seiton_mapping::DEFAULT_BASE_URL.to_owned()
+    } else {
+        settings.mapping.base_url.clone()
+    };
+    let mapping = AniZipProvider::new(http.clone(), mapping_base);
+    let clock = Arc::new(SystemClock);
+    let (sync, events) = SyncService::new(
+        store.clone(),
+        Arc::new(api),
+        Arc::new(mapping),
+        clock.clone(),
+        sync_config(settings),
+    );
+    let feeds = Arc::new(seiton_torrent::ReqwestHttp(http.clone()));
+    let images = ImageCache::new(
+        store.clone(),
+        dirs.images_dir(),
+        Arc::new(HttpImages(http)),
+        clock,
+        settings.cache.images_secs,
+    );
+
+    // The token lives in the OS credential store.
+    match seiton_platform::secrets::load_token() {
+        Ok(t) => sync.restore_session(t.map(|t| AccessToken {
+            token: t.token,
+            expires_at: t.expires_at,
+        })),
+        Err(e) => tracing::warn!("could not read the stored AniList token: {e}"),
+    }
+
+    let username = sync
+        .viewer()
+        .map_or_else(|| settings.account.username.clone(), |v| v.name);
+    let (torrents, torrent_events) = seiton_torrent::TorrentService::new(
+        store.clone(),
+        feeds,
+        Arc::new(seiton_torrent::ReqwestHttp::local()?),
+        Arc::new(seiton_torrent::SystemLauncher),
+        Arc::new(seiton_torrent::SystemClock),
+        crate::torrents::service_config(dirs.root(), settings.app.title_language, &username),
+    )
+    .map_err(|e| e.to_string())?;
+    torrents.set_client_secrets(crate::torrents::load_secrets());
+
+    let list = crate::state::ListSnapshot::read(&store);
+    Ok(Prepared {
+        services: Services {
+            dirs,
+            store,
+            sync,
+            images,
+            torrents,
+        },
+        events,
+        torrent_events,
+        list,
+    })
+}
+
+/// Start the sync engine's background loop.
+pub fn spawn_sync(services: &Services, runtime: &tokio::runtime::Handle) {
+    let runner = services.sync.clone();
+    runtime.spawn(async move { runner.run().await });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{instance_name, log_filter};
+    use std::path::Path;
+
+    #[test]
+    fn instance_name_is_per_data_dir() {
+        let a = instance_name(Path::new("/profiles/a"));
+        assert_eq!(a, instance_name(Path::new("/profiles/a")));
+        assert_ne!(a, instance_name(Path::new("/profiles/b")));
+        assert!(a.starts_with("seiton-") && a.len() == 7 + 16);
+    }
+
+    #[test]
+    fn verbose_and_debug_flags() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(log_filter(&args(&["seiton"])), "warn");
+        assert!(log_filter(&args(&["seiton", "--debug"])).starts_with("debug,wgpu"));
+        assert!(log_filter(&args(&["seiton", "--debug", "--verbose"])).contains("seiton=trace"));
+    }
+}

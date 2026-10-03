@@ -1,0 +1,379 @@
+//! The root view: titlebar, animated sidebar, inset content card, status strip.
+
+use gpui::{
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    SharedString, Styled as _, UniformListScrollHandle, Window, div, point,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_base::input::{InputEvent, InputState};
+use seiton_core::AnimeId;
+use seiton_ui::motion::{Animated, COLLAPSE, RESIZE};
+use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::Typography;
+use seiton_ui::typography::ui_size;
+
+use crate::actions::*;
+use crate::chrome::Frame;
+use crate::nav::Page;
+use crate::sidebar::LIST_CHILDREN_HEIGHT;
+use crate::state::AppState;
+
+pub struct Shell {
+    pub(crate) state: Entity<AppState>,
+    focus: FocusHandle,
+    sidebar_width: Animated,
+    list_height: Animated,
+    /// Page seen by the last render (`None` before the first, so its load hook runs).
+    last_page: Option<Page>,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) search: Entity<InputState>,
+    pub(crate) titlebar_should_move: bool,
+    /// Which select popover is open (by id), if any.
+    pub(crate) select_open: Option<&'static str>,
+    /// Lowercased text of the global search box (LIST-08 filter / search query).
+    pub(crate) filter: SharedString,
+    pub(crate) list_scroll: UniformListScrollHandle,
+    pub(crate) selected: Option<AnimeId>,
+    pub(crate) menu: Option<ContextMenu>,
+    pub(crate) confirm: Option<Confirm>,
+    pub(crate) pages: crate::pages::PageState,
+    /// Search box text per page (NAV-05).
+    pub(crate) page_texts: crate::searchbox::PageTexts,
+    /// A re-render is scheduled for when the status message expires.
+    message_timer: bool,
+    /// Bumped on every bounds change; only the newest pending save writes (SHELL-02).
+    pub(crate) geometry_generation: u64,
+    first_frame: bool,
+    /// The command palette, when open (UI-20).
+    pub(crate) palette: Option<crate::palette::Palette>,
+    /// The About dialog from the main menu is open (NAV-04).
+    pub(crate) about_open: bool,
+}
+
+/// Right-click menu for an anime (MEDIA-01).
+#[derive(Clone, Debug)]
+pub struct ContextMenu {
+    pub anime: AnimeId,
+    pub position: Point<Pixels>,
+}
+
+/// A pending confirmation (UI-12).
+#[derive(Clone, Debug)]
+pub enum Confirm {
+    Remove { anime: AnimeId, title: SharedString },
+    ClearQueue,
+    ClearHistory,
+}
+
+impl Shell {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Re-render whenever navigation or badges change.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let (collapsed, expanded) = {
+            let s = state.read(cx);
+            (s.sidebar_collapsed, s.list_expanded)
+        };
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter your list or search AniList")
+        });
+        // Track focus for notifications (NP-07) and minimize-to-tray (SHELL-08).
+        cx.observe_window_activation(window, |this, window, cx| {
+            let active = window.is_window_active();
+            this.state.update(cx, |s, _| s.window_active = active);
+            crate::desktop::after_activation_change(&this.state, window, cx);
+            crate::appearance::window_activation_changed(active, cx);
+        })
+        .detach();
+        // Shortcut recording (UI-21) and palette navigation (UI-20) see keys before
+        // bindings and the focused input do.
+        let weak = cx.weak_entity();
+        cx.intercept_keystrokes(move |ev, window, cx| {
+            let consumed = weak
+                .update(cx, |this, cx| this.intercept_key(&ev.keystroke, window, cx))
+                .unwrap_or(false);
+            if consumed {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, input, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => {
+                    this.filter = input.read(cx).value().to_lowercase().into();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { secondary, .. } => this.on_search_enter(*secondary, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        Self {
+            state,
+            focus: cx.focus_handle(),
+            sidebar_width: Animated::new(sidebar_target(collapsed), RESIZE),
+            list_height: Animated::new(list_target(expanded), COLLAPSE),
+            last_page: None,
+            scroll: ScrollHandle::new(),
+            search,
+            titlebar_should_move: false,
+            select_open: None,
+            filter: SharedString::default(),
+            list_scroll: UniformListScrollHandle::new(),
+            selected: None,
+            menu: None,
+            confirm: None,
+            pages: crate::pages::PageState::new(window, cx),
+            page_texts: Default::default(),
+            message_timer: false,
+            geometry_generation: 0,
+            first_frame: true,
+            palette: None,
+            about_open: false,
+        }
+    }
+
+    fn intercept_key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.record_shortcut_key(keystroke, cx) || self.palette_key(keystroke, window, cx)
+    }
+
+    /// Give the shell keyboard focus so its actions and shortcuts dispatch.
+    pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.focus, cx);
+    }
+}
+
+fn sidebar_target(collapsed: bool) -> f32 {
+    if collapsed {
+        0.0
+    } else {
+        layout::SIDEBAR_WIDTH
+    }
+}
+
+fn list_target(expanded: bool) -> f32 {
+    if expanded { LIST_CHILDREN_HEIGHT } else { 0.0 }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx).clone();
+        // UI-18: the base size is the window's rem size; every `ui_size` follows it.
+        let typography = Typography::of(cx);
+        window.set_rem_size(px(typography.base_size));
+        if std::mem::take(&mut self.first_frame) {
+            window.on_next_frame(|_, _| crate::startup_mark("first frame"));
+        }
+        let frame = Frame::resolve(window);
+        let reduced = cx.reduce_motion();
+        // Posters are decoded at the display's pixel density; re-decode when it changes.
+        let scale = window.scale_factor();
+        self.state.update(cx, |s, cx| {
+            if s.posters.set_scale(scale, cx) {
+                cx.notify();
+            }
+        });
+
+        // Drive the tweens from state; keep frames coming while any is moving.
+        let (collapsed, expanded, page) = {
+            let s = self.state.read(cx);
+            (s.sidebar_collapsed, s.list_expanded, s.page())
+        };
+        self.sidebar_width
+            .set_target(sidebar_target(collapsed), reduced);
+        self.list_height.set_target(list_target(expanded), reduced);
+        // Re-render when the status message expires so it disappears (NAV-06).
+        let message_left = self
+            .state
+            .read(cx)
+            .message
+            .as_ref()
+            .filter(|m| m.visible())
+            .map(|m| {
+                std::time::Duration::from_secs(crate::state::MESSAGE_SECS)
+                    .saturating_sub(m.at.elapsed())
+            });
+        if let Some(left) = message_left
+            && !self.message_timer
+        {
+            self.message_timer = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(left + std::time::Duration::from_millis(50))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.message_timer = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let (sidebar_w, sidebar_moving) = self.sidebar_width.value(reduced);
+        let (list_h, list_moving) = self.list_height.value(reduced);
+        if sidebar_moving || list_moving {
+            window.request_animation_frame();
+        }
+        if Some(page) != self.last_page {
+            let prev = self.last_page.replace(page);
+            self.scroll.set_offset(point(px(0.0), px(0.0)));
+            self.select_open = None;
+            self.menu = None;
+            self.swap_search_text(prev, page, window, cx);
+            self.on_page_changed(page, window, cx);
+        }
+
+        let sidebar = div()
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .w(px(sidebar_w))
+            .pt(px(layout::TITLEBAR_HEIGHT))
+            .child(self.render_sidebar_body(list_h, cx));
+
+        // The content card is inset from the window edge and floats over glass.
+        let card = div()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .rounded(px(layout::PANEL_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.bg)
+            .child(self.render_page(window, cx));
+
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .pt(px(layout::TITLEBAR_HEIGHT))
+            .pr(px(8.0))
+            .when(collapsed, |el| el.pl(px(8.0)))
+            .child(card)
+            .children(self.render_now_playing(cx))
+            .child(crate::status::status_strip(&theme, self.state.read(cx)));
+
+        div()
+            .id("shell-root")
+            .key_context(SHELL_CONTEXT)
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_row()
+            .bg(theme.glass())
+            .text_color(theme.text)
+            .font_family(typography.family.clone())
+            .text_size(ui_size(layout::TEXT_BODY))
+            .when(frame.corner_radius() > 0.0, |el| {
+                el.rounded(px(frame.corner_radius())).overflow_hidden()
+            })
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| {
+                this.state.update(cx, |s, cx| s.go_back(cx));
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| {
+                this.state.update(cx, |s, cx| s.go_forward(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
+                this.search.update(cx, |i, cx| i.focus(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &Synchronize, _, cx| {
+                this.state.read(cx).services.sync.synchronize();
+            }))
+            .on_action(cx.listener(|this, _: &PlayNext, _, cx| {
+                if let Some(id) = this.selected {
+                    this.state.update(cx, |s, cx| s.play_next(id, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PlayRandom, _, cx| {
+                this.state.update(cx, |s, cx| s.play_random_anime(cx));
+            }))
+            .on_action(cx.listener(|this, _: &RenameFile, window, cx| {
+                this.rename_selected_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
+            .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
+                if this.menu.take().is_some() || std::mem::take(&mut this.about_open) {
+                    cx.notify();
+                    return;
+                }
+                if let Some(key) = this.select_open.take() {
+                    // SRCH-02: Esc on an open search filter clears it.
+                    this.clear_search_filter(key, cx);
+                    cx.notify();
+                    return;
+                }
+                this.clear_search_box(window, cx);
+            }))
+            .map(|el| Self::with_nav_shortcuts(el, cx))
+            .map(|el| Self::with_menu_actions(el, cx))
+            .on_action(cx.listener(|this, _: &IncrementEpisode, _, cx| this.step_selected(1, cx)))
+            .on_action(cx.listener(|this, _: &DecrementEpisode, _, cx| this.step_selected(-1, cx)))
+            .on_action(cx.listener(|this, _: &OpenDetails, _, cx| {
+                if let Some(id) = this.selected {
+                    this.open_details(id, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RemoveSelected, _, cx| {
+                let Some(id) = this.selected else { return };
+                let title = this.state.read(cx).row(id).map(|r| r.title.clone());
+                if let Some(title) = title {
+                    this.confirm = Some(Confirm::Remove { anime: id, title });
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyTitle, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &Score0, _, cx| this.score_selected(0, cx)))
+            .on_action(cx.listener(|this, _: &Score1, _, cx| this.score_selected(1, cx)))
+            .on_action(cx.listener(|this, _: &Score2, _, cx| this.score_selected(2, cx)))
+            .on_action(cx.listener(|this, _: &Score3, _, cx| this.score_selected(3, cx)))
+            .on_action(cx.listener(|this, _: &Score4, _, cx| this.score_selected(4, cx)))
+            .on_action(cx.listener(|this, _: &Score5, _, cx| this.score_selected(5, cx)))
+            .on_action(cx.listener(|this, _: &Score6, _, cx| this.score_selected(6, cx)))
+            .on_action(cx.listener(|this, _: &Score7, _, cx| this.score_selected(7, cx)))
+            .on_action(cx.listener(|this, _: &Score8, _, cx| this.score_selected(8, cx)))
+            .on_action(cx.listener(|this, _: &Score9, _, cx| this.score_selected(9, cx)))
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                this.toggle_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAppearance, _, cx| {
+                let next = crate::appearance::toggled(Theme::of(cx).appearance);
+                crate::appearance::update(&this.state, cx, |a| a.color_scheme = next);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.state
+                    .update(cx, |s, cx| s.navigate(Page::Settings, cx));
+            }))
+            // Mouse back/forward buttons (XBUTTON1/2).
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.go_back(cx))),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.go_forward(cx))),
+            )
+            .child(sidebar)
+            .child(main)
+            .child(self.render_titlebar(frame, window, cx))
+            .children(self.render_menu(window, cx))
+            .children(self.render_column_menu(cx))
+            .children(self.render_dialog(window, cx))
+            .children(self.render_torrent_overlays(window, cx))
+            .children(self.render_palette(window, cx))
+            .children(self.render_about(window, cx))
+            .children(Self::render_resize_borders(frame))
+    }
+}

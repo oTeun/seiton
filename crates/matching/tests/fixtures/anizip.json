@@ -1,0 +1,2779 @@
+{
+"101167": {
+"episodeCount": 12,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 14,
+"airdate": "2019-07-13",
+"episodeNumber": 1,
+"seasonNumber": 2
+},
+"10": {
+"absoluteEpisodeNumber": 23,
+"airdate": "2019-09-14",
+"episodeNumber": 10,
+"seasonNumber": 2
+},
+"11": {
+"absoluteEpisodeNumber": 24,
+"airdate": "2019-09-21",
+"episodeNumber": 11,
+"seasonNumber": 2
+},
+"12": {
+"absoluteEpisodeNumber": 25,
+"airdate": "2019-09-28",
+"episodeNumber": 12,
+"seasonNumber": 2
+},
+"2": {
+"absoluteEpisodeNumber": 15,
+"airdate": "2019-07-20",
+"episodeNumber": 2,
+"seasonNumber": 2
+},
+"3": {
+"absoluteEpisodeNumber": 16,
+"airdate": "2019-07-27",
+"episodeNumber": 3,
+"seasonNumber": 2
+},
+"4": {
+"absoluteEpisodeNumber": 17,
+"airdate": "2019-08-03",
+"episodeNumber": 4,
+"seasonNumber": 2
+},
+"5": {
+"absoluteEpisodeNumber": 18,
+"airdate": "2019-08-10",
+"episodeNumber": 5,
+"seasonNumber": 2
+},
+"6": {
+"absoluteEpisodeNumber": 19,
+"airdate": "2019-08-17",
+"episodeNumber": 6,
+"seasonNumber": 2
+},
+"7": {
+"absoluteEpisodeNumber": 20,
+"airdate": "2019-08-24",
+"episodeNumber": 7,
+"seasonNumber": 2
+},
+"8": {
+"absoluteEpisodeNumber": 21,
+"airdate": "2019-08-31",
+"episodeNumber": 8,
+"seasonNumber": 2
+},
+"9": {
+"absoluteEpisodeNumber": 22,
+"airdate": "2019-09-07",
+"episodeNumber": 9,
+"seasonNumber": 2
+},
+"S1": {
+"absoluteEpisodeNumber": 65,
+"airdate": "2019-07-06",
+"episodeNumber": 3,
+"seasonNumber": 0
+},
+"S2": {
+"airdate": "2020-01-29",
+"episodeNumber": 4,
+"seasonNumber": 0
+}
+},
+"specialCount": 2
+},
+"101922": {
+"episodeCount": 26,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 1,
+"airdate": "2019-04-06",
+"episodeNumber": 1,
+"seasonNumber": 1
+},
+"10": {
+"absoluteEpisodeNumber": 10,
+"airdate": "2019-06-08",
+"episodeNumber": 10,
+"seasonNumber": 1
+},
+"11": {
+"absoluteEpisodeNumber": 11,
+"airdate": "2019-06-15",
+"episodeNumber": 11,
+"seasonNumber": 1
+},
+"12": {
+"absoluteEpisodeNumber": 12,
+"airdate": "2019-06-22",
+"episodeNumber": 12,
+"seasonNumber": 1
+},
+"13": {
+"absoluteEpisodeNumber": 13,
+"airdate": "2019-06-29",
+"episodeNumber": 13,
+"seasonNumber": 1
+},
+"14": {
+"absoluteEpisodeNumber": 14,
+"airdate": "2019-07-06",
+"episodeNumber": 14,
+"seasonNumber": 1
+},
+"15": {
+"absoluteEpisodeNumber": 15,
+"airdate": "2019-07-13",
+"episodeNumber": 15,
+"seasonNumber": 1
+},
+"16": {
+"absoluteEpisodeNumber": 16,
+"airdate": "2019-07-20",
+"episodeNumber": 16,
+"seasonNumber": 1
+},
+"17": {
+"absoluteEpisodeNumber": 17,
+"airdate": "2019-07-27",
+"episodeNumber": 17,
+"seasonNumber": 1
+},
+"18": {
+"absoluteEpisodeNumber": 18,
+"airdate": "2019-08-03",
+"episodeNumber": 18,
+"seasonNumber": 1
+},
+"19": {
+"absoluteEpisodeNumber": 19,
+"airdate": "2019-08-10",
+"episodeNumber": 19,
+"seasonNumber": 1
+},
+"2": {
+"absoluteEpisodeNumber": 2,
+"airdate": "2019-04-13",
+"episodeNumber": 2,
+"seasonNumber": 1
+},
+"20": {
+"absoluteEpisodeNumber": 20,
+"airdate": "2019-08-17",
+"episodeNumber": 20,
+"seasonNumber": 1
+},
+"21": {
+"absoluteEpisodeNumber": 21,
+"airdate": "2019-08-24",
+"episodeNumber": 21,
+"seasonNumber": 1
+},
+"22": {
+"absoluteEpisodeNumber": 22,
+"airdate": "2019-08-31",
+"episodeNumber": 22,
+"seasonNumber": 1
+},
+"23": {
+"absoluteEpisodeNumber": 23,
+"airdate": "2019-09-07",
+"episodeNumber": 23,
+"seasonNumber": 1
+},
+"24": {
+"absoluteEpisodeNumber": 24,
+"airdate": "2019-09-14",
+"episodeNumber": 24,
+"seasonNumber": 1
+},
+"25": {
+"absoluteEpisodeNumber": 25,
+"airdate": "2019-09-21",
+"episodeNumber": 25,
+"seasonNumber": 1
+},
+"26": {
+"absoluteEpisodeNumber": 26,
+"airdate": "2019-09-28",
+"episodeNumber": 26,
+"seasonNumber": 1
+},
+"3": {
+"absoluteEpisodeNumber": 3,
+"airdate": "2019-04-20",
+"episodeNumber": 3,
+"seasonNumber": 1
+},
+"4": {
+"absoluteEpisodeNumber": 4,
+"airdate": "2019-04-27",
+"episodeNumber": 4,
+"seasonNumber": 1
+},
+"5": {
+"absoluteEpisodeNumber": 5,
+"airdate": "2019-05-04",
+"episodeNumber": 5,
+"seasonNumber": 1
+},
+"6": {
+"absoluteEpisodeNumber": 6,
+"airdate": "2019-05-11",
+"episodeNumber": 6,
+"seasonNumber": 1
+},
+"7": {
+"absoluteEpisodeNumber": 7,
+"airdate": "2019-05-18",
+"episodeNumber": 7,
+"seasonNumber": 1
+},
+"8": {
+"absoluteEpisodeNumber": 8,
+"airdate": "2019-05-25",
+"episodeNumber": 8,
+"seasonNumber": 1
+},
+"9": {
+"absoluteEpisodeNumber": 9,
+"airdate": "2019-06-01",
+"episodeNumber": 9,
+"seasonNumber": 1
+}
+},
+"specialCount": 0
+},
+"108632": {
+"episodeCount": 13,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 26,
+"airdate": "2020-07-08",
+"episodeNumber": 1,
+"seasonNumber": 2
+},
+"10": {
+"absoluteEpisodeNumber": 35,
+"airdate": "2020-09-09",
+"episodeNumber": 10,
+"seasonNumber": 2
+},
+"11": {
+"absoluteEpisodeNumber": 36,
+"airdate": "2020-09-16",
+"episodeNumber": 11,
+"seasonNumber": 2
+},
+"12": {
+"absoluteEpisodeNumber": 37,
+"airdate": "2020-09-23",
+"episodeNumber": 12,
+"seasonNumber": 2
+},
+"13": {
+"absoluteEpisodeNumber": 38,
+"airdate": "2020-09-30",
+"episodeNumber": 13,
+"seasonNumber": 2
+},
+"2": {
+"absoluteEpisodeNumber": 27,
+"airdate": "2020-07-15",
+"episodeNumber": 2,
+"seasonNumber": 2
+},
+"3": {
+"absoluteEpisodeNumber": 28,
+"airdate": "2020-07-22",
+"episodeNumber": 3,
+"seasonNumber": 2
+},
+"4": {
+"absoluteEpisodeNumber": 29,
+"airdate": "2020-07-29",
+"episodeNumber": 4,
+"seasonNumber": 2
+},
+"5": {
+"absoluteEpisodeNumber": 30,
+"airdate": "2020-08-05",
+"episodeNumber": 5,
+"seasonNumber": 2
+},
+"6": {
+"absoluteEpisodeNumber": 31,
+"airdate": "2020-08-12",
+"episodeNumber": 6,
+"seasonNumber": 2
+},
+"7": {
+"absoluteEpisodeNumber": 32,
+"airdate": "2020-08-19",
+"episodeNumber": 7,
+"seasonNumber": 2
+},
+"8": {
+"absoluteEpisodeNumber": 33,
+"airdate": "2020-08-26",
+"episodeNumber": 8,
+"seasonNumber": 2
+},
+"9": {
+"absoluteEpisodeNumber": 34,
+"airdate": "2020-09-02",
+"episodeNumber": 9,
+"seasonNumber": 2
+},
+"S1": {
+"airdate": "2020-07-10",
+"episodeNumber": 30,
+"seasonNumber": 0
+},
+"S10": {
+"airdate": "2020-09-11",
+"episodeNumber": 39,
+"seasonNumber": 0
+},
+"S11": {
+"airdate": "2020-09-18",
+"episodeNumber": 40,
+"seasonNumber": 0
+},
+"S12": {
+"airdate": "2020-09-25",
+"episodeNumber": 41,
+"seasonNumber": 0
+},
+"S13": {
+"airdate": "2020-10-02",
+"episodeNumber": 42,
+"seasonNumber": 0
+},
+"S2": {
+"airdate": "2020-07-17",
+"episodeNumber": 31,
+"seasonNumber": 0
+},
+"S3": {
+"airdate": "2020-07-24",
+"episodeNumber": 32,
+"seasonNumber": 0
+},
+"S4": {
+"airdate": "2020-07-31",
+"episodeNumber": 33,
+"seasonNumber": 0
+},
+"S5": {
+"airdate": "2020-08-07",
+"episodeNumber": 34,
+"seasonNumber": 0
+},
+"S6": {
+"airdate": "2020-08-14",
+"episodeNumber": 35,
+"seasonNumber": 0
+},
+"S7": {
+"airdate": "2020-08-21",
+"episodeNumber": 36,
+"seasonNumber": 0
+},
+"S8": {
+"airdate": "2020-08-28",
+"episodeNumber": 37,
+"seasonNumber": 0
+},
+"S9": {
+"airdate": "2020-09-04",
+"episodeNumber": 38,
+"seasonNumber": 0
+}
+},
+"specialCount": 13
+},
+"112124": {
+"episodeCount": 12,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 26,
+"airdate": "2020-10-03",
+"episodeNumber": 1,
+"seasonNumber": 3
+},
+"10": {
+"absoluteEpisodeNumber": 35,
+"airdate": "2020-12-05",
+"episodeNumber": 10,
+"seasonNumber": 3
+},
+"11": {
+"absoluteEpisodeNumber": 36,
+"airdate": "2020-12-12",
+"episodeNumber": 11,
+"seasonNumber": 3
+},
+"12": {
+"absoluteEpisodeNumber": 37,
+"airdate": "2020-12-19",
+"episodeNumber": 12,
+"seasonNumber": 3
+},
+"2": {
+"absoluteEpisodeNumber": 27,
+"airdate": "2020-10-10",
+"episodeNumber": 2,
+"seasonNumber": 3
+},
+"3": {
+"absoluteEpisodeNumber": 28,
+"airdate": "2020-10-17",
+"episodeNumber": 3,
+"seasonNumber": 3
+},
+"4": {
+"absoluteEpisodeNumber": 29,
+"airdate": "2020-10-24",
+"episodeNumber": 4,
+"seasonNumber": 3
+},
+"5": {
+"absoluteEpisodeNumber": 30,
+"airdate": "2020-10-31",
+"episodeNumber": 5,
+"seasonNumber": 3
+},
+"6": {
+"absoluteEpisodeNumber": 31,
+"airdate": "2020-11-07",
+"episodeNumber": 6,
+"seasonNumber": 3
+},
+"7": {
+"absoluteEpisodeNumber": 32,
+"airdate": "2020-11-14",
+"episodeNumber": 7,
+"seasonNumber": 3
+},
+"8": {
+"absoluteEpisodeNumber": 33,
+"airdate": "2020-11-21",
+"episodeNumber": 8,
+"seasonNumber": 3
+},
+"9": {
+"absoluteEpisodeNumber": 34,
+"airdate": "2020-11-28",
+"episodeNumber": 9,
+"seasonNumber": 3
+},
+"S1": {
+"airdate": "2021-04-28",
+"episodeNumber": 5,
+"seasonNumber": 0
+}
+},
+"specialCount": 1
+},
+"112151": {
+"episodeCount": 1,
+"episodes": {
+"1": {
+"airdate": "2020-10-16",
+"episodeNumber": 2,
+"seasonNumber": 0
+}
+},
+"specialCount": 0
+},
+"113023": {
+"episodeCount": 1,
+"episodes": {
+"1": {
+"airdate": "2020-08-07",
+"episodeNumber": 4,
+"seasonNumber": 0
+},
+"S1": {
+"airdate": "2020-08-01"
+},
+"S2": {
+"airdate": "2020-08-02"
+},
+"S3": {
+"airdate": "2020-08-03"
+}
+},
+"specialCount": 3
+},
+"113024": {
+"episodeCount": 1,
+"episodes": {
+"1": {
+"airdate": "2021-06-04",
+"episodeNumber": 5,
+"seasonNumber": 0
+},
+"S1": {
+"airdate": ""
+},
+"S2": {
+"airdate": ""
+},
+"S3": {
+"airdate": "2021-12-22"
+}
+},
+"specialCount": 3
+},
+"116589": {
+"episodeCount": 11,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 1,
+"airdate": "2021-04-11",
+"episodeNumber": 1,
+"seasonNumber": 1
+},
+"10": {
+"absoluteEpisodeNumber": 10,
+"airdate": "2021-06-13",
+"episodeNumber": 10,
+"seasonNumber": 1
+},
+"11": {
+"absoluteEpisodeNumber": 11,
+"airdate": "2021-06-20",
+"episodeNumber": 11,
+"seasonNumber": 1
+},
+"2": {
+"absoluteEpisodeNumber": 2,
+"airdate": "2021-04-18",
+"episodeNumber": 2,
+"seasonNumber": 1
+},
+"3": {
+"absoluteEpisodeNumber": 3,
+"airdate": "2021-04-25",
+"episodeNumber": 3,
+"seasonNumber": 1
+},
+"4": {
+"absoluteEpisodeNumber": 4,
+"airdate": "2021-05-02",
+"episodeNumber": 4,
+"seasonNumber": 1
+},
+"5": {
+"absoluteEpisodeNumber": 5,
+"airdate": "2021-05-09",
+"episodeNumber": 5,
+"seasonNumber": 1
+},
+"6": {
+"absoluteEpisodeNumber": 6,
+"airdate": "2021-05-16",
+"episodeNumber": 6,
+"seasonNumber": 1
+},
+"7": {
+"absoluteEpisodeNumber": 7,
+"airdate": "2021-05-23",
+"episodeNumber": 7,
+"seasonNumber": 1
+},
+"8": {
+"absoluteEpisodeNumber": 8,
+"airdate": "2021-05-30",
+"episodeNumber": 8,
+"seasonNumber": 1
+},
+"9": {
+"absoluteEpisodeNumber": 9,
+"airdate": "2021-06-06",
+"episodeNumber": 9,
+"seasonNumber": 1
+},
+"S1": {
+"airdate": "2021-06-27",
+"episodeNumber": 1,
+"seasonNumber": 0
+},
+"S2": {
+"absoluteEpisodeNumber": 9,
+"airdate": "2021-06-06",
+"episodeNumber": 9,
+"seasonNumber": 1
+},
+"S3": {
+"absoluteEpisodeNumber": 10,
+"airdate": "2021-06-13",
+"episodeNumber": 10,
+"seasonNumber": 1
+},
+"S4": {
+"airdate": "2021-03-28"
+}
+},
+"specialCount": 4
+},
+"119661": {
+"episodeCount": 12,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 39,
+"airdate": "2021-01-06",
+"episodeNumber": 14,
+"seasonNumber": 2
+},
+"10": {
+"absoluteEpisodeNumber": 48,
+"airdate": "2021-03-10",
+"episodeNumber": 23,
+"seasonNumber": 2
+},
+"11": {
+"absoluteEpisodeNumber": 49,
+"airdate": "2021-03-17",
+"episodeNumber": 24,
+"seasonNumber": 2
+},
+"12": {
+"absoluteEpisodeNumber": 50,
+"airdate": "2021-03-24",
+"episodeNumber": 25,
+"seasonNumber": 2
+},
+"2": {
+"absoluteEpisodeNumber": 40,
+"airdate": "2021-01-13",
+"episodeNumber": 15,
+"seasonNumber": 2
+},
+"3": {
+"absoluteEpisodeNumber": 41,
+"airdate": "2021-01-20",
+"episodeNumber": 16,
+"seasonNumber": 2
+},
+"4": {
+"absoluteEpisodeNumber": 42,
+"airdate": "2021-01-27",
+"episodeNumber": 17,
+"seasonNumber": 2
+},
+"5": {
+"absoluteEpisodeNumber": 43,
+"airdate": "2021-02-03",
+"episodeNumber": 18,
+"seasonNumber": 2
+},
+"6": {
+"absoluteEpisodeNumber": 44,
+"airdate": "2021-02-10",
+"episodeNumber": 19,
+"seasonNumber": 2
+},
+"7": {
+"absoluteEpisodeNumber": 45,
+"airdate": "2021-02-17",
+"episodeNumber": 20,
+"seasonNumber": 2
+},
+"8": {
+"absoluteEpisodeNumber": 46,
+"airdate": "2021-02-24",
+"episodeNumber": 21,
+"seasonNumber": 2
+},
+"9": {
+"absoluteEpisodeNumber": 47,
+"airdate": "2021-03-03",
+"episodeNumber": 22,
+"seasonNumber": 2
+},
+"S1": {
+"airdate": "2021-01-08",
+"episodeNumber": 43,
+"seasonNumber": 0
+},
+"S10": {
+"airdate": "2021-03-12",
+"episodeNumber": 52,
+"seasonNumber": 0
+},
+"S11": {
+"airdate": "2021-03-19",
+"episodeNumber": 53,
+"seasonNumber": 0
+},
+"S12": {
+"airdate": "2021-03-26",
+"episodeNumber": 54,
+"seasonNumber": 0
+},
+"S2": {
+"airdate": "2021-01-15",
+"episodeNumber": 44,
+"seasonNumber": 0
+},
+"S3": {
+"airdate": "2021-01-22",
+"episodeNumber": 45,
+"seasonNumber": 0
+},
+"S4": {
+"airdate": "2021-01-29",
+"episodeNumber": 46,
+"seasonNumber": 0
+},
+"S5": {
+"airdate": "2021-02-05",
+"episodeNumber": 47,
+"seasonNumber": 0
+},
+"S6": {
+"airdate": "2021-02-12",
+"episodeNumber": 48,
+"seasonNumber": 0
+},
+"S7": {
+"airdate": "2021-02-19",
+"episodeNumber": 49,
+"seasonNumber": 0
+},
+"S8": {
+"airdate": "2021-02-26",
+"episodeNumber": 50,
+"seasonNumber": 0
+},
+"S9": {
+"airdate": "2021-03-05",
+"episodeNumber": 51,
+"seasonNumber": 0
+}
+},
+"specialCount": 12
+},
+"129196": {
+"episodeCount": 11,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 38,
+"airdate": "2022-07-21",
+"episodeNumber": 1,
+"seasonNumber": 4
+},
+"10": {
+"absoluteEpisodeNumber": 47,
+"airdate": "2022-09-22",
+"episodeNumber": 10,
+"seasonNumber": 4
+},
+"11": {
+"absoluteEpisodeNumber": 48,
+"airdate": "2022-09-29",
+"episodeNumber": 11,
+"seasonNumber": 4
+},
+"2": {
+"absoluteEpisodeNumber": 39,
+"airdate": "2022-07-28",
+"episodeNumber": 2,
+"seasonNumber": 4
+},
+"3": {
+"absoluteEpisodeNumber": 40,
+"airdate": "2022-08-04",
+"episodeNumber": 3,
+"seasonNumber": 4
+},
+"4": {
+"absoluteEpisodeNumber": 41,
+"airdate": "2022-08-11",
+"episodeNumber": 4,
+"seasonNumber": 4
+},
+"5": {
+"absoluteEpisodeNumber": 42,
+"airdate": "2022-08-18",
+"episodeNumber": 5,
+"seasonNumber": 4
+},
+"6": {
+"absoluteEpisodeNumber": 43,
+"airdate": "2022-08-25",
+"episodeNumber": 6,
+"seasonNumber": 4
+},
+"7": {
+"absoluteEpisodeNumber": 44,
+"airdate": "2022-09-01",
+"episodeNumber": 7,
+"seasonNumber": 4
+},
+"8": {
+"absoluteEpisodeNumber": 45,
+"airdate": "2022-09-08",
+"episodeNumber": 8,
+"seasonNumber": 4
+},
+"9": {
+"absoluteEpisodeNumber": 46,
+"airdate": "2022-09-15",
+"episodeNumber": 9,
+"seasonNumber": 4
+},
+"S1": {
+"absoluteEpisodeNumber": 68,
+"airdate": "2022-07-09",
+"episodeNumber": 6,
+"seasonNumber": 0
+}
+},
+"specialCount": 1
+},
+"129874": {
+"episodeCount": 7,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 27,
+"airdate": "2021-10-10",
+"episodeNumber": 1,
+"seasonNumber": 2
+},
+"2": {
+"absoluteEpisodeNumber": 28,
+"airdate": "2021-10-17",
+"episodeNumber": 2,
+"seasonNumber": 2
+},
+"3": {
+"absoluteEpisodeNumber": 29,
+"airdate": "2021-10-24",
+"episodeNumber": 3,
+"seasonNumber": 2
+},
+"4": {
+"absoluteEpisodeNumber": 30,
+"airdate": "2021-11-07",
+"episodeNumber": 4,
+"seasonNumber": 2
+},
+"5": {
+"absoluteEpisodeNumber": 31,
+"airdate": "2021-11-14",
+"episodeNumber": 5,
+"seasonNumber": 2
+},
+"6": {
+"absoluteEpisodeNumber": 32,
+"airdate": "2021-11-21",
+"episodeNumber": 6,
+"seasonNumber": 2
+},
+"7": {
+"absoluteEpisodeNumber": 33,
+"airdate": "2021-11-28",
+"episodeNumber": 7,
+"seasonNumber": 2
+}
+},
+"specialCount": 0
+},
+"131586": {
+"episodeCount": 12,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 12,
+"airdate": "2021-10-03",
+"episodeNumber": 12,
+"seasonNumber": 1
+},
+"10": {
+"absoluteEpisodeNumber": 21,
+"airdate": "2021-12-26",
+"episodeNumber": 21,
+"seasonNumber": 1
+},
+"11": {
+"absoluteEpisodeNumber": 22,
+"airdate": "2022-03-12",
+"episodeNumber": 22,
+"seasonNumber": 1
+},
+"12": {
+"absoluteEpisodeNumber": 23,
+"airdate": "2022-03-19",
+"episodeNumber": 23,
+"seasonNumber": 1
+},
+"2": {
+"absoluteEpisodeNumber": 13,
+"airdate": "2021-10-10",
+"episodeNumber": 13,
+"seasonNumber": 1
+},
+"3": {
+"absoluteEpisodeNumber": 14,
+"airdate": "2021-10-17",
+"episodeNumber": 14,
+"seasonNumber": 1
+},
+"4": {
+"absoluteEpisodeNumber": 15,
+"airdate": "2021-10-24",
+"episodeNumber": 15,
+"seasonNumber": 1
+},
+"5": {
+"absoluteEpisodeNumber": 16,
+"airdate": "2021-10-31",
+"episodeNumber": 16,
+"seasonNumber": 1
+},
+"6": {
+"absoluteEpisodeNumber": 17,
+"airdate": "2021-11-07",
+"episodeNumber": 17,
+"seasonNumber": 1
+},
+"7": {
+"absoluteEpisodeNumber": 18,
+"airdate": "2021-11-21",
+"episodeNumber": 18,
+"seasonNumber": 1
+},
+"8": {
+"absoluteEpisodeNumber": 19,
+"airdate": "2021-12-05",
+"episodeNumber": 19,
+"seasonNumber": 1
+},
+"9": {
+"absoluteEpisodeNumber": 20,
+"airdate": "2021-12-19",
+"episodeNumber": 20,
+"seasonNumber": 1
+},
+"S1": {
+"airdate": "2021-11-14",
+"episodeNumber": 2,
+"seasonNumber": 0
+},
+"S2": {
+"airdate": "2021-11-28",
+"episodeNumber": 3,
+"seasonNumber": 0
+},
+"S3": {
+"airdate": "2022-03-05",
+"episodeNumber": 4,
+"seasonNumber": 0
+},
+"S4": {
+"absoluteEpisodeNumber": 18,
+"airdate": "2021-11-21",
+"episodeNumber": 18,
+"seasonNumber": 1
+},
+"S5": {
+"absoluteEpisodeNumber": 20,
+"airdate": "2021-12-19",
+"episodeNumber": 20,
+"seasonNumber": 1
+},
+"S6": {
+"absoluteEpisodeNumber": 22,
+"airdate": "2022-03-12",
+"episodeNumber": 22,
+"seasonNumber": 1
+},
+"S7": {
+"absoluteEpisodeNumber": 23,
+"airdate": "2022-03-19",
+"episodeNumber": 23,
+"seasonNumber": 1
+},
+"S8": {
+"absoluteEpisodeNumber": 23,
+"airdate": "2022-03-19",
+"episodeNumber": 23,
+"seasonNumber": 1
+},
+"S9": {
+"absoluteEpisodeNumber": 23,
+"airdate": "2022-03-19",
+"episodeNumber": 23,
+"seasonNumber": 1
+}
+},
+"specialCount": 9
+},
+"142329": {
+"episodeCount": 11,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 34,
+"airdate": "2021-12-05",
+"episodeNumber": 1,
+"seasonNumber": 3
+},
+"10": {
+"absoluteEpisodeNumber": 43,
+"airdate": "2022-02-06",
+"episodeNumber": 10,
+"seasonNumber": 3
+},
+"11": {
+"absoluteEpisodeNumber": 44,
+"airdate": "2022-02-13",
+"episodeNumber": 11,
+"seasonNumber": 3
+},
+"2": {
+"absoluteEpisodeNumber": 35,
+"airdate": "2021-12-12",
+"episodeNumber": 2,
+"seasonNumber": 3
+},
+"3": {
+"absoluteEpisodeNumber": 36,
+"airdate": "2021-12-19",
+"episodeNumber": 3,
+"seasonNumber": 3
+},
+"4": {
+"absoluteEpisodeNumber": 37,
+"airdate": "2021-12-26",
+"episodeNumber": 4,
+"seasonNumber": 3
+},
+"5": {
+"absoluteEpisodeNumber": 38,
+"airdate": "2022-01-02",
+"episodeNumber": 5,
+"seasonNumber": 3
+},
+"6": {
+"absoluteEpisodeNumber": 39,
+"airdate": "2022-01-09",
+"episodeNumber": 6,
+"seasonNumber": 3
+},
+"7": {
+"absoluteEpisodeNumber": 40,
+"airdate": "2022-01-16",
+"episodeNumber": 7,
+"seasonNumber": 3
+},
+"8": {
+"absoluteEpisodeNumber": 41,
+"airdate": "2022-01-23",
+"episodeNumber": 8,
+"seasonNumber": 3
+},
+"9": {
+"absoluteEpisodeNumber": 42,
+"airdate": "2022-01-30",
+"episodeNumber": 9,
+"seasonNumber": 3
+}
+},
+"specialCount": 0
+},
+"145139": {
+"episodeCount": 11,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 45,
+"airdate": "2023-04-09",
+"episodeNumber": 1,
+"seasonNumber": 4
+},
+"10": {
+"absoluteEpisodeNumber": 54,
+"airdate": "2023-06-11",
+"episodeNumber": 10,
+"seasonNumber": 4
+},
+"11": {
+"absoluteEpisodeNumber": 55,
+"airdate": "2023-06-18",
+"episodeNumber": 11,
+"seasonNumber": 4
+},
+"2": {
+"absoluteEpisodeNumber": 46,
+"airdate": "2023-04-16",
+"episodeNumber": 2,
+"seasonNumber": 4
+},
+"3": {
+"absoluteEpisodeNumber": 47,
+"airdate": "2023-04-23",
+"episodeNumber": 3,
+"seasonNumber": 4
+},
+"4": {
+"absoluteEpisodeNumber": 48,
+"airdate": "2023-04-30",
+"episodeNumber": 4,
+"seasonNumber": 4
+},
+"5": {
+"absoluteEpisodeNumber": 49,
+"airdate": "2023-05-07",
+"episodeNumber": 5,
+"seasonNumber": 4
+},
+"6": {
+"absoluteEpisodeNumber": 50,
+"airdate": "2023-05-14",
+"episodeNumber": 6,
+"seasonNumber": 4
+},
+"7": {
+"absoluteEpisodeNumber": 51,
+"airdate": "2023-05-21",
+"episodeNumber": 7,
+"seasonNumber": 4
+},
+"8": {
+"absoluteEpisodeNumber": 52,
+"airdate": "2023-05-28",
+"episodeNumber": 8,
+"seasonNumber": 4
+},
+"9": {
+"absoluteEpisodeNumber": 53,
+"airdate": "2023-06-04",
+"episodeNumber": 9,
+"seasonNumber": 4
+},
+"S1": {
+"absoluteEpisodeNumber": 45,
+"airdate": "2023-04-09",
+"episodeNumber": 1,
+"seasonNumber": 4
+},
+"S10": {
+"absoluteEpisodeNumber": 54,
+"airdate": "2023-06-11",
+"episodeNumber": 10,
+"seasonNumber": 4
+},
+"S11": {
+"absoluteEpisodeNumber": 55,
+"airdate": "2023-06-18",
+"episodeNumber": 11,
+"seasonNumber": 4
+},
+"S2": {
+"absoluteEpisodeNumber": 46,
+"airdate": "2023-04-16",
+"episodeNumber": 2,
+"seasonNumber": 4
+},
+"S3": {
+"absoluteEpisodeNumber": 47,
+"airdate": "2023-04-23",
+"episodeNumber": 3,
+"seasonNumber": 4
+},
+"S4": {
+"absoluteEpisodeNumber": 48,
+"airdate": "2023-04-30",
+"episodeNumber": 4,
+"seasonNumber": 4
+},
+"S5": {
+"absoluteEpisodeNumber": 49,
+"airdate": "2023-05-07",
+"episodeNumber": 5,
+"seasonNumber": 4
+},
+"S6": {
+"absoluteEpisodeNumber": 50,
+"airdate": "2023-05-14",
+"episodeNumber": 6,
+"seasonNumber": 4
+},
+"S7": {
+"absoluteEpisodeNumber": 51,
+"airdate": "2023-05-21",
+"episodeNumber": 7,
+"seasonNumber": 4
+},
+"S8": {
+"absoluteEpisodeNumber": 52,
+"airdate": "2023-05-28",
+"episodeNumber": 8,
+"seasonNumber": 4
+},
+"S9": {
+"absoluteEpisodeNumber": 53,
+"airdate": "2023-06-04",
+"episodeNumber": 9,
+"seasonNumber": 4
+}
+},
+"specialCount": 11
+},
+"150672": {
+"episodeCount": 11,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 1,
+"airdate": "2023-03-17",
+"episodeNumber": 1,
+"seasonNumber": 1
+},
+"10": {
+"absoluteEpisodeNumber": 10,
+"airdate": "2023-06-21",
+"episodeNumber": 10,
+"seasonNumber": 1
+},
+"11": {
+"absoluteEpisodeNumber": 11,
+"airdate": "2023-06-28",
+"episodeNumber": 11,
+"seasonNumber": 1
+},
+"2": {
+"absoluteEpisodeNumber": 2,
+"airdate": "2023-04-19",
+"episodeNumber": 2,
+"seasonNumber": 1
+},
+"3": {
+"absoluteEpisodeNumber": 3,
+"airdate": "2023-04-26",
+"episodeNumber": 3,
+"seasonNumber": 1
+},
+"4": {
+"absoluteEpisodeNumber": 4,
+"airdate": "2023-05-03",
+"episodeNumber": 4,
+"seasonNumber": 1
+},
+"5": {
+"absoluteEpisodeNumber": 5,
+"airdate": "2023-05-10",
+"episodeNumber": 5,
+"seasonNumber": 1
+},
+"6": {
+"absoluteEpisodeNumber": 6,
+"airdate": "2023-05-17",
+"episodeNumber": 6,
+"seasonNumber": 1
+},
+"7": {
+"absoluteEpisodeNumber": 7,
+"airdate": "2023-05-24",
+"episodeNumber": 7,
+"seasonNumber": 1
+},
+"8": {
+"absoluteEpisodeNumber": 8,
+"airdate": "2023-06-07",
+"episodeNumber": 8,
+"seasonNumber": 1
+},
+"9": {
+"absoluteEpisodeNumber": 9,
+"airdate": "2023-06-14",
+"episodeNumber": 9,
+"seasonNumber": 1
+},
+"S1": {
+"airdate": "2023-05-31",
+"episodeNumber": 1,
+"seasonNumber": 0
+},
+"S2": {
+"airdate": ""
+},
+"S3": {
+"airdate": ""
+},
+"S4": {
+"airdate": ""
+},
+"S5": {
+"airdate": ""
+},
+"S6": {
+"airdate": ""
+},
+"S7": {
+"airdate": ""
+}
+},
+"specialCount": 7
+},
+"155211": {
+"episodeCount": 11,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 49,
+"airdate": "2022-12-16",
+"episodeNumber": 12,
+"seasonNumber": 4
+},
+"10": {
+"absoluteEpisodeNumber": 58,
+"airdate": "2023-03-09",
+"episodeNumber": 21,
+"seasonNumber": 4
+},
+"11": {
+"absoluteEpisodeNumber": 59,
+"airdate": "2023-03-16",
+"episodeNumber": 22,
+"seasonNumber": 4
+},
+"2": {
+"absoluteEpisodeNumber": 50,
+"airdate": "2022-12-16",
+"episodeNumber": 13,
+"seasonNumber": 4
+},
+"3": {
+"absoluteEpisodeNumber": 51,
+"airdate": "2022-12-16",
+"episodeNumber": 14,
+"seasonNumber": 4
+},
+"4": {
+"absoluteEpisodeNumber": 52,
+"airdate": "2023-01-26",
+"episodeNumber": 15,
+"seasonNumber": 4
+},
+"5": {
+"absoluteEpisodeNumber": 53,
+"airdate": "2023-02-02",
+"episodeNumber": 16,
+"seasonNumber": 4
+},
+"6": {
+"absoluteEpisodeNumber": 54,
+"airdate": "2023-02-09",
+"episodeNumber": 17,
+"seasonNumber": 4
+},
+"7": {
+"absoluteEpisodeNumber": 55,
+"airdate": "2023-02-16",
+"episodeNumber": 18,
+"seasonNumber": 4
+},
+"8": {
+"absoluteEpisodeNumber": 56,
+"airdate": "2023-02-23",
+"episodeNumber": 19,
+"seasonNumber": 4
+},
+"9": {
+"absoluteEpisodeNumber": 57,
+"airdate": "2023-03-02",
+"episodeNumber": 20,
+"seasonNumber": 4
+},
+"S1": {
+"absoluteEpisodeNumber": 57,
+"airdate": "2023-03-04",
+"episodeNumber": 20,
+"seasonNumber": 4
+},
+"S2": {
+"airdate": "2023-03-02"
+},
+"S3": {
+"airdate": "2023-03-16"
+},
+"S4": {
+"airdate": "2022-12-29"
+}
+},
+"specialCount": 4
+},
+"163134": {
+"episodeCount": 16,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 51,
+"airdate": "2024-08-30",
+"episodeNumber": 1,
+"seasonNumber": 3
+},
+"10": {
+"absoluteEpisodeNumber": 60,
+"airdate": "2025-02-12",
+"episodeNumber": 10,
+"seasonNumber": 3
+},
+"11": {
+"absoluteEpisodeNumber": 61,
+"airdate": "2025-02-19",
+"episodeNumber": 11,
+"seasonNumber": 3
+},
+"12": {
+"absoluteEpisodeNumber": 62,
+"airdate": "2025-02-26",
+"episodeNumber": 12,
+"seasonNumber": 3
+},
+"13": {
+"absoluteEpisodeNumber": 63,
+"airdate": "2025-03-05",
+"episodeNumber": 13,
+"seasonNumber": 3
+},
+"14": {
+"absoluteEpisodeNumber": 64,
+"airdate": "2025-03-12",
+"episodeNumber": 14,
+"seasonNumber": 3
+},
+"15": {
+"absoluteEpisodeNumber": 65,
+"airdate": "2025-03-19",
+"episodeNumber": 15,
+"seasonNumber": 3
+},
+"16": {
+"absoluteEpisodeNumber": 66,
+"airdate": "2025-03-26",
+"episodeNumber": 16,
+"seasonNumber": 3
+},
+"2": {
+"absoluteEpisodeNumber": 52,
+"airdate": "2024-10-09",
+"episodeNumber": 2,
+"seasonNumber": 3
+},
+"3": {
+"absoluteEpisodeNumber": 53,
+"airdate": "2024-10-16",
+"episodeNumber": 3,
+"seasonNumber": 3
+},
+"4": {
+"absoluteEpisodeNumber": 54,
+"airdate": "2024-10-23",
+"episodeNumber": 4,
+"seasonNumber": 3
+},
+"5": {
+"absoluteEpisodeNumber": 55,
+"airdate": "2024-10-30",
+"episodeNumber": 5,
+"seasonNumber": 3
+},
+"6": {
+"absoluteEpisodeNumber": 56,
+"airdate": "2024-11-06",
+"episodeNumber": 6,
+"seasonNumber": 3
+},
+"7": {
+"absoluteEpisodeNumber": 57,
+"airdate": "2024-11-13",
+"episodeNumber": 7,
+"seasonNumber": 3
+},
+"8": {
+"absoluteEpisodeNumber": 58,
+"airdate": "2024-11-20",
+"episodeNumber": 8,
+"seasonNumber": 3
+},
+"9": {
+"absoluteEpisodeNumber": 59,
+"airdate": "2025-02-05",
+"episodeNumber": 9,
+"seasonNumber": 3
+},
+"S1": {
+"absoluteEpisodeNumber": 51,
+"airdate": "2024-10-03",
+"episodeNumber": 1,
+"seasonNumber": 3
+},
+"S10": {
+"absoluteEpisodeNumber": 60,
+"airdate": "2025-02-13",
+"episodeNumber": 10,
+"seasonNumber": 3
+},
+"S11": {
+"absoluteEpisodeNumber": 61,
+"airdate": "2025-02-20",
+"episodeNumber": 11,
+"seasonNumber": 3
+},
+"S12": {
+"absoluteEpisodeNumber": 62,
+"airdate": "2025-02-27",
+"episodeNumber": 12,
+"seasonNumber": 3
+},
+"S13": {
+"absoluteEpisodeNumber": 63,
+"airdate": "2025-03-06",
+"episodeNumber": 13,
+"seasonNumber": 3
+},
+"S14": {
+"absoluteEpisodeNumber": 64,
+"airdate": "2025-03-13",
+"episodeNumber": 14,
+"seasonNumber": 3
+},
+"S15": {
+"absoluteEpisodeNumber": 65,
+"airdate": "2025-03-20",
+"episodeNumber": 15,
+"seasonNumber": 3
+},
+"S16": {
+"absoluteEpisodeNumber": 66,
+"airdate": "2025-03-27",
+"episodeNumber": 16,
+"seasonNumber": 3
+},
+"S17": {
+"airdate": "2024-08-30"
+},
+"S18": {
+"airdate": "2024-09-22"
+},
+"S2": {
+"absoluteEpisodeNumber": 52,
+"airdate": "2024-10-10",
+"episodeNumber": 2,
+"seasonNumber": 3
+},
+"S3": {
+"absoluteEpisodeNumber": 53,
+"airdate": "2024-10-17",
+"episodeNumber": 3,
+"seasonNumber": 3
+},
+"S4": {
+"absoluteEpisodeNumber": 54,
+"airdate": "2024-10-24",
+"episodeNumber": 4,
+"seasonNumber": 3
+},
+"S5": {
+"absoluteEpisodeNumber": 55,
+"airdate": "2024-10-31",
+"episodeNumber": 5,
+"seasonNumber": 3
+},
+"S6": {
+"absoluteEpisodeNumber": 56,
+"airdate": "2024-11-07",
+"episodeNumber": 6,
+"seasonNumber": 3
+},
+"S7": {
+"absoluteEpisodeNumber": 57,
+"airdate": "2024-11-14",
+"episodeNumber": 7,
+"seasonNumber": 3
+},
+"S8": {
+"absoluteEpisodeNumber": 58,
+"airdate": "2024-11-21",
+"episodeNumber": 8,
+"seasonNumber": 3
+},
+"S9": {
+"absoluteEpisodeNumber": 59,
+"airdate": "2025-02-06",
+"episodeNumber": 9,
+"seasonNumber": 3
+}
+},
+"specialCount": 18
+},
+"166240": {
+"episodeCount": 8,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 56,
+"airdate": "2024-05-12",
+"episodeNumber": 1,
+"seasonNumber": 5
+},
+"2": {
+"absoluteEpisodeNumber": 57,
+"airdate": "2024-05-19",
+"episodeNumber": 2,
+"seasonNumber": 5
+},
+"3": {
+"absoluteEpisodeNumber": 58,
+"airdate": "2024-05-26",
+"episodeNumber": 3,
+"seasonNumber": 5
+},
+"4": {
+"absoluteEpisodeNumber": 59,
+"airdate": "2024-06-02",
+"episodeNumber": 4,
+"seasonNumber": 5
+},
+"5": {
+"absoluteEpisodeNumber": 60,
+"airdate": "2024-06-09",
+"episodeNumber": 5,
+"seasonNumber": 5
+},
+"6": {
+"absoluteEpisodeNumber": 61,
+"airdate": "2024-06-16",
+"episodeNumber": 6,
+"seasonNumber": 5
+},
+"7": {
+"absoluteEpisodeNumber": 62,
+"airdate": "2024-06-23",
+"episodeNumber": 7,
+"seasonNumber": 5
+},
+"8": {
+"absoluteEpisodeNumber": 63,
+"airdate": "2024-06-30",
+"episodeNumber": 8,
+"seasonNumber": 5
+},
+"S1": {
+"airdate": "2024-05-04"
+},
+"S2": {
+"airdate": "2024-03-16"
+}
+},
+"specialCount": 2
+},
+"166531": {
+"episodeCount": 13,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 12,
+"airdate": "2024-07-03",
+"episodeNumber": 1,
+"seasonNumber": 2
+},
+"10": {
+"absoluteEpisodeNumber": 21,
+"airdate": "2024-09-11",
+"episodeNumber": 10,
+"seasonNumber": 2
+},
+"11": {
+"absoluteEpisodeNumber": 22,
+"airdate": "2024-09-18",
+"episodeNumber": 11,
+"seasonNumber": 2
+},
+"12": {
+"absoluteEpisodeNumber": 23,
+"airdate": "2024-09-25",
+"episodeNumber": 12,
+"seasonNumber": 2
+},
+"13": {
+"absoluteEpisodeNumber": 24,
+"airdate": "2024-10-06",
+"episodeNumber": 13,
+"seasonNumber": 2
+},
+"2": {
+"absoluteEpisodeNumber": 13,
+"airdate": "2024-07-10",
+"episodeNumber": 2,
+"seasonNumber": 2
+},
+"3": {
+"absoluteEpisodeNumber": 14,
+"airdate": "2024-07-17",
+"episodeNumber": 3,
+"seasonNumber": 2
+},
+"4": {
+"absoluteEpisodeNumber": 15,
+"airdate": "2024-07-24",
+"episodeNumber": 4,
+"seasonNumber": 2
+},
+"5": {
+"absoluteEpisodeNumber": 16,
+"airdate": "2024-07-31",
+"episodeNumber": 5,
+"seasonNumber": 2
+},
+"6": {
+"absoluteEpisodeNumber": 17,
+"airdate": "2024-08-07",
+"episodeNumber": 6,
+"seasonNumber": 2
+},
+"7": {
+"absoluteEpisodeNumber": 18,
+"airdate": "2024-08-14",
+"episodeNumber": 7,
+"seasonNumber": 2
+},
+"8": {
+"absoluteEpisodeNumber": 19,
+"airdate": "2024-08-21",
+"episodeNumber": 8,
+"seasonNumber": 2
+},
+"9": {
+"absoluteEpisodeNumber": 20,
+"airdate": "2024-08-28",
+"episodeNumber": 9,
+"seasonNumber": 2
+},
+"S1": {
+"airdate": "2024-09-04",
+"episodeNumber": 2,
+"seasonNumber": 0
+}
+},
+"specialCount": 1
+},
+"170732": {
+"episodeCount": 15,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 64,
+"airdate": "2024-10-03",
+"episodeNumber": 1,
+"seasonNumber": 5
+},
+"10": {
+"absoluteEpisodeNumber": 78,
+"airdate": "2024-12-12",
+"episodeNumber": 10,
+"seasonNumber": 5
+},
+"11": {
+"absoluteEpisodeNumber": 79,
+"airdate": "2024-12-19",
+"episodeNumber": 11,
+"seasonNumber": 5
+},
+"12": {
+"absoluteEpisodeNumber": 80,
+"airdate": "2025-02-07",
+"episodeNumber": 12,
+"seasonNumber": 5
+},
+"13": {
+"absoluteEpisodeNumber": 81,
+"airdate": "2025-02-07",
+"episodeNumber": 13,
+"seasonNumber": 5
+},
+"14": {
+"absoluteEpisodeNumber": 82,
+"airdate": "2025-02-26",
+"episodeNumber": 14,
+"seasonNumber": 5
+},
+"15": {
+"absoluteEpisodeNumber": 83,
+"airdate": "2025-03-05",
+"episodeNumber": 15,
+"seasonNumber": 5
+},
+"2": {
+"absoluteEpisodeNumber": 70,
+"airdate": "2024-10-10",
+"episodeNumber": 2,
+"seasonNumber": 5
+},
+"3": {
+"absoluteEpisodeNumber": 71,
+"airdate": "2024-10-17",
+"episodeNumber": 3,
+"seasonNumber": 5
+},
+"4": {
+"absoluteEpisodeNumber": 72,
+"airdate": "2024-10-24",
+"episodeNumber": 4,
+"seasonNumber": 5
+},
+"5": {
+"absoluteEpisodeNumber": 73,
+"airdate": "2024-10-31",
+"episodeNumber": 5,
+"seasonNumber": 5
+},
+"6": {
+"absoluteEpisodeNumber": 74,
+"airdate": "2024-11-07",
+"episodeNumber": 6,
+"seasonNumber": 5
+},
+"7": {
+"absoluteEpisodeNumber": 75,
+"airdate": "2024-11-14",
+"episodeNumber": 7,
+"seasonNumber": 5
+},
+"8": {
+"absoluteEpisodeNumber": 76,
+"airdate": "2024-11-21",
+"episodeNumber": 8,
+"seasonNumber": 5
+},
+"9": {
+"absoluteEpisodeNumber": 77,
+"airdate": "2024-12-05",
+"episodeNumber": 9,
+"seasonNumber": 5
+},
+"S1": {
+"airdate": "2025-03-05"
+},
+"S2": {
+"airdate": "2025-03-05"
+},
+"S3": {
+"airdate": "2024-12-28"
+},
+"S4": {
+"airdate": "2025-02-08"
+},
+"S5": {
+"airdate": "2025-03-06"
+}
+},
+"specialCount": 5
+},
+"178788": {
+"episodeCount": 3,
+"episodes": {
+"1": {
+"airdate": "2025-07-18",
+"episodeNumber": 16,
+"seasonNumber": 0
+},
+"2": {
+"airdate": ""
+},
+"3": {
+"airdate": ""
+},
+"S1": {
+"airdate": "2025-06-20"
+}
+},
+"specialCount": 1
+},
+"182587": {
+"episodeCount": 11,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 25,
+"airdate": "2026-01-14",
+"episodeNumber": 1,
+"seasonNumber": 3
+},
+"10": {
+"absoluteEpisodeNumber": 34,
+"airdate": "2026-03-18",
+"episodeNumber": 10,
+"seasonNumber": 3
+},
+"11": {
+"absoluteEpisodeNumber": 35,
+"airdate": "2026-03-25",
+"episodeNumber": 11,
+"seasonNumber": 3
+},
+"2": {
+"absoluteEpisodeNumber": 26,
+"airdate": "2026-01-21",
+"episodeNumber": 2,
+"seasonNumber": 3
+},
+"3": {
+"absoluteEpisodeNumber": 27,
+"airdate": "2026-01-28",
+"episodeNumber": 3,
+"seasonNumber": 3
+},
+"4": {
+"absoluteEpisodeNumber": 28,
+"airdate": "2026-02-04",
+"episodeNumber": 4,
+"seasonNumber": 3
+},
+"5": {
+"absoluteEpisodeNumber": 29,
+"airdate": "2026-02-11",
+"episodeNumber": 5,
+"seasonNumber": 3
+},
+"6": {
+"absoluteEpisodeNumber": 30,
+"airdate": "2026-02-18",
+"episodeNumber": 6,
+"seasonNumber": 3
+},
+"7": {
+"absoluteEpisodeNumber": 31,
+"airdate": "2026-02-25",
+"episodeNumber": 7,
+"seasonNumber": 3
+},
+"8": {
+"absoluteEpisodeNumber": 32,
+"airdate": "2026-03-04",
+"episodeNumber": 8,
+"seasonNumber": 3
+},
+"9": {
+"absoluteEpisodeNumber": 33,
+"airdate": "2026-03-11",
+"episodeNumber": 9,
+"seasonNumber": 3
+}
+},
+"specialCount": 0
+},
+"184591": {
+"episodeCount": 12,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 1,
+"airdate": "2025-07-08",
+"episodeNumber": 1,
+"seasonNumber": 1
+},
+"10": {
+"absoluteEpisodeNumber": 10,
+"airdate": "2025-09-09",
+"episodeNumber": 10,
+"seasonNumber": 1
+},
+"11": {
+"absoluteEpisodeNumber": 11,
+"airdate": "2025-09-16",
+"episodeNumber": 11,
+"seasonNumber": 1
+},
+"12": {
+"absoluteEpisodeNumber": 12,
+"airdate": "2025-09-23",
+"episodeNumber": 12,
+"seasonNumber": 1
+},
+"2": {
+"absoluteEpisodeNumber": 2,
+"airdate": "2025-07-15",
+"episodeNumber": 2,
+"seasonNumber": 1
+},
+"3": {
+"absoluteEpisodeNumber": 3,
+"airdate": "2025-07-22",
+"episodeNumber": 3,
+"seasonNumber": 1
+},
+"4": {
+"absoluteEpisodeNumber": 4,
+"airdate": "2025-07-29",
+"episodeNumber": 4,
+"seasonNumber": 1
+},
+"5": {
+"absoluteEpisodeNumber": 5,
+"airdate": "2025-08-05",
+"episodeNumber": 5,
+"seasonNumber": 1
+},
+"6": {
+"absoluteEpisodeNumber": 6,
+"airdate": "2025-08-12",
+"episodeNumber": 6,
+"seasonNumber": 1
+},
+"7": {
+"absoluteEpisodeNumber": 7,
+"airdate": "2025-08-19",
+"episodeNumber": 7,
+"seasonNumber": 1
+},
+"8": {
+"absoluteEpisodeNumber": 8,
+"airdate": "2025-08-26",
+"episodeNumber": 8,
+"seasonNumber": 1
+},
+"9": {
+"absoluteEpisodeNumber": 9,
+"airdate": "2025-09-02",
+"episodeNumber": 9,
+"seasonNumber": 1
+}
+},
+"specialCount": 0
+},
+"189046": {
+"episodeCount": 19,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 67,
+"airdate": "2026-04-08",
+"episodeNumber": 1,
+"seasonNumber": 4
+},
+"10": {
+"absoluteEpisodeNumber": 76,
+"airdate": "2026-06-10",
+"episodeNumber": 10,
+"seasonNumber": 4
+},
+"11": {
+"absoluteEpisodeNumber": 77,
+"airdate": "2026-06-17",
+"episodeNumber": 11,
+"seasonNumber": 4
+},
+"12": {
+"absoluteEpisodeNumber": 78,
+"airdate": "2026-08-12",
+"episodeNumber": 12,
+"seasonNumber": 4
+},
+"13": {
+"absoluteEpisodeNumber": 79,
+"airdate": "2026-08-19",
+"episodeNumber": 13,
+"seasonNumber": 4
+},
+"14": {
+"absoluteEpisodeNumber": 80,
+"airdate": "2026-08-26",
+"episodeNumber": 14,
+"seasonNumber": 4
+},
+"15": {
+"absoluteEpisodeNumber": 81,
+"airdate": "2026-09-02",
+"episodeNumber": 15,
+"seasonNumber": 4
+},
+"16": {
+"absoluteEpisodeNumber": 82,
+"airdate": "2026-09-09",
+"episodeNumber": 16,
+"seasonNumber": 4
+},
+"17": {
+"absoluteEpisodeNumber": 83,
+"airdate": "2026-09-16",
+"episodeNumber": 17,
+"seasonNumber": 4
+},
+"18": {
+"absoluteEpisodeNumber": 84,
+"airdate": "2026-09-23",
+"episodeNumber": 18,
+"seasonNumber": 4
+},
+"19": {
+"absoluteEpisodeNumber": 85,
+"airdate": "2026-09-30",
+"episodeNumber": 19,
+"seasonNumber": 4
+},
+"2": {
+"absoluteEpisodeNumber": 68,
+"airdate": "2026-04-15",
+"episodeNumber": 2,
+"seasonNumber": 4
+},
+"3": {
+"absoluteEpisodeNumber": 69,
+"airdate": "2026-04-22",
+"episodeNumber": 3,
+"seasonNumber": 4
+},
+"4": {
+"absoluteEpisodeNumber": 70,
+"airdate": "2026-04-29",
+"episodeNumber": 4,
+"seasonNumber": 4
+},
+"5": {
+"absoluteEpisodeNumber": 71,
+"airdate": "2026-05-06",
+"episodeNumber": 5,
+"seasonNumber": 4
+},
+"6": {
+"absoluteEpisodeNumber": 72,
+"airdate": "2026-05-13",
+"episodeNumber": 6,
+"seasonNumber": 4
+},
+"7": {
+"absoluteEpisodeNumber": 73,
+"airdate": "2026-05-20",
+"episodeNumber": 7,
+"seasonNumber": 4
+},
+"8": {
+"absoluteEpisodeNumber": 74,
+"airdate": "2026-05-27",
+"episodeNumber": 8,
+"seasonNumber": 4
+},
+"9": {
+"absoluteEpisodeNumber": 75,
+"airdate": "2026-06-03",
+"episodeNumber": 9,
+"seasonNumber": 4
+},
+"S1": {
+"absoluteEpisodeNumber": 67,
+"airdate": "2026-04-08",
+"episodeNumber": 1,
+"seasonNumber": 4
+},
+"S10": {
+"absoluteEpisodeNumber": 76,
+"airdate": "2026-06-10",
+"episodeNumber": 10,
+"seasonNumber": 4
+},
+"S11": {
+"absoluteEpisodeNumber": 77,
+"airdate": "2026-06-17",
+"episodeNumber": 11,
+"seasonNumber": 4
+},
+"S12": {
+"absoluteEpisodeNumber": 78,
+"airdate": "2026-08-12",
+"episodeNumber": 12,
+"seasonNumber": 4
+},
+"S13": {
+"absoluteEpisodeNumber": 79,
+"airdate": "2026-08-19",
+"episodeNumber": 13,
+"seasonNumber": 4
+},
+"S14": {
+"absoluteEpisodeNumber": 80,
+"airdate": "2026-08-26",
+"episodeNumber": 14,
+"seasonNumber": 4
+},
+"S15": {
+"absoluteEpisodeNumber": 81,
+"airdate": "2026-09-02",
+"episodeNumber": 15,
+"seasonNumber": 4
+},
+"S16": {
+"absoluteEpisodeNumber": 82,
+"airdate": "2026-09-09",
+"episodeNumber": 16,
+"seasonNumber": 4
+},
+"S17": {
+"absoluteEpisodeNumber": 83,
+"airdate": "2026-09-16",
+"episodeNumber": 17,
+"seasonNumber": 4
+},
+"S18": {
+"absoluteEpisodeNumber": 84,
+"airdate": "2026-09-23",
+"episodeNumber": 18,
+"seasonNumber": 4
+},
+"S19": {
+"absoluteEpisodeNumber": 85,
+"airdate": "2026-09-30",
+"episodeNumber": 19,
+"seasonNumber": 4
+},
+"S2": {
+"absoluteEpisodeNumber": 68,
+"airdate": "2026-04-15",
+"episodeNumber": 2,
+"seasonNumber": 4
+},
+"S20": {
+"airdate": "2026-06-24"
+},
+"S21": {
+"airdate": "2026-07-01"
+},
+"S3": {
+"absoluteEpisodeNumber": 69,
+"airdate": "2026-04-22",
+"episodeNumber": 3,
+"seasonNumber": 4
+},
+"S4": {
+"absoluteEpisodeNumber": 70,
+"airdate": "2026-04-29",
+"episodeNumber": 4,
+"seasonNumber": 4
+},
+"S5": {
+"absoluteEpisodeNumber": 71,
+"airdate": "2026-05-06",
+"episodeNumber": 5,
+"seasonNumber": 4
+},
+"S6": {
+"absoluteEpisodeNumber": 72,
+"airdate": "2026-05-13",
+"episodeNumber": 6,
+"seasonNumber": 4
+},
+"S7": {
+"absoluteEpisodeNumber": 73,
+"airdate": "2026-05-20",
+"episodeNumber": 7,
+"seasonNumber": 4
+},
+"S8": {
+"absoluteEpisodeNumber": 74,
+"airdate": "2026-05-27",
+"episodeNumber": 8,
+"seasonNumber": 4
+},
+"S9": {
+"absoluteEpisodeNumber": 75,
+"airdate": "2026-06-03",
+"episodeNumber": 9,
+"seasonNumber": 4
+}
+},
+"specialCount": 21
+},
+"199112": {
+"episodeCount": 1,
+"episodes": {
+"1": {
+"airdate": "2025-11-21"
+},
+"O1": {
+"airdate": "2026-01-01"
+},
+"O2": {
+"airdate": "2026-01-01"
+},
+"O3": {
+"airdate": "2026-01-01"
+},
+"O4": {
+"airdate": "2026-01-01"
+},
+"O5": {
+"airdate": "2026-01-01"
+}
+},
+"specialCount": 0
+},
+"20920": {
+"episodeCount": 13,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 1,
+"airdate": "2015-04-04",
+"episodeNumber": 1,
+"seasonNumber": 1
+},
+"10": {
+"absoluteEpisodeNumber": 10,
+"airdate": "2015-06-06",
+"episodeNumber": 10,
+"seasonNumber": 1
+},
+"11": {
+"absoluteEpisodeNumber": 11,
+"airdate": "2015-06-13",
+"episodeNumber": 11,
+"seasonNumber": 1
+},
+"12": {
+"absoluteEpisodeNumber": 12,
+"airdate": "2015-06-20",
+"episodeNumber": 12,
+"seasonNumber": 1
+},
+"13": {
+"absoluteEpisodeNumber": 13,
+"airdate": "2015-06-27",
+"episodeNumber": 13,
+"seasonNumber": 1
+},
+"2": {
+"absoluteEpisodeNumber": 2,
+"airdate": "2015-04-11",
+"episodeNumber": 2,
+"seasonNumber": 1
+},
+"3": {
+"absoluteEpisodeNumber": 3,
+"airdate": "2015-04-18",
+"episodeNumber": 3,
+"seasonNumber": 1
+},
+"4": {
+"absoluteEpisodeNumber": 4,
+"airdate": "2015-04-25",
+"episodeNumber": 4,
+"seasonNumber": 1
+},
+"5": {
+"absoluteEpisodeNumber": 5,
+"airdate": "2015-05-02",
+"episodeNumber": 5,
+"seasonNumber": 1
+},
+"6": {
+"absoluteEpisodeNumber": 6,
+"airdate": "2015-05-09",
+"episodeNumber": 6,
+"seasonNumber": 1
+},
+"7": {
+"absoluteEpisodeNumber": 7,
+"airdate": "2015-05-16",
+"episodeNumber": 7,
+"seasonNumber": 1
+},
+"8": {
+"absoluteEpisodeNumber": 8,
+"airdate": "2015-05-23",
+"episodeNumber": 8,
+"seasonNumber": 1
+},
+"9": {
+"absoluteEpisodeNumber": 9,
+"airdate": "2015-05-30",
+"episodeNumber": 9,
+"seasonNumber": 1
+},
+"S1": {
+"absoluteEpisodeNumber": 6,
+"airdate": "2015-05-09",
+"episodeNumber": 6,
+"seasonNumber": 1
+}
+},
+"specialCount": 1
+},
+"21355": {
+"episodeCount": 25,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 1,
+"airdate": "2016-04-04",
+"episodeNumber": 1,
+"seasonNumber": 1
+},
+"10": {
+"absoluteEpisodeNumber": 10,
+"airdate": "2016-06-06",
+"episodeNumber": 10,
+"seasonNumber": 1
+},
+"11": {
+"absoluteEpisodeNumber": 11,
+"airdate": "2016-06-13",
+"episodeNumber": 11,
+"seasonNumber": 1
+},
+"12": {
+"absoluteEpisodeNumber": 12,
+"airdate": "2016-06-20",
+"episodeNumber": 12,
+"seasonNumber": 1
+},
+"13": {
+"absoluteEpisodeNumber": 13,
+"airdate": "2016-06-27",
+"episodeNumber": 13,
+"seasonNumber": 1
+},
+"14": {
+"absoluteEpisodeNumber": 14,
+"airdate": "2016-07-04",
+"episodeNumber": 14,
+"seasonNumber": 1
+},
+"15": {
+"absoluteEpisodeNumber": 15,
+"airdate": "2016-07-11",
+"episodeNumber": 15,
+"seasonNumber": 1
+},
+"16": {
+"absoluteEpisodeNumber": 16,
+"airdate": "2016-07-18",
+"episodeNumber": 16,
+"seasonNumber": 1
+},
+"17": {
+"absoluteEpisodeNumber": 17,
+"airdate": "2016-07-25",
+"episodeNumber": 17,
+"seasonNumber": 1
+},
+"18": {
+"absoluteEpisodeNumber": 18,
+"airdate": "2016-08-01",
+"episodeNumber": 18,
+"seasonNumber": 1
+},
+"19": {
+"absoluteEpisodeNumber": 19,
+"airdate": "2016-08-08",
+"episodeNumber": 19,
+"seasonNumber": 1
+},
+"2": {
+"absoluteEpisodeNumber": 2,
+"airdate": "2016-04-11",
+"episodeNumber": 2,
+"seasonNumber": 1
+},
+"20": {
+"absoluteEpisodeNumber": 20,
+"airdate": "2016-08-15",
+"episodeNumber": 20,
+"seasonNumber": 1
+},
+"21": {
+"absoluteEpisodeNumber": 21,
+"airdate": "2016-08-22",
+"episodeNumber": 21,
+"seasonNumber": 1
+},
+"22": {
+"absoluteEpisodeNumber": 22,
+"airdate": "2016-08-29",
+"episodeNumber": 22,
+"seasonNumber": 1
+},
+"23": {
+"absoluteEpisodeNumber": 23,
+"airdate": "2016-09-05",
+"episodeNumber": 23,
+"seasonNumber": 1
+},
+"24": {
+"absoluteEpisodeNumber": 24,
+"airdate": "2016-09-12",
+"episodeNumber": 24,
+"seasonNumber": 1
+},
+"25": {
+"absoluteEpisodeNumber": 25,
+"airdate": "2016-09-19",
+"episodeNumber": 25,
+"seasonNumber": 1
+},
+"3": {
+"absoluteEpisodeNumber": 3,
+"airdate": "2016-04-18",
+"episodeNumber": 3,
+"seasonNumber": 1
+},
+"4": {
+"absoluteEpisodeNumber": 4,
+"airdate": "2016-04-25",
+"episodeNumber": 4,
+"seasonNumber": 1
+},
+"5": {
+"absoluteEpisodeNumber": 5,
+"airdate": "2016-05-02",
+"episodeNumber": 5,
+"seasonNumber": 1
+},
+"6": {
+"absoluteEpisodeNumber": 6,
+"airdate": "2016-05-09",
+"episodeNumber": 6,
+"seasonNumber": 1
+},
+"7": {
+"absoluteEpisodeNumber": 7,
+"airdate": "2016-05-16",
+"episodeNumber": 7,
+"seasonNumber": 1
+},
+"8": {
+"absoluteEpisodeNumber": 8,
+"airdate": "2016-05-23",
+"episodeNumber": 8,
+"seasonNumber": 1
+},
+"9": {
+"absoluteEpisodeNumber": 9,
+"airdate": "2016-05-30",
+"episodeNumber": 9,
+"seasonNumber": 1
+},
+"O1": {
+"airdate": "2020-01-01"
+},
+"O10": {
+"airdate": "2020-03-11"
+},
+"O11": {
+"airdate": "2020-03-18"
+},
+"O12": {
+"airdate": "2020-03-25"
+},
+"O13": {
+"airdate": "2020-04-01"
+},
+"O2": {
+"airdate": "2020-01-08"
+},
+"O3": {
+"airdate": "2020-01-15"
+},
+"O4": {
+"airdate": "2020-01-22"
+},
+"O5": {
+"airdate": "2020-01-29"
+},
+"O6": {
+"airdate": "2020-02-05"
+},
+"O7": {
+"airdate": "2020-02-19"
+},
+"O8": {
+"airdate": "2020-02-26"
+},
+"O9": {
+"airdate": "2020-03-04"
+},
+"S1": {
+"absoluteEpisodeNumber": 1,
+"airdate": "2016-04-03",
+"episodeNumber": 1,
+"seasonNumber": 1
+},
+"S10": {
+"airdate": "2016-06-03"
+},
+"S11": {
+"airdate": "2016-06-10"
+},
+"S12": {
+"airdate": "2016-06-17"
+},
+"S13": {
+"airdate": "2016-06-24"
+},
+"S14": {
+"airdate": "2016-07-01"
+},
+"S15": {
+"airdate": "2016-07-08"
+},
+"S16": {
+"airdate": "2016-07-15"
+},
+"S17": {
+"airdate": "2016-07-22"
+},
+"S18": {
+"airdate": "2016-07-29"
+},
+"S19": {
+"airdate": "2016-08-05"
+},
+"S2": {
+"airdate": "2016-04-08"
+},
+"S20": {
+"airdate": "2016-08-12"
+},
+"S21": {
+"airdate": "2016-08-19"
+},
+"S22": {
+"airdate": "2016-08-26"
+},
+"S23": {
+"airdate": "2016-09-02"
+},
+"S24": {
+"airdate": "2016-09-09"
+},
+"S25": {
+"airdate": "2016-09-16"
+},
+"S26": {
+"airdate": "2016-09-23"
+},
+"S3": {
+"airdate": "2016-04-15"
+},
+"S4": {
+"airdate": "2016-04-22"
+},
+"S5": {
+"airdate": "2016-04-29"
+},
+"S6": {
+"airdate": "2016-05-06"
+},
+"S7": {
+"airdate": "2016-05-13"
+},
+"S8": {
+"airdate": "2016-05-20"
+},
+"S9": {
+"airdate": "2016-05-27"
+}
+},
+"specialCount": 26
+},
+"98658": {
+"episodeCount": 12,
+"episodes": {
+"1": {
+"absoluteEpisodeNumber": 1,
+"airdate": "2018-07-13",
+"episodeNumber": 1,
+"seasonNumber": 1
+},
+"10": {
+"absoluteEpisodeNumber": 10,
+"airdate": "2018-09-14",
+"episodeNumber": 10,
+"seasonNumber": 1
+},
+"11": {
+"absoluteEpisodeNumber": 11,
+"airdate": "2018-09-21",
+"episodeNumber": 11,
+"seasonNumber": 1
+},
+"12": {
+"absoluteEpisodeNumber": 12,
+"airdate": "2018-09-28",
+"episodeNumber": 12,
+"seasonNumber": 1
+},
+"2": {
+"absoluteEpisodeNumber": 2,
+"airdate": "2018-07-20",
+"episodeNumber": 2,
+"seasonNumber": 1
+},
+"3": {
+"absoluteEpisodeNumber": 3,
+"airdate": "2018-07-27",
+"episodeNumber": 3,
+"seasonNumber": 1
+},
+"4": {
+"absoluteEpisodeNumber": 4,
+"airdate": "2018-08-03",
+"episodeNumber": 4,
+"seasonNumber": 1
+},
+"5": {
+"absoluteEpisodeNumber": 5,
+"airdate": "2018-08-10",
+"episodeNumber": 5,
+"seasonNumber": 1
+},
+"6": {
+"absoluteEpisodeNumber": 6,
+"airdate": "2018-08-17",
+"episodeNumber": 6,
+"seasonNumber": 1
+},
+"7": {
+"absoluteEpisodeNumber": 7,
+"airdate": "2018-08-24",
+"episodeNumber": 7,
+"seasonNumber": 1
+},
+"8": {
+"absoluteEpisodeNumber": 8,
+"airdate": "2018-08-31",
+"episodeNumber": 8,
+"seasonNumber": 1
+},
+"9": {
+"absoluteEpisodeNumber": 9,
+"airdate": "2018-09-07",
+"episodeNumber": 9,
+"seasonNumber": 1
+},
+"S1": {
+"airdate": "2018-10-24",
+"episodeNumber": 1,
+"seasonNumber": 0
+},
+"S2": {
+"airdate": "2018-12-26",
+"episodeNumber": 2,
+"seasonNumber": 0
+},
+"S3": {
+"airdate": "2019-02-27",
+"episodeNumber": 3,
+"seasonNumber": 0
+},
+"S4": {
+"airdate": "2018-07-06"
+},
+"S5": {
+"absoluteEpisodeNumber": 12,
+"airdate": "2018-09-28",
+"episodeNumber": 12,
+"seasonNumber": 1
+}
+},
+"specialCount": 5
+}
+}

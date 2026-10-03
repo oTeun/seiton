@@ -1,0 +1,751 @@
+//! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
+
+mod about;
+mod autodl;
+mod columns;
+pub(crate) mod details;
+mod history;
+mod home;
+mod library;
+mod library_browser;
+mod list;
+mod list_actions;
+mod list_library;
+mod now_playing;
+mod play_menu;
+mod schedule;
+mod search;
+mod seasons;
+mod selection;
+mod settings;
+mod settings_appearance;
+mod settings_import;
+mod settings_library;
+mod settings_list;
+mod settings_more;
+mod settings_shortcuts;
+mod settings_system;
+mod settings_torrents;
+mod statistics;
+mod torrent_find;
+mod torrents;
+mod torrents_filters;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+};
+use gpui_base::input::InputState;
+use seiton_core::{AnimeId, ListGroup};
+use seiton_ui::button::{btn_danger, btn_ghost};
+use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
+use seiton_ui::frost::frosted;
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::poster::poster;
+use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::typography::ui_size;
+
+use crate::nav::Page;
+use crate::shell::{Confirm, ContextMenu, Shell};
+
+/// Per-page UI state that is not shared through `AppState`.
+pub struct PageState {
+    pub settings: settings::SettingsForm,
+    pub search: search::SearchState,
+    pub seasons: seasons::SeasonsState,
+    pub stats: statistics::StatsState,
+    /// Anime whose inline score popover is open (LIST-07).
+    pub score_open: Option<AnimeId>,
+    /// Position of the column show/hide menu (LIST-02), when open.
+    pub column_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// Anime List selection, menus and dialogs (LIST-02/15/16, MEDIA-05..07, SET-APP-06).
+    pub list: list_actions::ListUi,
+    /// Library page file browser (LIBR-08).
+    pub browser: library_browser::LibraryBrowser,
+    /// Play submenu of the context menu and the now-playing candidate picker (LIBR-06, NP-12).
+    pub play: play_menu::PlayMenuState,
+    /// Library settings section fields (MATCH-17, SET-LIB-02, SET-REC-04).
+    pub library_settings: settings_library::LibraryForm,
+    /// Settings > Appearance font picker (UI-18).
+    pub fonts: settings_appearance::FontPicker,
+    /// Settings > Shortcuts recording state (UI-21).
+    pub shortcuts: settings_shortcuts::ShortcutsState,
+    /// HIST-02: history row whose inline "Remove?" confirmation is showing.
+    pub history_remove: Option<i64>,
+    /// Torrents page, filter editor, auto-downloader and find drawer (TOR-*).
+    pub torrents: torrents::TorrentsUi,
+}
+
+impl PageState {
+    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        Self {
+            settings: settings::SettingsForm::new(window, cx),
+            search: search::SearchState::new(window, cx),
+            seasons: seasons::SeasonsState::default(),
+            stats: statistics::StatsState::default(),
+            score_open: None,
+            column_menu: None,
+            list: list_actions::ListUi::new(window, cx),
+            browser: Default::default(),
+            play: Default::default(),
+            library_settings: settings_library::LibraryForm::new(window, cx),
+            fonts: Default::default(),
+            shortcuts: Default::default(),
+            history_remove: None,
+            torrents: torrents::TorrentsUi::new(window, cx),
+        }
+    }
+}
+
+pub(crate) fn text_field(
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+    placeholder: &str,
+) -> Entity<InputState> {
+    let placeholder = placeholder.to_owned();
+    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+}
+
+/// Icon, headline and hint for a page with nothing to show.
+pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -> Div {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(10.0))
+        .py(px(48.0))
+        .child(
+            div()
+                .size(px(44.0))
+                .rounded_full()
+                .bg(ink(0.05))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(glyph).size(px(20.0)).text_color(theme.text_faint)),
+        )
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_TITLE))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(SharedString::from(title.to_string())),
+        )
+        .child(
+            div()
+                .max_w(px(360.0))
+                .text_center()
+                .text_size(ui_size(layout::TEXT_BODY))
+                .text_color(theme.text_muted)
+                .child(SharedString::from(hint.to_string())),
+        )
+}
+
+/// A spinner with a muted label, for pages and sections waiting on the network.
+pub(crate) fn loading_row(theme: &Theme, id: &'static str, label: &str) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .py(px(4.0))
+        .text_size(ui_size(layout::TEXT_BODY))
+        .text_color(theme.text_muted)
+        .child(seiton_ui::loader::spinner(id, 14.0, theme.text_muted))
+        .child(SharedString::from(label.to_string()))
+}
+
+/// Thin progress bar (LIST-05): unknown totals show a 0.8 ratio.
+pub(crate) fn progress_bar(theme: &Theme, progress: u32, total: Option<u32>) -> Div {
+    let ratio = match total {
+        Some(t) if t > 0 => (progress as f32 / t as f32).min(1.0),
+        _ if progress > 0 => 0.8,
+        _ => 0.0,
+    };
+    div()
+        .flex_1()
+        .h(px(4.0))
+        .rounded_full()
+        .bg(ink(0.08))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(ratio))
+                .rounded_full()
+                .bg(theme.accent_strong),
+        )
+}
+
+/// A poster card: 2:3 poster, title and a caption line.
+pub(crate) fn card(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    source: Option<gpui::ImageSource>,
+    width: f32,
+    title: SharedString,
+    caption: SharedString,
+) -> Div {
+    let id: ElementId = id.into();
+    div()
+        .w(px(width))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(poster(theme, id, source, width))
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_BODY))
+                .line_height(ui_size(17.0))
+                // Two lines, always: captions line up across a row of cards.
+                .h(ui_size(34.0))
+                .overflow_hidden()
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(caption),
+        )
+}
+
+pub(crate) fn section_title(theme: &Theme, title: &str) -> Div {
+    menu_heading(theme, title).px(px(0.0))
+}
+
+impl Shell {
+    /// Title row plus the body for the current page.
+    pub(crate) fn render_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let page = self.state.read(cx).page();
+        let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
+            Page::Home => (
+                "Welcome back".into(),
+                self.home_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::AnimeList(group) => {
+                let n = self.state.read(cx).list_counts[group as usize];
+                (
+                    format!("{n} entries").into(),
+                    self.list_body(&theme, group, window, cx),
+                    false,
+                )
+            }
+            Page::Schedule => (
+                "Airing times of your list".into(),
+                self.schedule_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Search => (
+                "Find anime on AniList".into(),
+                self.search_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Seasons => (
+                "Anime by airing season".into(),
+                self.seasons_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Statistics => (
+                "Your list in numbers".into(),
+                self.statistics_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::History => (
+                "Recent changes and queued updates".into(),
+                self.history_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::NowPlaying => (
+                "What mpv is playing and how it was recognized".into(),
+                self.now_playing_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Library => (
+                "Local files".into(),
+                self.library_body(&theme, cx).into_any_element(),
+                true,
+            ),
+            Page::Torrents => (
+                "New releases from torrent feeds".into(),
+                self.torrents_body(&theme, window, cx).into_any_element(),
+                true,
+            ),
+            Page::Settings => (
+                "Preferences".into(),
+                self.settings_body(&theme, window, cx).into_any_element(),
+                true,
+            ),
+        };
+        let header = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(24.0))
+            .pt(px(20.0))
+            .pb(px(12.0))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(page.title()),
+            )
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child(subtitle),
+            );
+        let body = if scrolls {
+            seiton_ui::scroll::scroll_column(
+                "page-scroll",
+                &self.scroll,
+                div().px(px(24.0)).pb(px(24.0)).child(body),
+            )
+            .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .px(px(24.0))
+                .pb(px(8.0))
+                .child(body)
+                .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// Work to do when a page is shown (lazy loads, cache refreshes).
+    pub(crate) fn on_page_changed(
+        &mut self,
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pages.score_open = None;
+        self.pages.list.selection.clear();
+        match page {
+            // Posters load lazily as cards are drawn; retry the ones that failed before.
+            Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
+            Page::Home => self.load_home(cx),
+            Page::Schedule => self.load_schedule(cx),
+            Page::Seasons => self.load_season(false, cx),
+            Page::Statistics => self.load_stats(cx),
+            Page::History => {}
+            Page::Search => self.search_page_opened(window, cx),
+            Page::Library | Page::NowPlaying => {}
+            Page::Torrents => self.torrents_page_opened(cx),
+            Page::Settings => {
+                let s = self.state.read(cx).settings.clone();
+                self.pages.settings.sync_from(
+                    s.account.username.clone(),
+                    s.account.client_id.clone(),
+                    window,
+                    cx,
+                );
+                self.pages.settings.more.sync_from(&s, window, cx);
+                self.pages
+                    .list
+                    .sync_links(&s.list.external_links, window, cx);
+                self.pages.library_settings.sync_from(&s, window, cx);
+                self.sync_torrent_settings(window, cx);
+            }
+        }
+    }
+
+    /// Enter in the global search box: on the Search page run the query (an empty box browses
+    /// the filters), elsewhere switch to Search with it (NAV-05). `local` is Ctrl+Enter's
+    /// local-only search (SRCH-05).
+    pub(crate) fn on_search_enter(&mut self, local: bool, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).value().trim().to_string();
+        let on_search = matches!(self.state.read(cx).page(), Page::Search);
+        // TOR-05 9.6: Enter on the Torrents page runs a feed search.
+        if self.state.read(cx).page() == Page::Torrents {
+            self.state.read(cx).services.torrents.search(&text);
+            return;
+        }
+        if text.is_empty() && !on_search {
+            return;
+        }
+        if !on_search {
+            // The Search page's remembered text becomes this query (NAV-05).
+            self.page_texts.set(Page::Search, text.clone());
+            self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+        }
+        if local {
+            self.run_local_search(text, cx);
+        } else {
+            self.run_search(text, cx);
+        }
+    }
+
+    /// F5 (NAV-07): refresh what the page shows.
+    pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
+        match self.state.read(cx).page() {
+            Page::Schedule | Page::Home => self.refresh_schedule(true, cx),
+            Page::Search => self.search_filters_changed(cx),
+            Page::Seasons => self.load_season(true, cx),
+            Page::Statistics => self.load_stats(cx),
+            // NAV-07: F5 on the list and the library scans for episodes (LIBR-05).
+            Page::AnimeList(_) | Page::Library => {
+                self.state.update(cx, |s, cx| s.scan_library(false, cx));
+            }
+            // TOR-06: F5 checks the feed.
+            Page::Torrents => self.state.read(cx).services.torrents.check_now(),
+            Page::History | Page::Settings | Page::NowPlaying => {
+                self.state.read(cx).services.sync.synchronize();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+= / Ctrl+- on the selected entry (LIST-06).
+    pub(crate) fn step_selected(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            self.state.update(cx, |s, cx| s.increment(id, delta, cx));
+        }
+    }
+
+    /// Ctrl+0..9 sets the selected entry's score in tens (LIST-07).
+    pub(crate) fn score_selected(&mut self, digit: u8, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        self.state.update(cx, |s, cx| {
+            if s.row(id).is_some()
+                && let Some(v) = s.score_format().score_from_digit(digit)
+            {
+                s.set_score(id, v, cx);
+            }
+        });
+    }
+
+    /// Select an anime row and remember it for keyboard actions.
+    pub(crate) fn select(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        self.menu = None;
+        let hint = self.pages.search.anime(id);
+        details::open(&self.state, id, hint, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
+        self.selected = Some(menu.anime);
+        self.menu = Some(menu);
+        self.pages.list.menu_sub = None;
+        self.pages.score_open = None;
+        cx.notify();
+    }
+
+    /// The anime context menu (MEDIA-01/02/03).
+    pub(crate) fn render_menu(
+        &self,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.menu.clone()?;
+        if let Some(el) = self.list_menu_override(&menu, cx) {
+            return Some(el);
+        }
+        let theme = Theme::of(cx).clone();
+        let state = self.state.read(cx);
+        let row = state.row(menu.anime).cloned();
+        let anime = row
+            .as_ref()
+            .map(|r| r.anime.clone())
+            .or_else(|| self.pages.search.anime(menu.anime))
+            .or_else(|| self.pages.seasons.anime(menu.anime));
+        let in_list = row.is_some();
+        let id = menu.anime;
+
+        let item = |key: &'static str, glyph: Option<Icon>, label: SharedString| {
+            menu_row(&theme, false)
+                .id(ElementId::from(SharedString::from(format!("menu-{key}"))))
+                .child(match glyph {
+                    Some(g) => icon(g)
+                        .size(px(14.0))
+                        .text_color(theme.text_muted)
+                        .into_any_element(),
+                    None => div().w(px(14.0)).into_any_element(),
+                })
+                .child(label)
+        };
+
+        let mut card = popover_card(&theme).w(px(220.0)).child(
+            item("details", Some(Icon::Info), "Details".into())
+                .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
+        );
+        if in_list {
+            card = card
+                .child(
+                    item("inc", Some(Icon::Plus), "Watched next episode".into()).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.state.update(cx, |s, cx| s.increment(id, 1, cx));
+                        }),
+                    ),
+                )
+                .child(
+                    item("dec", Some(Icon::Minus), "Undo last episode".into()).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.state.update(cx, |s, cx| s.increment(id, -1, cx));
+                        }),
+                    ),
+                );
+        }
+        card = card.child(menu_separator()).child(menu_heading(
+            &theme,
+            if in_list { "Move to" } else { "Add to list" },
+        ));
+        let current = row.as_ref().map(|r| r.entry.status.group());
+        for group in ListGroup::ALL {
+            let anime = anime.clone();
+            card = card.child(
+                menu_row(&theme, current == Some(group))
+                    .id(ElementId::from(SharedString::from(format!(
+                        "menu-group-{}",
+                        group.name()
+                    ))))
+                    .child(div().w(px(14.0)))
+                    .child(group.name())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        let status = group.status();
+                        this.state
+                            .update(cx, |s, cx| match (&anime, s.row(id).is_some()) {
+                                (_, true) => s.set_status(id, status, cx),
+                                (Some(a), false) => s.add_to_list(a, status, cx),
+                                (None, false) => {}
+                            });
+                    })),
+            );
+        }
+        // LIBR-04 / MEDIA-01 / MEDIA-04: playback entries.
+        let unrecognized = state.now.unrecognized.is_some();
+        card = card.child(menu_separator());
+        if in_list {
+            // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).
+            card = self.play_menu_items(&theme, card, id, cx);
+        }
+        card = card.child(
+            item("open-folder", Some(Icon::Folder), "Open folder".into()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.menu = None;
+                    this.state.update(cx, |s, cx| s.open_folder(id, cx));
+                },
+            )),
+        );
+        if unrecognized {
+            card = card.child(
+                item(
+                    "now-playing",
+                    Some(Icon::Check),
+                    "This is what's playing".into(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
+                })),
+            );
+        }
+        card = card.child(
+            item("anilist", Some(Icon::ArrowRight), "Open on AniList".into()).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    cx.open_url(&id.anilist_url());
+                    cx.notify();
+                }),
+            ),
+        );
+        // TOR 9.7: per-anime "Find torrents" drawer.
+        card = card.child(
+            item(
+                "find-torrents",
+                Some(Icon::Cloud),
+                "Find torrents...".into(),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.menu = None;
+                this.open_find_torrents(id, window, cx);
+            })),
+        );
+        // TOR 9.6: "Search > torrent feed" with the anime's search title (MEDIA-13).
+        card = card.child(
+            item(
+                "feed-search",
+                Some(Icon::Search),
+                "Search torrent feed".into(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                this.pages.torrents.tab = torrents::TorTab::Feed;
+                this.state.update(cx, |s, cx| {
+                    s.services.torrents.search_anime(id);
+                    s.navigate(Page::Torrents, cx);
+                });
+            })),
+        );
+        card = self.menu_extra_rows(card, &theme, id, cx);
+        if let Some(r) = row {
+            let title = r.title.clone();
+            card = card.child(
+                item("remove", Some(Icon::Trash), "Remove from list...".into())
+                    .text_color(theme.danger)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.confirm = Some(Confirm::Remove {
+                            anime: id,
+                            title: title.clone(),
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(
+                        div()
+                            .id("anime-menu")
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.menu = None;
+                                cx.notify();
+                            }))
+                            .child(seiton_ui::motion::menu_in(
+                                "anime-menu-in",
+                                div().child(frosted(layout::CARD_RADIUS, card)),
+                            )),
+                    ),
+            )
+            .priority(1)
+            .into_any_element(),
+        )
+    }
+
+    /// Confirmation dialogs and the details dialog, above everything.
+    pub(crate) fn render_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(el) = self.render_batch_dialog(window, cx) {
+            return Some(el);
+        }
+        let confirm = self.confirm.clone()?;
+        let theme = Theme::of(cx).clone();
+        let (title, body, action): (SharedString, SharedString, SharedString) = match &confirm {
+            Confirm::Remove { title, .. } => (
+                "Remove from list?".into(),
+                format!("{title} will be removed from your AniList list.").into(),
+                "Remove".into(),
+            ),
+            Confirm::ClearQueue => (
+                "Clear the update queue?".into(),
+                "Changes that have not been sent to AniList will be lost. Merge keeps them in \
+                 your local list without sending them."
+                    .into(),
+                "Clear queue".into(),
+            ),
+            Confirm::ClearHistory => (
+                "Clear history?".into(),
+                "The local history log is deleted. Your list is not affected.".into(),
+                "Clear history".into(),
+            ),
+        };
+        let is_queue = matches!(confirm, Confirm::ClearQueue);
+        let card =
+            dialog_card(&theme)
+                .id("confirm-card")
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.confirm = None;
+                    cx.notify();
+                }))
+                .child(dialog_title(&theme, title))
+                .child(dialog_body(&theme, body))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(btn_ghost(&theme, "Cancel").id("confirm-cancel").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .when(is_queue, |el| {
+                            el.child(btn_ghost(&theme, "Merge").id("confirm-merge").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.confirm = None;
+                                    this.merge_queue(cx);
+                                }),
+                            ))
+                        })
+                        .child(
+                            btn_danger(&theme, action)
+                                .id("confirm-ok")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm = None;
+                                    this.run_confirm(confirm.clone(), cx);
+                                })),
+                        ),
+                );
+        Some(modal("confirm", window.viewport_size(), div().child(card)))
+    }
+
+    fn run_confirm(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
+        match confirm {
+            Confirm::Remove { anime, .. } => {
+                self.state.update(cx, |s, cx| s.remove(anime, cx));
+            }
+            Confirm::ClearQueue => self.state.update(cx, |s, cx| {
+                if s.services.store.queue_in_flight().unwrap_or(false) {
+                    s.flash("Please wait until the current update is sent.", false);
+                    cx.notify();
+                    return;
+                }
+                match s.services.store.queue_clear() {
+                    Ok(_) => {
+                        s.queue_len = 0;
+                        s.reload_list();
+                    }
+                    Err(e) => s.flash(format!("Could not clear the queue: {e}"), true),
+                }
+                cx.notify();
+            }),
+            Confirm::ClearHistory => self.state.update(cx, |s, cx| {
+                if let Err(e) = s.services.store.history_clear() {
+                    s.flash(format!("Could not clear history: {e}"), true);
+                }
+                s.data_version += 1;
+                cx.notify();
+            }),
+        }
+        cx.notify();
+    }
+}

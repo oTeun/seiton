@@ -16,6 +16,10 @@ pub enum StoreError {
     },
     #[error("migration error: {0}")]
     Migration(String),
+    #[error(
+        "this data was created by a newer Seiton (database schema {found}; this build supports up to {supported})"
+    )]
+    NewerSchema { found: u32, supported: u32 },
     #[error("not found: {0}")]
     NotFound(String),
     #[error("invalid data: {0}")]

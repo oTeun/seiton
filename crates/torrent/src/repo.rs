@@ -88,10 +88,10 @@ impl TorrentDb {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         if current > MIGRATIONS.len() {
-            return Err(StoreError::Migration(format!(
-                "torrent schema {current} is newer than supported {}",
-                MIGRATIONS.len()
-            )));
+            return Err(StoreError::NewerSchema {
+                found: current as u32,
+                supported: MIGRATIONS.len() as u32,
+            });
         }
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
             self.store.write(|tx| {

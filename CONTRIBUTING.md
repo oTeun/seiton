@@ -21,6 +21,9 @@ through a pull request.
    - CI runs fmt, clippy (`-D warnings`) and the tests on Linux and Windows.
    - The release workflow builds a **test installer** for the PR and posts a link in a PR
      comment (prerelease `pr-<number>`, rebuilt on every push, deleted when the PR closes).
+     A test build keeps its data in `<data dir>/test-builds/pr-<number>/`, copied from the
+     main data on its first start, so it never migrates the installed Seiton's database and
+     can run next to it. Delete that folder to start the test over from a fresh copy.
 5. **Merge with "Squash and merge"** once CI is green and the change has been tried from the
    test installer in the locations the PR lists. The branch is deleted automatically.
 6. **Every merge to `main` is released**: the workflow publishes `v<major>.<minor>.<run>` with

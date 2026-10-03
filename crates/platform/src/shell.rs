@@ -37,6 +37,27 @@ pub fn notify_with_action(title: &str, body: &str, button: &str, action: &str) {
         tracing::warn!("notification failed: {e}");
     }
 }
+/// A blocking error message box (Windows); elsewhere the message only goes to stderr.
+pub fn error_box(title: &str, message: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (title, message) = (wide(title), wide(message));
+        // SAFETY: NUL-terminated wide strings that outlive the call; no owner window.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (title, message);
+}
+
 #[cfg(windows)]
 mod imp {
     use tauri_winrt_notification::Toast;

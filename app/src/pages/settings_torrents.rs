@@ -107,9 +107,13 @@ impl TorSettingsForm {
 impl Shell {
     /// Load the torrent settings into the fields (Settings page opened).
     pub(crate) fn sync_torrent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (s, stats) = self.state.update(cx, |st, _| {
+        // Opening the settings discards an unsaved filter working copy.
+        self.state.update(cx, |st, _| {
             st.refresh_torrent_settings();
             st.torrent.filters = st.services.torrents.filters();
+        });
+        self.pages.torrents.filters.working = None;
+        let (s, stats) = self.state.update(cx, |st, _| {
             (
                 st.torrent.settings.clone(),
                 st.services.torrents.cache_stats(),
@@ -475,6 +479,7 @@ impl Shell {
             |this, v, _, cx| this.tor_set(cx, |s| s.discovery.new_action = v),
             cx,
         );
+        let notify_on = self.state.read(cx).settings.notifications.torrents;
         let custom_sources: Vec<FeedSource> =
             sources.iter().filter(|s| !s.builtin).cloned().collect();
         let mut discovery = settings_card(theme)
@@ -530,6 +535,21 @@ impl Shell {
                 "When there are new torrents",
                 "Notify, or download the selected torrents at once.",
                 new_action,
+            ))
+            .child(setting_row(
+                theme,
+                "Torrent notifications",
+                "Desktop notifications for new torrents, the auto-downloader and download errors.",
+                toggle_switch(theme, "st-notify", notify_on)
+                    .id("st-notify-sw")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.update(cx, |s, _| {
+                            s.settings.notifications.torrents = !notify_on;
+                            s.save_settings();
+                        });
+                        cx.notify();
+                    }))
+                    .into_any_element(),
             ))
             .child(
                 div()

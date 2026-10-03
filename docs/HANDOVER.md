@@ -1,5 +1,10 @@
 # Handover — Seiton rewrite (session 1 → session 2)
 
+> **Work tracking moved to GitHub (2026-10-03).** Open work lives in
+> [issues](https://github.com/oTeun/seiton/issues), the workflow (GitHub flow, PR test
+> installers, automatic releases from `main`) is in `CONTRIBUTING.md`. The "Next steps" and
+> "Known open issues" sections below are history; their open items were migrated to issues.
+
 Read this first, then `docs/ARCHITECTURE.md`, `docs/PLAN.md` and `docs/FEATURES.md`.
 
 ## What Seiton is

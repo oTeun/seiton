@@ -15,6 +15,8 @@ pub enum Page {
     History,
     Statistics,
     Library,
+    /// TOR-05: torrent feeds, downloads and the auto-downloader.
+    Torrents,
     Settings,
 }
 
@@ -30,6 +32,7 @@ impl Page {
             Page::History => "History",
             Page::Statistics => "Statistics",
             Page::Library => "Library",
+            Page::Torrents => "Torrents",
             Page::Settings => "Settings",
         }
     }

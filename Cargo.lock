@@ -5883,6 +5883,7 @@ dependencies = [
  "seiton-player",
  "seiton-store",
  "seiton-sync",
+ "seiton-torrent",
  "seiton-ui",
  "tokio",
  "tracing",

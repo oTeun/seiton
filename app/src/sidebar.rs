@@ -72,6 +72,7 @@ impl Shell {
         let page = state.page();
         let counts = state.list_counts;
         let queue_len = state.queue_len;
+        let torrent_badge = state.torrent.pending_downloads();
         let in_list = matches!(page, Page::AnimeList(_));
         let list_expanded = state.list_expanded;
 
@@ -191,6 +192,12 @@ impl Shell {
                 Page::Library,
                 cx,
             ))
+            .child(
+                simple("nav-torrents", Icon::Cloud, "Torrents", Page::Torrents, cx)
+                    .when(torrent_badge > 0, |el| {
+                        el.child(badge_accent(&theme, torrent_badge.to_string()))
+                    }),
+            )
             .child(div().flex_1())
             .child(simple(
                 "nav-settings",

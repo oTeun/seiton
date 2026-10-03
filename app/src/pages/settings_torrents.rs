@@ -107,9 +107,13 @@ impl TorSettingsForm {
 impl Shell {
     /// Load the torrent settings into the fields (Settings page opened).
     pub(crate) fn sync_torrent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (s, stats) = self.state.update(cx, |st, _| {
+        // Opening the settings discards an unsaved filter working copy.
+        self.state.update(cx, |st, _| {
             st.refresh_torrent_settings();
             st.torrent.filters = st.services.torrents.filters();
+        });
+        self.pages.torrents.filters.working = None;
+        let (s, stats) = self.state.update(cx, |st, _| {
             (
                 st.torrent.settings.clone(),
                 st.services.torrents.cache_stats(),

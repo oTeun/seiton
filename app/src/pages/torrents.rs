@@ -2211,7 +2211,10 @@ impl Shell {
                                 let svc = this.tor_svc(cx);
                                 match confirm.clone() {
                                     TorConfirm::ClearArchive => svc.archive_clear(),
-                                    TorConfirm::ResetFilters => svc.reset_filters(),
+                                    TorConfirm::ResetFilters => {
+                                        this.pages.torrents.filters.working =
+                                            Some(seiton_torrent::filter::default_filters());
+                                    }
                                     TorConfirm::RemoveFinishedRules => {
                                         let n = svc.remove_finished_rules();
                                         this.state.update(cx, |s, _| {

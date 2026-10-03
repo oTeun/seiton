@@ -2,7 +2,7 @@
 //! translation (or with no language chosen) shows as written and pages can adopt [`tr`]
 //! gradually. A catalog is a flat JSON object, `{"_language": "Nederlands", "Play next
 //! episode": "Volgende aflevering afspelen", ...}`; placeholders are `{name}` (see [`trf`]).
-//! Catalogs ship in `locales/` and users can add or override them in `<data dir>/locales/`.
+//! No catalogs ship with Seiton (English only); users can add them in `<data dir>/locales/`.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -11,7 +11,7 @@ use std::sync::RwLock;
 use gpui::SharedString;
 
 /// Catalogs compiled into the binary: (code, JSON).
-const BUNDLED: &[(&str, &str)] = &[("nl", include_str!("../../../locales/nl.json"))];
+const BUNDLED: &[(&str, &str)] = &[];
 
 /// A parsed translation catalog.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -197,7 +197,6 @@ mod tests {
         }
         let langs = available(None);
         assert_eq!(langs[0], (String::new(), "English".to_string()));
-        assert!(langs.iter().any(|(c, _)| c == "nl"));
     }
 
     #[test]

@@ -36,10 +36,13 @@
 //!   [`filter_io`] imports/exports Taiga XML, Seiton JSON and the share string.
 //! * Archive (16): `archive`, `archive_remove`, `archive_clear`.
 //! * Downloads (14): `downloads` ([`download::DownloadRequest`] rows), `retry_download`,
-//!   `cancel_download`, `remove_download`.
+//!   `cancel_download`, `remove_download`. Client transfers (15.4): `transfers`,
+//!   `transfer_action`.
 //! * Find-torrents drawer (12): `search_torrents(SearchRequest)` -> [`service::SearchResponse`]
 //!   ([`search::TorrentPreview`]), `download_results`, plus [`search::download_info`] /
-//!   [`search::should_look_for_batches`] / [`search::provider_settings`].
+//!   [`search::should_look_for_batches`] / [`search::provider_settings`];
+//!   `torrent_files(link)` lists a `.torrent`'s files for "Select files...".
+//! * Released-episode hint (7.6): `released_episode(id)` (kv `torrent.released_episodes`).
 //! * Auto-downloader (13): `rules`/`save_rule`/`delete_rule`/`remove_finished_rules`,
 //!   `profiles`/`save_profile`/`delete_profile`, `autodl_items`/`download_autodl_item`/
 //!   `remove_autodl_item`, `run_autodl_now`, `simulate(rule_id)`.
@@ -75,6 +78,8 @@
 //!   auto-downloader run instead of cancelling it).
 //! * Categorization also treats Seanime NC patterns and non-video trailing extensions
 //!   (`.flac`) as Other, because habari does not report them.
+//! * Transmission JSON-RPC 2.0 (U-4) is switched on per client instance when its
+//!   `session-get` reports `rpc-version-semver >= 6`; the classic protocol stays the default.
 
 pub mod autodl;
 pub mod clients;

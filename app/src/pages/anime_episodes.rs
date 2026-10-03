@@ -13,8 +13,7 @@ use seiton_store::QueueItem;
 use seiton_ui::button::icon_button;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::tabs::{tab, tab_bar};
-use seiton_ui::theme::{Theme, hairline, layout};
+use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
 
 use super::anime::card;
@@ -22,8 +21,8 @@ use super::section_title;
 use crate::shell::Shell;
 use crate::state::AppState;
 
-/// Episodes per range tab: long shows stay fast to draw.
-const PAGE_SIZE: u32 = 100;
+/// Episodes per page: long shows stay fast to draw and easy to scan.
+const PAGE_SIZE: u32 = 15;
 
 /// Sync state of one episode's watched mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +48,7 @@ fn episode_sync(queued: Option<&QueueItem>, n: u32) -> EpisodeSync {
     }
 }
 
-/// The range tab showing the next episode to watch.
+/// The page showing the next episode to watch.
 fn default_page(progress: u32, count: u32) -> usize {
     let next = (progress + 1).clamp(1, count.max(1));
     ((next - 1) / PAGE_SIZE) as usize
@@ -108,27 +107,19 @@ impl Shell {
         }
 
         let pages = episode_pages(count, PAGE_SIZE);
+        let up_next = default_page(progress, count);
         let current = self
             .pages
             .anime
             .episode_page
-            .unwrap_or_else(|| default_page(progress, count))
+            .unwrap_or(up_next)
             .min(pages.len() - 1);
         let (first, last) = pages[current];
-        let tabs = (pages.len() > 1).then(|| {
-            tab_bar()
-                .flex_wrap()
-                .children(pages.iter().enumerate().map(|(i, (a, b))| {
-                    tab(theme, format!("{a}-{b}"), i == current)
-                        .id(("anime-ep-page", i))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.anime.episode_page = Some(i);
-                            cx.notify();
-                        }))
-                }))
-        });
+        let pager =
+            (pages.len() > 1).then(|| self.episode_pager(theme, current, &pages, up_next, cx));
+        let next_episode = (in_list && progress < count).then_some(progress + 1);
 
-        let mut list = div().flex().flex_col();
+        let mut list = div().flex().flex_col().gap(px(6.0));
         for n in first..=last {
             let meta = mapping.and_then(|m| m.episode(n));
             let air_date = meta
@@ -136,6 +127,7 @@ impl Shell {
                 .map(FuzzyDate::parse);
             let aired = airing(anime, n, air_date, today);
             let watched = n <= progress;
+            let is_next = next_episode == Some(n);
             let sync = if in_list {
                 episode_sync(queued.as_ref(), n)
             } else {
@@ -161,33 +153,43 @@ impl Shell {
             }
             let has_file = available.contains(&n);
 
-            // Watched up to here / not watched from here (Taiga's episode semantics).
-            let mark = div()
+            // The number tile is the watched toggle: watched up to here / not watched from
+            // here (Taiga's episode semantics).
+            let accent = theme.accent;
+            let tile = div()
                 .id(("anime-ep-mark", n as usize))
                 .flex_none()
-                .size(px(20.0))
-                .rounded_full()
+                .size(px(44.0))
+                .rounded(px(8.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .border_1()
+                .text_size(ui_size(layout::TEXT_TITLE))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .map(|el| {
                     if watched {
                         el.bg(theme.accent_strong)
                             .border_color(theme.accent_strong)
-                            .child(icon(Icon::Check).size(px(12.0)).text_color(theme.on_accent))
+                            .text_color(theme.on_accent)
                     } else {
-                        el.border_color(theme.border_strong)
+                        el.bg(ink(0.04))
+                            .border_color(hairline(0.08))
+                            .text_color(theme.text_muted)
                     }
                 })
+                .child(SharedString::from(n.to_string()))
                 .when(in_list, |el| {
                     el.cursor_pointer()
+                        .hover(move |s| s.border_color(accent))
                         .tooltip(text_tooltip(if watched {
                             "Mark as not watched"
                         } else {
                             "Watched up to here"
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            // Stay on this page even when the next episode moves off it.
+                            this.pages.anime.episode_page = Some(current);
                             let to = if watched { n - 1 } else { n };
                             this.state.update(cx, |s, cx| s.set_episode(id, to, cx));
                         }))
@@ -207,10 +209,19 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(4.0))
-                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(color)
                     .child(icon(glyph).size(px(12.0)).text_color(color))
                     .child(label)
+            });
+            let next_chip = is_next.then(|| {
+                div()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(theme.accent.opacity(0.16))
+                    .text_color(theme.accent)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child("Up next")
             });
 
             let upcoming = matches!(aired, Airing::Upcoming { .. });
@@ -219,37 +230,55 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
-                    .py(px(7.0))
-                    .border_b_1()
-                    .border_color(hairline(0.05))
-                    .when(upcoming, |el| el.opacity(0.6))
-                    .child(mark)
-                    .child(
-                        div()
-                            .w(px(36.0))
-                            .flex_none()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(SharedString::from(n.to_string())),
-                    )
+                    .gap(px(14.0))
+                    .px(px(10.0))
+                    .py(px(10.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .map(|el| {
+                        if is_next {
+                            el.bg(theme.accent.opacity(0.07))
+                                .border_color(theme.accent.opacity(0.45))
+                        } else {
+                            el.bg(ink(0.02)).border_color(hairline(0.05))
+                        }
+                    })
+                    .hover(|s| s.bg(ink(0.05)))
+                    .when(upcoming, |el| el.opacity(0.55))
+                    .child(tile)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().child(title))
-                            .when(!caption.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_size(ui_size(layout::TEXT_SMALL))
-                                        .text_color(theme.text_faint)
-                                        .child(caption.join(" · ")),
-                                )
-                            }),
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(ui_size(layout::TEXT_TITLE))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(if watched && !is_next {
+                                        theme.text_muted
+                                    } else {
+                                        theme.text
+                                    })
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.text_faint)
+                                    .children(next_chip)
+                                    .when(!caption.is_empty(), |el| el.child(caption.join(" · ")))
+                                    .children(sync_el),
+                            ),
                     )
-                    .children(sync_el)
                     .when(sync == EpisodeSync::Failed, |el| {
                         el.child(
                             seiton_ui::button::btn_ghost(theme, "Retry")
@@ -260,20 +289,113 @@ impl Shell {
                                 })),
                         )
                     })
-                    .child(div().w(px(28.0)).flex_none().when(has_file, |el| {
+                    .when(has_file, |el| {
                         el.child(
-                            icon_button(theme, Icon::Play, true)
+                            div()
                                 .id(("anime-ep-play", n as usize))
+                                .flex_none()
+                                .size(px(34.0))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(theme.solid)
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.85))
+                                .child(icon(Icon::Play).size(px(14.0)).text_color(theme.on_solid))
                                 .tooltip(text_tooltip("Play from your library"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
                                 })),
                         )
-                    }))
+                    })
                     .into_any_element(),
             );
         }
-        card(theme).child(header).children(tabs).child(list)
+        card(theme).child(header).child(list).children(pager)
+    }
+
+    /// Page through long shows: first/previous/next/last, and back to the next episode.
+    fn episode_pager(
+        &self,
+        theme: &Theme,
+        current: usize,
+        pages: &[(u32, u32)],
+        up_next: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let last_page = pages.len() - 1;
+        let (first, last) = pages[current];
+        let go =
+            |key: &'static str, glyph: Icon, to: usize, enabled: bool, cx: &mut Context<Self>| {
+                icon_button(theme, glyph, enabled)
+                    .id(key)
+                    .size(px(28.0))
+                    .when(enabled, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.pages.anime.episode_page = Some(to);
+                            cx.notify();
+                        }))
+                    })
+            };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .pt(px(4.0))
+            .child(go("anime-ep-first", Icon::ArrowLeft, 0, current > 0, cx))
+            .child(go(
+                "anime-ep-prev",
+                Icon::ChevronLeft,
+                current.saturating_sub(1),
+                current > 0,
+                cx,
+            ))
+            .child(
+                div()
+                    .min_w(px(150.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .child(format!("Episodes {first}-{last}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .child(format!("Page {} of {}", current + 1, pages.len())),
+                    ),
+            )
+            .child(go(
+                "anime-ep-next",
+                Icon::ChevronRight,
+                (current + 1).min(last_page),
+                current < last_page,
+                cx,
+            ))
+            .child(go(
+                "anime-ep-last",
+                Icon::ArrowRight,
+                last_page,
+                current < last_page,
+                cx,
+            ))
+            .when(current != up_next, |el| {
+                el.child(
+                    seiton_ui::button::btn_ghost(theme, "Go to next episode")
+                        .id("anime-ep-up-next")
+                        .ml(px(8.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pages.anime.episode_page = Some(up_next);
+                            cx.notify();
+                        })),
+                )
+            })
     }
 }
 
@@ -318,11 +440,14 @@ mod tests {
     }
 
     #[test]
-    fn the_next_episode_picks_the_range_tab() {
+    fn the_next_episode_picks_the_page() {
         assert_eq!(default_page(0, 1100), 0);
-        assert_eq!(default_page(99, 1100), 0);
-        assert_eq!(default_page(100, 1100), 1);
-        assert_eq!(default_page(1100, 1100), 10);
+        assert_eq!(default_page(14, 1100), 0);
+        assert_eq!(default_page(15, 1100), 1);
+        // One Piece at episode 400: the next one, 401, is on the page of 391-405.
+        assert_eq!(default_page(400, 1100), 26);
+        assert_eq!(episode_pages(1100, PAGE_SIZE)[26], (391, 405));
+        assert_eq!(default_page(1100, 1100), 73);
         assert_eq!(default_page(5, 0), 0);
     }
 }

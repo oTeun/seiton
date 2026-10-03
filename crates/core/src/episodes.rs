@@ -51,7 +51,7 @@ pub fn airing(anime: &Anime, n: u32, air_date: Option<FuzzyDate>, today: FuzzyDa
     }
 }
 
-/// Split `count` episodes into pages of `size` as `(first, last)`, for the episode range tabs.
+/// Split `count` episodes into pages of `size` as `(first, last)`, for the episode pages.
 pub fn episode_pages(count: u32, size: u32) -> Vec<(u32, u32)> {
     let size = size.max(1);
     (0..count.div_ceil(size))

@@ -26,6 +26,7 @@ use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
 
 use super::section_title;
+use crate::date_picker::{DatePickers, date_field};
 use crate::state::AppState;
 
 /// Open details windows by anime, so a second open focuses the existing one.
@@ -128,6 +129,7 @@ pub struct DetailsView {
     fallback: Option<Anime>,
     form: DetailsForm,
     select_open: Option<&'static str>,
+    dates: DatePickers,
     confirm_remove: bool,
     focus: FocusHandle,
 }
@@ -175,6 +177,7 @@ impl DetailsView {
             fallback: hint,
             form,
             select_open: None,
+            dates: DatePickers::default(),
             confirm_remove: false,
             focus,
         };
@@ -495,56 +498,75 @@ impl Render for DetailsView {
                         })),
                     );
                 let rewatching = row.entry.status.is_rewatching();
-                let dates = format!(
-                    "Started {} · Completed {} · Rewatched {}x",
-                    row.entry.started_at.display("-"),
-                    row.entry.completed_at.display("-"),
-                    row.entry.repeat
-                );
-                let date_button = |key: &'static str,
-                                   label: &'static str,
-                                   start: bool,
-                                   clear: bool,
-                                   cx: &mut Context<Self>| {
-                    btn_ghost(&theme, label)
-                        .id(key)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let today = AppState::today();
-                            let v = if clear {
-                                seiton_core::FuzzyDate::EMPTY
-                            } else {
-                                today
-                            };
-                            this.state.update(cx, |s, cx| {
-                                s.edit_entry(
-                                    id,
-                                    |e| {
-                                        if start {
-                                            e.started_at = v;
-                                        } else {
-                                            e.completed_at = v;
-                                        }
-                                    },
-                                    cx,
-                                )
-                            })
-                        }))
+                // MEDIA-10: started/completed dates, picked from a calendar.
+                let date_cell = |key: &'static str,
+                                 label: &'static str,
+                                 value: seiton_core::FuzzyDate,
+                                 start: bool,
+                                 cx: &mut Context<Self>| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_color(theme.text_muted)
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .child(label),
+                        )
+                        .child(date_field(
+                            &theme,
+                            key,
+                            self.dates.view(key),
+                            value,
+                            "Not set",
+                            130.0,
+                            |this: &mut Self| &mut this.dates,
+                            move |this, d, _, cx| {
+                                this.state.update(cx, |s, cx| {
+                                    s.edit_entry(
+                                        id,
+                                        |e| {
+                                            if start {
+                                                e.started_at = d;
+                                            } else {
+                                                e.completed_at = d;
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })
+                            },
+                            cx,
+                        ))
                 };
-                let date_buttons = div()
+                let date_row = div()
                     .flex()
                     .flex_row()
                     .flex_wrap()
-                    .gap(px(4.0))
-                    .child(date_button("start-today", "Started today", true, false, cx))
-                    .child(date_button("start-clear", "Clear start", true, true, cx))
-                    .child(date_button(
-                        "finish-today",
-                        "Finished today",
-                        false,
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(date_cell(
+                        "details-started",
+                        "Started",
+                        row.entry.started_at,
+                        true,
+                        cx,
+                    ))
+                    .child(date_cell(
+                        "details-completed",
+                        "Completed",
+                        row.entry.completed_at,
                         false,
                         cx,
                     ))
-                    .child(date_button("finish-clear", "Clear finish", false, true, cx));
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child(format!("Rewatched {}x", row.entry.repeat)),
+                    );
                 div()
                     .flex()
                     .flex_col()
@@ -609,13 +631,7 @@ impl Render for DetailsView {
                                 )),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .child(dates),
-                    )
-                    .child(date_buttons)
+                    .child(date_row)
                     .child(
                         div()
                             .flex()
@@ -767,7 +783,8 @@ impl Render for DetailsView {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
                     "escape" => {
-                        if this.select_open.take().is_some() || this.confirm_remove {
+                        let picker = this.dates.close();
+                        if this.select_open.take().is_some() || picker || this.confirm_remove {
                             this.confirm_remove = false;
                             cx.notify();
                         } else {

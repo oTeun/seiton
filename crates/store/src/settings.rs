@@ -634,8 +634,6 @@ impl Default for SeasonsViewState {
 #[serde(default)]
 pub struct Session {
     pub window: WindowState,
-    /// Size and position of the last details window (MEDIA-12).
-    pub details_window: WindowState,
     pub list: ListViewState,
     pub last_page: String,
     pub sidebar_collapsed: bool,

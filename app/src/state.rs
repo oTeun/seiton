@@ -115,8 +115,8 @@ pub struct AppState {
     pub library_busy: bool,
     /// A scan was requested while one was running; run again when it finishes.
     pub(crate) library_rescan: bool,
-    /// Open details windows (MEDIA-12).
-    pub details_windows: crate::pages::details::DetailsWindows,
+    /// The anime page banner (issue #2).
+    pub banner: crate::posters::Banner,
     /// Scan progress, watcher, play/recognition extras (LIBR-05..08, NP-10/12/13).
     pub lib: crate::library_ops::LibraryRuntime,
     pub tray: Option<seiton_platform::tray::Tray>,
@@ -156,7 +156,7 @@ impl AppState {
             library: None,
             library_busy: false,
             library_rescan: false,
-            details_windows: Default::default(),
+            banner: Default::default(),
             lib: Default::default(),
             tray: None,
             window_active: true,

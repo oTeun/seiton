@@ -242,7 +242,8 @@ fn apply_update(
             } else {
                 QueueAction::Add
             };
-            queue::insert(tx, anime_id, action, &patch, now)?;
+            let base = in_list.map_or(0, |e| e.progress);
+            queue::insert(tx, anime_id, action, &patch, base, now)?;
             action
         }
         Some(item) if item.action == QueueAction::Delete => {
@@ -255,6 +256,10 @@ fn apply_update(
                 QueueAction::Update
             };
             queue::rewrite(tx, item.id, action, &full, now)?;
+            if action == QueueAction::Add {
+                // The in-flight removal takes the entry off AniList: nothing is synced.
+                queue::set_base_progress(tx, item.id, 0)?;
+            }
             action
         }
         Some(item) => {
@@ -321,7 +326,7 @@ fn apply_delete(tx: &Connection, anime_id: AnimeId, now: i64) -> Result<EditOutc
     let empty = EntryPatch::default();
     match existing {
         Some(q) => queue::rewrite(tx, q.id, QueueAction::Delete, &empty, now)?,
-        None => queue::insert(tx, anime_id, QueueAction::Delete, &empty, now)?,
+        None => queue::insert(tx, anime_id, QueueAction::Delete, &empty, old.progress, now)?,
     }
     old.pending_delete = true;
     old.updated_at = now;

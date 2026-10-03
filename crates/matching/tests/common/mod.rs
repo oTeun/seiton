@@ -99,6 +99,7 @@ fn to_anime(m: FixtureMedia) -> Anime {
                 id: AnimeId(id),
                 format: f.as_deref().and_then(MediaFormat::from_anilist),
                 status: s.as_deref().and_then(AiringStatus::from_anilist),
+                title: String::new(),
             })
             .collect(),
         ..Anime::default()

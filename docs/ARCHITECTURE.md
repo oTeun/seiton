@@ -122,7 +122,8 @@ reused wholesale): Theme global with Zeron Dark tokens, motion presets, popover/
 recipes, Geist fonts and Solar icons embedded with `include_bytes!`/`rust-embed`. Shell: 38 px
 custom titlebar, animated sidebar, inset rounded content card over frosted glass (opaque on
 Linux). Pages: Home, Anime List (per status; table + cards), Schedule, Search, History, Library,
-Settings, plus the modeless anime details dialog and the now-playing bar.
+Settings, the per-anime page (banner, information, list entry, episodes; part of the
+back/forward history) and the now-playing bar.
 
 ## Licensing
 

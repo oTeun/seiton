@@ -13,11 +13,16 @@ through a pull request.
    `feat/12-anime-page`, `fix/15-settings-width`, `chore/20-pin-toolchain`, `docs/...`.
 3. **Commit small, focused changes.** Reference the feature id in code comments where it helps.
 4. **Open a pull request early** (a draft is fine) with `Closes #<issue>` in the description.
+   - Every PR description has a **"How to test"** section listing where in the app a user can
+     try each added, changed or fixed behaviour by hand: the page or window, and the control,
+     menu or shortcut to use (for example "Anime List > right-click > Batch edit > Date
+     started > Pick a date..."). Name every location the change affects, not only the main
+     one. Changes with no user-visible effect say so (for example "Not user-visible: CI only").
    - CI runs fmt, clippy (`-D warnings`) and the tests on Linux and Windows.
    - The release workflow builds a **test installer** for the PR and posts a link in a PR
      comment (prerelease `pr-<number>`, rebuilt on every push, deleted when the PR closes).
 5. **Merge with "Squash and merge"** once CI is green and the change has been tried from the
-   test installer. The branch is deleted automatically.
+   test installer in the locations the PR lists. The branch is deleted automatically.
 6. **Every merge to `main` is released**: the workflow publishes `v<major>.<minor>.<run>` with
    the installer and the portable zip and marks it latest. Bump `major.minor` in the workspace
    `Cargo.toml` for notable releases; the patch number is the workflow run number.

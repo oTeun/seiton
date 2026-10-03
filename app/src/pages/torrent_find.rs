@@ -97,7 +97,7 @@ fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
 }
 
 impl Shell {
-    /// Open the drawer for an anime (details window button, anime context menu).
+    /// Open the drawer for an anime (anime page button, anime context menu).
     pub(crate) fn open_find_torrents(
         &mut self,
         id: AnimeId,
@@ -114,10 +114,7 @@ impl Shell {
         });
         let Some(view) = view else {
             self.state.update(cx, |s, cx| {
-                s.flash(
-                    "This anime is not cached yet; open its details first.",
-                    true,
-                );
+                s.flash("This anime is not cached yet; open its page first.", true);
                 cx.notify();
             });
             return;
@@ -820,34 +817,33 @@ impl Shell {
                             cx.notify();
                         })),
                 )
-            })
+            });
+        // Pinned below the scrolling body so Close stays reachable in short windows.
+        let actions = div()
+            .flex()
+            .flex_row()
+            .gap(px(8.0))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .child(
-                        btn_ghost(&theme, "Close")
-                            .id("find-close")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.torrents.find = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        btn_primary(
-                            &theme,
-                            if n == 1 {
-                                "Download 1 torrent".to_string()
-                            } else {
-                                format!("Download {n} torrents")
-                            },
-                        )
-                        .id("find-download")
-                        .when(n == 0, |el| el.opacity(0.4))
-                        .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
-                    ),
+                btn_ghost(&theme, "Close")
+                    .id("find-close")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.torrents.find = None;
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                btn_primary(
+                    &theme,
+                    if n == 1 {
+                        "Download 1 torrent".to_string()
+                    } else {
+                        format!("Download {n} torrents")
+                    },
+                )
+                .id("find-download")
+                .when(n == 0, |el| el.opacity(0.4))
+                .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
             );
 
         // MEDIA-13: per-anime search title.
@@ -949,10 +945,15 @@ impl Shell {
                         ),
                 );
 
-        let card = dialog_card(&theme)
-            .w(px(780.0))
-            .id("find-card")
-            .child(dialog_title(&theme, format!("Find torrents · {}", d.title)))
+        let viewport = window.viewport_size();
+        let body = div()
+            .id("find-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
             .child(options)
             .children(extra_chips)
             .child(query_row)
@@ -966,10 +967,13 @@ impl Shell {
             )
             .child(footer)
             .child(prefs);
-        Some(modal(
-            "find-modal",
-            window.viewport_size(),
-            div().child(card),
-        ))
+        let card = dialog_card(&theme)
+            .w(px(780.0))
+            .max_h(viewport.height - px(48.0))
+            .id("find-card")
+            .child(dialog_title(&theme, format!("Find torrents · {}", d.title)))
+            .child(body)
+            .child(actions);
+        Some(modal("find-modal", viewport, div().child(card)))
     }
 }

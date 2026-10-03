@@ -7,6 +7,7 @@
 
 pub mod badge;
 pub mod button;
+pub mod calendar;
 pub mod dialog;
 pub mod frost;
 pub mod fuzzy;

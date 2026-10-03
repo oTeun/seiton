@@ -524,7 +524,13 @@ impl Shell {
             if in_list { "Move to" } else { "Add to list" },
         ));
         let current = row.as_ref().map(|r| r.entry.status.group());
-        for group in ListGroup::ALL {
+        // Adding offers only the common two; the status can be changed right after.
+        let groups: &[ListGroup] = if in_list {
+            &ListGroup::ALL
+        } else {
+            &[ListGroup::Watching, ListGroup::Planning]
+        };
+        for &group in groups {
             let anime = anime.clone();
             card = card.child(
                 menu_row(&theme, current == Some(group))

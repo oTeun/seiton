@@ -40,9 +40,12 @@ const REFRESH_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Anime remembered from search results, relations and refreshes before the oldest go.
 const MAX_HINTS: usize = 200;
 const POSTER_W: f32 = crate::posters::MAX_POSTER_W;
-const BANNER_H: f32 = 220.0;
+const BANNER_H: f32 = 340.0;
 /// How far the poster reaches up into the banner.
-const POSTER_OVERLAP: f32 = 110.0;
+const POSTER_OVERLAP: f32 = 130.0;
+/// Synopses longer than this start collapsed to [`SYNOPSIS_LINES`] lines.
+const SYNOPSIS_COLLAPSE_CHARS: usize = 320;
+const SYNOPSIS_LINES: usize = 4;
 
 /// Editable recognition settings and notes (MEDIA-11).
 struct AnimeForm {
@@ -66,8 +69,10 @@ pub struct AnimePage {
     refreshing: Option<AnimeId>,
     /// Episode titles and air dates of the shown anime (AniZip), when known.
     pub(super) mapping: Option<(AnimeId, Arc<AnimeMapping>)>,
-    /// Episode range tab; `None` shows the one with the next episode to watch.
+    /// Episode page; `None` shows the one with the next episode to watch.
     pub(super) episode_page: Option<usize>,
+    /// Long synopsis shown in full.
+    synopsis_open: bool,
 }
 
 impl AnimePage {
@@ -86,6 +91,7 @@ impl AnimePage {
             refreshing: None,
             mapping: None,
             episode_page: None,
+            synopsis_open: false,
         }
     }
 
@@ -144,6 +150,7 @@ impl Shell {
         if self.pages.anime.shown != Some(id) {
             self.pages.anime.shown = Some(id);
             self.pages.anime.episode_page = None;
+            self.pages.anime.synopsis_open = false;
             self.fill_anime_form(id, window, cx);
         }
         if self.page_anime(id, cx).is_none() {
@@ -338,7 +345,7 @@ impl Shell {
                                     .flex()
                                     .flex_col()
                                     .gap(px(16.0))
-                                    .child(self.anime_synopsis(&theme, &anime))
+                                    .child(self.anime_synopsis(&theme, &anime, cx))
                                     .child(self.anime_episodes(&theme, &anime, cx)),
                             )
                             .child(
@@ -350,9 +357,9 @@ impl Shell {
                                     .flex()
                                     .flex_col()
                                     .gap(px(16.0))
+                                    .child(self.anime_personal(&theme, id, cx))
                                     .child(self.anime_info(&theme, &anime, cx))
-                                    .children(self.anime_relations(&theme, &anime, cx))
-                                    .child(self.anime_personal(&theme, id, cx)),
+                                    .children(self.anime_relations(&theme, &anime, cx)),
                             ),
                     ),
             );
@@ -398,10 +405,11 @@ impl Shell {
                         .opacity(if anime.banner_url.is_some() { 1.0 } else { 0.6 }),
                 )
             })
-            // Fade into the page so the header reads on any banner.
+            // Fade into the page over the whole height, so the header reads on any banner
+            // without a hard edge.
             .child(div().absolute().size_full().bg(linear_gradient(
                 180.0,
-                linear_color_stop(theme.bg.opacity(0.0), 0.35),
+                linear_color_stop(theme.bg.opacity(0.0), 0.0),
                 linear_color_stop(theme.bg, 1.0),
             )));
 
@@ -435,6 +443,12 @@ impl Shell {
                             });
                         })
                     }),
+            );
+        }
+        if let Some(url) = anime.trailer_url() {
+            actions = actions.child(
+                action("anime-trailer", Icon::Play, "Watch trailer")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
             );
         }
         actions = actions
@@ -571,7 +585,8 @@ impl Shell {
         let state = self.state.read(cx);
         let Some(row) = state.row(id).cloned() else {
             let mut buttons = div().flex().flex_row().flex_wrap().gap(px(6.0));
-            for group in ListGroup::ALL {
+            // Only the common two; the status can be changed right after adding.
+            for group in [ListGroup::Watching, ListGroup::Planning] {
                 let anime = anime.clone();
                 buttons = buttons.child(
                     btn_ghost(theme, group.name())
@@ -890,19 +905,54 @@ impl Shell {
         }
     }
 
-    fn anime_synopsis(&self, theme: &Theme, anime: &Anime) -> Div {
+    /// The synopsis; long ones start clamped with a "Show more" toggle.
+    fn anime_synopsis(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Div {
         let synopsis = seiton_core::html::strip_html(&anime.description);
-        card(theme).child(section_title(theme, "Synopsis")).child(
-            div()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .line_height(ui_size(20.0))
-                .text_color(theme.text_muted)
-                .child(if synopsis.is_empty() {
-                    "No synopsis.".to_string()
-                } else {
-                    synopsis
-                }),
-        )
+        let long = synopsis.chars().count() > SYNOPSIS_COLLAPSE_CHARS
+            || synopsis.lines().count() > SYNOPSIS_LINES;
+        let open = self.pages.anime.synopsis_open;
+        card(theme)
+            .child(section_title(theme, "Synopsis"))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .line_height(ui_size(20.0))
+                    .text_color(theme.text_muted)
+                    .when(long && !open, |el| el.line_clamp(SYNOPSIS_LINES))
+                    .child(if synopsis.is_empty() {
+                        "No synopsis.".to_string()
+                    } else {
+                        synopsis
+                    }),
+            )
+            .when(long, |el| {
+                el.child(
+                    div()
+                        .id("anime-synopsis-toggle")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.8))
+                        .child(if open { "Show less" } else { "Show more" })
+                        .child(
+                            icon(if open {
+                                Icon::ChevronUp
+                            } else {
+                                Icon::ChevronDown
+                            })
+                            .size(px(12.0))
+                            .text_color(theme.accent),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pages.anime.synopsis_open = !this.pages.anime.synopsis_open;
+                            cx.notify();
+                        })),
+                )
+            })
     }
 
     /// MEDIA-09: format, episodes, dates, studios, genres, tags, scores, links.

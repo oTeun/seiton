@@ -451,6 +451,8 @@ pub struct NotificationSettings {
     pub new_episodes: bool,
     /// An update was rejected by AniList (click retries).
     pub failed_updates: bool,
+    /// Torrent notifications: new torrents, auto-downloader, download errors (TOR-06).
+    pub torrents: bool,
 }
 
 impl Default for NotificationSettings {
@@ -458,6 +460,7 @@ impl Default for NotificationSettings {
         Self {
             new_episodes: false,
             failed_updates: true,
+            torrents: true,
         }
     }
 }
@@ -640,6 +643,20 @@ pub struct Session {
     pub seasons: SeasonsViewState,
     /// `None` until the search page is first changed (see [`SearchViewState`]).
     pub search: Option<SearchViewState>,
+    #[serde(default)]
+    pub torrents: TorrentsViewState,
+}
+
+/// TOR-05: Torrents page state. Column ids are owned by the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TorrentsViewState {
+    /// Feed table columns (width 0 = default); missing columns use their defaults.
+    pub columns: Vec<ColumnState>,
+    /// "Show hidden (N)": list items discarded by a "hide" filter.
+    pub show_hidden: bool,
+    /// Auto-downloader anime picker: `airing`, `all`, else airing & upcoming.
+    pub anime_filter: String,
 }
 
 // ---- file io ----------------------------------------------------------------------------

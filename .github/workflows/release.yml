@@ -84,7 +84,9 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress | Out-Null
           }
-          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSourceDir=$PWD\dist\seiton" "/DOutputDir=$PWD\dist" installer\seiton.iss
+          # VersionInfoVersion must be numeric (a.b.c), so drop any pre-release suffix.
+          $numeric = ($env:VERSION -split '-')[0]
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DNumericVersion=$numeric" "/DSourceDir=$PWD\dist\seiton" "/DOutputDir=$PWD\dist" installer\seiton.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
           Get-ChildItem dist/*.exe, dist/*.zip | ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
 

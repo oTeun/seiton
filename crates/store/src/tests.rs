@@ -875,6 +875,7 @@ fn migrating_keeps_a_backup() {
     assert_eq!(bak, dir.path().join("seiton.sqlite.v2.bak"));
     let conn = rusqlite::Connection::open(&bak).unwrap();
     assert_eq!(migrations::current_version(&conn).unwrap(), 2);
+    drop(conn); // Windows cannot delete an open file.
     // Already current: no new backup.
     std::fs::remove_file(&bak).unwrap();
     Store::open(&db).unwrap();

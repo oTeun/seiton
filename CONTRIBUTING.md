@@ -32,8 +32,8 @@ through a pull request.
 
 ## Building and checking locally
 
-Requires stable Rust 1.95 or newer (the GPUI fork needs it). On Linux install the GPUI system
-packages listed in the README first.
+The Rust version is pinned in `rust-toolchain.toml`; rustup installs it on the first `cargo`
+command. On Linux install the GPUI system packages listed in the README first.
 
 ```sh
 cargo run -p seiton -- --debug                 # run (logs startup stages)
@@ -43,8 +43,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-CI uses the latest stable toolchain, whose clippy can be newer than yours; if CI flags a lint
-you don't see locally, run `rustup update stable`.
+CI uses the same pinned toolchain, so fmt and clippy give the same results locally and in CI.
+To move to a newer Rust, bump `channel` in `rust-toolchain.toml` in its own pull request and fix
+any new lints there.
 
 Useful dev tools:
 

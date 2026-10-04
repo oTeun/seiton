@@ -538,6 +538,21 @@ impl Shell {
             .child(div().pt(px(4.0)).child(actions));
 
         let panel = self.anime_entry(theme, anime, window, cx);
+        // Poster and title sit on the banner's bottom edge; the panel hangs from the top of the
+        // row, so unfolding it grows downward instead of pushing the title down.
+        let poster_el = div()
+            .id("anime-poster")
+            .flex_none()
+            .cursor_pointer()
+            .rounded(px(10.0))
+            .shadow_lg()
+            .child(poster(
+                theme,
+                ("anime-poster-img", id.0 as usize),
+                source,
+                POSTER_W,
+            ))
+            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&id.anilist_url())));
         div().flex().flex_col().child(banner_el).child(
             div()
                 .relative()
@@ -546,24 +561,21 @@ impl Shell {
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .items_end()
+                .items_start()
                 .gap(px(32.0))
                 .child(
                     div()
-                        .id("anime-poster")
-                        .flex_none()
-                        .cursor_pointer()
-                        .rounded(px(10.0))
-                        .shadow_lg()
-                        .child(poster(
-                            theme,
-                            ("anime-poster-img", id.0 as usize),
-                            source,
-                            POSTER_W,
-                        ))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&id.anilist_url()))),
+                        .flex_grow(1.0)
+                        .flex_basis(px(480.0))
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_end()
+                        .gap(px(32.0))
+                        .child(poster_el)
+                        .child(ident),
                 )
-                .child(ident)
                 .child(panel),
         )
     }
@@ -1075,7 +1087,9 @@ impl Shell {
                     .text_size(ui_size(layout::TEXT_BODY))
                     .line_height(ui_size(21.0))
                     .text_color(theme.text_muted)
-                    .when(long && !open, |el| el.line_clamp(SYNOPSIS_LINES))
+                    .when(long && !open, |el| {
+                        el.line_clamp(SYNOPSIS_LINES).text_ellipsis()
+                    })
                     .child(if synopsis.is_empty() {
                         "No synopsis.".to_string()
                     } else if long && !open {

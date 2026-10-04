@@ -1,16 +1,23 @@
 name: Release
 
-# GitHub flow releases (see CONTRIBUTING.md):
-# - every push to main publishes release v<major>.<minor>.<run number> with the Windows
-#   installer and the portable zip, marked latest (Seiton's update check reads it);
-# - every pull request gets a prerelease `pr-<number>` with the same files, rebuilt on each
-#   push and linked from a PR comment; it is deleted when the PR closes.
+# Releases are cut by hand (see CONTRIBUTING.md, "Releases"); nothing builds on ordinary pushes
+# or pull requests, to save runner time and Actions minutes.
+# - Run this workflow from the Actions tab with a version (for example `0.2.0`), or push a tag
+#   `v0.2.0`: it checks, builds and publishes release v<version> with the Windows installer and
+#   the portable zip, marked latest (Seiton's update check reads it).
+# - A pull request labelled `test-build` gets a prerelease `pr-<number>` with the same files,
+#   rebuilt on each push while the label is on and linked from a PR comment; it is deleted when
+#   the PR closes.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, major.minor.patch (for example 0.2.0)"
+        required: true
+  push:
+    tags: ["v*"]
+  pull_request:
+    types: [labeled, synchronize, reopened, closed]
 
 permissions:
   contents: write
@@ -26,7 +33,9 @@ concurrency:
 jobs:
   build:
     name: Windows installer + portable zip
-    if: github.event_name != 'pull_request' || github.event.action != 'closed'
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action != 'closed' && contains(github.event.pull_request.labels.*.name, 'test-build'))
     # Self-hosted Windows runner (CONTRIBUTING.md, "CI runner"); `target/` stays between runs.
     runs-on: [self-hosted, windows, x64]
     steps:
@@ -43,21 +52,42 @@ jobs:
 
       - name: Version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          # major.minor come from the workspace Cargo.toml; the patch is the workflow run number.
-          $base = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+)\.(\d+)\.\d+"').Matches[0]
-          $version = "$($base.Groups[1].Value).$($base.Groups[2].Value).${{ github.run_number }}"
           if ('${{ github.event_name }}' -eq 'pull_request') {
-            $version = "$version-pr.${{ github.event.pull_request.number }}"
+            # Test builds: major.minor from the workspace Cargo.toml, patch from the run number.
+            $base = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+)\.(\d+)\.\d+"').Matches[0]
+            $version = "$($base.Groups[1].Value).$($base.Groups[2].Value).${{ github.run_number }}-pr.${{ github.event.pull_request.number }}"
             $tag = "pr-${{ github.event.pull_request.number }}"
           } else {
+            # The version given by hand: the workflow input, or the pushed tag without its `v`.
+            $version = if ('${{ github.event_name }}' -eq 'push') { '${{ github.ref_name }}'.TrimStart('v') } else { $env:INPUT_VERSION.Trim().TrimStart('v') }
+            if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version '$version' is not major.minor.patch" }
             $tag = "v$version"
+            gh release view $tag --repo ${{ github.repository }} 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { throw "release $tag already exists" }
+            $global:LASTEXITCODE = 0
           }
           # Stamp the version into the binary (About page, update check).
           (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$version`"" | Set-Content Cargo.toml
           "VERSION=$version" >> $env:GITHUB_ENV
           "TAG=$tag" >> $env:GITHUB_ENV
           "Version $version, tag $tag"
+
+      # Nothing else compiles the app between releases, so a release checks everything first.
+      # Test builds skip this to stay quick.
+      - name: Check (fmt, clippy, test)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          cargo fmt --all --check
+          if ($LASTEXITCODE -ne 0) { throw "cargo fmt failed" }
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed" }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
       # gpui compiles its HLSL shaders with fxc.exe from the Windows SDK in release builds.
       # The AniList client secret enables the authorization code login; builds without it

@@ -1,9 +1,10 @@
 name: CI
 
+# Manual only (Actions > CI > Run workflow, pick a branch): nothing runs on pushes or pull
+# requests, to save runner time and Actions minutes. Releases run the same checks on Windows
+# before building (release.yml).
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always

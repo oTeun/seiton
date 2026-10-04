@@ -2,7 +2,7 @@
 
 Seiton uses [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
 `main` is always releasable, all work happens on short-lived branches, and every change lands
-through a pull request.
+through a pull request. Releases are cut by hand (see "Releases" below).
 
 ## Workflow
 
@@ -18,17 +18,32 @@ through a pull request.
      menu or shortcut to use (for example "Anime List > right-click > Batch edit > Date
      started > Pick a date..."). Name every location the change affects, not only the main
      one. Changes with no user-visible effect say so (for example "Not user-visible: CI only").
-   - CI runs fmt, clippy (`-D warnings`) and the tests on Linux and Windows.
-   - The release workflow builds a **test installer** for the PR and posts a link in a PR
-     comment (prerelease `pr-<number>`, rebuilt on every push, deleted when the PR closes).
+   - No workflow runs on pull requests by default. Run fmt, clippy and the tests locally, or
+     start the CI workflow by hand on the branch (Actions > CI > Run workflow).
+   - Add the `test-build` label to have the release workflow build a **test installer** for
+     the PR and post a link in a PR comment (prerelease `pr-<number>`, rebuilt on every push
+     while the label is on, deleted when the PR closes).
      A test build keeps its data in `<data dir>/test-builds/pr-<number>/`, copied from the
      main data on its first start, so it never migrates the installed Seiton's database and
      can run next to it. Delete that folder to start the test over from a fresh copy.
-5. **Merge with "Squash and merge"** once CI is green and the change has been tried from the
-   test installer in the locations the PR lists. The branch is deleted automatically.
-6. **Every merge to `main` is released**: the workflow publishes `v<major>.<minor>.<run>` with
-   the installer and the portable zip and marks it latest. Bump `major.minor` in the workspace
-   `Cargo.toml` for notable releases; the patch number is the workflow run number.
+5. **Merge with "Squash and merge"** once the change has been checked and tried in the
+   locations the PR lists. The branch is deleted automatically. Merging does not release.
+
+## Releases
+
+A release is only built when one is asked for, with a version chosen by hand:
+
+- **Actions > Release > Run workflow**, branch `main`, version `0.2.0`; or
+- push a tag: `git tag v0.2.0 origin/main && git push origin v0.2.0`.
+
+The workflow refuses a version that is not `major.minor.patch` or that is already released. It
+runs fmt, clippy and the tests on the Windows runner, builds the installer and the portable
+zip, and publishes release `v<version>` marked latest (Seiton's update check reads it). The
+version is stamped into the binary at build time; the workspace `Cargo.toml` keeps its own
+`major.minor`, which only names PR test builds.
+
+Between releases nothing compiles the app automatically, so a broken `main` shows up at the
+next release (or the next manual CI run), not at merge time.
 
 ## Building and checking locally
 
@@ -67,7 +82,7 @@ iscc /DAppVersion=0.1.0 /DSourceDir=<folder with seiton.exe, LICENSE, THIRD_PART
 
 ## CI runner
 
-The Windows CI job and the release build run on a self-hosted runner (labels `self-hosted`,
+The Windows CI job, the release build and PR test builds run on a self-hosted runner (labels `self-hosted`,
 `windows`, `x64`), so they use no GitHub Actions minutes. Jobs queue until that machine is on.
 It needs:
 
@@ -80,9 +95,9 @@ It needs:
 The checkout keeps `target/` between runs, so builds stay incremental. If it ever gets into a
 bad state, delete `_work\seiton\seiton\target` in the runner folder.
 
-The Linux job still runs on GitHub-hosted `ubuntu-latest`. When the account's minutes run out,
-set the repository variable `HOSTED_LINUX` to `off` (`gh variable set HOSTED_LINUX --body off`)
-to skip it. The Windows job also runs fmt and clippy, so those checks continue.
+The Linux CI job runs on GitHub-hosted `ubuntu-latest` when CI is started by hand. To skip it
+(to save Actions minutes), set the repository variable `HOSTED_LINUX` to `off`
+(`gh variable set HOSTED_LINUX --body off`). The Windows job also runs fmt and clippy.
 
 ## Architecture and rules
 

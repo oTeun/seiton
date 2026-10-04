@@ -17,9 +17,10 @@ use seiton_torrent::autodl::{
 };
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary, icon_button};
-use seiton_ui::dialog::{dialog_card, dialog_title, modal};
+use seiton_ui::dialog::{dialog_card, dialog_title, modal, text_tooltip};
 use seiton_ui::icons::Icon;
 use seiton_ui::input::{search_field, text_input};
+use seiton_ui::menu::{menu_row, popover_card};
 use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::toggle::toggle_switch;
@@ -676,7 +677,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let current = self.pages.torrents.autodl.tab;
-        let queue_len = self.state.read(cx).torrent.items.len();
+        let (queue_len, rules_len, profiles_len) = {
+            let t = &self.state.read(cx).torrent;
+            (t.items.len(), t.rules.len(), t.profiles.len())
+        };
         let pill = |label: String, t: AdTab, cx: &mut Context<Self>| {
             tab(theme, label, current == t)
                 .id(ElementId::from(SharedString::from(format!("ad-tab-{t:?}"))))
@@ -685,19 +689,20 @@ impl Shell {
                     cx.notify();
                 }))
         };
+        let count = |label: &str, n: usize| {
+            if n > 0 {
+                format!("{label} ({n})")
+            } else {
+                label.to_string()
+            }
+        };
         let tabs = tab_bar()
-            .child(pill("Rules".into(), AdTab::Rules, cx))
-            .child(pill("Profiles".into(), AdTab::Profiles, cx))
-            .child(pill(
-                if queue_len > 0 {
-                    format!("Queue ({queue_len})")
-                } else {
-                    "Queue".into()
-                },
-                AdTab::Queue,
-                cx,
-            ))
+            .child(pill(count("Rules", rules_len), AdTab::Rules, cx))
+            .child(pill(count("Profiles", profiles_len), AdTab::Profiles, cx))
+            .child(pill(count("Queue", queue_len), AdTab::Queue, cx))
             .child(pill("Settings".into(), AdTab::Settings, cx));
+        let actions = (current == AdTab::Rules).then(|| self.ad_rule_actions(theme, cx));
+        let head = self.ad_status_card(theme, cx);
         let body = match current {
             AdTab::Rules => self.ad_rules(theme, cx),
             AdTab::Profiles => self.ad_profiles(theme, cx),
@@ -707,51 +712,8 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .child(tabs)
-            .child(body)
-    }
-
-    fn ad_rules(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (rules, profiles, enabled, running, last) = {
-            let t = &self.state.read(cx).torrent;
-            (
-                t.rules.clone(),
-                t.profiles.clone(),
-                t.settings.autodl.enabled,
-                t.autodl_running,
-                t.last_run.clone(),
-            )
-        };
-        let mut out = div().flex().flex_col().gap(px(10.0));
-        if !enabled {
-            out = out.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(notice_chip(
-                        theme,
-                        true,
-                        "The auto downloader is currently disabled.",
-                    ))
-                    .child(btn_ghost(theme, "Enable it here").id("ad-enable").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.state.update(cx, |s, _| {
-                                s.update_torrent_settings(|t| t.autodl.enabled = true)
-                            });
-                            cx.notify();
-                        }),
-                    )),
-            );
-        }
-        out = out
-            .child(caption(
-                theme,
-                "Rules allow you to programmatically download new episodes based on the \
-                 parameters you set.",
-            ))
+            .gap(px(18.0))
+            .child(head)
             .child(
                 div()
                     .flex()
@@ -759,59 +721,171 @@ impl Shell {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        btn_primary(theme, "New rule")
-                            .id("ad-new")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_new_rule(None, None, window, cx)
-                            })),
-                    )
-                    .child(
-                        btn_ghost(theme, SharedString::new_static("Multiple series at once"))
-                            .id("ad-new-batch")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_batch_rule(window, cx)),
-                            ),
-                    )
-                    .child(
-                        btn_ghost(
-                            theme,
-                            if running {
-                                "Checking..."
-                            } else {
-                                "Check RSS feed"
-                            },
-                        )
-                        .id("ad-run")
-                        .when(!enabled, |el| el.opacity(0.4))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if enabled {
-                                this.state.read(cx).services.torrents.run_autodl_now();
-                            }
+                    .child(div().flex_1().child(tabs))
+                    .children(actions),
+            )
+            .child(body)
+    }
+
+    /// On/off, interval and last run in one card (redesign): "disabled" is a state of the
+    /// card, not a warning, and offline simply waits.
+    fn ad_status_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (enabled, running, last, interval, offline) = {
+            let s = self.state.read(cx);
+            let t = &s.torrent;
+            (
+                t.settings.autodl.enabled,
+                t.autodl_running,
+                t.last_run.clone(),
+                t.settings.autodl.interval_min,
+                s.connectivity == seiton_sync::Connectivity::Offline,
+            )
+        };
+        let last_text = last.map(|r| {
+            if r.message.is_empty() {
+                format!(
+                    "last run: {} downloaded, {} queued, {} delayed",
+                    r.downloaded, r.queued, r.delayed
+                )
+            } else {
+                r.message
+            }
+        });
+        let mut parts: Vec<String> = Vec::new();
+        if !enabled {
+            parts.push("Rules are kept, nothing is checked".into());
+        } else {
+            parts.push(if offline {
+                "Offline".to_string()
+            } else {
+                format!("Every {interval} minutes")
+            });
+            parts.extend(last_text);
+        }
+        let switch = toggle_switch(theme, "ad-master", enabled)
+            .id("ad-master-sw")
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, _| {
+                    s.update_torrent_settings(|t| t.autodl.enabled = !enabled)
+                });
+                cx.notify();
+            }));
+        let run = btn_ghost(
+            theme,
+            if running {
+                "Checking..."
+            } else {
+                "Check RSS feed"
+            },
+        )
+        .id("ad-run")
+        .when(!enabled, |el| el.opacity(0.4))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if enabled {
+                this.state.read(cx).services.torrents.run_autodl_now();
+            }
+        }));
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(14.0))
+            .px(px(18.0))
+            .py(px(14.0))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
+            .child(switch)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(
+                        SharedString::new_static(if enabled {
+                            "Auto-downloader is on"
+                        } else {
+                            "Auto-downloader is off"
+                        }),
+                    ))
+                    .child(caption(theme, parts.join(" · ")).truncate()),
+            )
+            .child(run)
+    }
+
+    /// New rule, plus the rarer actions in a menu (redesign).
+    fn ad_rule_actions(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        const KEY: &str = "ad-rule-more";
+        let open = self.pages.torrents.open.as_deref() == Some(KEY);
+        let more = icon_button(theme, Icon::More, true)
+            .id("ad-rule-more-btn")
+            .size(px(30.0))
+            .tooltip(text_tooltip("More"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let t = &mut this.pages.torrents;
+                t.open = if t.open.as_deref() == Some(KEY) {
+                    None
+                } else {
+                    Some(KEY.to_string())
+                };
+                cx.notify();
+            }));
+        let mut more_el = div().relative().child(more);
+        if open {
+            let card = popover_card(theme)
+                .id("ad-rule-more-card")
+                .w(px(260.0))
+                .child(
+                    menu_row(theme, false)
+                        .id("ad-new-batch")
+                        .child(SharedString::new_static("Multiple series at once..."))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pages.torrents.open = None;
+                            this.open_batch_rule(window, cx)
                         })),
-                    )
-                    .child(
-                        btn_ghost(theme, "Remove no longer airing media")
-                            .id("ad-rm-finished")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.torrents.confirm = Some(TorConfirm::RemoveFinishedRules);
-                                cx.notify();
-                            })),
-                    )
-                    .children(last.map(|r| {
-                        caption(
-                            theme,
-                            if r.message.is_empty() {
-                                format!(
-                                    "Last run: {} downloaded, {} queued, {} delayed",
-                                    r.downloaded, r.queued, r.delayed
-                                )
-                            } else {
-                                r.message
-                            },
-                        )
-                    })),
-            );
+                )
+                .child(
+                    menu_row(theme, false)
+                        .id("ad-rm-finished")
+                        .child(SharedString::new_static("Remove no longer airing media"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pages.torrents.open = None;
+                            this.pages.torrents.confirm = Some(TorConfirm::RemoveFinishedRules);
+                            cx.notify();
+                        })),
+                );
+            more_el = more_el.child(seiton_ui::menu::float_at(
+                3,
+                "ad-rule-more-float",
+                div().child(card),
+                34.0,
+                cx.listener(|this, _, _, cx| {
+                    this.pages.torrents.open = None;
+                    cx.notify();
+                }),
+            ));
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(more_el)
+            .child(btn_primary(theme, "New rule").id("ad-new").on_click(
+                cx.listener(|this, _, window, cx| this.open_new_rule(None, None, window, cx)),
+            ))
+    }
+
+    fn ad_rules(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (rules, profiles) = {
+            let t = &self.state.read(cx).torrent;
+            (t.rules.clone(), t.profiles.clone())
+        };
+        let out = div().flex().flex_col().gap(px(10.0));
         if rules.is_empty() {
             return out.child(empty_state(
                 theme,
@@ -822,7 +896,13 @@ impl Shell {
         }
         // Sort: missing media last; releasing, finished, upcoming; then title (13.9).
         let s = self.state.read(cx);
-        let mut cards: Vec<(AutoDlRule, Option<AiringStatus>, bool, SharedString)> = rules
+        type Card = (
+            AutoDlRule,
+            Option<AiringStatus>,
+            Option<seiton_core::Anime>,
+            SharedString,
+        );
+        let mut cards: Vec<Card> = rules
             .into_iter()
             .map(|r| {
                 let row = s.row(r.media_id);
@@ -830,106 +910,137 @@ impl Shell {
                 let title = row
                     .map(|row| row.title.clone())
                     .unwrap_or_else(|| format!("#{}", r.media_id.0).into());
-                (r, status, row.is_some(), title)
+                (r, status, row.map(|row| row.anime.clone()), title)
             })
             .collect();
-        cards.sort_by_key(|(r, st, in_list, title)| {
+        cards.sort_by_key(|(r, st, anime, title)| {
             let rank = match st {
                 Some(AiringStatus::Releasing) => 0,
                 Some(AiringStatus::Finished) => 1,
                 Some(AiringStatus::NotYetReleased) => 2,
                 _ => 1,
             };
-            (!in_list, rank, title.to_lowercase(), r.id)
+            (anime.is_none(), rank, title.to_lowercase(), r.id)
         });
-        let mut list = div().flex().flex_col().gap(px(6.0));
-        for (rule, status, in_list, title) in cards {
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
+            .overflow_hidden();
+        for (rule, status, anime, title) in cards {
             let id = rule.id;
-            let mut chips: Vec<AnyElement> = Vec::new();
-            let mut chip = |text: String| {
-                chips.push(badge(theme, text).into_any_element());
-            };
-            if !rule.providers.is_empty() {
-                chip(rule.providers.join(", "));
-            }
-            if !rule.release_groups.is_empty() {
-                chip(rule.release_groups.join(", "));
-            }
-            if !rule.resolutions.is_empty() {
-                chip(rule.resolutions.join(", "));
-            }
-            chip(match rule.episode_type {
+            let in_list = anime.is_some();
+            // One quiet line of settings instead of a row of chips (redesign).
+            let mut parts: Vec<String> = vec![match rule.episode_type {
                 EpisodeType::Recent => "Recent releases".into(),
                 EpisodeType::Selected => "Select episodes".into(),
-            });
+            }];
+            if !rule.release_groups.is_empty() {
+                parts.push(rule.release_groups.join(", "));
+            }
+            if !rule.resolutions.is_empty() {
+                parts.push(rule.resolutions.join(", "));
+            }
+            if !rule.providers.is_empty() {
+                parts.push(rule.providers.join(", "));
+            }
             if let Some(p) = rule
                 .profile_id
                 .and_then(|pid| profiles.iter().find(|p| p.id == pid))
             {
-                chip(p.name.clone());
+                parts.push(format!("{} profile", p.name));
             }
+            // Only a missing anime is an error; "no longer airing" is grey.
             let note = if !in_list {
                 Some(("This anime is not in your library", theme.danger))
             } else if status == Some(AiringStatus::Finished) {
-                Some(("No longer airing", theme.warning))
+                Some(("No longer airing", theme.text_faint))
             } else {
                 None
             };
-            let dot = if !in_list {
-                theme.danger
-            } else if rule.enabled {
-                theme.success
-            } else {
-                theme.text_faint
+            let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
+            let enabled = rule.enabled;
+            let toggled = AutoDlRule {
+                enabled: !enabled,
+                ..rule.clone()
             };
-            let comparison = rule.comparison_title.clone();
+            let switch = toggle_switch(theme, ("ad-rule-sw", id as usize), enabled)
+                .id(ElementId::from(SharedString::from(format!(
+                    "ad-rule-en-{id}"
+                ))))
+                .cursor_pointer()
+                .tooltip(text_tooltip(if enabled { "Enabled" } else { "Disabled" }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Err(e) = this
+                        .state
+                        .read(cx)
+                        .services
+                        .torrents
+                        .save_rule(toggled.clone())
+                    {
+                        this.state.update(cx, |s, _| s.flash(e, true));
+                    }
+                    cx.notify();
+                }));
             list = list.child(
                 div()
                     .id(ElementId::from(SharedString::from(format!("ad-rule-{id}"))))
                     .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .rounded(px(layout::PANEL_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface_card)
+                    .flex_row()
+                    .items_center()
+                    .gap(px(14.0))
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .border_b_1()
+                    .border_color(hairline(0.05))
                     .cursor_pointer()
                     .hover(|s| s.bg(wash(0.04)))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(div().size(px(8.0)).rounded_full().bg(dot))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(SharedString::from(format!(
-                                        "Rule for \"{comparison}\""
-                                    ))),
-                            )
-                            .child(caption(theme, title)),
+                            .flex_none()
+                            .when(!enabled, |el| el.opacity(0.5))
+                            .child(seiton_ui::poster::poster(
+                                theme,
+                                ("ad-rule-img", id as usize),
+                                source,
+                                34.0,
+                            )),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(4.0))
-                            .children(chips)
-                            .children(note.map(|(t, c)| {
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
                                 div()
-                                    .text_size(ui_size(layout::TEXT_SMALL))
-                                    .text_color(c)
-                                    .child(t)
-                            })),
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .when(!enabled, |el| el.text_color(theme.text_muted))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .child(caption(theme, parts.join(" · ")).truncate())
+                                    .children(note.map(|(t, c)| {
+                                        div()
+                                            .flex_none()
+                                            .text_size(ui_size(layout::TEXT_SMALL))
+                                            .text_color(c)
+                                            .child(SharedString::from(format!("· {t}")))
+                                    })),
+                            ),
                     )
+                    .child(switch)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_rule(rule.clone(), false, window, cx)
                     })),
@@ -1536,7 +1647,7 @@ impl Shell {
             )
             .child(anime_el)
             .when(finished && !is_batch, |el| {
-                el.child(notice_chip(&theme, true, "No longer airing"))
+                el.child(caption(&theme, "No longer airing"))
             })
             .when(!is_batch, |el| el.child(labeled(
                 &theme,

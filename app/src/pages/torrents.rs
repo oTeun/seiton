@@ -19,7 +19,7 @@ use seiton_torrent::model::{FilterTrace, SeriesStatus};
 use seiton_torrent::service::TransferAction;
 use seiton_torrent::{ItemState, TorrentCategory};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
-use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
+use seiton_ui::button::{btn_danger, btn_ghost, btn_primary, icon_button};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal, text_tooltip};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
@@ -64,6 +64,42 @@ pub(crate) fn caption(theme: &Theme, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(ui_size(layout::TEXT_SMALL))
         .text_color(theme.text_muted)
+        .child(text.into())
+}
+
+/// A grey icon and text for normal states such as offline or waiting (never a warning).
+pub(crate) fn quiet_label(theme: &Theme, glyph: Icon, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_muted)
+        .child(icon(glyph).size(px(13.0)).text_color(theme.text_faint))
+        .child(text.into())
+}
+
+/// A small rounded state label; `color` tints text and fill (redesign: state on the right).
+pub(crate) fn state_pill(
+    theme: &Theme,
+    text: impl Into<SharedString>,
+    color: Option<gpui::Hsla>,
+) -> Div {
+    let c = color.unwrap_or(theme.text_muted);
+    div()
+        .flex_none()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded_full()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(c)
+        .bg(if color.is_some() {
+            c.opacity(0.13)
+        } else {
+            ink(0.06)
+        })
         .child(text.into())
 }
 
@@ -400,6 +436,8 @@ pub struct TorrentsUi {
     pub confirm: Option<TorConfirm>,
     ticking: bool,
     archive_filter: Entity<InputState>,
+    /// Archive reason filter (redesign): None = all.
+    archive_reason: Option<&'static str>,
     pub filters: super::torrents_filters::FilterUi,
     pub autodl: super::autodl::AutoDlUi,
     pub find: Option<super::torrent_find::FindDrawer>,
@@ -423,6 +461,7 @@ impl TorrentsUi {
             confirm: None,
             ticking: false,
             archive_filter: text_field(window, cx, "Filter the archive"),
+            archive_reason: None,
             filters: Default::default(),
             autodl: super::autodl::AutoDlUi::new(window, cx),
             find: None,
@@ -438,6 +477,59 @@ fn group_index(c: TorrentCategory) -> usize {
         TorrentCategory::Other => 2,
     }
 }
+
+/// Short client name for the header chip and section titles.
+fn client_short(c: seiton_torrent::ClientKind) -> &'static str {
+    match c {
+        seiton_torrent::ClientKind::External => "Default app",
+        c => c.label(),
+    }
+}
+
+/// Small uppercase section title with an optional control on the right (redesign).
+fn section_head(theme: &Theme, title: &str, right: Option<AnyElement>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(2.0))
+        .child(
+            div()
+                .flex_1()
+                .text_size(ui_size(layout::TEXT_TINY))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_faint)
+                .child(SharedString::from(seiton_ui::menu::tracked_upper(title))),
+        )
+        .children(right)
+}
+
+/// A bordered list card for the Downloads, Archive and rule lists.
+fn list_card(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(layout::CARD_RADIUS))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_card)
+        .overflow_hidden()
+}
+
+/// Readable archive reason (`downloaded`, `discarded`, `discard_all`, `rule`).
+fn archive_reason_label(theme: &Theme, reason: &str) -> (String, Option<gpui::Hsla>) {
+    match reason {
+        "downloaded" => ("Downloaded".into(), Some(theme.success)),
+        "discarded" => ("Discarded".into(), None),
+        "discard_all" => ("Discarded with anime".into(), None),
+        "rule" => ("Auto-downloaded".into(), Some(theme.accent)),
+        other => (other.to_string(), None),
+    }
+}
+
+/// Width of the hover actions at the end of a feed row.
+const ROW_ACTIONS_W: f32 = 56.0;
 
 fn sort_rows(rows: &mut [&FeedRow], col: Col, desc: bool) {
     use std::cmp::Ordering;
@@ -469,7 +561,15 @@ fn airing_dot(theme: &Theme, s: SeriesStatus) -> Div {
     let color = match s {
         SeriesStatus::Airing => theme.success,
         SeriesStatus::FinishedAiring => theme.accent,
-        SeriesStatus::NotYetAired => theme.warning,
+        // Not yet aired is not a warning: a hollow ring (redesign).
+        SeriesStatus::NotYetAired => {
+            return div()
+                .size(px(7.0))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.text_muted);
+        }
         SeriesStatus::Unknown => ink(0.2),
     };
     div().size(px(7.0)).flex_none().rounded_full().bg(color)
@@ -568,58 +668,77 @@ impl Shell {
             TorTab::AutoDownloader => self.autodl_tab(theme, window, cx).into_any_element(),
             TorTab::Archive => self.archive_tab(theme, cx).into_any_element(),
         };
+        let header = self.torrents_header(theme, cx);
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(16.0))
+            .child(header)
             .child(tabs)
-            .child(body)
+            .child(div().pt(px(4.0)).child(body))
     }
 
-    // ---- feed ----------------------------------------------------------------------------
-
-    fn feed_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// Status line and controls above the tabs (redesign): where the feed came from and
+    /// when it is checked next, then the client, the source and Check now.
+    fn torrents_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let svc = self.tor_svc(cx);
         let now = AppState::now();
-        let (feed, rows, status, checking, new_results, settings, sources, offline, show_hidden) = {
+        let on_feed = self.pages.torrents.tab == TorTab::Feed;
+        let (feed, checking, settings, sources, offline) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
             (
                 t.feed.clone(),
-                t.rows.clone(),
-                t.status.clone(),
                 t.checking,
-                t.new_results,
                 t.settings.clone(),
                 t.sources.clone(),
                 s.connectivity == seiton_sync::Connectivity::Offline,
-                s.session.torrents.show_hidden,
             )
         };
-        let hidden = rows
-            .iter()
-            .filter(|r| r.state == ItemState::DiscardedHidden)
-            .count();
-        let rows: Vec<FeedRow> = rows
-            .into_iter()
-            .filter(|r| show_hidden || r.state != ItemState::DiscardedHidden)
-            .collect();
-        let next = svc.next_check_at();
-        if next.is_some() {
-            self.tick_countdown(cx);
-        }
         self.probe_client(cx);
-        let check_label = match next {
-            Some(at) => format!("Check new torrents [{}]", countdown(at - now)),
-            None => "Check new torrents".into(),
-        };
-        let marked = rows
+        let source_name = sources
             .iter()
-            .filter(|r| r.state == ItemState::Selected)
-            .count();
+            .find(|s| s.id == feed.source_id)
+            .map_or_else(|| feed.source_id.clone(), |s| s.name.clone());
 
-        // Toolbar (9.1).
-        let check = btn_primary(theme, check_label)
+        // Offline is a normal state: one grey line, never a warning chip.
+        let status: Div = if offline {
+            quiet_label(
+                theme,
+                Icon::Cloud,
+                match feed.fetched_at {
+                    Some(at) => format!("Offline · showing the feed from {}", ago(now - at)),
+                    None => "Offline".to_string(),
+                },
+            )
+        } else {
+            let mut parts: Vec<String> = Vec::new();
+            if !source_name.is_empty() {
+                parts.push(source_name.clone());
+            }
+            if checking {
+                parts.push("checking for new torrents...".into());
+            } else if let Some(at) = feed.fetched_at {
+                parts.push(if feed.from_cache {
+                    format!("cached, checked {}", ago(now - at))
+                } else {
+                    format!("checked {}", ago(now - at))
+                });
+            } else {
+                parts.push("not checked yet".into());
+            }
+            // The countdown ticks only while the feed is shown, as before.
+            if on_feed
+                && !checking
+                && let Some(at) = svc.next_check_at()
+            {
+                self.tick_countdown(cx);
+                parts.push(format!("next check in {}", countdown(at - now)));
+            }
+            caption(theme, parts.join(" · "))
+        };
+
+        let check = btn_primary(theme, if checking { "Checking..." } else { "Check now" })
             .id("tor-check")
             .tooltip(text_tooltip(
                 "Ctrl+click: reload the cached feed without the network",
@@ -633,30 +752,9 @@ impl Shell {
                     svc.check_now();
                 }
                 this.pages.torrents.selected = None;
+                this.pages.torrents.tab = TorTab::Feed;
                 this.state.update(cx, |s, _| s.torrent.new_results = false);
                 this.clear_search_box(window, cx);
-                cx.notify();
-            }));
-        let download = btn_ghost(
-            theme,
-            if marked > 0 {
-                format!("Download marked torrents ({marked})")
-            } else {
-                "Download marked torrents".into()
-            },
-        )
-        .id("tor-download-marked")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.tor_svc(cx).download_marked();
-            cx.notify();
-        }));
-        let discard = btn_ghost(theme, "Discard marked")
-            .id("tor-discard-marked")
-            .when(checking, |el| el.opacity(0.4))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !checking {
-                    this.tor_svc(cx).discard_marked();
-                }
                 cx.notify();
             }));
         let source_options: Vec<(String, SharedString)> = sources
@@ -668,7 +766,7 @@ impl Shell {
             theme,
             self.pages.torrents.open.as_deref(),
             "tor-source",
-            180.0,
+            150.0,
             &settings.discovery.source_id,
             source_options,
             |this, id, _, cx| {
@@ -679,31 +777,57 @@ impl Shell {
             },
             cx,
         );
-        let settings_btn = btn_ghost(theme, "Settings")
+        let settings_btn = icon_button(theme, Icon::Settings, true)
             .id("tor-settings")
+            .size(px(30.0))
+            .tooltip(text_tooltip("Torrent settings"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_settings_at(super::settings::SettingsPage::Torrents, cx);
             }));
-        let downloads_btn = self.downloads_popover_button(theme, cx);
-        let toolbar = div()
+        let client = self.downloads_popover_button(theme, cx);
+        div()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
             .gap(px(8.0))
-            .child(check)
-            .child(download)
-            .child(discard)
-            .child(div().flex_1())
-            .child(downloads_btn)
+            .child(div().flex_1().min_w_0().child(status))
+            .child(client)
             .child(source)
-            .child(settings_btn);
+            .child(check)
+            .child(settings_btn)
+    }
 
-        // Header chips: source, age, errors, search, offline (9.1, 9.6).
-        let source_name = sources
+    // ---- feed ----------------------------------------------------------------------------
+
+    fn feed_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (feed, rows, status, checking, new_results, show_hidden) = {
+            let s = self.state.read(cx);
+            let t = &s.torrent;
+            (
+                t.feed.clone(),
+                t.rows.clone(),
+                t.status.clone(),
+                t.checking,
+                t.new_results,
+                s.session.torrents.show_hidden,
+            )
+        };
+        let hidden = rows
             .iter()
-            .find(|s| s.id == feed.source_id)
-            .map_or_else(|| feed.source_id.clone(), |s| s.name.clone());
+            .filter(|r| r.state == ItemState::DiscardedHidden)
+            .count();
+        let rows: Vec<FeedRow> = rows
+            .into_iter()
+            .filter(|r| show_hidden || r.state != ItemState::DiscardedHidden)
+            .collect();
+        let marked: Vec<String> = rows
+            .iter()
+            .filter(|r| r.state == ItemState::Selected)
+            .map(|r| r.key.clone())
+            .collect();
+
+        // Search results and source errors (9.1, 9.6). Offline lives in the header.
         let mut chips = div()
             .flex()
             .flex_row()
@@ -712,19 +836,9 @@ impl Shell {
             .gap(px(8.0))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted);
-        if let Some(at) = feed.fetched_at {
-            let age = ago(now - at);
-            chips = chips.child(SharedString::from(if feed.from_cache {
-                format!("{source_name} · cached, checked {age}")
-            } else {
-                format!("{source_name} · checked {age}")
-            }));
-        } else if !source_name.is_empty() {
-            chips = chips.child(SharedString::from(format!(
-                "{source_name} · not checked yet"
-            )));
-        }
+        let mut has_chips = false;
         if let Some(q) = &feed.query {
+            has_chips = true;
             chips = chips.child(
                 div()
                     .id("tor-search-chip")
@@ -732,8 +846,8 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .px(px(8.0))
-                    .py(px(2.0))
+                    .px(px(10.0))
+                    .py(px(3.0))
                     .rounded_full()
                     .bg(theme.accent_wash)
                     .text_color(theme.text)
@@ -748,6 +862,7 @@ impl Shell {
             );
         }
         if new_results && feed.query.is_some() {
+            has_chips = true;
             chips = chips.child(
                 badge_accent(theme, "New results available")
                     .id("tor-new-results")
@@ -760,14 +875,8 @@ impl Shell {
             );
         }
         if let Some(e) = &feed.error {
+            has_chips = true;
             chips = chips.child(notice_chip(theme, true, e.clone()));
-        }
-        if offline {
-            chips = chips.child(notice_chip(
-                theme,
-                false,
-                "Offline: showing the last downloaded feed.",
-            ));
         }
 
         let table = if rows.is_empty() {
@@ -812,13 +921,13 @@ impl Shell {
                     cx.notify();
                 }))
         });
+        let mark_bar = (!marked.is_empty()).then(|| self.marked_bar(theme, marked, checking, cx));
 
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .child(toolbar)
-            .child(chips)
+            .gap(px(14.0))
+            .when(has_chips, |el| el.child(chips))
             .child(table)
             .child(
                 div()
@@ -826,10 +935,68 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(12.0))
+                    .px(px(2.0))
                     .children(status.map(|s| caption(theme, s)))
                     .child(div().flex_1())
                     .children(hidden_link),
             )
+            .children(mark_bar)
+    }
+
+    /// Shown only while rows are marked, by the user or by filters (9.1, redesign).
+    fn marked_bar(
+        &mut self,
+        theme: &Theme,
+        marked: Vec<String>,
+        checking: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let n = marked.len();
+        let download = btn_primary(theme, "Download")
+            .id("tor-download-marked")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tor_svc(cx).download_marked();
+                cx.notify();
+            }));
+        let discard = btn_ghost(theme, "Discard")
+            .id("tor-discard-marked")
+            .when(checking, |el| el.opacity(0.4))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !checking {
+                    this.tor_svc(cx).discard_marked();
+                }
+                cx.notify();
+            }));
+        let clear = btn_ghost(theme, "Clear")
+            .id("tor-clear-marked")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tor_svc(cx).mark(&marked, false);
+                cx.notify();
+            }));
+        div().flex().flex_row().justify_center().child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .pl(px(16.0))
+                .pr(px(6.0))
+                .py(px(6.0))
+                .rounded(px(layout::CARD_RADIUS))
+                .border_1()
+                .border_color(theme.border_strong)
+                .bg(theme.surface_raised)
+                .child(
+                    div()
+                        .mr(px(8.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(SharedString::from(format!("{n} marked"))),
+                )
+                .child(download)
+                .child(discard)
+                .child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(theme.border))
+                .child(clear),
+        )
     }
 
     /// Probe the API client every minute while the feed is shown (toolbar status dot).
@@ -873,10 +1040,9 @@ impl Shell {
     /// Toolbar "Downloads" button with the client status dot and the queue popover (14.7).
     fn downloads_popover_button(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         const KEY: &str = "tor-dl-pop";
-        let (pending, client, status, downloads) = {
+        let (client, status, downloads) = {
             let t = &self.state.read(cx).torrent;
             (
-                t.pending_downloads(),
                 t.settings.download.client,
                 t.client_status.clone(),
                 t.downloads.clone(),
@@ -905,14 +1071,7 @@ impl Shell {
                     .items_center()
                     .gap(px(6.0))
                     .child(div().size(px(7.0)).rounded_full().bg(dot))
-                    .child(if pending > 0 {
-                        SharedString::from(format!(
-                            "{} ({pending})",
-                            SharedString::new_static("Downloads")
-                        ))
-                    } else {
-                        SharedString::new_static("Downloads")
-                    }),
+                    .child(SharedString::new_static(client_short(client))),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let t = &mut this.pages.torrents;
@@ -1008,9 +1167,9 @@ impl Shell {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .px(px(8.0))
-            .py(px(6.0))
+            .gap(px(12.0))
+            .px(px(12.0))
+            .py(px(10.0))
             .border_b_1()
             .border_color(hairline(0.08))
             .text_size(ui_size(layout::TEXT_SMALL))
@@ -1068,6 +1227,8 @@ impl Shell {
             );
         }
 
+        // Room for the row actions (download, menu) that show on hover.
+        header = header.child(div().w(px(ROW_ACTIONS_W)).flex_none());
         let mut table = div()
             .id("tor-table")
             .track_focus(&focus)
@@ -1119,19 +1280,30 @@ impl Shell {
                 sort_rows(&mut group, col, desc);
             }
             let is_collapsed = collapsed[gi];
+            let group_keys: Vec<String> = group.iter().map(|r| r.key.clone()).collect();
+            let all_marked = group.iter().all(|r| r.state == ItemState::Selected);
+            let group_check = checkbox(theme, all_marked)
+                .id(ElementId::from(SharedString::from(format!("tor-gc-{gi}"))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.tor_svc(cx).mark(&group_keys, !all_marked);
+                    cx.notify();
+                }));
             table = table.child(
                 div()
                     .id(ElementId::from(SharedString::from(format!("tor-g-{gi}"))))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .bg(theme.band)
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(hairline(0.04))
                     .cursor_pointer()
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(group_check)
                     .child(
                         icon(if is_collapsed {
                             Icon::ChevronRight
@@ -1213,15 +1385,50 @@ impl Shell {
             }));
         let k_click = key.clone();
         let k_menu = key.clone();
+        let (k_dl, k_more) = (key.clone(), key.clone());
         let tooltip = format!("{}\n{}", r.raw_title, r.description);
+        // Download and the row menu, shown on hover or when selected (redesign).
+        let actions = div()
+            .w(px(ROW_ACTIONS_W))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap(px(2.0))
+            .opacity(if is_selected { 1.0 } else { 0.0 })
+            .group_hover("tor-row", |s| s.opacity(1.0))
+            .child(
+                icon_button(theme, Icon::ArrowRight, true)
+                    .id(ElementId::from(SharedString::from(format!("tor-dl-{key}"))))
+                    .tooltip(text_tooltip("Download torrent (Enter)"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.tor_svc(cx).download(std::slice::from_ref(&k_dl));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                icon_button(theme, Icon::More, true)
+                    .id(ElementId::from(SharedString::from(format!(
+                        "tor-more-{key}"
+                    ))))
+                    .tooltip(text_tooltip("More (Shift+F10)"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.pages.torrents.selected = Some(k_more.clone());
+                        this.pages.torrents.menu = Some((k_more.clone(), window.mouse_position()));
+                        cx.notify();
+                    })),
+            );
         let mut row = div()
             .id(ElementId::from(SharedString::from(format!("tor-r-{key}"))))
+            .group("tor-row")
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .px(px(8.0))
-            .py(px(5.0))
+            .gap(px(12.0))
+            .px(px(12.0))
+            .py(px(11.0))
             .border_b_1()
             .border_color(hairline(0.04))
             .text_size(ui_size(layout::TEXT_BODY))
@@ -1266,23 +1473,24 @@ impl Shell {
                 }
             });
         }
-        row.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            this.pages.torrents.selected = Some(k_click.clone());
-            window.focus(&this.pages.torrents.focus, cx);
-            // Double-click downloads whatever the check state (9.4).
-            if ev.click_count() >= 2 {
-                this.tor_svc(cx).download(std::slice::from_ref(&k_click));
-            }
-            cx.notify();
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                this.pages.torrents.selected = Some(k_menu.clone());
-                this.pages.torrents.menu = Some((k_menu.clone(), ev.position));
+        row.child(actions)
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                this.pages.torrents.selected = Some(k_click.clone());
+                window.focus(&this.pages.torrents.focus, cx);
+                // Double-click downloads whatever the check state (9.4).
+                if ev.click_count() >= 2 {
+                    this.tor_svc(cx).download(std::slice::from_ref(&k_click));
+                }
                 cx.notify();
-            }),
-        )
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.pages.torrents.selected = Some(k_menu.clone());
+                    this.pages.torrents.menu = Some((k_menu.clone(), ev.position));
+                    cx.notify();
+                }),
+            )
     }
 
     /// Header context menu: show/hide feed columns, reset widths (9.1, P2).
@@ -1584,19 +1792,27 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = d.id;
+        let offline = self.state.read(cx).connectivity == seiton_sync::Connectivity::Offline;
+        // Offline is a normal state: queued downloads wait, no retry countdown (redesign).
+        let waiting = offline && d.state == DownloadState::Queued;
         let state_badge = match d.state {
-            DownloadState::HandedOff => badge_success(theme, "Done"),
-            DownloadState::Failed => badge(theme, "Failed").text_color(theme.danger),
-            DownloadState::Cancelled => badge(theme, "Cancelled"),
-            DownloadState::Queued => badge(theme, "Queued"),
-            DownloadState::Fetching => badge_accent(theme, "Fetching"),
-            DownloadState::Adding => badge_accent(theme, "Adding"),
+            DownloadState::HandedOff => state_pill(theme, "Done", Some(theme.success)),
+            DownloadState::Failed => state_pill(theme, "Failed", Some(theme.danger)),
+            DownloadState::Cancelled => state_pill(theme, "Cancelled", None),
+            DownloadState::Queued if waiting => state_pill(theme, "Waiting for network", None),
+            DownloadState::Queued => state_pill(theme, "Queued", None),
+            DownloadState::Fetching => state_pill(theme, "Fetching", Some(theme.accent)),
+            DownloadState::Adding => state_pill(theme, "Adding", Some(theme.accent)),
         };
-        let mut details = vec![format!("{} · {}", d.origin.as_str(), d.client.label())];
+        let mut details = vec![format!(
+            "{} · {}",
+            d.origin.as_str(),
+            client_short(d.client)
+        )];
         if d.attempts > 0 {
             details.push(format!("{} attempts", d.attempts));
         }
-        if let Some(at) = d.next_attempt_at.filter(|at| *at > now) {
+        if let Some(at) = d.next_attempt_at.filter(|at| *at > now && !waiting) {
             details.push(format!("retry in {}", countdown(at - now)));
         }
         if let Some(dest) = d.destination.as_ref().filter(|_| !compact) {
@@ -1642,12 +1858,11 @@ impl Shell {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(if compact { 8.0 } else { 12.0 }))
-            .px(px(if compact { 8.0 } else { 12.0 }))
-            .py(px(if compact { 6.0 } else { 8.0 }))
+            .gap(px(12.0))
+            .px(px(if compact { 10.0 } else { 16.0 }))
+            .py(px(if compact { 8.0 } else { 12.0 }))
             .border_b_1()
             .border_color(hairline(0.05))
-            .child(state_badge)
             .child(
                 div()
                     .flex_1()
@@ -1657,25 +1872,38 @@ impl Shell {
                     .gap(px(1.0))
                     .child(div().truncate().child(SharedString::from(d.title.clone())))
                     .child(caption(theme, details.join(" · ")).truncate())
-                    .children(d.last_error.clone().map(|e| {
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.danger)
-                            .child(SharedString::from(e))
-                    })),
+                    .children(
+                        d.last_error
+                            .clone()
+                            .filter(|_| d.state == DownloadState::Failed || !offline)
+                            .map(|e| {
+                                div()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.danger)
+                                    .child(SharedString::from(e))
+                            }),
+                    ),
             )
             .child(actions)
+            .child(state_badge)
     }
 
     fn downloads_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let downloads = self.state.read(cx).torrent.downloads.clone();
+        let (downloads, client, offline) = {
+            let s = self.state.read(cx);
+            (
+                s.torrent.downloads.clone(),
+                s.torrent.settings.download.client,
+                s.connectivity == seiton_sync::Connectivity::Offline,
+            )
+        };
         let now = AppState::now();
         let transfers = self.transfers_section(theme, cx);
         if downloads.is_empty() {
             return div()
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(px(24.0))
                 .child(empty_state(
                     theme,
                     Icon::Cloud,
@@ -1684,51 +1912,66 @@ impl Shell {
                 ))
                 .children(transfers);
         }
-        let finished = downloads
-            .iter()
-            .filter(|d| !d.state.is_active())
-            .map(|d| d.id)
-            .collect::<Vec<_>>();
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .rounded(px(layout::PANEL_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card);
-        for d in downloads {
-            list = list.child(self.download_row(theme, d, now, "dl", false, cx));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
+        let (active, done): (Vec<_>, Vec<_>) =
+            downloads.into_iter().partition(|d| d.state.is_active());
+        let finished: Vec<i64> = done.iter().map(|d| d.id).collect();
+        let mut out = div().flex().flex_col().gap(px(28.0));
+        if !active.is_empty() {
+            let mut list = list_card(theme);
+            for d in active {
+                list = list.child(self.download_row(theme, d, now, "dl", false, cx));
+            }
+            out = out.child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(caption(
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(section_head(
                         theme,
-                        "Failed downloads are retried with increasing delays.",
+                        &format!("Sending to {}", client_short(client)),
+                        Some(
+                            caption(
+                                theme,
+                                if offline {
+                                    "Offline"
+                                } else {
+                                    "Failed downloads are retried with increasing delays."
+                                },
+                            )
+                            .into_any_element(),
+                        ),
                     ))
-                    .child(div().flex_1())
-                    .when(!finished.is_empty(), |el| {
-                        el.child(
-                            btn_ghost(theme, "Remove finished")
-                                .id("dl-remove-finished")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let svc = this.tor_svc(cx);
-                                    for id in &finished {
-                                        svc.remove_download(*id);
-                                    }
-                                })),
-                        )
-                    }),
-            )
-            .child(list)
-            .children(transfers)
+                    .child(list),
+            );
+        }
+        out = out.children(transfers);
+        if !done.is_empty() {
+            let mut list = list_card(theme);
+            for d in done {
+                list = list.child(self.download_row(theme, d, now, "dl", false, cx));
+            }
+            let remove = btn_ghost(theme, "Remove finished")
+                .id("dl-remove-finished")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let svc = this.tor_svc(cx);
+                    for id in &finished {
+                        svc.remove_download(*id);
+                    }
+                }));
+            out = out.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(section_head(
+                        theme,
+                        "Finished",
+                        Some(remove.into_any_element()),
+                    ))
+                    .child(list),
+            );
+        }
+        out
     }
 
     /// Poll the client's transfers every 5 s while the Downloads tab is visible (15.4).
@@ -1782,13 +2025,7 @@ impl Shell {
             return None;
         }
         self.poll_transfers(cx);
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .rounded(px(layout::PANEL_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card);
+        let mut list = list_card(theme);
         match transfers {
             None => {
                 list = list.child(
@@ -1809,11 +2046,19 @@ impl Shell {
                 for (i, t) in v.into_iter().enumerate() {
                     let paused = matches!(t.status, TorrentStatus::Paused | TorrentStatus::Stopped);
                     let status = match t.status {
-                        TorrentStatus::Downloading => badge_accent(theme, "Downloading"),
-                        TorrentStatus::Seeding => badge_success(theme, "Seeding"),
-                        TorrentStatus::Paused => badge(theme, "Paused"),
-                        TorrentStatus::Stopped => badge(theme, "Stopped"),
-                        TorrentStatus::Other => badge(theme, "Other"),
+                        TorrentStatus::Downloading => {
+                            state_pill(theme, "Downloading", Some(theme.accent))
+                        }
+                        TorrentStatus::Seeding => state_pill(theme, "Seeding", Some(theme.success)),
+                        TorrentStatus::Paused => state_pill(theme, "Paused", None),
+                        TorrentStatus::Stopped => state_pill(theme, "Stopped", None),
+                        TorrentStatus::Other => state_pill(theme, "Other", None),
+                    };
+                    let progress = t.progress.clamp(0.0, 1.0) as f32;
+                    let bar_color = match t.status {
+                        TorrentStatus::Seeding => theme.success,
+                        TorrentStatus::Downloading => theme.accent,
+                        _ => theme.text_faint,
                     };
                     let speed = |b: u64| format!("{}/s", seiton_torrent::util::format_size(b));
                     let mut details = vec![
@@ -1839,20 +2084,35 @@ impl Shell {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(12.0))
-                                .px(px(12.0))
-                                .py(px(8.0))
+                                .px(px(16.0))
+                                .py(px(12.0))
                                 .border_b_1()
                                 .border_color(hairline(0.05))
-                                .child(status)
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(1.0))
+                                        .gap(px(2.0))
                                         .child(div().truncate().child(SharedString::from(t.name)))
-                                        .child(caption(theme, details.join(" · ")).truncate()),
+                                        .child(caption(theme, details.join(" · ")).truncate())
+                                        .child(
+                                            div()
+                                                .mt(px(4.0))
+                                                .h(px(4.0))
+                                                .w_full()
+                                                .max_w(px(520.0))
+                                                .rounded_full()
+                                                .bg(ink(0.1))
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .w(gpui::relative(progress))
+                                                        .rounded_full()
+                                                        .bg(bar_color),
+                                                ),
+                                        ),
                                 )
                                 .child(
                                     btn_ghost(theme, if paused { "Resume" } else { "Pause" })
@@ -1879,7 +2139,8 @@ impl Shell {
                                             let _ = seiton_platform::shell::open_path(&f);
                                         }),
                                     )
-                                })),
+                                }))
+                                .child(status),
                         );
                 }
             }
@@ -1888,14 +2149,12 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
-                .pt(px(8.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(SharedString::new_static("Transfers")),
-                )
+                .gap(px(10.0))
+                .child(section_head(
+                    theme,
+                    &format!("In {}", client_short(client)),
+                    None,
+                ))
                 .child(list),
         )
     }
@@ -1926,31 +2185,59 @@ impl Shell {
 
     fn archive_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let filter = read_input(&self.pages.torrents.archive_filter, cx).to_lowercase();
+        let reason = self.pages.torrents.archive_reason;
         let archive = self.state.read(cx).torrent.archive.clone();
         let offset = chrono::Local::now().offset().local_minus_utc();
+        let today = seiton_torrent::util::format_local(AppState::now(), offset);
+        let yesterday = seiton_torrent::util::format_local(AppState::now() - 86_400, offset);
         let total = archive.len();
         let shown: Vec<_> = archive
             .into_iter()
             .filter(|e| filter.is_empty() || e.title.to_lowercase().contains(&filter))
+            .filter(|e| match reason {
+                None => true,
+                Some("discarded") => e.reason == "discarded" || e.reason == "discard_all",
+                Some(r) => e.reason == r,
+            })
             .take(500)
             .collect();
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .rounded(px(layout::PANEL_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card);
+        let mut list = list_card(theme);
+        let mut last_day = String::new();
         for e in &shown {
             let id = e.id;
+            // `format_local` is "YYYY-MM-DD HH:MM": group rows by the day.
+            let stamp = seiton_torrent::util::format_local(e.created_at, offset);
+            let (day, time) = stamp.split_once(' ').unwrap_or((stamp.as_str(), ""));
+            if day != last_day {
+                last_day = day.to_string();
+                let label = if today.starts_with(day) {
+                    "Today".to_string()
+                } else if yesterday.starts_with(day) {
+                    "Yesterday".to_string()
+                } else {
+                    day.to_string()
+                };
+                list = list.child(
+                    div()
+                        .px(px(16.0))
+                        .pt(px(14.0))
+                        .pb(px(6.0))
+                        .text_size(ui_size(layout::TEXT_TINY))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_faint)
+                        .child(SharedString::from(seiton_ui::menu::tracked_upper(&label))),
+                );
+            }
+            let (label, color) = archive_reason_label(theme, &e.reason);
             list = list.child(
                 div()
+                    .group("arch-row")
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(12.0))
-                    .px(px(12.0))
-                    .py(px(6.0))
+                    .px(px(16.0))
+                    .py(px(10.0))
                     .border_b_1()
                     .border_color(hairline(0.05))
                     .child(
@@ -1960,45 +2247,82 @@ impl Shell {
                             .truncate()
                             .child(SharedString::from(e.title.clone())),
                     )
-                    .child(badge(theme, e.reason.clone()))
                     .child(
-                        caption(
-                            theme,
-                            seiton_torrent::util::format_local(e.created_at, offset),
-                        )
-                        .w(px(120.0))
-                        .flex_none(),
+                        div()
+                            .opacity(0.0)
+                            .group_hover("arch-row", |s| s.opacity(1.0))
+                            .child(
+                                icon_button(theme, Icon::Trash, true)
+                                    .id(ElementId::from(SharedString::from(format!(
+                                        "arch-rm-{id}"
+                                    ))))
+                                    .tooltip(text_tooltip(
+                                        "Remove from the archive; it may show up in the feed again",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.tor_svc(cx).archive_remove(&[id]);
+                                    })),
+                            ),
                     )
+                    .child(state_pill(theme, label, color))
                     .child(
-                        btn_ghost(theme, "Remove")
-                            .id(ElementId::from(SharedString::from(format!("arch-rm-{id}"))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.tor_svc(cx).archive_remove(&[id]);
-                            })),
+                        caption(theme, SharedString::from(time.to_string()))
+                            .w(px(44.0))
+                            .flex_none()
+                            .flex()
+                            .justify_end(),
                     ),
+            );
+        }
+        let reasons: [(Option<&'static str>, &'static str); 4] = [
+            (None, "All"),
+            (Some("downloaded"), "Downloaded"),
+            (Some("discarded"), "Discarded"),
+            (Some("rule"), "Auto-downloaded"),
+        ];
+        let mut seg = div()
+            .flex()
+            .flex_row()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(px(layout::CONTROL_RADIUS + 2.0))
+            .bg(ink(0.06));
+        for (i, (r, l)) in reasons.into_iter().enumerate() {
+            let on = r == reason;
+            seg = seg.child(
+                div()
+                    .id(ElementId::from(SharedString::from(format!("arch-r-{i}"))))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
+                    .cursor_pointer()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(if on { theme.text } else { theme.text_muted })
+                    .when(on, |el| el.bg(theme.surface_card))
+                    .child(SharedString::new_static(l))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pages.torrents.archive_reason = r;
+                        cx.notify();
+                    })),
             );
         }
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(16.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .w(px(280.0))
+                            .w(px(260.0))
                             .child(search_field(theme, &self.pages.torrents.archive_filter)),
                     )
-                    .child(caption(
-                        theme,
-                        format!(
-                            "{total} handled torrents. Archived items are discarded in the feed."
-                        ),
-                    ))
+                    .child(seg)
                     .child(div().flex_1())
                     .child(
                         btn_ghost(theme, "Refresh")
@@ -2011,24 +2335,35 @@ impl Shell {
                             })),
                     )
                     .when(total > 0, |el| {
-                        el.child(btn_danger(theme, "Clear all").id("arch-clear").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.pages.torrents.confirm = Some(TorConfirm::ClearArchive);
-                                cx.notify();
-                            }),
-                        ))
+                        el.child(
+                            btn_ghost(theme, "Clear all...")
+                                .id("arch-clear")
+                                .text_color(theme.danger)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pages.torrents.confirm = Some(TorConfirm::ClearArchive);
+                                    cx.notify();
+                                })),
+                        )
                     }),
             )
             .child(if shown.is_empty() {
                 empty_state(
                     theme,
                     Icon::History,
-                    "The archive is empty",
+                    if total == 0 {
+                        "The archive is empty"
+                    } else {
+                        "Nothing matches"
+                    },
                     "Downloaded and discarded torrents are remembered here.",
                 )
             } else {
                 list
             })
+            .child(caption(
+                theme,
+                format!("{total} handled torrents. Archived torrents stay discarded in the feed."),
+            ))
     }
 
     // ---- overlays ------------------------------------------------------------------------

@@ -18,17 +18,20 @@ mod shortcuts;
 mod torrents;
 mod validate;
 
+use std::collections::HashSet;
+
 use gpui::{
     Context, Div, ElementId, Entity, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
-use seiton_ui::button::btn_ghost;
+use seiton_ui::button::icon_button;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
+use seiton_ui::menu::{float, menu_heading, menu_row, popover_card};
 use seiton_ui::tabs::{tab, tab_bar};
-use seiton_ui::theme::{Theme, layout, wash};
+use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use appearance::FontPicker;
@@ -39,10 +42,17 @@ pub(crate) use library::LibraryForm;
 pub(crate) use shortcuts::ShortcutsState;
 pub(crate) use torrents::TorSettingsForm;
 
+use crate::pages::section_title;
 use crate::shell::{Confirm, Shell};
 
 /// Width of the settings page list.
-const NAV_WIDTH: f32 = 196.0;
+const NAV_WIDTH: f32 = 232.0;
+/// Widest a settings page gets; rows past this are hard to scan.
+const PAGE_MAX_W: f32 = 760.0;
+/// `select_open` key of the page's ⋯ menu.
+const PAGE_MENU: &str = "settings-page-menu";
+/// The groups of the page list, in order.
+const GROUPS: [&str; 4] = ["App", "Your list", "Watching", "System"];
 
 /// A page of the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,19 +72,47 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
+    /// In the order of the page list (and of search results).
     pub const ALL: [SettingsPage; 11] = [
         SettingsPage::General,
-        SettingsPage::Account,
         SettingsPage::Appearance,
+        SettingsPage::Shortcuts,
+        SettingsPage::Account,
         SettingsPage::List,
+        SettingsPage::Import,
         SettingsPage::Library,
         SettingsPage::Playback,
         SettingsPage::Torrents,
         SettingsPage::Network,
-        SettingsPage::Import,
-        SettingsPage::Shortcuts,
         SettingsPage::About,
     ];
+
+    /// The page list group (one of [`GROUPS`]).
+    fn group(self) -> &'static str {
+        match self {
+            SettingsPage::General | SettingsPage::Appearance | SettingsPage::Shortcuts => "App",
+            SettingsPage::Account | SettingsPage::List | SettingsPage::Import => "Your list",
+            SettingsPage::Library | SettingsPage::Playback | SettingsPage::Torrents => "Watching",
+            SettingsPage::Network | SettingsPage::About => "System",
+        }
+    }
+
+    /// The line under the page title.
+    fn description(self) -> &'static str {
+        match self {
+            SettingsPage::General => "Titles, startup, the tray and notifications.",
+            SettingsPage::Account => "Your AniList account and how changes are sent to it.",
+            SettingsPage::Appearance => "Theme, colour, text size and motion.",
+            SettingsPage::List => "What clicks do and what the list shows.",
+            SettingsPage::Library => "Where your episodes are and how Seiton finds them.",
+            SettingsPage::Playback => "mpv, and how watching updates your list.",
+            SettingsPage::Torrents => "Feeds, downloads, torrent clients and filters.",
+            SettingsPage::Network => "Connection, proxy, storage and history.",
+            SettingsPage::Import => "Bring your list and settings over from Taiga.",
+            SettingsPage::Shortcuts => "Every action and its keys. Changes apply at once.",
+            SettingsPage::About => "",
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -126,16 +164,14 @@ pub enum TorrentTab {
     Downloads,
     Clients,
     Filters,
-    Cache,
 }
 
 impl TorrentTab {
-    pub const ALL: [TorrentTab; 5] = [
+    pub const ALL: [TorrentTab; 4] = [
         TorrentTab::Discovery,
         TorrentTab::Downloads,
         TorrentTab::Clients,
         TorrentTab::Filters,
-        TorrentTab::Cache,
     ];
 
     pub fn label(self) -> &'static str {
@@ -144,7 +180,6 @@ impl TorrentTab {
             TorrentTab::Downloads => "Downloads",
             TorrentTab::Clients => "Clients",
             TorrentTab::Filters => "Filters",
-            TorrentTab::Cache => "Cache",
         }
     }
 }
@@ -162,6 +197,8 @@ pub struct SettingsForm {
     pub more: network::MoreForm,
     /// Inline messages and saved texts of the auto-saving fields.
     pub fields: fields::FieldState,
+    /// Open Advanced folds, by key (see `Shell::fold_trigger`).
+    pub folds: HashSet<&'static str>,
 }
 
 impl SettingsForm {
@@ -196,17 +233,18 @@ impl SettingsForm {
             login_error: None,
             more: network::MoreForm::new(window, cx),
             fields: Default::default(),
+            folds: HashSet::new(),
         }
     }
 }
 
-fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> gpui::Stateful<Div> {
+fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> Stateful<Div> {
     let text = theme.text;
     div()
         .id(ElementId::from(SharedString::from(format!(
             "settings-nav-{page:?}"
         ))))
-        .h(px(30.0))
+        .h(px(32.0))
         .flex_none()
         .flex()
         .flex_row()
@@ -224,7 +262,11 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> gpui::Stateful<Di
         .when(!active, |el| {
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))
         })
-        .child(icon(page.glyph()).text_color(if active { text } else { theme.text_muted }))
+        .child(icon(page.glyph()).size(px(14.0)).text_color(if active {
+            text
+        } else {
+            theme.text_faint
+        }))
         .child(div().flex_1().min_w_0().truncate().child(page.label()))
 }
 
@@ -470,6 +512,209 @@ impl Shell {
         }))
     }
 
+    /// The account at the top of the page list: who is logged in and whether every change
+    /// reached AniList. Offline changes are "waiting" in grey; only changes AniList rejected
+    /// use the warning colour. Opens Account & Sync.
+    fn settings_account_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sum = account::sync_summary(self.state.read(cx));
+        let name = sum.name.clone().unwrap_or_else(|| "AniList".to_string());
+        let avatar = div()
+            .size(px(32.0))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(ui_size(layout::TEXT_BODY))
+            .font_weight(gpui::FontWeight::SEMIBOLD);
+        let avatar = match sum.name.as_ref().filter(|_| sum.logged_in) {
+            Some(n) => avatar
+                .bg(theme.accent_strong)
+                .text_color(theme.on_accent)
+                .child(n.chars().next().unwrap_or('?').to_uppercase().to_string()),
+            None => avatar
+                .bg(ink(0.10))
+                .child(icon(Icon::User).size(px(14.0)).text_color(theme.text_faint)),
+        };
+        let (glyph, color, status) = sum.status(theme);
+        div()
+            .id("settings-account-card")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(10.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(wash(0.06)))
+            .child(avatar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(color)
+                            .when_some(glyph, |el, g| el.child(icon(g).size(px(12.0))))
+                            .child(div().truncate().child(status)),
+                    ),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.show_settings_page(SettingsPage::Account, window, cx)
+            }))
+    }
+
+    /// The page list: account, search, then the pages in their groups.
+    fn settings_nav(
+        &mut self,
+        theme: &Theme,
+        search: &Entity<InputState>,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let current = self.pages.settings.page;
+        let sum = account::sync_summary(self.state.read(cx));
+        let mut groups = div().flex().flex_col().gap(px(20.0));
+        for group in GROUPS {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(section_title(theme, group).px(px(10.0)).pb(px(4.0)));
+            for p in SettingsPage::ALL.into_iter().filter(|p| p.group() == group) {
+                let badge = if p != SettingsPage::Account {
+                    None
+                } else if sum.failed > 0 {
+                    Some((sum.failed, theme.warning))
+                } else if sum.waiting > 0 {
+                    Some((sum.waiting, theme.text_faint))
+                } else {
+                    None
+                };
+                list = list.child(
+                    nav_row(theme, p, !searching && p == current)
+                        .when_some(badge, |el, (n, color)| {
+                            el.child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(color)
+                                    .child(n.to_string()),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_settings_page(p, window, cx)
+                        })),
+                );
+            }
+            groups = groups.child(list);
+        }
+        div()
+            .w(px(NAV_WIDTH))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .px(px(12.0))
+            .py(px(18.0))
+            .border_r_1()
+            .border_color(theme.border)
+            .child(self.settings_account_card(theme, cx))
+            .child(search_field(theme, search))
+            .child(groups)
+    }
+
+    /// Title, description and the ⋯ menu with "Reset to defaults…" of the open page.
+    fn settings_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (page, tab) = (self.pages.settings.page, self.pages.settings.torrent_tab);
+        let description = page.description();
+        let open = self.select_open == Some(PAGE_MENU);
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_PAGE_TITLE + 4.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(page.label()),
+                    )
+                    .when(!description.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_BODY))
+                                .text_color(theme.text_muted)
+                                .child(description),
+                        )
+                    }),
+            )
+            .when(reset::resettable(page, tab), |el| {
+                let menu = popover_card(theme)
+                    .w(px(240.0))
+                    .child(menu_heading(theme, &reset_title(page, tab)))
+                    .child(
+                        menu_row(theme, false)
+                            .id("settings-reset-page")
+                            .child("Reset to defaults…")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_open = None;
+                                this.confirm = Some(Confirm::ResetSettings { page, tab });
+                                cx.notify();
+                            })),
+                    );
+                el.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            icon_button(theme, Icon::More, true)
+                                .size(px(30.0))
+                                .id("settings-page-menu-button")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_open = if this.select_open == Some(PAGE_MENU) {
+                                        None
+                                    } else {
+                                        Some(PAGE_MENU)
+                                    };
+                                    cx.notify();
+                                })),
+                        )
+                        .when(open, |el| {
+                            // Right-aligned under the button.
+                            el.child(div().absolute().top_0().right_0().w(px(240.0)).child(float(
+                                PAGE_MENU,
+                                menu,
+                                36.0,
+                                Shell::dismiss_select(cx),
+                            )))
+                        }),
+                )
+            })
+    }
+
     pub(crate) fn settings_body(
         &mut self,
         theme: &Theme,
@@ -479,50 +724,14 @@ impl Shell {
         let page = self.pages.settings.page;
         let search = self.pages.settings.search.clone();
         let words = search_words(&search.read(cx).value());
-        let nav = div()
-            .w(px(NAV_WIDTH))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .pr(px(16.0))
-            .child(div().pb(px(8.0)).child(search_field(theme, &search)))
-            .children(SettingsPage::ALL.map(|p| {
-                nav_row(theme, p, words.is_empty() && p == page).on_click(
-                    cx.listener(move |this, _, window, cx| this.show_settings_page(p, window, cx)),
-                )
-            }));
+        let nav = self.settings_nav(theme, &search, !words.is_empty(), cx);
 
         let content = if words.is_empty() {
-            let tab = self.pages.settings.torrent_tab;
-            let title = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_TITLE))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(page.label()),
-                )
-                .when(reset::resettable(page, tab), |el| {
-                    el.child(
-                        btn_ghost(theme, "Reset to defaults")
-                            .id("settings-reset-page")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::ResetSettings { page, tab });
-                                cx.notify();
-                            })),
-                    )
-                });
             let mut content = div()
                 .flex()
                 .flex_col()
-                .gap(px(20.0))
-                .pb(px(24.0))
-                .child(title);
+                .gap(px(40.0))
+                .child(self.settings_header(theme, cx));
             if page == SettingsPage::Torrents {
                 content = content.child(self.torrent_tabs(theme, cx));
             }
@@ -530,7 +739,6 @@ impl Shell {
             content.children(sections.into_iter().filter_map(|s| s.render(theme, &[])))
         } else {
             self.settings_search_results(&words, theme, window, cx)
-                .pb(px(24.0))
         };
 
         div().size_full().flex().flex_row().child(nav).child(
@@ -541,7 +749,11 @@ impl Shell {
                 .child(seiton_ui::scroll::scroll_column(
                     "settings-scroll",
                     &self.scroll,
-                    div().pr(px(12.0)).child(content),
+                    div()
+                        .px(px(48.0))
+                        .pt(px(40.0))
+                        .pb(px(64.0))
+                        .child(div().w_full().max_w(px(PAGE_MAX_W)).child(content)),
                 )),
         )
     }

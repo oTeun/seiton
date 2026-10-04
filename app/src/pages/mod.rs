@@ -250,6 +250,10 @@ impl Shell {
         if let Page::NowPlaying = page {
             return self.now_playing_page(cx);
         }
+        // The Library draws its own header with folder cards and views (LIBR-08).
+        if page == Page::Library {
+            return self.library_page(window, cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Seasons => (
                 "Anime by airing season".into(),
@@ -266,11 +270,6 @@ impl Shell {
                 self.history_body(&theme, cx).into_any_element(),
                 true,
             ),
-            Page::Library => (
-                "Local files".into(),
-                self.library_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::Torrents => (
                 "New releases from torrent feeds".into(),
                 self.torrents_body(&theme, window, cx).into_any_element(),
@@ -278,6 +277,7 @@ impl Shell {
             ),
             Page::Home
             | Page::Anime(_)
+            | Page::Library
             | Page::NowPlaying
             | Page::Schedule
             | Page::Search

@@ -96,6 +96,11 @@ pub(crate) fn card_actions() -> Div {
         .gap(px(8.0))
 }
 
+/// Lower-case words of a settings search.
+pub(crate) fn search_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
 /// Every word of the search occurs in `text` (case-insensitive). No words match everything.
 pub(crate) fn matches(words: &[String], text: &str) -> bool {
     let text = text.to_lowercase();
@@ -194,7 +199,7 @@ impl Section {
         }
     }
 
-    /// The section for a search (lower-case words; empty = no search): a matching
+    /// The section for a search (`words` from [`search_words`]; empty = no search): a matching
     /// title shows everything, otherwise only the matching rows. `None` when nothing matches.
     pub fn render(self, theme: &Theme, words: &[String]) -> Option<Div> {
         let whole =
@@ -331,7 +336,8 @@ mod tests {
 
     #[test]
     fn search_needs_every_word() {
-        let words = ["proxy".to_string(), "port".to_string()];
+        let words = search_words("  Proxy  PORT ");
+        assert_eq!(words, ["proxy", "port"]);
         assert!(matches(&words, "Proxy server: host and port"));
         assert!(!matches(&words, "Proxy type"));
         assert!(matches(&[], "anything"));

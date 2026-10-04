@@ -22,15 +22,16 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
     px,
 };
-use gpui_base::input::InputState;
+use gpui_base::input::{InputEvent, InputState};
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::input::search_field;
 use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use appearance::FontPicker;
 pub(crate) use fields::{bind, bind_text_area};
-use kit::Section;
+use kit::{Section, matches, search_words};
 pub(crate) use kit::{setting_row, settings_card};
 pub(crate) use library::LibraryForm;
 pub(crate) use shortcuts::ShortcutsState;
@@ -141,6 +142,8 @@ impl TorrentTab {
 pub struct SettingsForm {
     pub page: SettingsPage,
     pub torrent_tab: TorrentTab,
+    /// Filters rows across every page while not empty.
+    pub search: Entity<InputState>,
     pub username: Entity<InputState>,
     pub token: Entity<InputState>,
     pub login_busy: bool,
@@ -165,9 +168,17 @@ impl SettingsForm {
                 }
             },
         );
+        let search = super::text_field(window, cx, "Search settings");
+        cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::Change = ev {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             page: SettingsPage::default(),
             torrent_tab: TorrentTab::default(),
+            search,
             username,
             token: super::text_field(window, cx, "Paste an access token"),
             login_busy: false,
@@ -224,6 +235,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_settings_search(window, cx);
         if self.pages.settings.page != page {
             self.commit_settings_fields(window, cx);
             self.pages.settings.page = page;
@@ -231,6 +243,108 @@ impl Shell {
             self.scroll.set_offset(point(px(0.0), px(0.0)));
         }
         cx.notify();
+    }
+
+    fn clear_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.pages.settings.search.clone();
+        if !search.read(cx).value().is_empty() {
+            search.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+    }
+
+    /// Open a page (and torrent tab) from a search result.
+    fn open_search_result(
+        &mut self,
+        page: SettingsPage,
+        tab: Option<TorrentTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = tab {
+            self.pages.settings.torrent_tab = tab;
+        }
+        self.show_settings_page(page, window, cx);
+        self.scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    /// Search results: the matching rows of every page, under a heading that opens the page.
+    fn settings_search_results(
+        &mut self,
+        words: &[String],
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut groups: Vec<(SettingsPage, Option<TorrentTab>, Vec<Section>)> = Vec::new();
+        for page in SettingsPage::ALL {
+            if page == SettingsPage::Torrents {
+                let mut by_tab: Vec<(TorrentTab, Vec<Section>)> =
+                    TorrentTab::ALL.map(|t| (t, Vec::new())).into();
+                for (tab, section) in self.settings_torrents(theme, cx) {
+                    if let Some((_, list)) = by_tab.iter_mut().find(|(t, _)| *t == tab) {
+                        list.push(section);
+                    }
+                }
+                groups.extend(by_tab.into_iter().map(|(t, list)| (page, Some(t), list)));
+            } else {
+                let sections = self.settings_sections(page, theme, window, cx);
+                groups.push((page, None, sections));
+            }
+        }
+        let accent = theme.accent;
+        let mut results = div().flex().flex_col().gap(px(20.0));
+        let mut found = false;
+        for (page, tab, sections) in groups {
+            let title = match tab {
+                Some(t) => format!("{} \u{203a} {}", page.label(), t.label()),
+                None => page.label().to_string(),
+            };
+            // A matching page name shows the whole page.
+            let all: &[String] = if matches(words, &title) { &[] } else { words };
+            let shown: Vec<Div> = sections
+                .into_iter()
+                .filter_map(|s| s.render(theme, all))
+                .collect();
+            if shown.is_empty() {
+                continue;
+            }
+            found = true;
+            let heading = div()
+                .id(ElementId::from(SharedString::from(format!(
+                    "settings-result-{page:?}-{tab:?}"
+                ))))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .text_size(ui_size(layout::TEXT_TITLE))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .hover(move |s| s.text_color(accent))
+                .child(title)
+                .child(icon(Icon::ArrowRight).size(px(14.0)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_search_result(page, tab, window, cx)
+                }));
+            results = results.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(heading)
+                    .children(shown),
+            );
+        }
+        if !found {
+            results = results.child(
+                div()
+                    .py(px(24.0))
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child("No settings match your search."),
+            );
+        }
+        results
     }
 
     /// Load the stored values into every settings text field (Settings opened).
@@ -304,6 +418,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let page = self.pages.settings.page;
+        let search = self.pages.settings.search.clone();
+        let words = search_words(&search.read(cx).value());
         let nav = div()
             .w(px(NAV_WIDTH))
             .flex_none()
@@ -311,23 +427,29 @@ impl Shell {
             .flex_col()
             .gap(px(2.0))
             .pr(px(16.0))
+            .child(div().pb(px(8.0)).child(search_field(theme, &search)))
             .children(SettingsPage::ALL.map(|p| {
-                nav_row(theme, p, p == page).on_click(
+                nav_row(theme, p, words.is_empty() && p == page).on_click(
                     cx.listener(move |this, _, window, cx| this.show_settings_page(p, window, cx)),
                 )
             }));
 
-        let mut content = div().flex().flex_col().gap(px(20.0)).pb(px(24.0)).child(
-            div()
-                .text_size(ui_size(layout::TEXT_TITLE))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(page.label()),
-        );
-        if page == SettingsPage::Torrents {
-            content = content.child(self.torrent_tabs(theme, cx));
-        }
-        let sections = self.settings_sections(page, theme, window, cx);
-        content = content.children(sections.into_iter().filter_map(|s| s.render(theme, &[])));
+        let content = if words.is_empty() {
+            let mut content = div().flex().flex_col().gap(px(20.0)).pb(px(24.0)).child(
+                div()
+                    .text_size(ui_size(layout::TEXT_TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(page.label()),
+            );
+            if page == SettingsPage::Torrents {
+                content = content.child(self.torrent_tabs(theme, cx));
+            }
+            let sections = self.settings_sections(page, theme, window, cx);
+            content.children(sections.into_iter().filter_map(|s| s.render(theme, &[])))
+        } else {
+            self.settings_search_results(&words, theme, window, cx)
+                .pb(px(24.0))
+        };
 
         div().size_full().flex().flex_row().child(nav).child(
             div()

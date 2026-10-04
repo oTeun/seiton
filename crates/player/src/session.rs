@@ -118,11 +118,12 @@ pub fn decide(
 /// Session settings (SET-REC-03).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionConfig {
-    /// Countdown before updating; 0 = immediately.
-    pub delay_secs: u32,
+    /// Countdown before updating; `None` = no countdown (only the percent triggers),
+    /// `Some(0)` = immediately.
+    pub delay_secs: Option<u32>,
     /// Update only when the player closes (after the delay or percent trigger).
     pub wait_for_close: bool,
-    /// Percent of the episode that also triggers the update (1-100).
+    /// Percent of the episode that triggers the update (1-100).
     pub percent: u8,
     /// Stop counting while mpv is paused.
     pub pause_while_paused: bool,
@@ -131,9 +132,9 @@ pub struct SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         SessionConfig {
-            delay_secs: 120,
+            delay_secs: None,
             wait_for_close: false,
-            percent: 80,
+            percent: 85,
             pause_while_paused: true,
         }
     }
@@ -148,6 +149,10 @@ pub enum Phase {
     Countdown {
         remaining: u32,
         paused: bool,
+    },
+    /// No countdown: the update waits until this percent of the episode was watched.
+    Watching {
+        percent: u8,
     },
     WaitingForClose,
     Confirming(ConfirmReason),
@@ -292,7 +297,7 @@ impl NowPlayingSession {
     }
 
     fn triggered(&self) -> bool {
-        self.elapsed >= self.config.delay_secs || self.percent_reached
+        self.config.delay_secs.is_some_and(|d| self.elapsed >= d) || self.percent_reached
     }
 
     fn commit(&mut self) -> Vec<Output> {
@@ -336,9 +341,14 @@ impl NowPlayingSession {
             Decision::Deny(r) => Phase::Denied(r),
             _ if self.dismissed => Phase::Cancelled,
             Decision::Allow if self.triggered() => Phase::WaitingForClose,
-            Decision::Allow => Phase::Countdown {
-                remaining: self.config.delay_secs.saturating_sub(self.elapsed),
-                paused: self.config.pause_while_paused && self.player_paused,
+            Decision::Allow => match self.config.delay_secs {
+                Some(delay) => Phase::Countdown {
+                    remaining: delay.saturating_sub(self.elapsed),
+                    paused: self.config.pause_while_paused && self.player_paused,
+                },
+                None => Phase::Watching {
+                    percent: self.config.percent.clamp(1, 100),
+                },
             },
             Decision::Confirm(r) => Phase::Confirming(r),
         }
@@ -443,7 +453,7 @@ mod tests {
 
     fn session(delay: u32) -> NowPlayingSession {
         NowPlayingSession::new(SessionConfig {
-            delay_secs: delay,
+            delay_secs: Some(delay),
             ..Default::default()
         })
     }
@@ -500,7 +510,7 @@ mod tests {
 
         // Without the option, time keeps counting while paused.
         let mut s = NowPlayingSession::new(SessionConfig {
-            delay_secs: 1,
+            delay_secs: Some(1),
             pause_while_paused: false,
             ..Default::default()
         });
@@ -511,7 +521,11 @@ mod tests {
 
     #[test]
     fn percent_trigger_is_strict_and_skips_the_first_position() {
-        let mut s = session(600);
+        let mut s = NowPlayingSession::new(SessionConfig {
+            delay_secs: Some(600),
+            percent: 80,
+            ..Default::default()
+        });
         s.start(ep(&[2], Some(12)), Decision::Allow);
         // Resuming a file at 90 %: the first position never fires.
         assert!(s.position(1300.0, 1440.0).is_empty());
@@ -521,9 +535,24 @@ mod tests {
     }
 
     #[test]
+    fn default_waits_for_85_percent_without_a_countdown() {
+        // #36: a 24 min episode must not update after two minutes of playback.
+        let mut s = NowPlayingSession::new(SessionConfig::default());
+        assert!(s.start(ep(&[2], Some(12)), Decision::Allow).is_empty());
+        assert_eq!(s.phase(), Phase::Watching { percent: 85 });
+        for _ in 0..3600 {
+            assert!(s.tick().is_empty());
+        }
+        assert!(s.position(10.0, 1440.0).is_empty());
+        // 80 % is not enough any more; past 85 % updates.
+        assert!(s.position(1160.0, 1440.0).is_empty());
+        assert_eq!(s.position(1230.0, 1440.0), commit(2));
+    }
+
+    #[test]
     fn wait_for_close() {
         let mut s = NowPlayingSession::new(SessionConfig {
-            delay_secs: 1,
+            delay_secs: Some(1),
             wait_for_close: true,
             ..Default::default()
         });

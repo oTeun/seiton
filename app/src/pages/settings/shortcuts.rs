@@ -4,9 +4,9 @@
 //! applied to gpui's keymap immediately.
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    px,
 };
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::btn_ghost;
@@ -14,8 +14,7 @@ use seiton_ui::palette::key_combo;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
-use super::section_title;
-use super::settings::{ROW_SEPARATOR_OVERLAP, settings_card};
+use super::kit::{ROW_SEPARATOR_OVERLAP, Section, card_actions};
 use crate::keymap::{self, Keymap, RecordOutcome};
 use crate::shell::Shell;
 
@@ -184,57 +183,25 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The Shortcuts section (title plus card).
-    pub(crate) fn settings_shortcuts(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// Settings > Shortcuts: one section per action group.
+    pub(super) fn settings_shortcuts(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<Section> {
         let (effective, overrides) = {
             let km = Keymap::of(cx);
             (km.effective(), km.overrides.clone())
         };
         let any_override = !overrides.is_empty();
-        let mut card = settings_card(theme);
-        let mut last_group = "";
-        for (name, keys) in &effective {
-            let (_, group) = keymap::describe(name);
-            if group != last_group {
-                last_group = group;
-                card = card.child(
-                    div()
-                        .px(px(16.0))
-                        .pt(px(10.0))
-                        .pb(px(4.0))
-                        .text_size(ui_size(layout::TEXT_TINY))
-                        .text_color(theme.text_faint)
-                        .child(group),
-                );
-            }
-            let overridden = overrides.contains_key(name);
-            card = card.child(self.shortcut_row(theme, name, keys, overridden, cx));
-        }
         let conflicts = keymap::conflicts(&effective);
-        let mut body = div().flex().flex_col().gap(px(12.0)).child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(section_title(theme, "Shortcuts"))
-                .when(any_override, |el| {
-                    el.child(
-                        btn_ghost(theme, "Restore defaults")
-                            .id("sc-reset-all")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.shortcuts.recording = None;
-                                this.save_shortcuts(cx, |o| o.clear());
-                            })),
-                    )
-                }),
-        );
+        let mut notices = Vec::new();
         if let Some(n) = self.pages.shortcuts.notice.clone() {
-            body = body.child(notice_chip(theme, true, n));
+            notices.push(notice_chip(theme, true, n));
         }
         for (keys, owners) in conflicts {
             let names: Vec<String> = owners.iter().map(|o| keymap::describe(o).0).collect();
-            body = body.child(notice_chip(
+            notices.push(notice_chip(
                 theme,
                 true,
                 format!(
@@ -244,6 +211,40 @@ impl Shell {
                 ),
             ));
         }
-        body.child(card)
+        // One section per action group, in keymap order.
+        let mut sections: Vec<Section> = Vec::new();
+        let mut current: Option<Section> = None;
+        let mut last_group = "";
+        for (name, keys) in &effective {
+            let (label, group) = keymap::describe(name);
+            if current.is_none() || group != last_group {
+                last_group = group;
+                sections.extend(current.take());
+                current = Some(Section::new(group).keywords("shortcut key keyboard"));
+            }
+            let overridden = overrides.contains_key(name);
+            let row = self.shortcut_row(theme, name, keys, overridden, cx);
+            let text = format!("{label} {}", keys.join(" "));
+            current = current.map(|s| s.row_el(text, row));
+        }
+        sections.extend(current);
+        if let Some(first) = sections.first_mut() {
+            let taken = std::mem::replace(first, Section::new(""));
+            *first = notices.into_iter().fold(taken, |s, n| s.notice(n));
+        }
+        if any_override && let Some(last) = sections.last_mut() {
+            let taken = std::mem::replace(last, Section::new(""));
+            *last = taken.child(
+                card_actions().child(
+                    btn_ghost(theme, "Restore defaults")
+                        .id("sc-reset-all")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pages.shortcuts.recording = None;
+                            this.save_shortcuts(cx, |o| o.clear());
+                        })),
+                ),
+            );
+        }
+        sections
     }
 }

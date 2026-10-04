@@ -137,10 +137,11 @@ pub struct RecognitionSettings {
     pub detection_enabled: bool,
     /// mpv IPC poll interval, 1-60 s (see [`RecognitionSettings::poll_interval`]).
     pub poll_interval_secs: u32,
-    /// Countdown before updating the list.
-    pub update_delay_secs: u32,
+    /// Countdown before updating the list: `None` = no countdown (the percent decides),
+    /// `Some(0)` = update at once.
+    pub update_delay_secs: Option<u32>,
     pub wait_for_close: bool,
-    /// Percent watched that triggers the update.
+    /// Percent watched that triggers the update (the main trigger, #36).
     pub percent_threshold: u8,
     pub pause_countdown_while_paused: bool,
     pub ask_confirmation: bool,
@@ -159,6 +160,9 @@ pub struct RecognitionSettings {
     pub notify_format: String,
 }
 
+/// Default percent watched before the list is updated.
+pub const DEFAULT_PERCENT: u8 = 85;
+
 /// Default recognition notification text.
 pub const DEFAULT_NOTIFY_FORMAT: &str = "%title% · Episode %episode%";
 
@@ -167,9 +171,9 @@ impl Default for RecognitionSettings {
         Self {
             detection_enabled: true,
             poll_interval_secs: 3,
-            update_delay_secs: 120,
+            update_delay_secs: None,
             wait_for_close: false,
-            percent_threshold: 80,
+            percent_threshold: DEFAULT_PERCENT,
             pause_countdown_while_paused: true,
             ask_confirmation: true,
             ignore_outside_library: false,
@@ -191,6 +195,10 @@ impl RecognitionSettings {
     /// Threshold clamped to 1-100.
     pub fn percent(&self) -> u8 {
         self.percent_threshold.clamp(1, 100)
+    }
+    /// Countdown capped at an hour; `None` = off.
+    pub fn delay(&self) -> Option<u32> {
+        self.update_delay_secs.map(|d| d.min(3600))
     }
 }
 
@@ -258,9 +266,16 @@ impl ProxySettings {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Version written by this build; older files are upgraded by [`Settings::load`].
+pub const SETTINGS_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// File format version. A file without it predates version 1 (the field default is 0, not
+    /// the struct default).
+    #[serde(default)]
+    pub version: u32,
     pub account: AccountSettings,
     pub app: AppSettings,
     pub library: LibrarySettings,
@@ -279,6 +294,29 @@ pub struct Settings {
     /// UI-21: keybinding overrides by action name (`seiton::PlayNext`); an empty list unbinds.
     /// Actions not listed keep their default keys.
     pub shortcuts: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: SETTINGS_VERSION,
+            account: Default::default(),
+            app: Default::default(),
+            library: Default::default(),
+            recognition: Default::default(),
+            mpv: Default::default(),
+            cache: Default::default(),
+            proxy: Default::default(),
+            mapping: Default::default(),
+            list: Default::default(),
+            startup: Default::default(),
+            notifications: Default::default(),
+            content: Default::default(),
+            history: Default::default(),
+            appearance: Default::default(),
+            shortcuts: Default::default(),
+        }
+    }
 }
 
 /// What a double or middle click on a list entry does (LIST-15, SET-APP-03).
@@ -686,7 +724,26 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Settings> {
-        load_json(path)
+        let mut s: Settings = load_json(path)?;
+        s.upgrade();
+        Ok(s)
+    }
+
+    /// Bring a file written by an older build up to [`SETTINGS_VERSION`]. Only values still at
+    /// an old default change; anything the user picked stays.
+    pub fn upgrade(&mut self) {
+        if self.version < 1 {
+            // #36: every file had the 120 s countdown, which beat the percent trigger on any
+            // full-length episode. Untouched defaults move to "85 %, no countdown".
+            let r = &mut self.recognition;
+            if r.update_delay_secs == Some(120) {
+                r.update_delay_secs = None;
+            }
+            if r.percent_threshold == 80 {
+                r.percent_threshold = DEFAULT_PERCENT;
+            }
+        }
+        self.version = SETTINGS_VERSION;
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         save_json(path, self)

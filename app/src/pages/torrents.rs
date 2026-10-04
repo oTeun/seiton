@@ -403,7 +403,7 @@ pub struct TorrentsUi {
     pub filters: super::torrents_filters::FilterUi,
     pub autodl: super::autodl::AutoDlUi,
     pub find: Option<super::torrent_find::FindDrawer>,
-    pub settings: super::settings_torrents::TorSettingsForm,
+    pub settings: super::settings::TorSettingsForm,
 }
 
 impl TorrentsUi {
@@ -426,7 +426,7 @@ impl TorrentsUi {
             filters: Default::default(),
             autodl: super::autodl::AutoDlUi::new(window, cx),
             find: None,
-            settings: super::settings_torrents::TorSettingsForm::new(window, cx),
+            settings: super::settings::TorSettingsForm::new(window, cx),
         }
     }
 }
@@ -682,8 +682,7 @@ impl Shell {
         let settings_btn = btn_ghost(theme, "Settings")
             .id("tor-settings")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.state
-                    .update(cx, |s, cx| s.navigate(Page::Settings, cx));
+                this.open_settings_at(super::settings::SettingsPage::Torrents, cx);
             }));
         let downloads_btn = self.downloads_popover_button(theme, cx);
         let toolbar = div()
@@ -2197,8 +2196,10 @@ impl Shell {
                                 match confirm.clone() {
                                     TorConfirm::ClearArchive => svc.archive_clear(),
                                     TorConfirm::ResetFilters => {
-                                        this.pages.torrents.filters.working =
-                                            Some(seiton_torrent::filter::default_filters());
+                                        this.tor_filters_save(
+                                            seiton_torrent::filter::default_filters(),
+                                            cx,
+                                        );
                                     }
                                     TorConfirm::RemoveFinishedRules => {
                                         let n = svc.remove_finished_rules();

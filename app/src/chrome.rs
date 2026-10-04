@@ -682,8 +682,10 @@ impl Shell {
                             .id("about-dlg-more")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.about_open = false;
-                                this.state
-                                    .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx));
+                                this.open_settings_at(
+                                    crate::pages::settings::SettingsPage::About,
+                                    cx,
+                                );
                             })),
                     )
                     .child(btn_primary(&theme, "Close").id("about-dlg-close").on_click(

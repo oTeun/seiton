@@ -3,7 +3,7 @@
 //! `crate::appearance::update`.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
+    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -18,8 +18,7 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
 
-use super::section_title;
-use super::settings::{setting_row, settings_card};
+use super::kit::Section;
 use crate::shell::Shell;
 
 /// The font picker popover: a filter field over the installed families.
@@ -220,13 +219,13 @@ impl Shell {
         el.into_any_element()
     }
 
-    /// The Appearance section (title plus card).
-    pub(crate) fn settings_appearance(
+    /// Settings > Appearance.
+    pub(super) fn settings_appearance(
         &mut self,
         theme: &Theme,
         _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Vec<Section> {
         let a = self.state.read(cx).settings.appearance.clone();
         let scheme = self.appearance_select(
             theme,
@@ -300,44 +299,47 @@ impl Shell {
         };
         let accents = self.accent_swatches(theme, a.accent, cx);
         let font = self.font_picker(theme, &a.font_family, cx);
-        let card = settings_card(theme)
-            .child(setting_row(
+        let colours = Section::new("Colours")
+            .keywords("dark light mode")
+            .row(
                 theme,
                 "Theme",
                 &format!("Light, dark, or follow the system (currently {os})."),
                 scheme,
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Accent colour",
                 "Highlights, selection and toggles.",
                 accents,
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Surfaces",
                 "Frosted glass, or solid opaque panels.",
                 surface,
-            ))
-            .child(setting_row(
-                theme,
-                "Font",
-                "Geist ships with Seiton; System UI uses the Windows font.",
-                font,
-            ))
-            .child(setting_row(
-                theme,
-                "UI size",
-                "Base text size in px; scales every label.",
-                size,
-            ))
-            .child(setting_row(theme, "Reduce motion", os_motion, motion))
-            .child(setting_row(
+            );
+        let text = Section::new("Text").keywords("font size").row(
+            theme,
+            "Font",
+            "Geist ships with Seiton; System UI uses the Windows font.",
+            font,
+        );
+        let text = text.row(
+            theme,
+            "UI size",
+            "Base text size in px; scales every label.",
+            size,
+        );
+        let motion = Section::new("Motion")
+            .keywords("animation")
+            .row(theme, "Reduce motion", os_motion, motion)
+            .row(
                 theme,
                 "Pause animations in the background",
                 "Stop spinners and transitions while Seiton is not focused.",
                 pause,
-            ));
+            );
         let preview = div()
             .flex()
             .flex_row()
@@ -358,12 +360,6 @@ impl Shell {
                     None => "The command palette can switch between light and dark.".into(),
                 },
             );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(section_title(theme, "Appearance"))
-            .child(card)
-            .child(preview)
+        vec![colours.footer(preview), text, motion]
     }
 }

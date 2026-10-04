@@ -1261,7 +1261,7 @@ See 11.3 (list, toolbar, import/export/reset).
 
 ## 11. Settings pages (SET-TOR-01..03, SET-ADV-02, DATA-07)
 
-Zeron settings pattern (`settings/widgets.rs`: section cards with `card_row`, `toggle_switch`, `select`, `action_button`). Page group **Torrents** with tabs **Discovery**, **Downloads**, **Filters**, and P1 tabs **Auto-downloader**, **Clients**. OK/Cancel apply-all semantics like other settings pages (SET-GEN-01); filters are edited on a working copy (`feed_filters_`) and committed on OK (`SettingsDialog::OnOK` -> `SetFilters`).
+Zeron settings pattern (`settings/widgets.rs`: section cards with `card_row`, `toggle_switch`, `select`, `action_button`). Page group **Torrents** with tabs **Discovery**, **Downloads**, **Filters**, and P1 tabs **Auto-downloader**, **Clients**. Seiton deviates from Taiga's OK/Cancel apply-all (`SettingsDialog::OnOK` -> `SetFilters` on a `feed_filters_` working copy): every value, including the filter list, saves as it changes (SET-GEN-01, FEATURES Decisions 13).
 
 ### 11.1 Discovery (`IDD_SETTINGS_TORRENTS_DISCOVERY`)
 

@@ -112,8 +112,8 @@ runtime dir on Unix; name configurable), `observe_property` on `path`, `media-ti
 `time-pos`, `duration`, `pause`, `eof-reached`. Seiton launches mpv itself with
 `--input-ipc-server` when playing; for mpv started elsewhere the user adds the line to
 `mpv.conf` (Seiton offers to do it). The `NowPlayingSession` state machine (NP-02) is pure and
-driven by player events + a clock, with triggers: delay, on close, percent watched (default
-80 %), countdown paused while mpv is paused.
+driven by player events + a clock, with triggers: percent watched (the main one, default
+85 %), an optional delay (off by default), on close, countdown paused while mpv is paused.
 
 ## UI
 

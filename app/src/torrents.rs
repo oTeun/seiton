@@ -239,9 +239,12 @@ impl AppState {
     /// Save torrent settings (validated by the service) and refresh the cache.
     pub fn update_torrent_settings(&mut self, f: impl FnOnce(&mut TorrentSettings)) {
         let mut s = self.services.torrents.settings();
+        let before = s.clone();
         f(&mut s);
-        self.services.torrents.set_settings(s);
-        self.refresh_torrent_settings();
+        if s != before {
+            self.services.torrents.set_settings(s);
+            self.refresh_torrent_settings();
+        }
     }
 
     fn torrent_status(&mut self, text: String, flash: bool) {

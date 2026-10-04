@@ -19,8 +19,9 @@ app takes several GB of disk per worktree, and its link step can exhaust memory 
 whole machine. That happened on 2026-10-03.
 
 - **Do not run `cargo build`, `cargo run`, `cargo test --workspace` or `cargo clippy --workspace`
-  on the VPS.** These compile `app` and gpui. Push the branch and let CI build and test it on Linux
-  and Windows.
+  on the VPS.** These compile `app` and gpui. CI no longer runs on pushes or PRs; the app is
+  checked when a release is cut or when the CI workflow is started by hand (Actions > CI >
+  Run workflow).
 - Local checks that are fine: `cargo fmt --all`, plus `cargo check`, `cargo test` and
   `cargo clippy` **scoped to the gpui-free crates you changed**, for example
   `cargo test -p seiton-torrent` or `cargo clippy -p seiton-matching --all-targets -- -D warnings`.
@@ -43,11 +44,11 @@ GitHub flow; see CONTRIBUTING.md for the full version.
 3. PR description: `Closes #<issue>` and a **"How to test"** section naming every place in the app
    where the change can be tried by hand (page > control > menu path), or "Not user-visible: ..."
    when there is nothing to see.
-4. CI must be green: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-   and `cargo test --workspace` on Linux, build and test on Windows. Fix failures. Do not
-   weaken lints or skip tests.
-5. Merge with **squash and merge**. Every merge to `main` publishes a release, so `main` must
-   always be releasable.
+4. The checks are `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+   and `cargo test --workspace`. They run when CI is started by hand and before every release.
+   Fix failures. Do not weaken lints or skip tests.
+5. Merge with **squash and merge**. Merging does not release: releases are cut by hand with a
+   chosen version (CONTRIBUTING.md, "Releases"). `main` must still always be releasable.
 6. When a task spans many issues (for example an overnight batch), finish with a written report:
    each issue, its PR, CI status, whether it was merged, and anything left over.
 

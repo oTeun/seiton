@@ -8,8 +8,8 @@ and title/episode matching ported from [Seanime](https://github.com/5rahim/seani
 
 Written in Rust. Windows first, Linux supported, macOS later.
 
-> Status: in active development. Every merge to `main` publishes a release with a Windows
-> installer: see [Releases](https://github.com/oTeun/seiton/releases). Planned work is in
+> Status: in active development. Releases with a Windows installer are published from time to
+> time: see [Releases](https://github.com/oTeun/seiton/releases). Planned work is in
 > [Issues](https://github.com/oTeun/seiton/issues); see [CONTRIBUTING.md](CONTRIBUTING.md)
 > for the GitHub flow workflow.
 

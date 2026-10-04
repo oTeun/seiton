@@ -45,7 +45,7 @@ Closes: remaining CORE items; FEATURES.md re-audited so every CORE item is check
 1. Torrents + auto-downloader per `docs/specs/TORRENTS.md` (TOR-*, SET-TOR-*).
 2. Library index/folder watching, play random/last, library page (LIBR-05..08/10, MATCH-16/18).
 3. Seasons page, statistics, batch edit, advanced filter syntax, export.
-4. Light theme/accents/command palette/keybinding editor, macOS backend, localization.
+4. Light theme/accents/command palette/keybinding editor, macOS backend.
 
 ## Working method
 Sonnet subagents implement one crate or page at a time from the spec sections and recon docs,

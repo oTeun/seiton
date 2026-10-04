@@ -24,7 +24,6 @@ use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::dialog::{dialog_card, dialog_title, modal, text_tooltip};
-use seiton_ui::i18n::tr;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
@@ -493,7 +492,7 @@ impl Shell {
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.0))
-                .child(caption(&theme, tr("Also search:")))
+                .child(caption(&theme, SharedString::new_static("Also search:")))
                 .children(sources.iter().filter(|(id, _, _)| *id != d.provider).map(
                     |(id, name, _)| {
                         let on = d.extra.contains(id);
@@ -687,7 +686,11 @@ impl Shell {
             .filter(|f| n == 1 && f.index == d.selected[0])
             .map(|f| {
                 let body: AnyElement = if f.loading {
-                    caption(&theme, tr("Reading the torrent file...")).into_any_element()
+                    caption(
+                        &theme,
+                        SharedString::new_static("Reading the torrent file..."),
+                    )
+                    .into_any_element()
                 } else {
                     match &f.files {
                         Err(e) => notice_chip(&theme, true, e.clone()).into_any_element(),
@@ -786,7 +789,7 @@ impl Shell {
             .when(can_pick_files && files_view.is_none(), |el| {
                 el.child(
                     div().flex().flex_row().child(
-                        btn_ghost(&theme, tr("Select files..."))
+                        btn_ghost(&theme, SharedString::new_static("Select files..."))
                             .id("find-select-files")
                             .on_click(cx.listener(|this, _, _, cx| this.load_find_files(cx))),
                     ),
@@ -803,7 +806,10 @@ impl Shell {
                         .gap(px(8.0))
                         .cursor_pointer()
                         .child(checkbox(&theme, d.add_to_list))
-                        .child(caption(&theme, tr("Add to my list (Planning)")))
+                        .child(caption(
+                            &theme,
+                            SharedString::new_static("Add to my list (Planning)"),
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(d) = this.pages.torrents.find.as_mut() {
                                 d.add_to_list = !d.add_to_list;

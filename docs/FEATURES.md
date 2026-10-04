@@ -24,7 +24,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-10 [LATER] Window title shows playing anime "#ep (out of range)" (v1) — polish.
 - SHELL-11 [LATER] About dialog: version, links, author, contributors, third-party licenses (Seiton-specific credits + required OFL/CC BY/Apache notices).
 - SHELL-12 [LATER] Update check via GitHub releases API (v1 `update.php`) — not needed for MVP.
-- SHELL-13 [LATER] Localization (Qt `.ts`, v1 translate tables); English-only at MVP.
+- SHELL-13 [SKIP] Localization: Seiton is English only. The unused catalog plumbing and the Language setting were removed (#25).
 - SHELL-14 [LATER] Import existing Taiga data (v1 `settings.xml`/`history.xml`/`anime.xml`, Qt JSON `compat`) — onboarding nicety.
 - SHELL-15 [SKIP] Windows Mica backdrop + dark titlebar, window snapping (`win::Snappable`) — ZER custom titlebar/glass replaces.
 - SHELL-16 [SKIP] Self-updater running NSIS installer, Update/Software Update dialogs (IDD_UPDATE*) — Windows-only mechanism; per-OS packaging instead.

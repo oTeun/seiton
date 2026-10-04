@@ -1637,7 +1637,7 @@ match rule.episode_type {
 ```
 (`entry.progress > episode` uses the list progress; equality passes here but is caught by `is_episode_already_handled`, 13.5.) The `episode` returned is the season-relative number used for queue items and library checks.
 
-`is_episode_already_handled(episode, offset, rule_id, media_id, library, queued)`: true if the library has the episode for that media (`episode`, or `episode - offset` when `offset != 0`); or `list.progress >= episode`; or a queued item exists with `rule_id == rule.id`, `!is_delayed`, and `item.episode == episode` (or `== episode - offset` when `offset != 0`). Delayed items never block (they are upgraded/promoted instead, 13.8). A queued item of a *different rule* does not block.
+`is_episode_already_handled(episode, offset, rule_id, media_id, library, queued)`: true if the library has the episode for that media (`episode`, or `episode - offset` when `offset != 0`); or `list.progress >= episode`; or a queued item of the same media exists with `item.episode == episode` (or `== episode - offset` when `offset != 0`), from *any* rule, except this rule's own delayed item (upgraded/promoted instead, 13.8). Seiton also skips episodes covered by a download that is queued, being added or handed to the client (manual and batch downloads included, by their episode range), and episodes another rule already picked in the same run, so each episode of an anime is downloaded once (#37; Seanime checks per rule).
 
 ### 13.7 Scoring and best-candidate selection
 

@@ -75,6 +75,11 @@ async fn check_notify_download() {
     let dir = tempfile::tempdir().unwrap();
     let launcher = Arc::new(FakeLauncher::default());
     let (svc, rx) = service(store(), http(), launcher.clone(), dir.path());
+    // The external-application path (qBittorrent is the default, #35).
+    let mut s = svc.settings();
+    s.download.client = crate::settings::ClientKind::External;
+    svc.set_settings(s);
+    drain(&rx);
     svc.startup();
     svc.check_feed(false).await;
     let feed = svc.feed();

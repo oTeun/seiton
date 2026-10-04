@@ -179,7 +179,8 @@ impl QBittorrent {
 
     fn unreachable_msg(&self) -> String {
         format!(
-            "Could not connect to qBittorrent at {}:{}. Is the Web UI enabled?",
+            "Could not connect to qBittorrent at {}:{}. Start qBittorrent and turn on its Web UI \
+             (Tools > Options > Web UI), or pick another client in Settings > Torrents.",
             self.settings.host, self.settings.port
         )
     }
@@ -932,7 +933,7 @@ mod tests {
         let http = Arc::new(FakeHttp::default());
         let e = qbit(http).test().await.unwrap_err();
         assert!(e.is_unreachable());
-        assert!(e.to_string().contains("Is the Web UI enabled?"));
+        assert!(e.to_string().contains("turn on its Web UI"));
     }
 
     #[tokio::test]

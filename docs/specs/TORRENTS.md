@@ -1286,7 +1286,7 @@ Group **Download location**:
 - Static note: "Note: This feature is only supported by aria2, Deluge (deluge-console), PicoTorrent, qBittorrent, Transmission (transmission-remote) and uTorrent." (shown for External client mode; hidden for API clients, which always honour the destination.)
 
 Group **BitTorrent client** (Taiga only had the External mode; Seiton adds a client selector first):
-- **Client**: select `Default application / custom application (external)` | `qBittorrent (Web API)` | `Transmission (RPC)`; default external. Non-external modes show a link "Configure connection..." (Clients tab).
+- **Client**: select `Default application / custom application (external)` | `qBittorrent (Web API)` | `Transmission (RPC)`; default qBittorrent (#35: no "Add torrent" dialog, saves into the anime folder; installs that saved `external` keep it). Non-external modes show a link "Configure connection..." (Clients tab).
 - External mode: checkbox "Open downloaded .torrent files" (default on); radio "Use the default application associated with .torrent files" (default) / "Use a custom application:"; path edit + browse button `...` ("Select Torrent Application", filter Executables); path edit enabled only when "custom" selected and "open" is on. Default path empty (D-3; Taiga's `C:\Program Files\qBittorrent\qbittorrent.exe` default is dropped, TOR-13).
 - Advanced (Advanced > Settings list, 11.5): `use_magnet`, `torrent_file_dir`, `archive_limit`.
 

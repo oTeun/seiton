@@ -2291,13 +2291,15 @@ impl TorrentService {
         kind: ClientKind,
         client: &dyn ClientBackend,
     ) -> Result<(), JobError> {
-        match client.test().await {
+        // The client's own "could not connect" text says how to fix it (#35).
+        let unreachable = match client.test().await {
             Ok(_) => return Ok(()),
             Err(ClientError::Auth) => {
                 return Err(JobError::Permanent("invalid username or password".into()));
             }
-            Err(_) => {}
-        }
+            Err(ClientError::Unreachable(m)) => Some(m),
+            Err(_) => None,
+        };
         let path = {
             let st = self.state();
             match kind {
@@ -2314,10 +2316,10 @@ impl TorrentService {
             if first {
                 this.emit(TorrentEvent::Notify(notify::client_offline(client.name())));
             }
-            JobError::Transient(
+            JobError::Transient(unreachable.clone().unwrap_or_else(|| {
                 "could not contact torrent client, verify your settings or make sure it's running"
-                    .into(),
-            )
+                    .into()
+            }))
         };
         if path.trim().is_empty() {
             return Err(offline(self));

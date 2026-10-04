@@ -24,6 +24,8 @@ pub struct PlayMenuState {
     pub episodes: Option<AnimeId>,
     /// NP-12: the now-playing candidate picker is open.
     pub candidates_open: bool,
+    /// Now Playing page: the Details section is expanded.
+    pub details_open: bool,
 }
 
 fn row(

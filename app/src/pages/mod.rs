@@ -1,6 +1,5 @@
 //! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
 
-mod about;
 mod anime;
 mod anime_episodes;
 mod autodl;
@@ -18,15 +17,7 @@ mod schedule;
 mod search;
 mod seasons;
 mod selection;
-mod settings;
-mod settings_appearance;
-mod settings_import;
-mod settings_library;
-mod settings_list;
-mod settings_more;
-mod settings_shortcuts;
-mod settings_system;
-mod settings_torrents;
+pub(crate) mod settings;
 mod statistics;
 mod torrent_find;
 mod torrents;
@@ -68,11 +59,11 @@ pub struct PageState {
     /// Play submenu of the context menu and the now-playing candidate picker (LIBR-06, NP-12).
     pub play: play_menu::PlayMenuState,
     /// Library settings section fields (MATCH-17, SET-LIB-02, SET-REC-04).
-    pub library_settings: settings_library::LibraryForm,
+    pub library_settings: settings::LibraryForm,
     /// Settings > Appearance font picker (UI-18).
-    pub fonts: settings_appearance::FontPicker,
+    pub fonts: settings::FontPicker,
     /// Settings > Shortcuts recording state (UI-21).
-    pub shortcuts: settings_shortcuts::ShortcutsState,
+    pub shortcuts: settings::ShortcutsState,
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
     pub history_remove: Option<i64>,
     /// Torrents page, filter editor, auto-downloader and find drawer (TOR-*).
@@ -93,7 +84,7 @@ impl PageState {
             list: list_actions::ListUi::new(window, cx),
             browser: Default::default(),
             play: Default::default(),
-            library_settings: settings_library::LibraryForm::new(window, cx),
+            library_settings: settings::LibraryForm::new(window, cx),
             fonts: Default::default(),
             shortcuts: Default::default(),
             history_remove: None,
@@ -289,10 +280,11 @@ impl Shell {
                 self.torrents_body(&theme, window, cx).into_any_element(),
                 true,
             ),
+            // The settings draw their own page list and scroll column (#36).
             Page::Settings => (
                 "Preferences".into(),
                 self.settings_body(&theme, window, cx).into_any_element(),
-                true,
+                false,
             ),
             Page::Anime(_) => unreachable!("drawn above"),
         };
@@ -361,18 +353,7 @@ impl Shell {
             Page::Library | Page::NowPlaying => {}
             Page::Torrents => self.torrents_page_opened(cx),
             Page::Anime(id) => self.anime_page_opened(id, window, cx),
-            Page::Settings => {
-                let s = self.state.read(cx).settings.clone();
-                self.pages
-                    .settings
-                    .sync_from(s.account.username.clone(), window, cx);
-                self.pages.settings.more.sync_from(&s, window, cx);
-                self.pages
-                    .list
-                    .sync_links(&s.list.external_links, window, cx);
-                self.pages.library_settings.sync_from(&s, window, cx);
-                self.sync_torrent_settings(window, cx);
-            }
+            Page::Settings => self.load_settings_fields(window, cx),
         }
     }
 

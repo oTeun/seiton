@@ -1,14 +1,11 @@
-//! Settings page (SET-*): account (browser login / token paste / public username), sync,
-//! application. Later sections (library, recognition, mpv, cache, proxy) are added with the
-//! Settings step of M3.
+//! Settings > Account & Sync (SET-ACC-*, SYNC-02): browser login, token paste, a public
+//! username for read-only use, and the synchronization switches.
 
-use seiton_ui::typography::ui_size;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
 use seiton_anilist::auth::{CLIENT_ID, client_secret};
@@ -16,107 +13,18 @@ use seiton_anilist::{
     AccessToken, AuthError, Callback, Grant, HttpConfig, LoopbackConfig, LoopbackServer,
     authorize_url, exchange_code, parse_pasted_token,
 };
-use seiton_core::TitleLanguage;
 use seiton_sync::AuthState;
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
-use seiton_ui::theme::{Theme, hairline, layout};
-use seiton_ui::toggle::toggle_switch;
+use seiton_ui::theme::Theme;
 
-use super::{section_title, text_field};
+use super::kit::Section;
 use crate::shell::Shell;
 use crate::state::AppState;
 
-/// Text fields of the settings page and login progress.
-pub struct SettingsForm {
-    pub username: Entity<InputState>,
-    pub token: Entity<InputState>,
-    pub login_busy: bool,
-    pub login_error: Option<String>,
-    pub more: super::settings_more::MoreForm,
-}
-
-impl SettingsForm {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let token = text_field(window, cx, "Paste an access token");
-        Self {
-            username: text_field(window, cx, "AniList username"),
-            token,
-            login_busy: false,
-            login_error: None,
-            more: super::settings_more::MoreForm::new(window, cx),
-        }
-    }
-
-    /// Load the current values into the fields.
-    pub fn sync_from(&self, user: String, window: &mut Window, cx: &mut Context<Shell>) {
-        self.username
-            .update(cx, |i, cx| i.set_value(user, window, cx));
-    }
-}
-
-/// A settings row: title and hint on the left, control on the right.
 /// SET-ACC-01: AniList's sign-up page.
 const SIGNUP_URL: &str = "https://anilist.co/signup";
-
-pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0))
-        .px(px(16.0))
-        .py(px(12.0))
-        .border_b_1()
-        .border_color(hairline(0.06))
-        .mb(px(-ROW_SEPARATOR_OVERLAP))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .child(SharedString::from(title.to_string())),
-                )
-                // An empty hint adds no line, so one-line rows centre their title.
-                .when(!hint.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(hint.to_string())),
-                    )
-                }),
-        )
-        .child(control)
-}
-
-/// Rows draw their separator as a bottom border and pull the next element up over it by this
-/// much. The last row's separator then lands on the card's own bottom border, where the card's
-/// overflow clip (which stops inside the border) hides it, so the card never shows a double
-/// line at the bottom (#11). Rows outside a card just sit 1px closer together.
-pub(crate) const ROW_SEPARATOR_OVERLAP: f32 = 1.0;
-
-pub(crate) fn settings_card(theme: &Theme) -> Div {
-    div()
-        // Clip the last row's separator; never shrink below the content (overflow-hidden items
-        // otherwise have a zero minimum size in flex columns).
-        .overflow_hidden()
-        .flex_shrink_0()
-        .w_full()
-        .max_w(px(layout::CONTENT_MAX_W))
-        .rounded(px(layout::PANEL_RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface_card)
-}
 
 impl Shell {
     fn save_token_and_login(&mut self, token: AccessToken, cx: &mut Context<Self>) {
@@ -245,32 +153,11 @@ impl Shell {
         });
     }
 
-    fn toggle(
+    pub(super) fn settings_account(
         &mut self,
         theme: &Theme,
-        key: &'static str,
-        on: bool,
-        set: fn(&mut seiton_store::Settings, bool),
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        toggle_switch(theme, key, on)
-            .id(ElementId::from(SharedString::from(format!("{key}-switch"))))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    set(&mut s.settings, !on);
-                    s.save_settings();
-                    cx.notify();
-                })
-            }))
-            .into_any_element()
-    }
-
-    pub(crate) fn settings_body(
-        &mut self,
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Vec<Section> {
         let state = self.state.read(cx);
         let settings = state.settings.clone();
         let auth = state.auth.clone();
@@ -360,166 +247,56 @@ impl Shell {
             .on_click(cx.listener(|this, _, window, cx| this.use_pasted_token(window, cx)))
             .into_any_element();
 
-        let mut account = settings_card(theme)
-            .child(setting_row(
+        let account = Section::new("AniList account")
+            .keywords("login log in logout sign up")
+            .row(
                 theme,
                 "AniList account",
                 "Edits sync to AniList; everything also works offline.",
                 account_status,
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Access token",
                 "Alternative to the browser login: paste an AniList access token.",
                 field(&token, use_token),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Public list",
                 "Without logging in, read this user's public list (read-only).",
                 field(&username, save_user),
-            ));
-        if let Some(e) = error.or(expired_hint) {
-            account = account.child(div().p(px(12.0)).child(notice_chip(theme, false, e)));
-        }
+            )
+            .when_some(error.or(expired_hint), |s, e| {
+                s.child(div().p(px(12.0)).child(notice_chip(theme, false, e)))
+            });
 
         // ---- sync ----
-        let sync = settings_card(theme)
-            .child(setting_row(
+        let sync = Section::new("Synchronization")
+            .row(
                 theme,
                 "Synchronize automatically",
                 "Send changes to AniList as soon as possible.",
-                self.toggle(
+                self.setting_toggle(
                     theme,
                     "sync-enabled",
                     settings.account.sync_enabled,
                     |s, v| s.account.sync_enabled = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Synchronize at startup",
                 "Download your list when Seiton starts.",
-                self.toggle(
+                self.setting_toggle(
                     theme,
                     "sync-startup",
                     settings.account.sync_at_startup,
                     |s, v| s.account.sync_at_startup = v,
                     cx,
                 ),
-            ));
-
-        // ---- application ----
-        let lang = settings.app.title_language;
-        let open = self.select_open == Some("title-language");
-        let languages = [
-            (TitleLanguage::Romaji, "Romaji"),
-            (TitleLanguage::English, "English"),
-            (TitleLanguage::Native, "Native"),
-        ];
-        let current = languages
-            .iter()
-            .find(|(l, _)| *l == lang)
-            .map_or("Romaji", |(_, n)| n);
-        let language_select = div()
-            .relative()
-            .w(px(160.0))
-            .child(
-                select_trigger(theme, current, open)
-                    .id("language-select")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_open = if this.select_open == Some("title-language") {
-                            None
-                        } else {
-                            Some("title-language")
-                        };
-                        cx.notify();
-                    })),
-            )
-            .when(open, |el| {
-                let card = popover_card(theme)
-                    .w(px(160.0))
-                    .children(languages.map(|(l, name)| {
-                        select_row(theme, name, l == lang)
-                            .id(ElementId::from(SharedString::from(format!(
-                                "language-{name}"
-                            ))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_open = None;
-                                this.state.update(cx, |s, cx| {
-                                    s.settings.app.title_language = l;
-                                    s.save_settings();
-                                    s.reload_list();
-                                    cx.notify();
-                                });
-                            }))
-                    }));
-                el.child(float(
-                    "language-menu",
-                    card,
-                    34.0,
-                    Shell::dismiss_select(cx),
-                ))
-            })
-            .into_any_element();
-        let app = settings_card(theme)
-            .child(setting_row(
-                theme,
-                "Title language",
-                "How anime titles are displayed.",
-                language_select,
-            ))
-            .child(setting_row(
-                theme,
-                "Close to tray",
-                "Keep running in the tray when the window is closed.",
-                self.toggle(
-                    theme,
-                    "close-tray",
-                    settings.app.close_to_tray,
-                    |s, v| s.app.close_to_tray = v,
-                    cx,
-                ),
-            ))
-            .child(setting_row(
-                theme,
-                "Minimize to tray",
-                "Hide the window in the tray when minimized.",
-                self.toggle(
-                    theme,
-                    "min-tray",
-                    settings.app.minimize_to_tray,
-                    |s, v| s.app.minimize_to_tray = v,
-                    cx,
-                ),
-            ))
-            .child(setting_row(
-                theme,
-                "Start minimized",
-                "Start in the tray.",
-                self.toggle(
-                    theme,
-                    "start-min",
-                    settings.app.start_minimized,
-                    |s, v| s.app.start_minimized = v,
-                    cx,
-                ),
-            ));
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(section_title(theme, "Account"))
-            .child(account)
-            .child(section_title(theme, "Synchronization"))
-            .child(sync)
-            .child(section_title(theme, "Application"))
-            .child(app)
-            .child(self.settings_appearance(theme, window, cx))
-            .child(self.settings_list(theme, cx))
-            .child(self.settings_more(theme, cx))
-            .child(self.settings_torrents(theme, window, cx))
+            );
+        vec![account, sync]
     }
 }

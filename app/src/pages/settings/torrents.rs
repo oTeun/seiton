@@ -1,12 +1,12 @@
-//! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part):
-//! discovery (11.1), downloads (11.2), clients with keyring passwords and Test (11.4),
-//! filters (11.3, `torrents_filters.rs`), advanced values (11.5) and the torrent caches
-//! (11.6). Values save immediately; text fields save with their card's Save button.
+//! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part), one
+//! tab each: discovery (11.1), downloads (11.2) with the advanced values (11.5), clients with
+//! keyring passwords and Test (11.4), filters (11.3, `torrents_filters.rs`) and the torrent
+//! caches (11.6). Values save immediately; text fields save with their card's Save button.
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Window, div, px,
 };
 use gpui_base::input::InputState;
 use seiton_torrent::TorrentSettings;
@@ -18,10 +18,10 @@ use seiton_ui::input::text_input;
 use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
 
-use super::section_title;
-use super::settings::{setting_row, settings_card};
-use super::text_field;
-use super::torrents::{caption, read_input, select_box, set_input};
+use super::TorrentTab;
+use super::kit::{Section, card_actions};
+use crate::pages::text_field;
+use crate::pages::torrents::{caption, read_input, select_box, set_input};
 use crate::shell::Shell;
 use crate::torrents::{QBT_SECRET, TRANSMISSION_SECRET};
 
@@ -410,12 +410,12 @@ impl Shell {
         self.tor_message("Download settings saved.", cx);
     }
 
-    pub(crate) fn settings_torrents(
+    /// The sections of every tab, each with its tab.
+    pub(super) fn settings_torrents(
         &mut self,
         theme: &Theme,
-        _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Vec<(TorrentTab, Section)> {
         let (s, sources) = {
             let t = &self.state.read(cx).torrent;
             (t.settings.clone(), t.sources.clone())
@@ -481,8 +481,10 @@ impl Shell {
         );
         let custom_sources: Vec<FeedSource> =
             sources.iter().filter(|s| !s.builtin).cloned().collect();
-        let mut discovery = settings_card(theme)
-            .child(setting_row(
+        let mut discovery = Section::new("Feeds")
+            .keywords("rss nyaa source search check interval")
+            .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
+            .row(
                 theme,
                 "RSS feed for checking new releases",
                 "Nyaa is the default. Test fetches the feed once.",
@@ -497,21 +499,21 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| this.test_current_feed(cx))),
                     )
                     .into_any_element(),
-            ))
+            )
             .children(feed_test.map(|t| div().px(px(16.0)).py(px(6.0)).child(caption(theme, t))))
-            .child(setting_row(
+            .row(
                 theme,
                 "RSS feed for searching releases for a title",
                 "Used by the search box on the Torrents page.",
                 search_sel,
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Custom search URL",
                 "Overrides the search feed when set; %title% is replaced by the title.",
                 field(&self.pages.torrents.settings.search_override, 320.0),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Check new torrents automatically",
                 "Check the feed in the background.",
@@ -522,36 +524,30 @@ impl Shell {
                     |s, v| s.discovery.auto_check = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Interval (minutes)",
                 "10 to 3600 minutes.",
                 field(&self.pages.torrents.settings.interval, 100.0),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "When there are new torrents",
                 "Notify, or download the selected torrents at once. Notifications can be turned \
                  off under Notifications > Torrents.",
                 new_action,
-            ))
+            )
             .child(
-                div()
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .child(
-                        btn_primary(theme, "Save")
-                            .id("st-save-discovery")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_discovery_fields(cx))),
-                    ),
+                card_actions().child(
+                    btn_primary(theme, "Save")
+                        .id("st-save-discovery")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_discovery_fields(cx))),
+                ),
             );
         for src in custom_sources {
             let id = src.id.clone();
-            discovery = discovery.child(setting_row(
+            discovery = discovery.row(
                 theme,
                 &src.name,
                 src.search_url.as_deref().unwrap_or(&src.latest_url),
@@ -565,9 +561,9 @@ impl Shell {
                         cx.notify();
                     }))
                     .into_any_element(),
-            ));
+            );
         }
-        discovery = discovery.child(setting_row(
+        discovery = discovery.row(
             theme,
             "Add a custom feed",
             "Any RSS feed; a URL with %title% can also search.",
@@ -581,7 +577,7 @@ impl Shell {
                     cx.listener(|this, _, window, cx| this.add_custom_source(window, cx)),
                 ))
                 .into_any_element(),
-        ));
+        );
 
         // ---- downloads (11.2) ----
         let client = s.download.client;
@@ -644,8 +640,10 @@ impl Shell {
         let fallback_on = use_folder && s.download.fallback_on_folder;
         let folder_input = self.pages.torrents.settings.fallback_folder.clone();
         let app_input = self.pages.torrents.settings.app_path.clone();
-        let mut downloads = settings_card(theme)
-            .child(setting_row(
+        let mut downloads = Section::new("Downloads")
+            .keywords("folder magnet client queue")
+            .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
+            .row(
                 theme,
                 "Download queue order",
                 "How marked torrents are queued.",
@@ -656,8 +654,8 @@ impl Shell {
                     .child(sort_sel)
                     .child(order_sel)
                     .into_any_element(),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Use anime folders as the download folder",
                 "Torrents of a known anime go to its folder.",
@@ -668,9 +666,9 @@ impl Shell {
                     |s, v| s.download.use_anime_folder = v,
                     cx,
                 ),
-            ))
+            )
             .when(use_folder, |el| {
-                el.child(setting_row(
+                el.row(
                     theme,
                     "If no anime folder is set, use this folder instead",
                     "Otherwise the client's default folder is used.",
@@ -681,10 +679,10 @@ impl Shell {
                         |s, v| s.download.fallback_on_folder = v,
                         cx,
                     ),
-                ))
+                )
             })
             .when(fallback_on, |el| {
-                el.child(setting_row(
+                el.row(
                     theme,
                     "Download folder",
                     "",
@@ -704,8 +702,8 @@ impl Shell {
                             }),
                         ))
                         .into_any_element(),
-                ))
-                .child(setting_row(
+                )
+                .row(
                     theme,
                     "Create a subfolder using the anime title as its name",
                     "Template below (default %romaji%).",
@@ -716,18 +714,18 @@ impl Shell {
                         |s, v| s.download.create_subfolder = v,
                         cx,
                     ),
-                ))
+                )
             })
-            .child(setting_row(
+            .row(
                 theme,
                 "BitTorrent client",
                 "qBittorrent (recommended) and Transmission are reached over their web \
                  interfaces, so downloads start right away in the anime folder.",
                 client_sel,
-            ));
+            );
         if client == ClientKind::External {
             downloads = downloads
-                .child(setting_row(
+                .row(
                     theme,
                     "Open downloaded .torrent files",
                     "Hand torrents to the application below.",
@@ -738,10 +736,10 @@ impl Shell {
                         |s, v| s.download.external.open = v,
                         cx,
                     ),
-                ))
-                .child(setting_row(theme, "Application", "", mode_sel))
+                )
+                .row(theme, "Application", "", mode_sel)
                 .when(s.download.external.mode == ExternalMode::Custom, |el| {
-                    el.child(setting_row(
+                    el.row(
                         theme,
                         "Custom application",
                         "Executable and extra arguments.",
@@ -762,7 +760,7 @@ impl Shell {
                                 }),
                             ))
                             .into_any_element(),
-                    ))
+                    )
                 })
                 .child(div().px(px(16.0)).py(px(6.0)).child(caption(
                     theme,
@@ -772,7 +770,7 @@ impl Shell {
                 )));
         }
         downloads = downloads
-            .child(setting_row(
+            .row(
                 theme,
                 "Use magnet links if available",
                 "Advanced: prefer magnets over .torrent files.",
@@ -783,45 +781,41 @@ impl Shell {
                     |s, v| s.download.use_magnet = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Download path for .torrent files",
                 "Advanced: empty keeps them in the data folder.",
                 field(&self.pages.torrents.settings.torrent_dir, 280.0),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Subfolder name",
                 "Advanced: format string for the anime subfolder.",
                 field(&self.pages.torrents.settings.subfolder_template, 200.0),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Archive limit",
                 "Advanced: how many handled torrents to remember (0 = this session only).",
                 field(&self.pages.torrents.settings.archive_limit, 100.0),
-            ))
+            )
             .child(
-                div()
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .child(
-                        btn_primary(theme, "Save")
-                            .id("st-save-downloads")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_download_fields(cx))),
-                    ),
+                card_actions().child(
+                    btn_primary(theme, "Save")
+                        .id("st-save-downloads")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_download_fields(cx))),
+                ),
             );
 
         // ---- clients (11.4) ----
         let f = self.pages.torrents.settings.clone();
         let qbt = &s.clients.qbittorrent;
         let tr = &s.clients.transmission;
-        let clients = settings_card(theme)
-            .child(setting_row(
+        let clients = Section::new("Clients")
+            .keywords("qbittorrent transmission web ui rpc password")
+            .when_some(message, |s, m| s.notice(caption(theme, m)))
+            .row(
                 theme,
                 "qBittorrent",
                 "Web UI address and login. Enable the Web UI in qBittorrent's options.",
@@ -832,8 +826,8 @@ impl Shell {
                     .child(field(&f.qbt_host, 160.0))
                     .child(field(&f.qbt_port, 80.0))
                     .into_any_element(),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "qBittorrent login",
                 "The password is kept in the system keyring.",
@@ -847,8 +841,8 @@ impl Shell {
                         cx.listener(|this, _, _, cx| this.clear_client_password(QBT_SECRET, cx)),
                     ))
                     .into_any_element(),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "qBittorrent category and tags",
                 "Optional.",
@@ -859,14 +853,14 @@ impl Shell {
                     .child(field(&f.qbt_category, 120.0))
                     .child(field(&f.qbt_tags, 180.0))
                     .into_any_element(),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "qBittorrent executable",
                 "Started when the Web UI cannot be reached (optional).",
                 field(&f.qbt_path, 300.0),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Add paused",
                 "",
@@ -877,8 +871,8 @@ impl Shell {
                     |s, v| s.clients.qbittorrent.add_paused = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Automatic Torrent Management",
                 "Let qBittorrent choose the save path by category.",
@@ -889,8 +883,8 @@ impl Shell {
                     |s, v| s.clients.qbittorrent.auto_tmm = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Sequential download",
                 "",
@@ -901,8 +895,8 @@ impl Shell {
                     |s, v| s.clients.qbittorrent.sequential = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Test connection",
                 qbt_test
@@ -914,8 +908,8 @@ impl Shell {
                         this.test_client(ClientKind::QBittorrent, window, cx)
                     }))
                     .into_any_element(),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Transmission",
                 "RPC address and login.",
@@ -926,8 +920,8 @@ impl Shell {
                     .child(field(&f.tr_host, 160.0))
                     .child(field(&f.tr_port, 80.0))
                     .into_any_element(),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Transmission login",
                 "The password is kept in the system keyring.",
@@ -945,14 +939,14 @@ impl Shell {
                             })),
                     )
                     .into_any_element(),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Transmission executable",
                 "Started when RPC cannot be reached (optional).",
                 field(&f.tr_path, 300.0),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Use HTTPS",
                 "",
@@ -963,8 +957,8 @@ impl Shell {
                     |s, v| s.clients.transmission.tls = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Test connection",
                 tr_test
@@ -976,25 +970,17 @@ impl Shell {
                         this.test_client(ClientKind::Transmission, window, cx)
                     }))
                     .into_any_element(),
-            ))
+            )
             .child(
-                div()
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .child(
-                        btn_primary(theme, "Save")
-                            .id("st-save-clients")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_clients(cx);
-                                let f = &this.pages.torrents.settings;
-                                let (a, b) = (f.qbt_pass.clone(), f.tr_pass.clone());
-                                set_input(&a, "", window, cx);
-                                set_input(&b, "", window, cx);
-                            })),
-                    ),
+                card_actions().child(btn_primary(theme, "Save").id("st-save-clients").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.save_clients(cx);
+                        let f = &this.pages.torrents.settings;
+                        let (a, b) = (f.qbt_pass.clone(), f.tr_pass.clone());
+                        set_input(&a, "", window, cx);
+                        set_input(&b, "", window, cx);
+                    }),
+                )),
             );
 
         // ---- cache (11.6) ----
@@ -1015,8 +1001,9 @@ impl Shell {
                 }))
                 .into_any_element()
         };
-        let caches = settings_card(theme)
-            .child(setting_row(
+        let caches = Section::new("Torrent caches")
+            .keywords("clear")
+            .row(
                 theme,
                 "Torrent files",
                 &format!(
@@ -1025,14 +1012,14 @@ impl Shell {
                     format_size(stats.torrent_files.1)
                 ),
                 clear("st-clear-files", 0, cx),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Torrent history",
                 &format!("{} item(s)", stats.history),
                 clear("st-clear-history", 1, cx),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Torrent feed cache",
                 &format!(
@@ -1041,8 +1028,8 @@ impl Shell {
                     format_size(stats.feed_cache.1)
                 ),
                 clear("st-clear-feeds", 2, cx),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Torrent search cache",
                 &format!(
@@ -1051,23 +1038,18 @@ impl Shell {
                     format_size(stats.search_cache.1)
                 ),
                 clear("st-clear-search", 3, cx),
-            ));
+            );
 
-        let filters = self.torrent_filters_section(theme, cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(section_title(theme, "Torrents · Discovery"))
-            .child(discovery)
-            .children(message.map(|m| caption(theme, m)))
-            .child(section_title(theme, "Torrents · Downloads"))
-            .child(downloads)
-            .child(section_title(theme, "Torrents · Clients"))
-            .child(clients)
-            .child(section_title(theme, "Torrents · Filters"))
-            .child(filters)
-            .child(section_title(theme, "Torrents · Cache"))
-            .child(caches)
+        let filters = Section::new("Filters")
+            .keywords("filter prefer discard")
+            .bare()
+            .child(self.torrent_filters_section(theme, cx));
+        vec![
+            (TorrentTab::Discovery, discovery),
+            (TorrentTab::Downloads, downloads),
+            (TorrentTab::Clients, clients),
+            (TorrentTab::Filters, filters),
+            (TorrentTab::Cache, caches),
+        ]
     }
 }

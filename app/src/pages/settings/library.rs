@@ -1,28 +1,26 @@
-//! Library settings section: scanning and watching (LIBR-05/07, SET-LIB-02), minimum file
-//! size (SET-ADV-02), list highlights (SET-APP-04), recognition notifications (SET-REC-04,
-//! NP-13) and matching / episode rules (MATCH-17).
+//! Settings > Library: folders (SET-LIB-01), scanning and watching (LIBR-05/07, SET-LIB-02),
+//! minimum file size (SET-ADV-02), recognition and list update triggers (SET-REC-01..03) and
+//! matching / episode rules (MATCH-17).
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
 use seiton_store::Settings;
-use seiton_store::settings::{DEFAULT_NOTIFY_FORMAT, HydrationRule, MatchRule};
+use seiton_store::settings::{DEFAULT_NOTIFY_FORMAT, EpisodeAhead, HydrationRule, MatchRule};
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::Icon;
 use seiton_ui::input::text_input;
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
-use seiton_ui::typography::ui_size;
 
-use super::section_title;
-use super::settings::{setting_row, settings_card};
+use super::kit::{Section, card_actions, card_hint};
 use crate::shell::Shell;
 
-/// Text fields of the section.
+/// Text fields of the page (and the notification text on General).
 pub struct LibraryForm {
     pub rescan: Entity<InputState>,
     pub min_size: Entity<InputState>,
@@ -38,7 +36,7 @@ pub struct LibraryForm {
 
 impl LibraryForm {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let mut f = |p: &str| super::text_field(window, cx, p);
+        let mut f = |p: &str| crate::pages::text_field(window, cx, p);
         Self {
             rescan: f("30"),
             min_size: f("10"),
@@ -84,7 +82,9 @@ fn read(e: &Entity<InputState>, cx: &Context<Shell>) -> String {
 }
 
 impl Shell {
-    fn lib_toggle(
+    /// A library switch: saves, restarts the folder watcher when needed and refreshes what
+    /// depends on the library.
+    pub(super) fn lib_toggle(
         &mut self,
         theme: &Theme,
         key: &'static str,
@@ -108,7 +108,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn save_library_numbers(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_library_numbers(&mut self, cx: &mut Context<Self>) {
         let f = &self.pages.library_settings;
         let (rescan, size, format) = (
             read(&f.rescan, cx),
@@ -141,6 +141,58 @@ impl Shell {
             }
             cx.notify();
         });
+    }
+
+    /// Pick folders and add them to the library (Settings and the Library page).
+    pub(crate) fn add_library_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add library folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.state
+                    .update(cx, |s, cx| s.add_library_folders(paths, cx));
+            });
+        })
+        .detach();
+    }
+
+    fn save_recognition(&mut self, cx: &mut Context<Self>) {
+        let f = &self.pages.settings.more;
+        let (poll, delay, percent) = (read(&f.poll, cx), read(&f.delay, cx), read(&f.percent, cx));
+        let parse =
+            |s: &str, lo: u32, hi: u32| s.parse::<u32>().ok().filter(|v| (lo..=hi).contains(v));
+        // An empty delay turns the countdown off (#36).
+        let delay = if delay.is_empty() {
+            Some(None)
+        } else {
+            parse(&delay, 0, 3600).map(Some)
+        };
+        match (parse(&poll, 1, 60), delay, parse(&percent, 1, 100)) {
+            (Some(p), Some(d), Some(pc)) => {
+                self.pages.settings.more.error = None;
+                self.update_settings(cx, |s| {
+                    s.recognition.poll_interval_secs = p;
+                    s.recognition.update_delay_secs = d;
+                    s.recognition.percent_threshold = pc as u8;
+                });
+                self.state
+                    .update(cx, |s, _| s.flash("Recognition settings saved.", false));
+            }
+            _ => {
+                self.pages.settings.more.error = Some(
+                    "Poll interval must be 1-60 s, delay empty or 0-3600 s and percent 1-100."
+                        .into(),
+                );
+                cx.notify();
+            }
+        }
     }
 
     fn add_match_rule(&mut self, cx: &mut Context<Self>) {
@@ -186,15 +238,15 @@ impl Shell {
         });
     }
 
-    pub(crate) fn settings_library(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings_library(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
         let rule_errors = self.state.read(cx).lib.rule_errors.clone();
         let f = &self.pages.library_settings;
-        let (rescan, min_size, format) = (
-            f.rescan.clone(),
-            f.min_size.clone(),
-            f.notify_format.clone(),
-        );
+        let (rescan, min_size) = (f.rescan.clone(), f.min_size.clone());
         let (rp, ri) = (f.rule_pattern.clone(), f.rule_id.clone());
         let (hp, hi, he, hk) = (
             f.hyd_pattern.clone(),
@@ -203,10 +255,62 @@ impl Shell {
             f.hyd_kind.clone(),
         );
         let error = f.error.clone();
+        let more = &self.pages.settings.more;
+        let (poll, delay, percent) = (more.poll.clone(), more.delay.clone(), more.percent.clone());
+        let rec_error = more.error.clone();
         let field = |e: &Entity<InputState>, w: f32| div().w(px(w)).child(text_input(theme, e));
 
-        let scanning = settings_card(theme)
-            .child(setting_row(
+        // ---- folders ----
+        let mut folders = Section::new("Folders").keywords("library add remove");
+        if s.library.folders.is_empty() {
+            folders = folders.child(card_hint(
+                theme,
+                "No folders yet. Seiton finds and plays episodes from these folders.",
+            ));
+        }
+        for (i, f) in s.library.folders.iter().cloned().enumerate() {
+            let missing = !f.exists();
+            folders = folders.row(
+                theme,
+                &f.display().to_string(),
+                if missing {
+                    "Not available right now (unmounted?)"
+                } else {
+                    ""
+                },
+                icon_button(theme, Icon::Trash, true)
+                    .id(ElementId::from(SharedString::from(format!(
+                        "lib-remove-{i}"
+                    ))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state
+                            .update(cx, |s, cx| s.remove_library_folder(&f, cx))
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let folders = folders.child(
+            card_actions()
+                .when(!s.library.folders.is_empty(), |el| {
+                    el.child(
+                        btn_ghost(theme, "Scan now")
+                            .id("lib-scan")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.rebuild_library(cx))
+                            })),
+                    )
+                })
+                .child(
+                    btn_ghost(theme, "Add folder...")
+                        .id("lib-add")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_library_folder(cx))),
+                ),
+        );
+
+        // ---- scanning ----
+        let scanning = Section::new("Scanning")
+            .when_some(error, |s, e| s.notice(notice_chip(theme, false, e)))
+            .row(
                 theme,
                 "Scan at startup",
                 "Look for new and changed files when Seiton starts.",
@@ -217,8 +321,8 @@ impl Shell {
                     |s, v| s.library.scan_at_startup = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Watch library folders",
                 "Rescan automatically when files are added, renamed or removed.",
@@ -229,155 +333,151 @@ impl Shell {
                     |s, v| s.library.watch_folders = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Rescan every (minutes)",
                 "Periodic scan for changes; 0 turns it off.",
                 field(&rescan, 90.0).into_any_element(),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
                 "Minimum file size (MiB)",
                 "Smaller video files are treated as samples and skipped.",
                 field(&min_size, 90.0).into_any_element(),
-            ))
-            .child(setting_row(
-                theme,
-                "Notification text",
-                "%title%, %episode%, %total%, %group%, %resolution% and %file% are replaced.",
-                field(&format, 260.0).into_any_element(),
-            ))
+            )
             .child(
-                div()
-                    .px(px(16.0))
-                    .py(px(10.0))
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .child(
-                        btn_ghost(theme, "Save")
-                            .id("lib-save")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_library_numbers(cx))),
-                    ),
+                card_actions().child(
+                    btn_ghost(theme, "Save")
+                        .id("lib-save")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_library_numbers(cx))),
+                ),
             );
 
-        let list = settings_card(theme)
-            .child(setting_row(
+        // ---- recognition ----
+        let recognition = Section::new("Recognition")
+            .keywords("mpv update list watched detect")
+            .when_some(rec_error, |s, e| s.notice(notice_chip(theme, false, e)))
+            .row(
                 theme,
-                "Highlight available episodes",
-                "Rows whose next episode is in the library are highlighted.",
-                self.lib_toggle(
+                "Detect media playing in mpv",
+                "Seiton recognizes episodes you play in mpv and updates your list.",
+                self.setting_toggle(
                     theme,
-                    "lib-highlight",
-                    s.library.highlight_available,
-                    |s, v| s.library.highlight_available = v,
+                    "rec-enabled",
+                    s.recognition.detection_enabled,
+                    |s, v| s.recognition.detection_enabled = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
-                "List them first",
-                "Float highlighted rows to the top of the list.",
-                self.lib_toggle(
+                "Update after watching (percent)",
+                "Update the list once this much of the episode was watched.",
+                field(&percent, 90.0).into_any_element(),
+            )
+            .row(
+                theme,
+                "Or after (seconds)",
+                "Optional countdown that also updates; empty is off, 0 updates at once.",
+                field(&delay, 90.0).into_any_element(),
+            )
+            .row(
+                theme,
+                "Check for mpv every (seconds)",
+                "How often Seiton looks for a running mpv, 1-60.",
+                field(&poll, 90.0).into_any_element(),
+            )
+            .row(
+                theme,
+                "Wait for mpv to close",
+                "Update only after the player is closed.",
+                self.setting_toggle(
                     theme,
-                    "lib-float",
-                    s.library.float_available,
-                    |s, v| s.library.float_available = v,
+                    "rec-wait-close",
+                    s.recognition.wait_for_close,
+                    |s, v| s.recognition.wait_for_close = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
-                "Show episodes in the library",
-                "Progress bars mark the episodes you have.",
-                self.lib_toggle(
+                "Pause the countdown while paused",
+                "Stop counting down while playback is paused.",
+                self.setting_toggle(
                     theme,
-                    "lib-progress-avail",
-                    s.library.progress_available,
-                    |s, v| s.library.progress_available = v,
+                    "rec-pause",
+                    s.recognition.pause_countdown_while_paused,
+                    |s, v| s.recognition.pause_countdown_while_paused = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
-                "Show aired episodes",
-                "Progress bars show how far a current anime has aired.",
-                self.lib_toggle(
+                "Ask before updating",
+                "Show Update / Cancel instead of updating automatically.",
+                self.setting_toggle(
                     theme,
-                    "lib-progress-aired",
-                    s.library.progress_aired,
-                    |s, v| s.library.progress_aired = v,
+                    "rec-confirm",
+                    s.recognition.ask_confirmation,
+                    |s, v| s.recognition.ask_confirmation = v,
                     cx,
                 ),
-            ));
-
-        let notify = settings_card(theme)
-            .child(setting_row(
+            )
+            .row(
                 theme,
-                "Notify when recognized",
-                "Show a notification for each episode Seiton recognizes.",
-                self.lib_toggle(
+                "Ignore files outside library folders",
+                "Only update for files inside your library folders.",
+                self.setting_toggle(
                     theme,
-                    "rec-notify-ok",
-                    s.recognition.notify_recognized,
-                    |s, v| s.recognition.notify_recognized = v,
+                    "rec-library-only",
+                    s.recognition.ignore_outside_library,
+                    |s, v| s.recognition.ignore_outside_library = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
+            )
+            .row(
                 theme,
-                "Notify when not recognized",
-                "Show a notification when a playing file matches nothing on your list.",
-                self.lib_toggle(
+                "Episode ahead of the next one",
+                "When the playing episode skips ahead of your progress.",
+                self.choice(
                     theme,
-                    "rec-notify-fail",
-                    s.recognition.notify_not_recognized,
-                    |s, v| s.recognition.notify_not_recognized = v,
+                    "rec-ahead",
+                    &[
+                        (EpisodeAhead::Confirm, "Ask to confirm"),
+                        (EpisodeAhead::Allow, "Update anyway"),
+                        (EpisodeAhead::Ignore, "Ignore"),
+                    ],
+                    s.recognition.episode_ahead,
+                    |s, v| s.recognition.episode_ahead = v,
                     cx,
                 ),
-            ))
-            .child(setting_row(
-                theme,
-                "Show Seiton when recognized",
-                "Bring the window forward to the now-playing bar.",
-                self.lib_toggle(
-                    theme,
-                    "rec-show-ok",
-                    s.recognition.show_on_recognized,
-                    |s, v| s.recognition.show_on_recognized = v,
-                    cx,
+            )
+            .child(
+                card_actions().child(
+                    btn_ghost(theme, "Save numbers")
+                        .id("rec-save")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_recognition(cx))),
                 ),
-            ))
-            .child(setting_row(
-                theme,
-                "Show Seiton when not recognized",
-                "Bring the window forward to pick the right anime.",
-                self.lib_toggle(
-                    theme,
-                    "rec-show-fail",
-                    s.recognition.show_on_not_recognized,
-                    |s, v| s.recognition.show_on_not_recognized = v,
-                    cx,
-                ),
-            ));
+            );
 
         // ---- rules ----
-        let mut rules = settings_card(theme);
-        let hint = |t: String| {
-            div()
-                .px(px(16.0))
-                .py(px(8.0))
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .child(t)
-        };
-        rules = rules.child(hint(
-            "Matching rules: files whose full path (with / separators) matches the regex belong to the anime. Episode rules: for file names matching the regex, the episode is the expression ($1 = first group; + - * / and calc(...) allowed); kind is main, special or nc."
-                .into(),
-        ));
+        let mut rules = Section::new("Matching rules")
+            .keywords("regex episode rule")
+            .children(
+                rule_errors
+                    .into_iter()
+                    .map(|e| div().p(px(12.0)).child(notice_chip(theme, true, e))),
+            )
+            .child(card_hint(
+                theme,
+                "Matching rules: files whose full path (with / separators) matches the regex \
+                 belong to the anime. Episode rules: for file names matching the regex, the \
+                 episode is the expression ($1 = first group; + - * / and calc(...) allowed); \
+                 kind is main, special or nc.",
+            ));
         for (i, r) in s.library.match_rules.iter().enumerate() {
-            rules = rules.child(setting_row(
+            rules = rules.row(
                 theme,
                 &r.pattern,
                 &format!("Anime #{}", r.media_id),
@@ -393,9 +493,9 @@ impl Shell {
                         })
                     }))
                     .into_any_element(),
-            ));
+            );
         }
-        rules = rules.child(setting_row(
+        rules = rules.row(
             theme,
             "New matching rule",
             "Path regex and AniList id.",
@@ -411,14 +511,14 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.add_match_rule(cx))),
                 )
                 .into_any_element(),
-        ));
+        );
         for (i, r) in s.library.hydration_rules.iter().enumerate() {
             let target = if r.media_id == 0 {
                 "any anime".to_string()
             } else {
                 format!("anime #{}", r.media_id)
             };
-            rules = rules.child(setting_row(
+            rules = rules.row(
                 theme,
                 &r.pattern,
                 &format!(
@@ -438,9 +538,9 @@ impl Shell {
                         })
                     }))
                     .into_any_element(),
-            ));
+            );
         }
-        rules = rules.child(setting_row(
+        rules = rules.row(
             theme,
             "New episode rule",
             "File name regex, anime id (optional), episode, kind.",
@@ -458,27 +558,9 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.add_hydration_rule(cx))),
                 )
                 .into_any_element(),
-        ));
+        );
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(section_title(theme, "Library scanning"));
-        if let Some(e) = error {
-            body = body.child(notice_chip(theme, false, e));
-        }
-        body = body
-            .child(scanning)
-            .child(section_title(theme, "Anime list"))
-            .child(list)
-            .child(section_title(theme, "Recognition notifications"))
-            .child(notify)
-            .child(section_title(theme, "Matching rules"));
-        for e in rule_errors {
-            body = body.child(notice_chip(theme, true, e));
-        }
-        body.child(rules)
+        vec![folders, scanning, recognition, rules]
     }
 }
 

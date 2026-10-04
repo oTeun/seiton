@@ -27,14 +27,19 @@ jobs:
   build:
     name: Windows installer + portable zip
     if: github.event_name != 'pull_request' || github.event.action != 'closed'
-    runs-on: windows-latest
+    # Self-hosted Windows runner (CONTRIBUTING.md, "CI runner"); `target/` stays between runs.
+    runs-on: [self-hosted, windows, x64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
       # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release
+
+      # The checkout no longer wipes the work tree, so drop the previous run's files.
+      - name: Clean dist
+        shell: pwsh
+        run: if (Test-Path dist) { Remove-Item -Recurse -Force dist }
 
       - name: Version
         shell: pwsh
@@ -87,7 +92,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress | Out-Null
+            throw "Inno Setup 6 is not installed on the runner machine (winget install JRSoftware.InnoSetup)"
           }
           # VersionInfoVersion must be numeric (a.b.c), so drop any pre-release suffix.
           $numeric = ($env:VERSION -split '-')[0]
@@ -138,8 +143,11 @@ jobs:
   cleanup:
     name: Delete PR prerelease
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, windows, x64]
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release delete "pr-${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --yes --cleanup-tag || true
+        shell: pwsh
+        run: |
+          gh release delete "pr-${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --yes --cleanup-tag
+          exit 0

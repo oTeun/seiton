@@ -20,27 +20,19 @@ through a pull request. Releases are cut by hand (see "Releases" below).
      one. Changes with no user-visible effect say so (for example "Not user-visible: CI only").
    - No workflow runs on pull requests by default. Run fmt, clippy and the tests locally, or
      start the CI workflow by hand on the branch (Actions > CI > Run workflow).
-   - Add the `test-build` label to have the release workflow build a **test installer** for
-     the PR and post a link in a PR comment (prerelease `pr-<number>`, rebuilt on every push
-     while the label is on, deleted when the PR closes).
-     A test build keeps its data in `<data dir>/test-builds/pr-<number>/`, copied from the
-     main data on its first start, so it never migrates the installed Seiton's database and
-     can run next to it. Delete that folder to start the test over from a fresh copy.
 5. **Merge with "Squash and merge"** once the change has been checked and tried in the
    locations the PR lists. The branch is deleted automatically. Merging does not release.
 
 ## Releases
 
-A release is only built when one is asked for, with a version chosen by hand:
-
-- **Actions > Release > Run workflow**, branch `main`, version `0.2.0`; or
-- push a tag: `git tag v0.2.0 origin/main && git push origin v0.2.0`.
+Nothing is released automatically. To release, run **Actions > Release > Run workflow** on
+branch `main` with a version, for example `0.2.0`.
 
 The workflow refuses a version that is not `major.minor.patch` or that is already released. It
 runs fmt, clippy and the tests on the Windows runner, builds the installer and the portable
 zip, and publishes release `v<version>` marked latest (Seiton's update check reads it). The
-version is stamped into the binary at build time; the workspace `Cargo.toml` keeps its own
-`major.minor`, which only names PR test builds.
+version is stamped into the binary at build time; the workspace `Cargo.toml` version is not
+used for releases.
 
 Between releases nothing compiles the app automatically, so a broken `main` shows up at the
 next release (or the next manual CI run), not at merge time.
@@ -82,7 +74,7 @@ iscc /DAppVersion=0.1.0 /DSourceDir=<folder with seiton.exe, LICENSE, THIRD_PART
 
 ## CI runner
 
-The Windows CI job, the release build and PR test builds run on a self-hosted runner (labels `self-hosted`,
+The Windows CI job and the release build run on a self-hosted runner (labels `self-hosted`,
 `windows`, `x64`), so they use no GitHub Actions minutes. Jobs queue until that machine is on.
 It needs:
 

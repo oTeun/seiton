@@ -3,8 +3,8 @@
 use crate::typography::ui_size;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Size, Styled as _, Window,
-    anchored, deferred, div, point, px,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
+    Size, Styled as _, Window, anchored, deferred, div, point, px,
 };
 
 use gpui::prelude::FluentBuilder as _;
@@ -52,19 +52,51 @@ pub fn dialog_body(theme: &Theme, copy: impl Into<SharedString>) -> Div {
 /// anchored layer sizes to its children). Dismiss handling is the caller's:
 /// wrap the card in its own `.on_mouse_down_out`/key handlers.
 pub fn modal(id: impl Into<ElementId>, viewport: Size<Pixels>, card: Div) -> AnyElement {
+    modal_inner(id.into(), viewport, card, None)
+}
+
+/// A modal that closes when the scrim around the card is clicked (issue #50). Esc is
+/// handled by the shell's `ClearSearch` action, which owns the open dialogs.
+pub fn modal_dismissable(
+    id: impl Into<ElementId>,
+    viewport: Size<Pixels>,
+    card: Div,
+    on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    modal_inner(id.into(), viewport, card, Some(Box::new(on_dismiss)))
+}
+
+type DismissFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+
+fn modal_inner(
+    id: ElementId,
+    viewport: Size<Pixels>,
+    card: Div,
+    on_dismiss: Option<DismissFn>,
+) -> AnyElement {
+    let dismissable = on_dismiss.is_some();
     let card = frosted(layout::DIALOG_RADIUS, card);
+    // A press inside the card must not reach the scrim's dismiss handler.
+    let card = div()
+        .when(dismissable, |el| {
+            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
+        .child(card);
     deferred(
         anchored().position(point(px(0.0), px(0.0))).child(
             div()
                 .occlude()
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .when_some(on_dismiss, |el, f| {
+                    el.on_mouse_down(MouseButton::Left, move |ev, window, cx| f(ev, window, cx))
+                })
                 .w(viewport.width)
                 .h(viewport.height)
                 .bg(scrim(0.35))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(dialog_in(id, div().child(card))),
+                .child(dialog_in(id, card)),
         ),
     )
     .priority(2)

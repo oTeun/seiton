@@ -1,3 +1,5 @@
+# Pinned so CI and local builds use the same rustc, clippy and rustfmt. Bump it deliberately
+# (in its own PR, fixing any new lints) instead of picking up each stable release (#22).
 [toolchain]
-channel = "stable"
+channel = "1.99.0"
 components = ["rustfmt", "clippy"]

@@ -234,15 +234,11 @@ impl Shell {
         if page == Page::Home {
             return self.home_page(cx);
         }
+        // The Anime List draws its own header with the group tabs (list.rs).
+        if let Page::AnimeList(group) = page {
+            return self.list_page(group, window, cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
-            Page::AnimeList(group) => {
-                let n = self.state.read(cx).list_counts[group as usize];
-                (
-                    format!("{n} entries").into(),
-                    self.list_body(&theme, group, window, cx),
-                    false,
-                )
-            }
             Page::Schedule => (
                 "Airing times of your list".into(),
                 self.schedule_body(&theme, cx).into_any_element(),
@@ -283,7 +279,9 @@ impl Shell {
                 self.torrents_body(&theme, window, cx).into_any_element(),
                 true,
             ),
-            Page::Home | Page::Anime(_) | Page::Settings => unreachable!("drawn above"),
+            Page::Home | Page::Anime(_) | Page::Settings | Page::AnimeList(_) => {
+                unreachable!("drawn above")
+            }
         };
         let header = div()
             .flex_none()
@@ -588,22 +586,6 @@ impl Shell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.menu = None;
                 this.open_find_torrents(id, window, cx);
-            })),
-        );
-        // TOR 9.6: "Search > torrent feed" with the anime's search title (MEDIA-13).
-        card = card.child(
-            item(
-                "feed-search",
-                Some(Icon::Search),
-                "Search torrent feed".into(),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = None;
-                this.pages.torrents.tab = torrents::TorTab::Feed;
-                this.state.update(cx, |s, cx| {
-                    s.services.torrents.search_anime(id);
-                    s.navigate(Page::Torrents, cx);
-                });
             })),
         );
         card = self.menu_extra_rows(card, &theme, id, cx);

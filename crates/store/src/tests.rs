@@ -275,6 +275,25 @@ fn fail_records_error_and_retry() {
 }
 
 #[test]
+fn postpone_waits_without_recording_a_failure() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 100).unwrap();
+    let id = s.queue_item(A).unwrap().unwrap().id;
+    s.queue_mark_in_flight(id).unwrap();
+    s.queue_fail(id, "boom", 100).unwrap();
+    s.queue_mark_in_flight(id).unwrap();
+    s.queue_postpone(id, 300).unwrap();
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(
+        (q.attempts, q.last_error.as_deref(), q.in_flight),
+        (1, None, false)
+    );
+    assert!(s.queue_next_due(200).unwrap().is_none());
+    assert!(s.queue_next_due(300).unwrap().is_some());
+    assert!(s.queue_postpone(9999, 0).is_err());
+}
+
+#[test]
 fn queue_orders_oldest_first_and_clear_is_explicit() {
     let s = store();
     for (i, id) in [3u32, 1, 2].into_iter().enumerate() {

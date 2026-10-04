@@ -26,12 +26,6 @@ pub(crate) fn reset_settings(page: SettingsPage, s: &mut Settings) {
             s.startup = d.startup;
             s.notifications = d.notifications;
             s.content = d.content;
-            let (r, dr) = (&mut s.recognition, RecognitionSettings::default());
-            r.notify_recognized = dr.notify_recognized;
-            r.notify_not_recognized = dr.notify_not_recognized;
-            r.show_on_recognized = dr.show_on_recognized;
-            r.show_on_not_recognized = dr.show_on_not_recognized;
-            r.notify_format = dr.notify_format;
         }
         SettingsPage::Account => {
             s.account.sync_enabled = d.account.sync_enabled;
@@ -52,18 +46,12 @@ pub(crate) fn reset_settings(page: SettingsPage, s: &mut Settings) {
             l.rescan_minutes = dl.rescan_minutes;
             l.watch_folders = dl.watch_folders;
             l.min_file_size_mb = dl.min_file_size_mb;
-            let (r, dr) = (&mut s.recognition, RecognitionSettings::default());
-            r.detection_enabled = dr.detection_enabled;
-            r.poll_interval_secs = dr.poll_interval_secs;
-            r.update_delay_secs = dr.update_delay_secs;
-            r.percent_threshold = dr.percent_threshold;
-            r.wait_for_close = dr.wait_for_close;
-            r.pause_countdown_while_paused = dr.pause_countdown_while_paused;
-            r.ask_confirmation = dr.ask_confirmation;
-            r.ignore_outside_library = dr.ignore_outside_library;
-            r.episode_ahead = dr.episode_ahead;
         }
-        SettingsPage::Playback => s.mpv = d.mpv,
+        // Recognition and its notifications moved here from Library and General.
+        SettingsPage::Playback => {
+            s.mpv = d.mpv;
+            s.recognition = RecognitionSettings::default();
+        }
         SettingsPage::Network => {
             s.proxy = d.proxy;
             s.history = d.history;
@@ -101,7 +89,6 @@ mod tests {
         s.library.match_rules.push(Default::default());
         s.library.rescan_minutes = 5;
         s.recognition.percent_threshold = 50;
-        s.recognition.notify_recognized = !s.recognition.notify_recognized;
         reset_settings(SettingsPage::Library, &mut s);
         assert_eq!(s.library.folders.len(), 1);
         assert_eq!(s.library.match_rules.len(), 1);
@@ -109,12 +96,19 @@ mod tests {
             s.library.rescan_minutes,
             LibrarySettings::default().rescan_minutes
         );
-        assert_eq!(s.recognition.percent_threshold, 85);
-        // Notifications belong to General.
-        assert_ne!(
-            s.recognition.notify_recognized,
-            RecognitionSettings::default().notify_recognized
-        );
+        // Recognition belongs to Playback.
+        assert_eq!(s.recognition.percent_threshold, 50);
+    }
+
+    #[test]
+    fn playback_reset_covers_recognition_and_its_notifications() {
+        let mut s = Settings::default();
+        s.recognition.percent_threshold = 50;
+        s.recognition.notify_recognized = !s.recognition.notify_recognized;
+        reset_settings(SettingsPage::General, &mut s);
+        assert_eq!(s.recognition.percent_threshold, 50);
+        reset_settings(SettingsPage::Playback, &mut s);
+        assert_eq!(s.recognition, RecognitionSettings::default());
     }
 
     #[test]

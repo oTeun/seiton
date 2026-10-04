@@ -73,7 +73,7 @@ impl AppState {
     fn session_config(&self) -> SessionConfig {
         let r = &self.settings.recognition;
         SessionConfig {
-            delay_secs: r.update_delay_secs.min(3600),
+            delay_secs: r.delay(),
             wait_for_close: r.wait_for_close,
             percent: r.percent(),
             pause_while_paused: r.pause_countdown_while_paused,
@@ -313,7 +313,10 @@ impl AppState {
                     .update(cx, |s, cx| {
                         let active = matches!(
                             s.now.session.phase(),
-                            Phase::Countdown { .. } | Phase::Confirming(_) | Phase::WaitingForClose
+                            Phase::Countdown { .. }
+                                | Phase::Watching { .. }
+                                | Phase::Confirming(_)
+                                | Phase::WaitingForClose
                         );
                         if !active {
                             s.now.ticking = false;

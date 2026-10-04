@@ -532,7 +532,8 @@ fn settings_defaults_and_roundtrip() {
     // Missing file -> defaults.
     let mut s = Settings::load(&path).unwrap();
     assert_eq!(s, Settings::default());
-    assert_eq!(s.recognition.percent_threshold, 80);
+    assert_eq!(s.recognition.percent_threshold, 85);
+    assert_eq!(s.recognition.update_delay_secs, None);
     assert!(s.recognition.pause_countdown_while_paused);
     assert!(s.account.sync_enabled);
     s.account.username = "me".into();
@@ -562,7 +563,7 @@ fn settings_fill_missing_fields() {
     .unwrap();
     let s = Settings::load(&path).unwrap();
     assert_eq!(s.recognition.percent_threshold, 60);
-    assert_eq!(s.recognition.update_delay_secs, 120);
+    assert_eq!(s.recognition.update_delay_secs, None);
     assert!(s.recognition.detection_enabled);
     assert_eq!(s.account.username, "x");
     assert!(s.account.sync_enabled);
@@ -947,4 +948,39 @@ fn test_build_skips_a_newer_database() {
     assert!(test.seed_from(&main).unwrap());
     assert!(!test.db_path().exists());
     Store::open(test.db_path()).unwrap();
+}
+
+#[test]
+fn settings_upgrade_moves_old_update_defaults_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    // #36: a file from before version 1 with the old defaults written out.
+    std::fs::write(
+        &path,
+        r#"{"recognition":{"update_delay_secs":120,"percent_threshold":80}}"#,
+    )
+    .unwrap();
+    let s = Settings::load(&path).unwrap();
+    assert_eq!(s.recognition.update_delay_secs, None);
+    assert_eq!(s.recognition.percent_threshold, 85);
+    assert_eq!(s.version, SETTINGS_VERSION);
+
+    // Values the user picked survive the upgrade.
+    std::fs::write(
+        &path,
+        r#"{"recognition":{"update_delay_secs":30,"percent_threshold":70}}"#,
+    )
+    .unwrap();
+    let s = Settings::load(&path).unwrap();
+    assert_eq!(s.recognition.update_delay_secs, Some(30));
+    assert_eq!(s.recognition.percent_threshold, 70);
+
+    // Once upgraded, 120 s / 80 % are a choice and are kept.
+    let mut s = Settings::load(&path).unwrap();
+    s.recognition.update_delay_secs = Some(120);
+    s.recognition.percent_threshold = 80;
+    s.save(&path).unwrap();
+    let s = Settings::load(&path).unwrap();
+    assert_eq!(s.recognition.update_delay_secs, Some(120));
+    assert_eq!(s.recognition.percent_threshold, 80);
 }

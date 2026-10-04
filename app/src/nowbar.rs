@@ -109,6 +109,7 @@ impl Shell {
                 },
                 false,
             ),
+            Phase::Watching { percent } => (format!("Updates at {percent}% watched").into(), false),
             Phase::WaitingForClose => ("Updates when mpv closes".into(), false),
             Phase::Confirming(ConfirmReason::SkipsAhead) => (
                 format!(
@@ -139,7 +140,10 @@ impl Shell {
             .flex_row()
             .gap(px(6.0))
             .when(
-                matches!(phase, Phase::Countdown { .. } | Phase::WaitingForClose),
+                matches!(
+                    phase,
+                    Phase::Countdown { .. } | Phase::Watching { .. } | Phase::WaitingForClose
+                ),
                 |el| {
                     el.child(btn_primary(&theme, "Update now").id("np-update").on_click(
                         cx.listener(|this, _, _, cx| {

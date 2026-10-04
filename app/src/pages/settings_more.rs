@@ -48,8 +48,8 @@ impl MoreForm {
         };
         Self {
             poll: field("3", window, cx),
-            delay: field("120", window, cx),
-            percent: field("80", window, cx),
+            delay: field("Off", window, cx),
+            percent: field("85", window, cx),
             mpv_path: field("mpv (on PATH)", window, cx),
             mpv_ipc: field("seiton-mpv", window, cx),
             mpv_args: field("--fs --volume=80", window, cx),
@@ -75,7 +75,9 @@ impl MoreForm {
         );
         set(
             &self.delay,
-            s.recognition.update_delay_secs.to_string(),
+            s.recognition
+                .update_delay_secs
+                .map_or(String::new(), |d| d.to_string()),
             window,
             cx,
         );
@@ -209,11 +211,13 @@ impl Shell {
         let (poll, delay, percent) = (read(&f.poll, cx), read(&f.delay, cx), read(&f.percent, cx));
         let parse =
             |s: &str, lo: u32, hi: u32| s.parse::<u32>().ok().filter(|v| (lo..=hi).contains(v));
-        match (
-            parse(&poll, 1, 60),
-            parse(&delay, 0, 3600),
-            parse(&percent, 1, 100),
-        ) {
+        // An empty delay turns the countdown off (#36).
+        let delay = if delay.is_empty() {
+            Some(None)
+        } else {
+            parse(&delay, 0, 3600).map(Some)
+        };
+        match (parse(&poll, 1, 60), delay, parse(&percent, 1, 100)) {
             (Some(p), Some(d), Some(pc)) => {
                 self.pages.settings.more.error = None;
                 self.update_settings(cx, |s| {
@@ -225,8 +229,10 @@ impl Shell {
                     .update(cx, |s, _| s.flash("Recognition settings saved.", false));
             }
             _ => {
-                self.pages.settings.more.error =
-                    Some("Poll interval must be 1-60 s, delay 0-3600 s and percent 1-100.".into());
+                self.pages.settings.more.error = Some(
+                    "Poll interval must be 1-60 s, delay empty or 0-3600 s and percent 1-100."
+                        .into(),
+                );
                 cx.notify();
             }
         }
@@ -483,15 +489,15 @@ impl Shell {
             ))
             .child(setting_row(
                 theme,
-                "Update after (seconds)",
-                "Countdown before the list is updated; 0 updates at once.",
-                self.small_field(theme, &delay, 90.0).into_any_element(),
+                "Update after watching (percent)",
+                "Update the list once this much of the episode was watched.",
+                self.small_field(theme, &percent, 90.0).into_any_element(),
             ))
             .child(setting_row(
                 theme,
-                "Or after watching (percent)",
-                "Update once this much of the episode was watched.",
-                self.small_field(theme, &percent, 90.0).into_any_element(),
+                "Or after (seconds)",
+                "Optional countdown that also updates; empty is off, 0 updates at once.",
+                self.small_field(theme, &delay, 90.0).into_any_element(),
             ))
             .child(setting_row(
                 theme,

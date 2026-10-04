@@ -290,7 +290,7 @@ pub fn apply_settings(t: &TaigaSettings, s: &mut Settings) -> Vec<String> {
         "update delay",
         put(
             &mut r.update_delay_secs,
-            t.update_delay_secs.map(|v| v.min(3600)),
+            t.update_delay_secs.map(|v| Some(v.min(3600))),
         ),
     );
     set(
@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(s.library.folders.len(), 2);
         assert_eq!(s.account.username, "me");
         assert!(s.app.close_to_tray);
-        assert_eq!(s.recognition.update_delay_secs, 3600);
+        assert_eq!(s.recognition.update_delay_secs, Some(3600));
         assert_eq!(s.proxy.host, "p");
         assert_eq!(
             changed,

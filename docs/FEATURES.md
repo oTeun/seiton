@@ -189,7 +189,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NP-06 [CORE] Entry mutation on commit: watched=n, start date at ep 1, completion date at last ep, rewatch finish increments count, status Completed/Watching; StartWatching adds absent anime and fetches metadata.
 - NP-07 [CORE] Confirm-required update raises notification when window inactive (Qt "Confirm list update").
 - NP-08 [CORE] Pause countdown while mpv is paused (mpv `pause` property) — replaces Taiga `pauseWhenUnfocused`/focus detection.
-- NP-09 [CORE] Percent-watched trigger from mpv `time-pos`/`duration`; configurable threshold, default 80% (Seanime value, strict `> 0.8`; first tick after a file change never fires), alongside delay / on-close triggers.
+- NP-09 [CORE] Percent-watched trigger from mpv `time-pos`/`duration`; configurable threshold, default 85% (Seanime uses 80%; strict `>`; first tick after a file change never fires), alongside the optional delay (off by default, #36) and on-close triggers.
 - NP-10 [LATER] "Ask for confirmation" mode with keep-status / change-status choices and "don't ask again" (v1 dialog).
 - NP-11 [CORE] Home dashboard: Continue Watching (up to 20), watched last week, Recently Started / Finished, Upcoming airing (from cached schedule, AIR-*); "new episodes in library" once LIBR-05 exists. Renders offline from cache.
 - NP-12 [LATER] Unrecognized-media candidate picker with scores and "Not in the list? Search for more" (v1 Now Playing page).
@@ -324,7 +324,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-LIB-02 [LATER] Detect new files/folders under library (watch) — see LIBR-07.
 - SET-REC-01 [CORE] Enable media detection (mpv); mpv IPC poll interval 1-60 s.
 - SET-REC-02 [CORE] Validation: ignore files outside library; ignore/confirm episode ahead of next.
-- SET-REC-03 [CORE] List update: delay, wait-for-close trigger, percent-watched threshold (default 80%), pause countdown while mpv paused, ask for confirmation.
+- SET-REC-03 [CORE] List update: percent-watched threshold (default 85%), optional delay (empty = off), wait-for-close trigger, pause countdown while mpv paused, ask for confirmation.
 - SET-REC-04 [LATER] Behavior on recognized / not recognized: notify me, go to Now Playing.
 - SET-REC-05 [SKIP] Media players checklist page — MPV only by decision.
 - SET-REC-06 [SKIP] Streaming page (browsers, providers) — streaming skipped by decision.
@@ -347,7 +347,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 1. Player detection: MPV only, via JSON IPC (DET-01, 05, 13, 17, 18); other players and MPRIS/window enumeration SKIP; MPV settings group (SET-MPV-01).
 2. Streaming-site detection: skipped entirely.
-3. Percent-watched trigger CORE (default 80%), pause countdown while mpv paused (NP-08/09).
+3. Percent-watched trigger CORE (default 85%), pause countdown while mpv paused (NP-08/09).
 4. Offline-first is a core principle: caches, offline queue, offline banner, TTL policy (DATA-04/07/09/10/11, SYNC-03).
 5. Home dashboard and a dedicated airing schedule page (AIR-*) CORE; SYNC-10 CORE.
 6. Episode mapping (MATCH-14/19/23) CORE via external provider, cached offline; anime-relations.txt SKIP (outdated).

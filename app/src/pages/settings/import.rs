@@ -9,8 +9,7 @@ use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
-use super::section_title;
-use super::settings::{setting_row, settings_card};
+use super::kit::Section;
 use crate::shell::Shell;
 use crate::system::ImportStatus;
 
@@ -50,7 +49,11 @@ impl Shell {
         .detach();
     }
 
-    pub(crate) fn settings_import(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings_import(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<Section> {
         let status = cx
             .try_global::<crate::system::SystemState>()
             .map(|g| g.import.clone())
@@ -59,13 +62,13 @@ impl Shell {
             .id("import-choose")
             .on_click(cx.listener(|this, _, _, cx| this.pick_taiga_folder(cx)))
             .into_any_element();
-        let mut card = settings_card(theme).child(setting_row(
+        let mut card = Section::new("Taiga").keywords("import").row(
             theme,
             "Import from Taiga",
             "Your list, unsent changes, watch history, library folders and settings. Pick \
              Taiga's data folder (or the Taiga folder that contains it).",
             choose,
-        ));
+        );
         card = match status {
             ImportStatus::Idle => card,
             ImportStatus::Reading => card.child(lines(theme, vec!["Reading...".into()])),
@@ -133,11 +136,6 @@ impl Shell {
                 )
             }
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(section_title(theme, "Import"))
-            .child(card)
+        vec![card]
     }
 }

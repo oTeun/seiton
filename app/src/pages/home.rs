@@ -116,8 +116,7 @@ impl Shell {
                     seiton_ui::button::btn_primary(theme, "Set up account")
                         .id("first-run-setup")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state
-                                .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx))
+                            this.open_settings_at(super::settings::SettingsPage::Account, cx)
                         })),
                 );
             }

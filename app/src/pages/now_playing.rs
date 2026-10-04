@@ -33,6 +33,7 @@ pub fn phase_text(phase: Phase) -> String {
                 format!("Updating in {}", clock(remaining))
             }
         }
+        Phase::Watching { percent } => format!("Updates at {percent}% watched"),
         Phase::WaitingForClose => "Updates when mpv closes".into(),
         Phase::Confirming(ConfirmReason::SkipsAhead) => {
             "Skips ahead of your progress: waiting for confirmation".into()
@@ -146,7 +147,10 @@ impl Shell {
                 let problem = matches!(phase, Phase::Confirming(ConfirmReason::SkipsAhead));
                 let update_now = matches!(
                     phase,
-                    Phase::Countdown { .. } | Phase::WaitingForClose | Phase::Confirming(_)
+                    Phase::Countdown { .. }
+                        | Phase::Watching { .. }
+                        | Phase::WaitingForClose
+                        | Phase::Confirming(_)
                 );
                 let buttons = div()
                     .flex()
@@ -407,6 +411,10 @@ mod tests {
                 paused: false
             }),
             "Updating in 1:15"
+        );
+        assert_eq!(
+            phase_text(Phase::Watching { percent: 85 }),
+            "Updates at 85% watched"
         );
         assert!(phase_text(Phase::Denied(DenyReason::OutsideLibrary)).contains("library"));
     }

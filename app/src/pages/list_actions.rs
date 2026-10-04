@@ -98,10 +98,27 @@ impl ListUi {
             }
         })
         .detach();
+        // `rows(n)` alone only sets a one-line minimum height; auto-grow reserves the rows and
+        // grows with the text up to the cap, then scrolls (#36).
         let links = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .rows(10)
+                .auto_grow(8, 24)
                 .placeholder("Name|https://example.com")
+        });
+        // Settings > Anime List: saved when the editor loses focus (#36).
+        super::settings::bind_text_area(window, cx, &links, |this, text, _, cx| {
+            if this.state.read(cx).settings.list.external_links == text {
+                return;
+            }
+            let n = parse_external_links(&text)
+                .iter()
+                .filter(|l| matches!(l, ExternalLink::Link { .. }))
+                .count();
+            this.update_settings(cx, |s| s.list.external_links = text);
+            this.state.update(cx, |s, cx| {
+                s.flash(format!("External links saved ({n})."), false);
+                cx.notify();
+            });
         });
         Self {
             selection: Selection::default(),

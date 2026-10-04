@@ -1,7 +1,7 @@
 //! Torrent filters (TOR-03/04, SET-TOR-03): the filter list of Settings > Torrents (10.6,
 //! 11.3) with import/export (8.8), and the filter editor: preset page, options and
-//! conditions, anime scope (10.1-10.5). The list is edited on a working copy that OK
-//! commits and Cancel discards (11, 11.3: Taiga's `feed_filters_` + `SetFilters` on OK).
+//! conditions, anime scope (10.1-10.5). List changes save at once, like every other
+//! setting (#36).
 
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
@@ -32,8 +32,6 @@ use crate::shell::Shell;
 pub struct FilterUi {
     pub editor: Option<FilterEditor>,
     pub message: Option<String>,
-    /// Uncommitted filter list (`None` = the saved filters).
-    pub working: Option<Vec<Filter>>,
 }
 
 /// Scope page groups (10.5): watching first, then the other list statuses.
@@ -177,31 +175,18 @@ impl Shell {
     }
 
     /// Stage a change of the filter list; OK commits it.
-    fn tor_filters_save(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
-        self.pages.torrents.filters.working = Some(filters);
+    /// Save the filter list at once, like every other setting (#36).
+    pub(crate) fn tor_filters_save(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, _| {
+            s.services.torrents.set_filters(filters);
+            s.torrent.filters = s.services.torrents.filters();
+        });
         cx.notify();
     }
 
-    /// The filters being edited: the working copy, else the saved list.
+    /// The saved filter list.
     pub(crate) fn tor_filters_current(&self, cx: &gpui::App) -> Vec<Filter> {
-        self.pages
-            .torrents
-            .filters
-            .working
-            .clone()
-            .unwrap_or_else(|| self.state.read(cx).torrent.filters.clone())
-    }
-
-    /// OK: save the working copy.
-    fn tor_filters_commit(&mut self, cx: &mut Context<Self>) {
-        if let Some(filters) = self.pages.torrents.filters.working.take() {
-            self.state.update(cx, |s, _| {
-                s.services.torrents.set_filters(filters);
-                s.torrent.filters = s.services.torrents.filters();
-            });
-            self.pages.torrents.filters.message = Some("Filters saved.".into());
-        }
-        cx.notify();
+        self.state.read(cx).torrent.filters.clone()
     }
 
     fn open_filter_editor(
@@ -359,7 +344,6 @@ impl Shell {
     /// Settings > Torrents > Filters (11.3).
     pub(crate) fn torrent_filters_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let filters = self.tor_filters_current(cx);
-        let dirty = self.pages.torrents.filters.working.is_some();
         let settings = self.state.read(cx).torrent.settings.clone();
         let enabled = settings.filter.enabled;
         let n = filters.len();
@@ -559,35 +543,6 @@ impl Shell {
                     .clone()
                     .map(|m| div().px(px(16.0)).pb(px(10.0)).child(caption(theme, m))),
             )
-            .when(dirty, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .px(px(16.0))
-                        .py(px(8.0))
-                        .border_t_1()
-                        .border_color(hairline(0.06))
-                        .child(caption(theme, "The filter list has unsaved changes."))
-                        .child(div().flex_1())
-                        .child(
-                            btn_ghost(theme, "Cancel")
-                                .id("tf-cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pages.torrents.filters.working = None;
-                                    this.pages.torrents.filters.message = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            btn_primary(theme, "OK").id("tf-ok").on_click(
-                                cx.listener(|this, _, _, cx| this.tor_filters_commit(cx)),
-                            ),
-                        ),
-                )
-            })
     }
 
     // ---- editor --------------------------------------------------------------------------

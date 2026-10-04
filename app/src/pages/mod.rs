@@ -548,6 +548,17 @@ impl Shell {
                 },
             )),
         );
+        if let Some(url) = anime.as_ref().and_then(|a| a.trailer_url()) {
+            card = card.child(
+                item("trailer", Some(Icon::Play), "Watch trailer".into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.menu = None;
+                        cx.open_url(&url);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
         if unrecognized {
             card = card.child(
                 item(

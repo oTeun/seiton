@@ -1,7 +1,7 @@
 //! `AppState`: the UI-facing snapshot every view reads, built from the store and refreshed by
 //! sync events. One entity, mutated with `cx.notify()`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{Context, SharedString};
@@ -100,6 +100,11 @@ pub struct AppState {
     pub list_counts: [usize; 5],
     /// Pending AniList updates (History badge).
     pub queue_len: usize,
+    /// Anime with a queued update, for the list's "Waiting to sync" line.
+    pub queued: HashSet<AnimeId>,
+    /// Queued anime whose last push AniList rejected (`SyncEvent::UpdateFailed`, never sent
+    /// while offline), shown as "Not synced" until the update leaves the queue.
+    pub failed: HashSet<AnimeId>,
     pub connectivity: Connectivity,
     pub auth: AuthState,
     pub activity: Activity,
@@ -144,6 +149,8 @@ impl AppState {
             user: HashMap::new(),
             list_counts: [0; 5],
             queue_len: 0,
+            queued: HashSet::new(),
+            failed: HashSet::new(),
             connectivity: sync.connectivity(),
             auth: sync.auth_state(),
             activity: Activity::Idle,
@@ -164,6 +171,7 @@ impl AppState {
         };
         s.apply_list(list);
         s.queue_len = s.services.store.queue_len().unwrap_or(0);
+        s.refresh_queued();
         // NAV-02: Anime List > Watching when non-empty.
         if s.list_counts[0] > 0 {
             s.nav = NavHistory::new(Page::AnimeList(ListGroup::Watching));
@@ -352,6 +360,17 @@ impl AppState {
         self.save_entry(id, e, cx);
     }
 
+    /// Re-read which anime have queued updates; rejections of updates that left the queue
+    /// are forgotten.
+    fn refresh_queued(&mut self) {
+        self.queued = match self.services.store.queue_list() {
+            Ok(items) => items.into_iter().map(|i| i.anime_id).collect(),
+            Err(_) => HashSet::new(),
+        };
+        let queued = &self.queued;
+        self.failed.retain(|id| queued.contains(id));
+    }
+
     // ---- sync events ----------------------------------------------------------------------
 
     pub fn on_sync_event(&mut self, ev: SyncEvent, cx: &mut Context<Self>) {
@@ -373,6 +392,7 @@ impl AppState {
             SyncEvent::Activity(a) => self.activity = a,
             SyncEvent::QueueChanged { len } => {
                 self.queue_len = len;
+                self.refresh_queued();
                 crate::system::after_queue_changed(self);
             }
             SyncEvent::EntryChanged(_) | SyncEvent::ListReplaced(_) => {
@@ -389,6 +409,7 @@ impl AppState {
             }
             SyncEvent::ScheduleUpdated => self.data_version += 1,
             SyncEvent::UpdateFailed { anime_id, error } => {
+                self.failed.insert(anime_id);
                 let title = self
                     .row(anime_id)
                     .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());

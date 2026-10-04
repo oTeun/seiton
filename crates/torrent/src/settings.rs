@@ -47,13 +47,22 @@ impl Default for DiscoverySettings {
 #[serde(rename_all = "snake_case")]
 pub enum ClientKind {
     /// OS default handler or a custom application.
-    #[default]
     External,
+    /// Default (#35): the Web API adds torrents straight into the anime folder without
+    /// qBittorrent's "Add torrent" dialog.
+    #[default]
     QBittorrent,
     Transmission,
 }
 
 impl ClientKind {
+    /// Order of the client picker: the recommended client first, the OS handler last.
+    pub const ALL: [ClientKind; 3] = [
+        ClientKind::QBittorrent,
+        ClientKind::Transmission,
+        ClientKind::External,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             ClientKind::External => "external",
@@ -148,7 +157,7 @@ pub struct DownloadSettings {
 impl Default for DownloadSettings {
     fn default() -> Self {
         DownloadSettings {
-            client: ClientKind::External,
+            client: ClientKind::QBittorrent,
             sort_by: SortBy::EpisodeNumber,
             sort_order: SortOrder::Ascending,
             use_anime_folder: true,
@@ -333,6 +342,9 @@ mod tests {
     fn defaults_and_clamps() {
         let s = TorrentSettings::default();
         assert_eq!(s.discovery.source_id, "nyaa");
+        assert_eq!(s.download.client, ClientKind::QBittorrent);
+        assert_eq!(s.clients.qbittorrent.host, "127.0.0.1");
+        assert_eq!(s.clients.qbittorrent.port, 8080);
         assert!(!s.autodl.enabled && s.autodl.download_automatically);
         let parsed: TorrentSettings = serde_json::from_str(
             r#"{"discovery":{"check_interval_min":1},"autodl":{"interval_min":3}}"#,
@@ -342,5 +354,16 @@ mod tests {
         assert_eq!(v.discovery.check_interval_min, 10);
         assert_eq!(v.autodl.interval_min, 15);
         assert!(v.discovery.auto_check);
+    }
+
+    #[test]
+    fn saved_external_client_is_kept() {
+        // Existing installs saved their full settings on first start, so they keep the client
+        // they had; only new installs get qBittorrent (#35).
+        let parsed: TorrentSettings =
+            serde_json::from_str(r#"{"download":{"client":"external"}}"#).unwrap();
+        assert_eq!(parsed.download.client, ClientKind::External);
+        let parsed: TorrentSettings = serde_json::from_str(r#"{"download":{}}"#).unwrap();
+        assert_eq!(parsed.download.client, ClientKind::QBittorrent);
     }
 }

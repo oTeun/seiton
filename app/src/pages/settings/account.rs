@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Context, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_anilist::auth::{CLIENT_ID, client_secret};
@@ -12,17 +12,133 @@ use seiton_anilist::{
     AccessToken, AuthError, Callback, Grant, HttpConfig, LoopbackConfig, LoopbackServer,
     authorize_url, exchange_code, parse_pasted_token,
 };
+use seiton_store::QueueAction;
 use seiton_sync::AuthState;
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, btn_primary};
-use seiton_ui::theme::Theme;
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::theme::{Theme, hairline, layout};
+use seiton_ui::typography::ui_size;
 
 use super::kit::Section;
+use crate::pages::history::describe_patch;
 use crate::shell::Shell;
 use crate::state::AppState;
 
 /// SET-ACC-01: AniList's sign-up page.
 const SIGNUP_URL: &str = "https://anilist.co/signup";
+
+/// Who is logged in and what is still on its way to AniList, for the account card above the
+/// page list and the top of Account & Sync.
+pub(super) struct SyncSummary {
+    pub name: Option<String>,
+    pub logged_in: bool,
+    pub expired: bool,
+    /// Queued changes not (yet) rejected: offline, or simply not sent yet.
+    pub waiting: usize,
+    /// Queued changes AniList refused while online.
+    pub failed: usize,
+    pub offline: bool,
+}
+
+/// Being offline is normal: while offline every queued change counts as waiting. Online, a
+/// queued change with an error from its last attempt counts as failed (the queue keeps only
+/// the message, not why it failed).
+pub(super) fn sync_summary(state: &AppState) -> SyncSummary {
+    let offline = state.connectivity == seiton_sync::Connectivity::Offline;
+    let failed = if offline || state.queue_len == 0 {
+        0
+    } else {
+        state
+            .services
+            .store
+            .queue_list()
+            .map(|q| q.iter().filter(|i| i.last_error.is_some()).count())
+            .unwrap_or(0)
+    };
+    SyncSummary {
+        name: state.viewer.as_ref().map(|v| v.name.clone()),
+        logged_in: matches!(state.auth, AuthState::LoggedIn),
+        expired: matches!(state.auth, AuthState::Expired(_)),
+        waiting: state.queue_len.saturating_sub(failed),
+        failed,
+        offline,
+    }
+}
+
+/// How many queued changes Account & Sync lists.
+const PENDING_SHOWN: usize = 5;
+
+/// The first `limit` queued changes: anime title, what changes, and the last error.
+fn pending_changes(state: &AppState, limit: usize) -> Vec<(String, String, Option<String>)> {
+    if state.queue_len == 0 {
+        return Vec::new();
+    }
+    let store = &state.services.store;
+    let fmt = state.score_format();
+    store
+        .queue_list()
+        .unwrap_or_default()
+        .into_iter()
+        .take(limit)
+        .map(|q| {
+            let title = state
+                .row(q.anime_id)
+                .map(|r| r.title.to_string())
+                .or_else(|| {
+                    store
+                        .get_anime(q.anime_id)
+                        .ok()
+                        .flatten()
+                        .map(|a| state.title_of(&a).to_string())
+                })
+                .unwrap_or_else(|| format!("#{}", q.anime_id));
+            let what = match q.action {
+                QueueAction::Delete => "Remove from list".to_string(),
+                QueueAction::Add => format!("Add · {}", describe_patch(&q.patch, fmt)),
+                QueueAction::Update => describe_patch(&q.patch, fmt),
+            };
+            (title, what, q.last_error)
+        })
+        .collect()
+}
+
+impl SyncSummary {
+    /// Icon, colour and text of the one-line sync state.
+    pub fn status(&self, theme: &Theme) -> (Option<Icon>, Hsla, String) {
+        if self.expired {
+            (
+                Some(Icon::Warning),
+                theme.warning,
+                "Log in again".to_string(),
+            )
+        } else if !self.logged_in {
+            (None, theme.text_faint, "Not logged in".to_string())
+        } else if self.failed > 0 {
+            (
+                Some(Icon::Warning),
+                theme.warning,
+                format!("{} not synced", self.failed),
+            )
+        } else if self.waiting > 0 {
+            (
+                Some(if self.offline {
+                    Icon::Offline
+                } else {
+                    Icon::Cloud
+                }),
+                theme.text_muted,
+                if self.offline {
+                    format!("{} waiting · offline", self.waiting)
+                } else {
+                    format!("{} waiting", self.waiting)
+                },
+            )
+        } else {
+            (Some(Icon::Check), theme.text_faint, "Synced".to_string())
+        }
+    }
+}
 
 impl Shell {
     fn save_token_and_login(&mut self, token: AccessToken, cx: &mut Context<Self>) {
@@ -165,50 +281,204 @@ impl Shell {
         let (username, token) = (form.username.clone(), form.token.clone());
 
         // ---- account ----
-        let account_status: AnyElement = match (&auth, &viewer) {
-            (AuthState::LoggedIn, Some(v)) => div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(format!("Logged in as {}", v.name))
-                .child(
-                    btn_ghost(theme, "Log out")
-                        .id("logout")
-                        .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
-                )
-                .into_any_element(),
-            _ => div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                // SET-ACC-01: a way to sign up when there is no account yet.
-                .child(
-                    btn_ghost(theme, "Create an account")
-                        .id("signup")
-                        .on_click(|_, _, cx| cx.open_url(SIGNUP_URL)),
-                )
-                .child(
-                    btn_primary(
-                        theme,
-                        if busy {
-                            "Waiting for the browser..."
-                        } else {
-                            "Log in with AniList"
-                        },
-                    )
-                    .id("login")
-                    .when(!busy, |el| {
-                        el.on_click(cx.listener(|this, _, _, cx| this.login_in_browser(cx)))
-                    }),
-                )
-                .into_any_element(),
-        };
+        let sum = sync_summary(state);
+        let pending = pending_changes(state, PENDING_SHOWN);
+        let logged_in = matches!(auth, AuthState::LoggedIn);
         let expired_hint = match &auth {
             AuthState::Expired(m) => Some(m.clone()),
             _ => None,
         };
+
+        let login_buttons = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                btn_primary(
+                    theme,
+                    if busy {
+                        "Waiting for the browser..."
+                    } else {
+                        "Log in with AniList"
+                    },
+                )
+                .id("login")
+                .when(!busy, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| this.login_in_browser(cx)))
+                }),
+            )
+            // SET-ACC-01: a way to sign up when there is no account yet.
+            .child(
+                btn_ghost(theme, "Create an account")
+                    .id("signup")
+                    .on_click(|_, _, cx| cx.open_url(SIGNUP_URL)),
+            );
+
+        let hero = match viewer.as_ref().filter(|_| logged_in) {
+            Some(v) => {
+                let top = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(16.0))
+                    .px(px(20.0))
+                    .py(px(20.0))
+                    .child(
+                        div()
+                            .size(px(48.0))
+                            .flex_none()
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(theme.accent_strong)
+                            .text_color(theme.on_accent)
+                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(
+                                v.name
+                                    .chars()
+                                    .next()
+                                    .unwrap_or('?')
+                                    .to_uppercase()
+                                    .to_string(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_TITLE + 1.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(v.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.text_muted)
+                                    .child("Logged in with AniList"),
+                            ),
+                    )
+                    .child(
+                        btn_ghost(theme, "Sync now")
+                            .id("account-sync-now")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.read(cx).services.sync.synchronize();
+                            })),
+                    )
+                    .child(
+                        btn_ghost(theme, "Log out")
+                            .id("logout")
+                            .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
+                    );
+                let (glyph, color, _) = sum.status(theme);
+                let plural = |n: usize| if n == 1 { "change" } else { "changes" };
+                let line = if sum.failed > 0 {
+                    format!(
+                        "AniList rejected {} {}. Fix it on the anime's page, then sync again.",
+                        sum.failed,
+                        plural(sum.failed)
+                    )
+                } else if sum.waiting > 0 && sum.offline {
+                    format!(
+                        "{} {} waiting to sync. You're offline; Seiton sends them when the \
+                         connection is back.",
+                        sum.waiting,
+                        plural(sum.waiting)
+                    )
+                } else if sum.waiting > 0 {
+                    format!("{} {} waiting to sync.", sum.waiting, plural(sum.waiting))
+                } else {
+                    "Everything is synced.".to_string()
+                };
+                let offline = sum.offline;
+                let status = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .px(px(20.0))
+                    .py(px(16.0))
+                    .border_t_1()
+                    .border_color(hairline(0.06))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .text_color(theme.text_muted)
+                            .when_some(glyph, |el, g| {
+                                el.child(icon(g).size(px(14.0)).text_color(color))
+                            })
+                            .child(div().flex_1().min_w_0().child(line)),
+                    )
+                    .children(pending.into_iter().map(|(title, what, error)| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .pl(px(22.0))
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("{title} · {what}")),
+                            )
+                            // Offline errors are just "no connection": not worth showing.
+                            .when_some(error.filter(|_| !offline), |el, e| {
+                                el.child(
+                                    div()
+                                        .max_w(gpui::relative(0.45))
+                                        .truncate()
+                                        .text_color(theme.warning)
+                                        .child(e),
+                                )
+                            })
+                    }));
+                div().flex().flex_col().child(top).child(status)
+            }
+            None => div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(12.0))
+                .px(px(24.0))
+                .py(px(28.0))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_TITLE + 2.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(if sum.expired {
+                            "Log in to AniList again"
+                        } else {
+                            "Connect AniList"
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_muted)
+                        .child(
+                            "Seiton works fully offline. Log in to keep your list in sync with \
+                             AniList.",
+                        ),
+                )
+                .child(login_buttons),
+        }
+        .border_b_1()
+        .border_color(hairline(0.06))
+        .mb(px(-1.0));
 
         let token_field = div()
             .flex_1()
@@ -226,29 +496,36 @@ impl Shell {
             )
             .into_any_element();
 
+        let (other_open, other) = self.fold_trigger("account-other-ways", cx);
         let account = Section::new("AniList account")
-            .keywords("login log in logout sign up")
-            .row(
-                theme,
-                "AniList account",
-                "Edits sync to AniList; everything also works offline.",
-                account_status,
+            .keywords("login log in logout sign up sync now")
+            .row_el(
+                "AniList account Edits sync to AniList; everything also works offline.",
+                hero,
             )
-            .row(
+            .when_some(error.or(expired_hint), |s, e| {
+                s.child(div().p(px(12.0)).child(notice_chip(theme, false, e)))
+            })
+            .stacked(
                 theme,
                 "Access token",
                 "Alternative to the browser login: paste an AniList access token.",
                 token_field,
             )
-            .row(
+            .advanced()
+            .stacked(
                 theme,
                 "Public list",
                 "Without logging in, read this user's public list (read-only).",
                 self.field(theme, &username, None).into_any_element(),
             )
-            .when_some(error.or(expired_hint), |s, e| {
-                s.child(div().p(px(12.0)).child(notice_chip(theme, false, e)))
-            });
+            .advanced()
+            .fold(
+                other_open,
+                "Other ways to connect",
+                Some("Access token, public list".to_string()),
+                other,
+            );
 
         // ---- sync ----
         let sync = Section::new("Synchronization")

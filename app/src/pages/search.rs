@@ -1411,7 +1411,7 @@ impl Shell {
             .child(div().pt(px(20.0)).pb(px(18.0)).child(filters));
 
         // A real error: red, with a way to try again.
-        if let Some(e) = error {
+        if let Some(e) = error.clone() {
             body =
                 body.child(div().pb(px(18.0)).child(
                     notice_chip(theme, false, e).child(div().flex_1()).child(

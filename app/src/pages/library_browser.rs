@@ -418,8 +418,7 @@ impl Shell {
         for (i, r) in rows.into_iter().enumerate() {
             let selected = self.pages.browser.selected.as_deref() == Some(r.entry.path.as_path());
             if selected {
-                let panel =
-                    self.browser_inspector(theme, &r.entry, r.root, index.as_deref(), cx);
+                let panel = self.browser_inspector(theme, &r.entry, r.root, index.as_deref(), cx);
                 if wide {
                     inspector = Some(panel);
                     list = list.child(self.browser_row(theme, i, r, index.as_deref(), cx));
@@ -432,7 +431,13 @@ impl Shell {
                 list = list.child(self.browser_row(theme, i, r, index.as_deref(), cx));
             }
         }
-        let mut tree = div().flex_1().min_w_0().flex().flex_col().gap(px(8.0)).child(list);
+        let mut tree = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(list);
         if truncated {
             tree = tree.child(
                 div()
@@ -443,20 +448,30 @@ impl Shell {
                     )),
             );
         }
-        let mut out = div().flex().flex_row().items_start().gap(px(24.0)).child(tree);
+        let mut out = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(24.0))
+            .child(tree);
         if wide {
-            out = out.child(div().w(px(300.0)).flex_none().child(inspector.unwrap_or_else(
-                || {
-                    div()
+            out = out.child(
+                div()
+                    .w(px(300.0))
+                    .flex_none()
+                    .child(inspector.unwrap_or_else(|| {
+                        div()
                         .rounded(px(layout::CARD_RADIUS))
                         .border_1()
                         .border_color(theme.border)
                         .p(px(20.0))
                         .text_size(ui_size(layout::TEXT_BODY))
                         .text_color(theme.text_muted)
-                        .child("Select a file to see how it was matched and what you can do with it.")
-                },
-            )));
+                        .child(
+                            "Select a file to see how it was matched and what you can do with it.",
+                        )
+                    })),
+            );
         }
         out
     }
@@ -502,7 +517,13 @@ impl Shell {
                     };
                     (title, row.locked, ep, Some(id), false)
                 }
-                None => ("Not recognized".to_string(), false, String::new(), None, true),
+                None => (
+                    "Not recognized".to_string(),
+                    false,
+                    String::new(),
+                    None,
+                    true,
+                ),
             },
             None if exe => ("Program".to_string(), false, String::new(), None, true),
             None => (String::new(), false, String::new(), None, false),
@@ -552,20 +573,14 @@ impl Shell {
                             .w(px(11.0))
                             .flex_none()
                             .when(is_dir && !offline, |el| {
-                                el.child(
-                                    icon(chevron)
-                                        .size(px(11.0))
-                                        .text_color(theme.text_faint),
-                                )
+                                el.child(icon(chevron).size(px(11.0)).text_color(theme.text_faint))
                             }),
                     )
-                    .child(icon(if offline { Icon::Offline } else { glyph }).size(px(13.0)).text_color(
-                        if exe {
-                            theme.warning
-                        } else {
-                            theme.text_faint
-                        },
-                    ))
+                    .child(
+                        icon(if offline { Icon::Offline } else { glyph })
+                            .size(px(13.0))
+                            .text_color(if exe { theme.warning } else { theme.text_faint }),
+                    )
                     .child(
                         div()
                             .truncate()
@@ -607,9 +622,20 @@ impl Shell {
                     .items_center()
                     .gap(px(6.0))
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(if dim { theme.text_faint } else { theme.text_muted })
-                    .child(div().truncate().when(dim, |el| el.italic()).child(anime_label))
-                    .when(locked, |el| el.child(seiton_ui::badge::badge(theme, "Locked"))),
+                    .text_color(if dim {
+                        theme.text_faint
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(
+                        div()
+                            .truncate()
+                            .when(dim, |el| el.italic())
+                            .child(anime_label),
+                    )
+                    .when(locked, |el| {
+                        el.child(seiton_ui::badge::badge(theme, "Locked"))
+                    }),
             )
             .child(
                 div()
@@ -711,7 +737,14 @@ impl Shell {
             // Match: the anime with its poster, or why there is none.
             match row.media_id.filter(|_| !row.ignored) {
                 Some(id) => {
-                    let anime = self.state.read(cx).services.store.get_anime(id).ok().flatten();
+                    let anime = self
+                        .state
+                        .read(cx)
+                        .services
+                        .store
+                        .get_anime(id)
+                        .ok()
+                        .flatten();
                     let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
                     let state = self.state.read(cx);
                     let title = state
@@ -742,7 +775,12 @@ impl Shell {
                             .bg(ink(0.04))
                             .cursor_pointer()
                             .hover(|s| s.bg(wash(0.07)))
-                            .child(poster(theme, ("lib-insp-poster", id.0 as usize), source, 34.0))
+                            .child(poster(
+                                theme,
+                                ("lib-insp-poster", id.0 as usize),
+                                source,
+                                34.0,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -851,8 +889,8 @@ impl Shell {
 
         // File actions.
         let op = path.clone();
-        let reveal = button("Show in folder", "lib-reveal").on_click(cx.listener(
-            move |this, _, _, cx| {
+        let reveal =
+            button("Show in folder", "lib-reveal").on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 if let Err(e) = seiton_platform::shell::open_path(&op) {
                     this.state.update(cx, |s, cx| {
@@ -860,8 +898,7 @@ impl Shell {
                         cx.notify();
                     });
                 }
-            },
-        ));
+            }));
         let mut file = div().flex().flex_row().flex_wrap().gap(px(6.0));
         let mut hint = None;
         if root {
@@ -873,14 +910,12 @@ impl Shell {
         } else {
             let (rp, dp) = (path.clone(), path.clone());
             file = file
-                .child(
-                    button("Rename (F2)", "lib-rename").on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.start_rename(rp.clone(), window, cx);
-                        },
-                    )),
-                )
+                .child(button("Rename (F2)", "lib-rename").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.start_rename(rp.clone(), window, cx);
+                    },
+                )))
                 .child(reveal)
                 .child(
                     btn_ghost(
@@ -950,15 +985,13 @@ impl Shell {
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                btn_ghost(theme, "Cancel")
-                                    .id("lib-trash-cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.pages.browser.confirm_delete = None;
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(btn_ghost(theme, "Cancel").id("lib-trash-cancel").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.pages.browser.confirm_delete = None;
+                                    cx.notify();
+                                }),
+                            )),
                     ),
             );
         }

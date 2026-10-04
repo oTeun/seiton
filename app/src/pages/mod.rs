@@ -226,6 +226,10 @@ impl Shell {
         if let Page::Anime(id) = page {
             return self.anime_page(id, window, cx);
         }
+        // So does the Library page (folder cards and views, LIBR-08).
+        if page == Page::Library {
+            return self.library_page(window, cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Home => (
                 "Welcome back".into(),
@@ -270,11 +274,6 @@ impl Shell {
                 self.now_playing_body(&theme, cx).into_any_element(),
                 true,
             ),
-            Page::Library => (
-                "Local files".into(),
-                self.library_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::Torrents => (
                 "New releases from torrent feeds".into(),
                 self.torrents_body(&theme, window, cx).into_any_element(),
@@ -286,7 +285,7 @@ impl Shell {
                 self.settings_body(&theme, window, cx).into_any_element(),
                 false,
             ),
-            Page::Anime(_) => unreachable!("drawn above"),
+            Page::Anime(_) | Page::Library => unreachable!("drawn above"),
         };
         let header = div()
             .flex_none()

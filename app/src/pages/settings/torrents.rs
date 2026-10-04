@@ -575,7 +575,7 @@ impl Shell {
                 }))
                 .into_any_element()
         };
-        let caches = Section::new("Torrent caches")
+        Section::new("Torrent caches")
             .keywords("clear")
             .row(
                 theme,
@@ -612,8 +612,7 @@ impl Shell {
                     format_size(stats.search_cache.1)
                 ),
                 clear("st-clear-search", 3, cx),
-            );
-        caches
+            )
     }
 
     /// The sections of every tab, each with its tab.

@@ -13,8 +13,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # GitHub-hosted, so it uses the account's Actions minutes. Set the repository variable
+  # HOSTED_LINUX to `off` to skip it when those run out (the Windows job still checks fmt
+  # and clippy).
   linux:
     name: Linux (fmt, clippy, test)
+    if: vars.HOSTED_LINUX != 'off'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,13 +35,18 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # Self-hosted Windows runner (CONTRIBUTING.md, "CI runner"): no Actions minutes. The
+  # checkout keeps `target/` between runs instead of restoring a cache.
   windows:
-    name: Windows (build, test)
-    runs-on: windows-latest
+    name: Windows (fmt, clippy, build, test)
+    runs-on: [self-hosted, windows, x64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
       # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build --workspace
       - run: cargo test --workspace

@@ -65,6 +65,25 @@ cargo build --release -p seiton
 iscc /DAppVersion=0.1.0 /DSourceDir=<folder with seiton.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md> /DOutputDir=dist installer\seiton.iss
 ```
 
+## CI runner
+
+The Windows CI job and the release build run on a self-hosted runner (labels `self-hosted`,
+`windows`, `x64`), so they use no GitHub Actions minutes. Jobs queue until that machine is on.
+It needs:
+
+- the [GitHub Actions runner](https://github.com/oTeun/seiton/settings/actions/runners/new),
+  installed as a service;
+- rustup, the MSVC build tools and the Windows 10/11 SDK (gpui's `fxc.exe`);
+- PowerShell 7 (`pwsh`), the GitHub CLI (`gh`) and Inno Setup 6
+  (`winget install JRSoftware.InnoSetup`).
+
+The checkout keeps `target/` between runs, so builds stay incremental. If it ever gets into a
+bad state, delete `_work\seiton\seiton\target` in the runner folder.
+
+The Linux job still runs on GitHub-hosted `ubuntu-latest`. When the account's minutes run out,
+set the repository variable `HOSTED_LINUX` to `off` (`gh variable set HOSTED_LINUX --body off`)
+to skip it. The Windows job also runs fmt and clippy, so those checks continue.
+
 ## Architecture and rules
 
 Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` ("Decisions"). In short:

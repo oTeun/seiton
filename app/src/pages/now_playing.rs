@@ -1,25 +1,45 @@
-//! Now Playing page (NAV-12): the anime that is playing (poster, episode, playback progress
-//! and the list update), candidates when it was not recognized, and a collapsed Details
-//! section with the file, parse and match (#28). The bar under the content stays the compact
-//! view.
+//! Now Playing page (NAV-12): what mpv is playing, in the anime page's visual language. A
+//! hero with the blurred cover, poster, episode and playback (the update point marked on the
+//! bar), a panel with the list update it will cause and its actions, candidates when the
+//! media was not recognized (NP-12), and a folded Details card with the file, parse and match
+//! (#28). The bar under the content stays the compact view.
+
+use std::sync::Arc;
 
 use gpui::{
-    Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, ImageSource, InteractiveElement as _, IntoElement as _, ObjectFit,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder as _,
+    px,
 };
+use seiton_core::format::{format_name, list_status_name};
+use seiton_core::{Anime, AnimeId};
 use seiton_player::{ConfirmReason, DenyReason, Phase};
+use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
-use seiton_ui::theme::{Theme, layout};
-use seiton_ui::typography::ui_size;
+use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::typography::{MONO_FONT, ui_size};
 
-use super::empty_state;
-use super::settings::{setting_row, settings_card};
+use super::play_menu::Confidence;
+use super::{empty_state, section_title};
+use crate::playing::Recognized;
 use crate::shell::Shell;
+use crate::state::AppState;
 
 /// How many matcher candidates the page lists (NP-12).
 const CANDIDATES: usize = 10;
+/// Poster width of the hero (the largest size posters are decoded at).
+const POSTER_W: f32 = crate::posters::MAX_POSTER_W;
+/// Height of the blurred cover behind the hero.
+const WASH_H: f32 = 250.0;
+/// Width of the list update panel.
+const PANEL_W: f32 = 320.0;
+/// Side margin of the page.
+const PAGE_PAD: f32 = 40.0;
+/// Cover width in the candidate rows.
+const THUMB_W: f32 = 30.0;
 
 /// Plain-language session phase.
 pub fn phase_text(phase: Phase) -> String {
@@ -51,16 +71,6 @@ pub fn phase_text(phase: Phase) -> String {
     }
 }
 
-fn value(theme: &Theme, text: impl Into<SharedString>) -> gpui::AnyElement {
-    div()
-        .max_w(px(360.0))
-        .truncate()
-        .text_size(ui_size(layout::TEXT_BODY))
-        .text_color(theme.text_muted)
-        .child(text.into())
-        .into_any_element()
-}
-
 /// `m:ss`, or `h:mm:ss` from an hour.
 pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
@@ -71,269 +81,629 @@ pub fn clock(secs: f64) -> String {
     }
 }
 
-/// Poster width of the hero area.
-const POSTER_W: f32 = 120.0;
+/// The episodes an update to `to` marks watched on the way, from `progress`: "Episode 12",
+/// "Episodes 12 and 13", "Episodes 12 to 15". `None` when nothing is skipped.
+pub fn skipped_text(progress: u32, to: u32) -> Option<String> {
+    let (first, last) = (progress + 1, to.checked_sub(1)?);
+    match last.checked_sub(first)? {
+        0 => Some(format!("Episode {first} would be marked watched too.")),
+        1 => Some(format!(
+            "Episodes {first} and {last} would be marked watched too."
+        )),
+        _ => Some(format!(
+            "Episodes {first} to {last} would be marked watched too."
+        )),
+    }
+}
+
+/// What the page shows, read from the state once per frame.
+struct Playing {
+    connected: bool,
+    phase: Phase,
+    recognized: Option<Recognized>,
+    unrecognized: bool,
+    position: Option<(f64, f64)>,
+    path: Option<String>,
+    media_title: Option<String>,
+    /// File name, else mpv's media title.
+    name: String,
+}
 
 impl Shell {
-    pub(crate) fn now_playing_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// The whole page; drawn without the usual title header, like the anime page.
+    pub(crate) fn now_playing_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let now = &state.now;
-        let connected = now.connected;
-        let phase = now.phase();
-        let recognized = now.recognized.clone();
-        let unrecognized = now.unrecognized.clone();
-        let position = now.position;
         let (path, media_title) = now.media.clone().unwrap_or((None, None));
-        let detection = state.settings.recognition.detection_enabled;
-        let anime = recognized.as_ref().and_then(|r| {
-            state
-                .row(r.anime_id)
-                .map(|row| row.anime.clone())
-                .or_else(|| state.services.store.get_anime(r.anime_id).ok().flatten())
-        });
-        let details_open = self.pages.play.details_open;
-
-        let mut body = div().flex().flex_col().gap(px(12.0));
-
-        if recognized.is_none() && unrecognized.is_none() {
-            // Only say something when the user can act on it.
-            let hint = if !detection {
-                "Detection is turned off in Settings > Recognition."
-            } else if connected {
-                "mpv is open. Play an episode and it shows up here."
-            } else {
-                "Play an episode in mpv (or use Play next on a list entry) and it shows up here."
-            };
-            return body.child(
-                div()
-                    .max_w(px(layout::CONTENT_MAX_W))
-                    .flex()
-                    .child(empty_state(theme, Icon::Play, "Nothing playing", hint)),
-            );
-        }
-
         let name = path
             .as_deref()
             .and_then(|p| std::path::Path::new(p).file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .or(media_title.clone())
             .unwrap_or_default();
+        let p = Playing {
+            connected: now.connected,
+            phase: now.phase(),
+            recognized: now.recognized.clone(),
+            unrecognized: now.unrecognized.is_some(),
+            position: now.position,
+            path,
+            media_title,
+            name,
+        };
+        let detection = state.settings.recognition.detection_enabled;
 
-        // ---- hero: poster, title, episode, progress and the update action ----
-        let progress = position.map(|(t, d)| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(super::progress_bar(
-                    theme,
-                    t.max(0.0) as u32,
-                    Some(d.max(0.0) as u32),
-                ))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_muted)
-                        .child(format!("{} / {}", clock(t), clock(d))),
-                )
-        });
-        let hero = match &recognized {
-            Some(r) => {
-                let id = r.anime_id;
-                let total = r.total.map_or("?".to_string(), |t| t.to_string());
-                let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
-                let problem = matches!(phase, Phase::Confirming(ConfirmReason::SkipsAhead));
-                let update_now = matches!(
-                    phase,
-                    Phase::Countdown { .. }
-                        | Phase::Watching { .. }
-                        | Phase::WaitingForClose
-                        | Phase::Confirming(_)
-                );
-                let buttons = div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .when(update_now, |el| {
-                        el.child(
-                            btn_primary(theme, "Update now")
-                                .id("np-page-update")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.accept_update(cx))
-                                })),
-                        )
-                    })
-                    // Cancelled from the now bar: still possible to update from here.
-                    .when(matches!(phase, Phase::Cancelled), |el| {
-                        el.child(
-                            btn_ghost(theme, "Update")
-                                .id("np-page-update-late")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.accept_update(cx))
-                                })),
-                        )
-                    });
+        if p.recognized.is_none() && !p.unrecognized {
+            return nothing_playing(&theme, p.connected, detection).into_any_element();
+        }
+        let hero = match p.recognized.clone() {
+            Some(r) => self.np_hero(&theme, &p, &r, cx),
+            None => self.np_unrecognized_hero(&theme, &p, cx),
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(32.0))
+            .px(px(PAGE_PAD))
+            .pt(px(40.0))
+            .pb(px(36.0))
+            .when(p.unrecognized, |el| {
+                el.child(self.np_candidates(&theme, cx))
+            })
+            .child(self.np_details(&theme, &p, cx));
+        seiton_ui::scroll::scroll_column(
+            "np-scroll",
+            &self.scroll,
+            div().flex().flex_col().child(hero).child(body),
+        )
+        .into_any_element()
+    }
+
+    /// Poster, title, episode and playback, with the list update panel on the right.
+    fn np_hero(
+        &mut self,
+        theme: &Theme,
+        p: &Playing,
+        r: &Recognized,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = r.anime_id;
+        let anime = {
+            let state = self.state.read(cx);
+            state
+                .row(id)
+                .map(|row| row.anime.clone())
+                .or_else(|| state.services.store.get_anime(id).ok().flatten())
+        };
+        let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
+        let wash = anime.as_ref().and_then(|a| self.np_cover_wash(a, cx));
+        let episode_title = self.np_episode_title(id, r.number, &p.name, cx);
+        let paused = matches!(p.phase, Phase::Countdown { paused: true, .. });
+        // The update point is only a place on the bar in percent mode (NP-09).
+        let marker = match p.phase {
+            Phase::Watching { percent } => Some(percent),
+            _ => None,
+        };
+        let total = r.total.map_or("?".to_string(), |t| t.to_string());
+
+        let poster_el = div()
+            .id("np-page-poster")
+            .flex_none()
+            .cursor_pointer()
+            .rounded(px(10.0))
+            .shadow_lg()
+            .child(poster(
+                theme,
+                ("np-page-poster-img", id.0 as usize),
+                source,
+                POSTER_W,
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)));
+        let ident = ident_column()
+            .child(live_line(theme, paused))
+            .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(20.0))
+                    .id("np-page-title")
+                    .cursor_pointer()
+                    .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
+                    .line_height(ui_size(32.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(r.title.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
+            )
+            .child(episode_line(theme, r.number, &total, episode_title))
+            .children(p.position.map(|(t, d)| playback(theme, t, d, marker)));
+        let panel = self.np_update_panel(theme, p, r, cx);
+        hero_frame(theme, wash, poster_el.into_any_element(), ident, panel)
+    }
+
+    /// The hero for media that was not recognized: the file name and how to pick the anime.
+    fn np_unrecognized_hero(&mut self, theme: &Theme, p: &Playing, cx: &mut Context<Self>) -> Div {
+        let placeholder = div()
+            .flex_none()
+            .w(px(POSTER_W))
+            .h(px(POSTER_W * 1.5))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(ink(0.04))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                icon(Icon::Search)
+                    .size(px(28.0))
+                    .text_color(theme.text_faint),
+            );
+        let ident = ident_column()
+            .child(live_line(theme, false))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
+                    .line_height(ui_size(32.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Not recognized"),
+            )
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(p.name.clone())),
+            )
+            .children(p.position.map(|(t, d)| playback(theme, t, d, None)));
+        let panel = panel_frame(theme)
+            .child(panel_head(theme, "Which anime is this?", None))
+            .child(quiet(
+                theme,
+                "Pick it below, or right-click it in your list and choose \"This is what's \
+                 playing\". Your list updates once it is matched.",
+            ))
+            .child(
+                div().flex().flex_row().child(
+                    outline(theme, "Search for more")
+                        .id("np-page-search-more")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(q) = this.state.read(cx).unrecognized_query() {
+                                this.search.update(cx, |i, cx| i.set_value(q, window, cx));
+                                this.on_search_enter(false, cx);
+                            }
+                        })),
+                ),
+            );
+        hero_frame(theme, None, placeholder.into_any_element(), ident, panel)
+    }
+
+    /// The list update this episode causes (NP-02/05): the change, when it happens and the
+    /// actions; after it, the sync state and the next episode in the library.
+    fn np_update_panel(
+        &mut self,
+        theme: &Theme,
+        p: &Playing,
+        r: &Recognized,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = r.anime_id;
+        let n = r.number;
+        let row = self.state.read(cx).row(id).cloned();
+        let total = r.total.map_or("?".to_string(), |t| t.to_string());
+        let progress = row.as_ref().map(|row| row.entry.progress);
+        // NP-10: the status this episode moves the entry to, when it changes.
+        let new_status = row.as_ref().and_then(|row| {
+            let e = seiton_core::edit::entry_with_episode_watched(
+                &row.anime,
+                Some(&row.entry),
+                n,
+                AppState::today(),
+            );
+            (e.status != row.entry.status).then(|| list_status_name(e.status))
+        });
+        let stays = match progress {
+            Some(at) => format!("Your list stays at {at} / {total}."),
+            None => "It is not on your list.".to_string(),
+        };
+
+        let panel = panel_frame(theme);
+        match p.phase {
+            Phase::Countdown { .. } | Phase::Watching { .. } | Phase::WaitingForClose => {
+                let paused = matches!(p.phase, Phase::Countdown { paused: true, .. });
+                panel
+                    .child(panel_head(theme, "List update", None))
+                    .child(change_line(theme, progress, n, &total, new_status))
+                    .child(when_line(theme, Icon::History, phase_text(p.phase)))
+                    .when(paused, |el| {
+                        el.child(quiet(theme, "Counting resumes when mpv plays."))
+                    })
+                    .child(
+                        button_row()
+                            .child(
+                                btn_primary(theme, "Update now")
+                                    .flex_1()
+                                    .id("np-page-update")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.update(cx, |s, cx| s.accept_update(cx))
+                                    })),
+                            )
+                            .child(btn_ghost(theme, "Cancel").id("np-page-cancel").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.cancel_update(cx))
+                                }),
+                            )),
+                    )
+            }
+            Phase::Confirming(reason) => {
+                // A question for the user, not a warning (NP-03).
+                let (title, detail) = match reason {
+                    ConfirmReason::SkipsAhead => (
+                        format!("Episode {n} skips ahead of your progress"),
+                        progress.and_then(|at| skipped_text(at, n)),
+                    ),
+                    ConfirmReason::Asked => ("Update your list?".to_string(), None),
+                };
+                let asked = matches!(reason, ConfirmReason::Asked);
+                panel
+                    .child(panel_head(theme, "List update", None))
+                    .child(change_line(theme, progress, n, &total, new_status))
+                    .child(ask_box(theme, title, detail))
+                    .child(
+                        button_row()
+                            .flex_wrap()
+                            .child(
+                                btn_primary(theme, format!("Update to {n}"))
+                                    .flex_1()
+                                    .id("np-page-confirm")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.update(cx, |s, cx| s.accept_update(cx))
+                                    })),
+                            )
+                            .when(asked && new_status.is_some(), |el| {
+                                el.child(
+                                    btn_ghost(theme, "Keep status").id("np-page-keep").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.state
+                                                .update(cx, |s, cx| s.accept_update_keep_status(cx))
+                                        }),
+                                    ),
+                                )
+                            })
+                            .when(asked, |el| {
+                                el.child(
+                                    btn_ghost(theme, "Update, don't ask again")
+                                        .id("np-page-dont-ask")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state
+                                                .update(cx, |s, cx| s.accept_update_dont_ask(cx))
+                                        })),
+                                )
+                            })
+                            .child(btn_ghost(theme, "Ignore").id("np-page-ignore").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.cancel_update(cx))
+                                }),
+                            )),
+                    )
+            }
+            Phase::Committed => {
+                let (queued, next_file) = {
+                    let state = self.state.read(cx);
+                    (
+                        state.services.store.queue_item(id).ok().flatten(),
+                        state
+                            .library
+                            .as_ref()
+                            .is_some_and(|l| l.find_episode(id, n + 1).is_some()),
+                    )
+                };
+                let has_next = next_file && r.total.is_none_or(|t| n < t);
+                let status = row.as_ref().map(|row| {
+                    format!(
+                        "{} · {} / {total}",
+                        list_status_name(row.entry.status),
+                        row.entry.progress
+                    )
+                });
+                let next_caption = match self.np_mapped_title(id, n + 1) {
+                    Some(t) => format!("{t} · in your library"),
+                    None => "In your library".to_string(),
+                };
+                panel
+                    .child(panel_head(
+                        theme,
+                        "List update",
+                        Some(sync_chip(theme, queued.as_ref())),
+                    ))
                     .child(
                         div()
-                            .id("np-page-poster")
-                            .flex_none()
-                            .cursor_pointer()
-                            .child(poster(
-                                theme,
-                                ("np-page-poster-img", id.0 as usize),
-                                source,
-                                POSTER_W,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(ui_size(layout::TEXT_TITLE))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(icon(Icon::Check).size(px(16.0)).text_color(theme.success))
+                            .child(format!("List updated to episode {n}")),
                     )
+                    .children(status.map(|s| quiet(theme, s)))
+                    .when(has_next, |el| {
+                        el.child(
+                            div()
+                                .pt(px(14.0))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(ui_size(layout::TEXT_BODY))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .child(format!("Up next: Episode {}", n + 1)),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(ui_size(layout::TEXT_SMALL))
+                                                .text_color(theme.text_faint)
+                                                .child(next_caption),
+                                        ),
+                                )
+                                // LIBR-04: the same as Play next on the list.
+                                .child(
+                                    div()
+                                        .id("np-page-play-next")
+                                        .flex_none()
+                                        .size(px(30.0))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .bg(theme.solid)
+                                        .hover(|s| s.opacity(0.9))
+                                        .child(
+                                            icon(Icon::Play)
+                                                .size(px(12.0))
+                                                .text_color(theme.on_solid),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.state.update(cx, |s, cx| s.play_next(id, cx))
+                                        })),
+                                ),
+                        )
+                    })
+            }
+            // Cancelled from here or the now bar: still possible to update.
+            Phase::Cancelled => panel
+                .child(panel_head(theme, "List update", None))
+                .child(when_line(
+                    theme,
+                    Icon::Close,
+                    "Update cancelled".to_string(),
+                ))
+                .child(quiet(theme, stays))
+                .child(
+                    button_row().child(
+                        outline(theme, format!("Update to {n}"))
+                            .id("np-page-update-late")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.accept_update(cx))
+                            })),
+                    ),
+                ),
+            Phase::Denied(reason) => panel
+                .child(panel_head(theme, "List update", None))
+                .child(when_line(
+                    theme,
+                    if reason == DenyReason::AlreadyWatched {
+                        Icon::Check
+                    } else {
+                        Icon::Info
+                    },
+                    phase_text(p.phase),
+                ))
+                .child(quiet(theme, stays)),
+            Phase::Idle => panel
+                .child(panel_head(theme, "List update", None))
+                .child(quiet(theme, "Waiting for mpv.")),
+        }
+    }
+
+    /// NP-12: matcher candidates with their cover, list state and confidence.
+    fn np_candidates(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let candidates = self
+            .state
+            .update(cx, |s, _| s.unrecognized_candidates(CANDIDATES));
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(layout::PANEL_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
+            .overflow_hidden();
+        if candidates.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(14.0))
+                    .py(px(14.0))
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child("No similar anime on your list. Try \"Search for more\"."),
+            );
+        }
+        for (i, (id, title, score)) in candidates.into_iter().enumerate() {
+            let (anime, caption) = {
+                let state = self.state.read(cx);
+                match state.row(id) {
+                    Some(row) => {
+                        let total = row
+                            .anime
+                            .total_episodes()
+                            .map_or("?".to_string(), |t| t.to_string());
+                        let status = format!(
+                            "{} {} / {total}",
+                            list_status_name(row.entry.status),
+                            row.entry.progress
+                        );
+                        (Some(row.anime.clone()), status)
+                    }
+                    None => (
+                        state.services.store.get_anime(id).ok().flatten(),
+                        "Not on your list".to_string(),
+                    ),
+                }
+            };
+            let format = anime
+                .as_ref()
+                .map(|a| format_name(a.format))
+                .filter(|f| !f.is_empty() && *f != "Unknown");
+            let caption = match format {
+                Some(f) => format!("{f} · {caption}"),
+                None => caption,
+            };
+            let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
+            // The best guess is the filled button.
+            let pick = if i == 0 {
+                btn_primary(theme, "This is it")
+            } else {
+                outline(theme, "This is it")
+            };
+            list = list.child(
+                div()
+                    .id(("np-page-cand-row", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(16.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .when(i > 0, |el| el.border_t_1().border_color(theme.border))
+                    .hover(|s| s.bg(ink(0.04)))
+                    .child(div().flex_none().child(poster(
+                        theme,
+                        ("np-page-cand-img", i),
+                        source,
+                        THUMB_W,
+                    )))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .justify_center()
-                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .id("np-page-title")
-                                    .cursor_pointer()
-                                    .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(r.title.clone())
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.open_details(id, cx)
-                                        }),
-                                    ),
+                                    .truncate()
+                                    .text_size(ui_size(layout::TEXT_BODY))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(title),
                             )
                             .child(
                                 div()
-                                    .text_size(ui_size(layout::TEXT_TITLE))
-                                    .text_color(theme.text_muted)
-                                    .child(format!("Episode {} / {total}", r.number)),
-                            )
-                            .children(progress)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(12.0))
-                                    .child(buttons)
-                                    .child(
-                                        div()
-                                            .text_size(ui_size(layout::TEXT_SMALL))
-                                            .text_color(if problem {
-                                                theme.warning
-                                            } else {
-                                                theme.text_muted
-                                            })
-                                            .child(phase_text(phase)),
-                                    ),
+                                    .truncate()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.text_faint)
+                                    .child(caption),
                             ),
                     )
-            }
-            None => div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Not recognized"),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(name.clone())),
-                )
-                .children(progress)
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_muted)
-                        .child(
-                            "Pick it below, or right-click it in your list and choose \
-                             \"This is what's playing\".",
-                        ),
-                ),
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(82.0))
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .child(Confidence::of(score).label()),
+                    )
+                    .child(
+                        pick.py(px(4.0))
+                            .id(("np-page-cand", i))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pages.play.candidates_open = false;
+                                this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
+                            })),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(section_title(theme, "Is it one of these?"))
+            .child(list)
+    }
+
+    /// Details (#28): folded to one line; opened, the playback and the recognition.
+    fn np_details(&mut self, theme: &Theme, p: &Playing, cx: &mut Context<Self>) -> Div {
+        let open = self.pages.play.details_open;
+        let mpv = if p.connected {
+            "mpv connected"
+        } else {
+            "mpv not running"
         };
-        body = body.child(
-            settings_card(theme)
-                .max_w(px(layout::CONTENT_MAX_W))
-                .child(div().p(px(16.0)).child(hero)),
-        );
-
-        // ---- NP-12: candidates for unrecognized media ----
-        if unrecognized.is_some() {
-            let candidates = self
-                .state
-                .update(cx, |s, _| s.unrecognized_candidates(CANDIDATES));
-            let rows = self.candidate_rows(theme, "np-page-cand", candidates, cx);
-            body = body
-                .child(
-                    div()
-                        .max_w(px(layout::CONTENT_MAX_W))
-                        .flex()
-                        .flex_row()
-                        .items_end()
-                        .justify_between()
-                        .child(super::section_title(theme, "Is it one of these?"))
-                        .child(
-                            btn_ghost(theme, "Search for more")
-                                .id("np-page-search-more")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(q) = this.state.read(cx).unrecognized_query() {
-                                        this.search.update(cx, |i, cx| i.set_value(q, window, cx));
-                                        this.on_search_enter(false, cx);
-                                    }
-                                })),
-                        ),
-                )
-                .child(settings_card(theme).child(rows));
+        let header = div()
+            .id("np-page-details-toggle")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(16.0))
+            .py(px(14.0))
+            .cursor_pointer()
+            .child(icon(Icon::Info).size(px(14.0)).text_color(theme.text_faint))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child("Details"),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .child(format!("{mpv} · {}", p.name)),
+                    ),
+            )
+            .child(
+                icon(if open {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                })
+                .size(px(14.0))
+                .text_color(theme.text_faint),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pages.play.details_open = !this.pages.play.details_open;
+                cx.notify();
+            }));
+        let card = div()
+            .flex()
+            .flex_col()
+            .rounded(px(layout::PANEL_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
+            .child(header);
+        if !open {
+            return card;
         }
 
-        // ---- details: file, parse and match, collapsed by default ----
-        body = body.child(
-            div()
-                .id("np-page-details-toggle")
-                .max_w(px(layout::CONTENT_MAX_W))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .cursor_pointer()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .hover(|s| s.text_color(theme.text))
-                .child(
-                    icon(if details_open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    })
-                    .size(px(12.0)),
-                )
-                .child("Details")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.pages.play.details_open = !this.pages.play.details_open;
-                    cx.notify();
-                })),
-        );
-        if !details_open {
-            return body;
-        }
-        let parsed = seiton_matching::ParsedData::parse(&name);
+        let parsed = seiton_matching::ParsedData::parse(&p.name);
         let or_dash = |s: &str| {
             if s.is_empty() {
                 "-".to_string()
@@ -346,57 +716,509 @@ impl Shell {
         } else {
             parsed.episode_range.join("-")
         };
-        let matched = match &recognized {
+        let matched = match &p.recognized {
             Some(r) => format!("{} (AniList #{})", r.title, r.anime_id.0),
             None => "Not recognized".into(),
         };
-        let details = settings_card(theme)
-            .child(setting_row(
-                theme,
-                "mpv",
-                "",
-                value(
-                    theme,
-                    if connected {
-                        "Connected"
-                    } else {
-                        "Not running"
-                    },
-                ),
-            ))
-            .when_some(path, |el, p| {
-                el.child(setting_row(theme, "File", "", value(theme, p)))
-            })
-            .when_some(media_title, |el, t| {
-                el.child(setting_row(theme, "Media title", "", value(theme, t)))
-            })
-            .child(setting_row(
-                theme,
-                "Parsed title",
-                "",
-                value(theme, or_dash(&parsed.title)),
-            ))
-            .child(setting_row(theme, "Episode", "", value(theme, episode)))
-            .child(setting_row(
-                theme,
-                "Season",
-                "",
-                value(theme, or_dash(&parsed.season)),
-            ))
-            .child(setting_row(
-                theme,
-                "Release group",
-                "",
-                value(theme, or_dash(&parsed.release_group)),
-            ))
-            .child(setting_row(
-                theme,
-                "Matched anime",
-                "",
-                value(theme, matched),
-            ));
-        body.child(details)
+        let mut playback_rows = vec![(
+            "mpv",
+            if p.connected {
+                "Connected"
+            } else {
+                "Not running"
+            }
+            .to_string(),
+            false,
+        )];
+        if let Some(path) = &p.path {
+            playback_rows.push(("File", path.clone(), true));
+        }
+        if let Some(title) = &p.media_title {
+            playback_rows.push(("Media title", title.clone(), true));
+        }
+        let recognition_rows = vec![
+            ("Parsed title", or_dash(&parsed.title), false),
+            ("Episode", episode, false),
+            ("Season", or_dash(&parsed.season), false),
+            ("Release group", or_dash(&parsed.release_group), false),
+            ("Matched anime", matched, false),
+        ];
+        card.child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(28.0))
+                .px(px(16.0))
+                .pt(px(4.0))
+                .pb(px(18.0))
+                .child(facts(theme, "Playback", playback_rows))
+                .child(facts(theme, "Recognition", recognition_rows)),
+        )
     }
+
+    /// The cover, blurred, for the wash behind the hero; requested after this frame.
+    fn np_cover_wash(&self, anime: &Anime, cx: &mut Context<Self>) -> Option<ImageSource> {
+        let url = anime.cover_url.clone()?;
+        if let Some(source) = self.state.read(cx).banner.get(&url, true) {
+            return Some(source);
+        }
+        let state = self.state.clone();
+        cx.defer(move |cx| state.update(cx, |s, cx| s.request_banner(&url, true, cx)));
+        None
+    }
+
+    /// Title of episode `n`: AniZip's (cached mapping), else the one in the file name.
+    fn np_episode_title(
+        &mut self,
+        id: AnimeId,
+        n: u32,
+        file: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<SharedString> {
+        if !matches!(self.pages.play.mapping, Some((shown, _)) if shown == id) {
+            self.pages.play.mapping = Some((id, None));
+            self.np_load_mapping(id, cx);
+        }
+        self.np_mapped_title(id, n)
+            .or_else(|| {
+                let parsed = seiton_matching::ParsedData::parse(file).episode_title;
+                (!parsed.is_empty()).then_some(parsed)
+            })
+            .map(SharedString::from)
+    }
+
+    /// Episode `n`'s title from the loaded AniZip mapping of `id`.
+    fn np_mapped_title(&self, id: AnimeId, n: u32) -> Option<String> {
+        match &self.pages.play.mapping {
+            Some((shown, Some(m))) if *shown == id => m
+                .episode(n)
+                .and_then(|e| e.best_title())
+                .map(str::to_string),
+            _ => None,
+        }
+    }
+
+    /// Episode titles (AniZip): from the cache, fetched when stale and online.
+    fn np_load_mapping(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        let sync = self.state.read(cx).services.sync.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, async move { sync.mapping(id).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(m))) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    if matches!(this.pages.play.mapping, Some((shown, _)) if shown == id) {
+                        this.pages.play.mapping = Some((id, Some(Arc::new(m))));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+/// The empty page: what to do, and whether mpv is open.
+fn nothing_playing(theme: &Theme, connected: bool, detection: bool) -> Div {
+    // Only say something when the user can act on it.
+    let hint = if !detection {
+        "Detection is turned off in Settings > Recognition."
+    } else if connected {
+        "mpv is open. Play an episode and it shows up here."
+    } else {
+        "Play an episode in mpv (or use Play next on a list entry) and it shows up here."
+    };
+    let dot = if connected {
+        theme.success
+    } else {
+        theme.text_faint
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .child(
+            empty_state(theme, Icon::Play, "Nothing playing", hint)
+                .flex_none()
+                .pb(px(12.0)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_faint)
+                .child(div().size(px(6.0)).rounded_full().bg(dot))
+                .child(if connected {
+                    "mpv is open"
+                } else {
+                    "mpv is not running"
+                }),
+        )
+}
+
+/// Blurred cover fading into the page, with the poster, the identity column and the panel
+/// on top. The panel wraps under the title in narrow windows.
+fn hero_frame(
+    theme: &Theme,
+    wash: Option<ImageSource>,
+    poster: AnyElement,
+    ident: Div,
+    panel: Div,
+) -> Div {
+    let bg = theme.bg;
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(WASH_H))
+                .overflow_hidden()
+                .when_some(wash, |el, source| {
+                    el.child(
+                        img(source)
+                            .absolute()
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(0.6),
+                    )
+                })
+                .child(div().absolute().size_full().bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(bg.opacity(0.2), 0.0),
+                    linear_color_stop(bg, 1.0),
+                ))),
+        )
+        .child(
+            div()
+                .relative()
+                .px(px(PAGE_PAD))
+                .pt(px(80.0))
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_end()
+                .gap(px(36.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(420.0))
+                        .flex()
+                        .flex_row()
+                        .items_end()
+                        .gap(px(36.0))
+                        .child(poster)
+                        .child(ident),
+                )
+                .child(panel),
+        )
+}
+
+fn ident_column() -> Div {
+    div()
+        .flex_1()
+        .min_w(px(220.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+}
+
+/// "Playing in mpv" with a live dot; grey while a countdown is paused (the only time the
+/// session knows mpv is paused).
+fn live_line(theme: &Theme, paused: bool) -> Div {
+    let (dot, label) = if paused {
+        (theme.text_faint, "Paused in mpv")
+    } else {
+        (theme.accent, "Playing in mpv")
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(div().size(px(7.0)).rounded_full().bg(dot))
+        .child(label)
+}
+
+/// "Episode 12 / 28" and the episode title when known.
+fn episode_line(theme: &Theme, n: u32, total: &str, title: Option<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_end()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_TITLE + 2.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(format!("Episode {n}")),
+                )
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_faint)
+                        .child(format!("/ {total}")),
+                ),
+        )
+        .when_some(title, |el, t| {
+            el.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child(t),
+            )
+        })
+}
+
+/// Playback bar with the time; `marker` marks the percent where the list updates (NP-09).
+fn playback(theme: &Theme, t: f64, d: f64, marker: Option<u8>) -> Div {
+    let ratio = if d > 0.0 {
+        (t / d).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    div()
+        .max_w(px(620.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .relative()
+                .h(px(6.0))
+                .rounded_full()
+                .bg(ink(0.10))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(ratio))
+                        .rounded_full()
+                        .bg(theme.solid),
+                )
+                .when_some(marker, |el, percent| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(-5.0))
+                            .left(gpui::relative(percent.min(100) as f32 / 100.0))
+                            .w(px(2.0))
+                            .h(px(16.0))
+                            .rounded(px(1.0))
+                            .bg(theme.accent),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_faint)
+                .child(format!("{} / {}", clock(t), clock(d))),
+        )
+}
+
+/// The card on the right of the hero.
+fn panel_frame(theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .w(px(PANEL_W))
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .p(px(20.0))
+        .rounded(px(layout::CARD_RADIUS))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_card)
+        .shadow_lg()
+}
+
+fn panel_head(theme: &Theme, title: &str, right: Option<Div>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(section_title(theme, title))
+        .children(right)
+}
+
+/// "11 → 12 of 28", plus the new status when the episode changes it.
+fn change_line(
+    theme: &Theme,
+    from: Option<u32>,
+    to: u32,
+    total: &str,
+    new_status: Option<&str>,
+) -> Div {
+    let from = from.map_or("-".to_string(), |f| f.to_string());
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_end()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_TITLE))
+                .text_color(theme.text_faint)
+                .child(format!("{from} →")),
+        )
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_PAGE_TITLE + 2.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(to.to_string()),
+        )
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_BODY))
+                .text_color(theme.text_faint)
+                .child(format!("of {total}")),
+        )
+        .when_some(new_status, |el, status| {
+            el.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.accent)
+                    .child(status.to_string()),
+            )
+        })
+}
+
+/// An icon and a short line: when the update happens, or what happened.
+fn when_line(theme: &Theme, glyph: Icon, text: String) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(ui_size(layout::TEXT_BODY))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(icon(glyph).size(px(14.0)).text_color(theme.text_faint))
+        .child(text)
+}
+
+/// A question the user answers with the buttons below it (accent, not warning).
+fn ask_box(theme: &Theme, title: String, detail: Option<String>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .p(px(12.0))
+        .rounded(px(layout::PANEL_RADIUS))
+        .bg(theme.accent_wash)
+        .border_1()
+        .border_color(theme.accent.opacity(0.4))
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_BODY))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(title),
+        )
+        .children(detail.map(|d| {
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .child(d)
+        }))
+}
+
+fn quiet(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_muted)
+        .child(text.into())
+}
+
+fn button_row() -> Div {
+    div().flex().flex_row().items_center().gap(px(6.0))
+}
+
+/// Ghost button with a border, for secondary actions that need to read as buttons.
+fn outline(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    btn_ghost(theme, label)
+        .border_1()
+        .border_color(theme.border_strong)
+        .text_color(theme.text)
+}
+
+/// Whether the update reached AniList. Pending is a quiet grey "waiting": offline is normal.
+fn sync_chip(theme: &Theme, queued: Option<&QueueItem>) -> Div {
+    let (glyph, text, color) = match queued {
+        None => (Icon::Check, "Synced", theme.text_faint),
+        Some(q) if q.in_flight => (Icon::Sync, "Sending...", theme.text_muted),
+        Some(_) => (Icon::Cloud, "Waiting to sync", theme.text_muted),
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(color)
+        .child(icon(glyph).size(px(12.0)).text_color(color))
+        .child(text)
+}
+
+/// A labelled group of label/value rows in Details.
+fn facts(theme: &Theme, heading: &str, rows: Vec<(&'static str, String, bool)>) -> Div {
+    let mut col = div()
+        .flex_1()
+        .min_w(px(280.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(section_title(theme, heading));
+    for (label, value, mono) in rows {
+        let color = if value == "-" {
+            theme.text_faint
+        } else if mono {
+            theme.text_muted
+        } else {
+            theme.text
+        };
+        col = col.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(110.0))
+                        .text_color(theme.text_faint)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(color)
+                        .when(mono, |el| el.font_family(MONO_FONT))
+                        .child(value),
+                ),
+        );
+    }
+    col
 }
 
 #[cfg(test)]
@@ -425,5 +1247,24 @@ mod tests {
         assert_eq!(clock(5.0), "0:05");
         assert_eq!(clock(3725.0), "1:02:05");
         assert_eq!(clock(-3.0), "0:00");
+    }
+
+    #[test]
+    fn skipped_episodes() {
+        assert_eq!(skipped_text(11, 12), None);
+        assert_eq!(skipped_text(11, 11), None);
+        assert_eq!(skipped_text(0, 0), None);
+        assert_eq!(
+            skipped_text(11, 13).as_deref(),
+            Some("Episode 12 would be marked watched too.")
+        );
+        assert_eq!(
+            skipped_text(11, 14).as_deref(),
+            Some("Episodes 12 and 13 would be marked watched too.")
+        );
+        assert_eq!(
+            skipped_text(11, 17).as_deref(),
+            Some("Episodes 12 to 16 would be marked watched too.")
+        );
     }
 }

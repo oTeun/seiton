@@ -238,15 +238,14 @@ impl Shell {
         if let Page::AnimeList(group) = page {
             return self.list_page(group, window, cx);
         }
+        // Search draws its own header: the query or filters in words (redesign).
+        if page == Page::Search {
+            return self.search_page(cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Schedule => (
                 "Airing times of your list".into(),
                 self.schedule_body(&theme, cx).into_any_element(),
-                true,
-            ),
-            Page::Search => (
-                "Find anime on AniList".into(),
-                self.search_body(&theme, cx).into_any_element(),
                 true,
             ),
             Page::Seasons => (
@@ -279,7 +278,7 @@ impl Shell {
                 self.torrents_body(&theme, window, cx).into_any_element(),
                 true,
             ),
-            Page::Home | Page::Anime(_) | Page::Settings | Page::AnimeList(_) => {
+            Page::Home | Page::Anime(_) | Page::Search | Page::Settings | Page::AnimeList(_) => {
                 unreachable!("drawn above")
             }
         };

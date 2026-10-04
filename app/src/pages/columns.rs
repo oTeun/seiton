@@ -77,12 +77,13 @@ impl Column {
 
     pub fn default_width(self) -> f32 {
         match self {
-            Column::Progress => 170.0,
-            Column::Score | Column::Average => 60.0,
+            Column::Progress => 220.0,
+            Column::Score => 72.0,
+            Column::Average => 60.0,
             Column::Duration | Column::Rewatches => 74.0,
             Column::Type => 64.0,
             Column::Season | Column::Started | Column::Completed => 110.0,
-            Column::Updated => 96.0,
+            Column::Updated => 110.0,
             Column::Notes => 180.0,
         }
     }
@@ -118,6 +119,8 @@ impl Column {
             Column::Duration
                 | Column::Rewatches
                 | Column::Average
+                | Column::Type
+                | Column::Season
                 | Column::Started
                 | Column::Completed
                 | Column::Notes
@@ -285,15 +288,9 @@ mod tests {
         assert_eq!(order(&l), Column::ALL);
         assert_eq!(
             shown(&l),
-            [
-                Column::Progress,
-                Column::Score,
-                Column::Type,
-                Column::Season,
-                Column::Updated
-            ]
+            [Column::Progress, Column::Score, Column::Updated]
         );
-        assert_eq!(l[0].width, 170.0);
+        assert_eq!(l[0].width, 220.0);
         // Round trip stores zeros for default widths.
         let s = to_state(&l);
         assert!(s.iter().all(|c| c.width == 0));
@@ -353,25 +350,13 @@ mod tests {
         assert!(move_to(&mut l, Column::Updated, Column::Progress));
         assert_eq!(
             shown(&l),
-            [
-                Column::Updated,
-                Column::Progress,
-                Column::Score,
-                Column::Type,
-                Column::Season
-            ]
+            [Column::Updated, Column::Progress, Column::Score]
         );
         // Drag Updated onto Score (to the right): lands after Score.
         assert!(move_to(&mut l, Column::Updated, Column::Score));
         assert_eq!(
             shown(&l),
-            [
-                Column::Progress,
-                Column::Score,
-                Column::Updated,
-                Column::Type,
-                Column::Season
-            ]
+            [Column::Progress, Column::Score, Column::Updated]
         );
         assert!(!move_to(&mut l, Column::Type, Column::Type));
     }
@@ -385,9 +370,9 @@ mod tests {
         assert!(!move_by(&mut l, Column::Score, -1));
         assert!(!can_move(&l, Column::Score, -1));
         assert!(can_move(&l, Column::Score, 1));
-        assert!(move_by(&mut l, Column::Season, 1));
-        assert_eq!(shown(&l).last(), Some(&Column::Season));
-        assert!(!move_by(&mut l, Column::Season, 1));
+        assert!(move_by(&mut l, Column::Progress, 1));
+        assert_eq!(shown(&l).last(), Some(&Column::Progress));
+        assert!(!move_by(&mut l, Column::Progress, 1));
         assert!(!move_by(&mut l, Column::Notes, 1)); // hidden
         assert!(!move_by(&mut l, Column::Type, 0));
     }

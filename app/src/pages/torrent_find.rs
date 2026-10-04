@@ -345,18 +345,12 @@ impl Shell {
         let media = d.media_id;
         let add_to_list = d.add_to_list && !d.in_list;
         self.state.update(cx, |s, cx| {
-            if add_to_list {
-                for t in &torrents {
-                    s.torrent
-                        .pending_list_add
-                        .insert(t.item.title.clone(), media);
-                }
-            }
             s.services.torrents.download_results(
                 &torrents,
                 Some(media),
                 (!dest.is_empty()).then(|| PathBuf::from(dest)),
                 selection,
+                add_to_list,
             );
             s.flash(
                 if n == 1 {

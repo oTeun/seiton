@@ -117,6 +117,9 @@ pub struct DownloadRequest {
     pub updated_at: i64,
     /// Assign the destination as the anime's folder after success (D-37).
     pub assign_folder: bool,
+    /// Add `media_id` to the list as Planning after success (14.6, D-38). Stored with the job
+    /// so a restart before the download finishes keeps it (#8).
+    pub add_to_list: bool,
 }
 
 impl DownloadRequest {

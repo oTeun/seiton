@@ -12,7 +12,10 @@ use seiton_store::{Result, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-const MIGRATIONS: &[&str] = &[include_str!("sql/001_torrents.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("sql/001_torrents.sql"),
+    include_str!("sql/002_download_add_to_list.sql"),
+];
 const VERSION_KEY: &str = "torrent.schema_version";
 const SETTINGS_KEY: &str = "torrent.settings";
 /// Most search snapshots kept (LRU by fetch time).
@@ -519,12 +522,13 @@ impl TorrentDb {
             created_at: r.get(21)?,
             updated_at: r.get(22)?,
             assign_folder: r.get(23)?,
+            add_to_list: r.get(24)?,
         })
     }
 
     const DL_COLS: &'static str = "id, origin, rule_id, autodl_item_id, title, link, magnet, info_hash, info_link,
         source_id, media_id, episode_low, episode_high, file_selection, destination, client, state, attempts,
-        last_error, next_attempt_at, torrent_file, created_at, updated_at, assign_folder";
+        last_error, next_attempt_at, torrent_file, created_at, updated_at, assign_folder, add_to_list";
 
     pub fn downloads(&self) -> Result<Vec<DownloadRequest>> {
         self.store.read(|c| {
@@ -569,8 +573,8 @@ impl TorrentDb {
             tx.execute(
                 "INSERT INTO torrent_download(origin, rule_id, autodl_item_id, title, link, magnet, info_hash,
                    info_link, source_id, media_id, episode_low, episode_high, file_selection, destination, client,
-                   state, attempts, created_at, updated_at, assign_folder)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'queued',0,?16,?16,?17)",
+                   state, attempts, created_at, updated_at, assign_folder, add_to_list)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'queued',0,?16,?16,?17,?18)",
                 params![
                     d.origin.as_str(),
                     d.rule_id,
@@ -588,7 +592,8 @@ impl TorrentDb {
                     d.destination.as_ref().map(|p| p.to_string_lossy().into_owned()),
                     d.client.as_str(),
                     now,
-                    d.assign_folder
+                    d.assign_folder,
+                    d.add_to_list
                 ],
             )?;
             Ok(Some(tx.last_insert_rowid()))
@@ -1033,6 +1038,8 @@ mod tests {
             title: "t".into(),
             link: "https://x/1".into(),
             info_hash: Some("h".into()),
+            media_id: Some(MediaId(7)),
+            add_to_list: true,
             ..Default::default()
         };
         let id = db.enqueue_download(&req, 10).unwrap().unwrap();
@@ -1043,10 +1050,11 @@ mod tests {
         db.update_download(&d, 12).unwrap();
         // Restart resets in-flight jobs.
         let db2 = TorrentDb::open(db.store().clone()).unwrap();
-        assert_eq!(
-            db2.download(id).unwrap().unwrap().state,
-            DownloadState::Queued
-        );
+        // Restart keeps "Add to my list (Planning)" with the job (#8).
+        let reopened = db2.download(id).unwrap().unwrap();
+        assert_eq!(reopened.state, DownloadState::Queued);
+        assert!(reopened.add_to_list);
+        assert_eq!(reopened.media_id, Some(MediaId(7)));
 
         let rid = db
             .save_rule(

@@ -1,24 +1,54 @@
-//! Airing schedule page (AIR-01..05): a week of day columns in local time, from the cached
-//! schedule (list entries), with "as of" stamp offline and prev/next week.
+//! Airing schedule page (AIR-01..05): the week as the page title, the next episodes of the
+//! list, then a week of day columns in local time from the cached schedule (list entries) or
+//! every airing anime, with an "as of" stamp offline and prev/next week.
 
 use chrono::{Datelike as _, Duration, Local, TimeZone as _};
 use gpui::{
-    Context, Div, ElementId, InteractiveElement as _, IntoElement as _, MouseButton,
-    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
+    MouseButton, MouseDownEvent, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use seiton_core::FuzzyDate;
+use seiton_core::{AnimeId, FuzzyDate, ListStatus};
 use seiton_sync::Connectivity;
-use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
-use seiton_ui::icons::Icon;
-use seiton_ui::menu::date_trigger;
-use seiton_ui::theme::{Theme, hairline, layout, wash};
-use seiton_ui::typography::ui_size;
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::menu::{float, menu_separator, popover_card, select_row};
+use seiton_ui::poster::poster;
+use seiton_ui::tabs::{tab, tab_bar};
+use seiton_ui::theme::{Theme, layout, wash};
+use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use super::empty_state;
 use crate::date_picker::date_popover;
 use crate::shell::{ContextMenu, Shell};
+
+/// Statuses the schedule cache keeps airing times for (`SyncEngine::refresh_schedule`):
+/// the status filter offers exactly these.
+const STATUSES: [(ListStatus, &str); 3] = [
+    (ListStatus::Current, "Watching"),
+    (ListStatus::Planning, "Planning"),
+    (ListStatus::Repeating, "Rewatching"),
+];
+
+/// How far ahead "Up next" looks; the cache holds three weeks.
+const UP_NEXT_SECS: i64 = 14 * 86_400;
+/// Below this window width the cards drop their covers so seven columns still fit.
+const COVERS_MIN_WIDTH: f32 = 1100.0;
+/// Upcoming episodes closer than this get the accent countdown.
+const SOON_SECS: i64 = 6 * 3600;
+const STATUS_MENU: &str = "schedule-status";
+
+/// One airing episode as the page shows it.
+#[derive(Clone)]
+struct Slot {
+    id: AnimeId,
+    title: SharedString,
+    episode: u32,
+    at: i64,
+    /// Progress and status when the anime is on the list.
+    entry: Option<(u32, ListStatus)>,
+    cover: Option<String>,
+}
 
 /// "in 3h 20m", "in 2d 4h", "2h ago".
 pub fn relative_airing(at: i64, now: i64) -> String {
@@ -80,8 +110,81 @@ fn week_offset(now: i64, date: FuzzyDate) -> Option<i32> {
     i32::try_from(weeks).ok()
 }
 
+/// "This week", "Next week", "In 3 weeks", "2 weeks ago".
+fn week_name(offset: i32) -> String {
+    match offset {
+        0 => "This week".into(),
+        1 => "Next week".into(),
+        -1 => "Last week".into(),
+        n if n > 1 => format!("In {n} weeks"),
+        n => format!("{} weeks ago", -n),
+    }
+}
+
+/// Aired episodes not watched yet, when that is more than the one that just aired.
+fn behind(episode: u32, progress: u32) -> Option<u32> {
+    if episode > progress.saturating_add(1) {
+        Some(episode - progress)
+    } else {
+        None
+    }
+}
+
+fn local_format(t: i64, format: &str) -> String {
+    Local
+        .timestamp_opt(t, 0)
+        .single()
+        .map_or(String::new(), |d| d.format(format).to_string())
+}
+
+/// Whether a list entry with `status` passes the status filter.
+fn status_shown(hidden: &[bool; 3], status: ListStatus) -> bool {
+    STATUSES
+        .iter()
+        .position(|(s, _)| *s == status)
+        .is_some_and(|i| !hidden[i])
+}
+
+/// Click opens the anime (AIR-05), right click its context menu (MEDIA-01).
+fn opens(el: Stateful<Div>, id: AnimeId, cx: &mut Context<Shell>) -> Stateful<Div> {
+    el.cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.open_menu(
+                    ContextMenu {
+                        anime: id,
+                        position: ev.position,
+                    },
+                    cx,
+                )
+            }),
+        )
+}
+
+/// A quiet dot-separated line of small text.
+fn dotted(theme: &Theme, parts: Vec<AnyElement>) -> Div {
+    let mut line = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_muted);
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            line = line.child(div().text_color(theme.text_faint).child("·"));
+        }
+        line = line.child(part);
+    }
+    line
+}
+
 impl Shell {
-    /// The week range label, opening a calendar that jumps to the week of the picked day.
+    /// The week range as the page title, opening a calendar that jumps to the week of the
+    /// picked day.
     fn week_picker(
         &self,
         theme: &Theme,
@@ -96,8 +199,29 @@ impl Shell {
         div()
             .relative()
             .child(
-                date_trigger(theme, label, open.is_some())
+                div()
                     .id(KEY)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .ml(px(-8.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(wash(0.06)))
+                    .when(open.is_some(), |el| el.bg(wash(0.06)))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .child(
+                        icon(Icon::ChevronDown)
+                            .size(px(14.0))
+                            .text_color(theme.text_faint),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.dates.toggle(KEY, monday);
                         cx.notify();
@@ -110,7 +234,7 @@ impl Shell {
                     view,
                     FuzzyDate::EMPTY,
                     false,
-                    34.0,
+                    36.0,
                     |this: &mut Self| &mut this.dates,
                     |this, date, _, cx| {
                         if let Some(w) = week_offset(crate::state::AppState::now(), date) {
@@ -170,10 +294,11 @@ impl Shell {
                         st.all_airing = entries;
                         st.all_airing_week = Some(offset);
                     }
-                    Ok(Err(e)) => this.state.update(cx, |s, _| {
+                    // Offline is a normal state: the page falls back to the list.
+                    Ok(Err(e)) if !e.is_offline() => this.state.update(cx, |s, _| {
                         s.flash(format!("Could not load airing anime: {e}"), true)
                     }),
-                    Err(_) => {}
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -181,75 +306,256 @@ impl Shell {
         .detach();
     }
 
-    pub(crate) fn schedule_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let now = crate::state::AppState::now();
-        let offset = self.pages.search.schedule_week;
-        let bounds = week_bounds(now, offset);
-        let (start, end) = (bounds[0], bounds[7]);
-        let show_all = self.pages.search.show_all_airing;
-        if show_all {
-            self.load_all_airing(cx);
-        }
-        let filter = self.filter.clone();
+    /// Episodes airing in `[from, to)`, soonest first: every airing anime when `all`,
+    /// otherwise the cached schedule of list entries passing the status filter.
+    fn schedule_slots(&self, from: i64, to: i64, all: bool, cx: &App) -> Vec<Slot> {
         let state = self.state.read(cx);
-        // (anime, title, episode, airing time, progress when on the list)
-        let rows: Vec<(seiton_core::AnimeId, SharedString, u32, i64, Option<u32>)> = if show_all {
+        let filter = self.filter.clone();
+        let hidden = self.pages.search.schedule_hidden;
+        let matches = |title: &SharedString| {
+            filter.is_empty() || title.to_lowercase().contains(filter.as_ref())
+        };
+        let mut slots: Vec<Slot> = if all {
             self.pages
                 .search
                 .all_airing
                 .iter()
-                .filter(|e| e.airing_at >= start && e.airing_at < end)
+                .filter(|e| e.airing_at >= from && e.airing_at < to)
                 .filter_map(|e| {
                     let row = state.row(e.media_id);
                     let title = row
                         .map(|r| r.title.clone())
                         .or_else(|| e.anime.as_ref().map(|a| state.title_of(a)))?;
-                    if !filter.is_empty() && !title.to_lowercase().contains(filter.as_ref()) {
-                        return None;
-                    }
-                    Some((
-                        e.media_id,
+                    let cover = row
+                        .and_then(|r| r.anime.cover_url.clone())
+                        .or_else(|| e.anime.as_ref().and_then(|a| a.cover_url.clone()));
+                    matches(&title).then(|| Slot {
+                        id: e.media_id,
                         title,
-                        e.episode,
-                        e.airing_at,
-                        row.map(|r| r.entry.progress),
-                    ))
+                        episode: e.episode,
+                        at: e.airing_at,
+                        entry: row.map(|r| (r.entry.progress, r.entry.status)),
+                        cover,
+                    })
                 })
                 .collect()
         } else {
             state
                 .services
                 .store
-                .airing_between(start, end)
+                .airing_between(from, to)
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|a| {
                     let r = state.row(a.anime_id)?;
-                    Some((
-                        a.anime_id,
-                        r.title.clone(),
-                        a.episode,
-                        a.airing_at,
-                        Some(r.entry.progress),
-                    ))
+                    (status_shown(&hidden, r.entry.status) && matches(&r.title)).then(|| Slot {
+                        id: a.anime_id,
+                        title: r.title.clone(),
+                        episode: a.episode,
+                        at: a.airing_at,
+                        entry: Some((r.entry.progress, r.entry.status)),
+                        cover: r.anime.cover_url.clone(),
+                    })
                 })
                 .collect()
         };
-        let fetched = state.services.store.airing_fetched_at().ok().flatten();
-        let offline = state.connectivity == Connectivity::Offline;
-        let today = local_midnight(local_date(now));
+        slots.sort_by_key(|s| s.at);
+        slots
+    }
 
-        let label = |t: i64| {
-            Local
-                .timestamp_opt(t, 0)
-                .single()
-                .map_or(String::new(), |d| d.format("%a %e %b").to_string())
+    fn slot_poster(&self, theme: &Theme, slot: &Slot, width: f32, cx: &mut Context<Self>) -> Div {
+        let source = slot
+            .cover
+            .as_deref()
+            .and_then(|url| crate::posters::poster_for_url(&self.state, url, cx));
+        poster(
+            theme,
+            ElementId::from(SharedString::from(format!(
+                "air-poster-{}-{}",
+                slot.id.0, slot.episode
+            ))),
+            source,
+            width,
+        )
+    }
+
+    pub(crate) fn schedule_page(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let now = crate::state::AppState::now();
+        let offset = self.pages.search.schedule_week;
+        let bounds = week_bounds(now, offset);
+        let (start, end) = (bounds[0], bounds[7]);
+        let offline = self.state.read(cx).connectivity == Connectivity::Offline;
+        let show_all = self.pages.search.show_all_airing;
+        // AIR-02 needs AniList; offline the page shows the saved schedule of the list.
+        let all = show_all && !offline;
+        if all {
+            self.load_all_airing(cx);
+        }
+        let loading = all && self.pages.search.all_airing_week != Some(offset);
+        let slots = if loading {
+            Vec::new()
+        } else {
+            self.schedule_slots(start, end, all, cx)
         };
+        let mut up_next = if offset == 0 && !loading {
+            self.schedule_slots(now, now + UP_NEXT_SECS, false, cx)
+        } else {
+            Vec::new()
+        };
+        up_next.truncate(3);
+        let covers = window.viewport_size().width >= px(COVERS_MIN_WIDTH);
+
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .px(px(36.0))
+            .pt(px(28.0))
+            .pb(px(36.0))
+            .child(self.schedule_header(theme, now, &slots, up_next.first(), loading, all, cx));
+        if show_all && offline {
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(layout::PANEL_RADIUS))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(wash(0.03))
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child(
+                        icon(Icon::Offline)
+                            .size(px(14.0))
+                            .text_color(theme.text_faint),
+                    )
+                    .child(div().flex_1().min_w(px(0.0)).child(
+                        "All airing needs a connection. Showing the shows on your list from the \
+                         saved schedule.",
+                    ))
+                    .child(
+                        btn_ghost(theme, "Show my list")
+                            .id("schedule-my-list")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pages.search.show_all_airing = false;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if !up_next.is_empty() {
+            page = page.child(self.up_next(theme, now, &up_next, covers, cx));
+        }
+        if !loading && slots.is_empty() {
+            page = page.child(self.empty_week(theme, all, cx));
+        } else {
+            page = page
+                .child(self.week_columns(theme, now, &bounds, &slots, loading, all, covers, cx));
+        }
+        seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, page).into_any_element()
+    }
+
+    /// AIR-01: the week label and range (the picker), a summary line, then the toolbar.
+    #[allow(clippy::too_many_arguments)]
+    fn schedule_header(
+        &mut self,
+        theme: &Theme,
+        now: i64,
+        slots: &[Slot],
+        next: Option<&Slot>,
+        loading: bool,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let offset = self.pages.search.schedule_week;
+        let bounds = week_bounds(now, offset);
+        let range = format!(
+            "{} – {}",
+            local_format(bounds[0], "%b %-d"),
+            local_format(bounds[7] - 1, "%b %-d")
+        );
+
+        let mut summary: Vec<AnyElement> = Vec::new();
+        if loading {
+            summary.push(
+                div()
+                    .child("Loading every airing anime…")
+                    .into_any_element(),
+            );
+        } else {
+            let mut count = format!(
+                "{} episode{}",
+                slots.len(),
+                if slots.len() == 1 { "" } else { "s" }
+            );
+            if all {
+                let mine = slots.iter().filter(|s| s.entry.is_some()).count();
+                count.push_str(&format!(" · {mine} on your list"));
+            }
+            summary.push(div().child(count).into_any_element());
+            if let Some(n) = next {
+                summary.push(
+                    div()
+                        .child(format!("Next: {} {}", n.title, relative_airing(n.at, now)))
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let title = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(week_name(offset)),
+            )
+            .child(self.week_picker(theme, range, bounds[0], cx))
+            .child(dotted(theme, summary));
+
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_end()
+            .gap(px(16.0))
+            .child(title)
+            .child(self.schedule_tools(theme, now, all, cx))
+    }
+
+    /// Week navigation, My list / All airing, the status filter and the refresh stamp.
+    fn schedule_tools(
+        &mut self,
+        theme: &Theme,
+        now: i64,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let offset = self.pages.search.schedule_week;
+        let show_all = self.pages.search.show_all_airing;
+        let state = self.state.read(cx);
+        let offline = state.connectivity == Connectivity::Offline;
+        let fetched = state.services.store.airing_fetched_at().ok().flatten();
+        let busy = self.pages.search.all_airing_busy;
+
         let nav = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(2.0))
             .child(
                 icon_button(theme, Icon::ChevronLeft, true)
                     .id("week-prev")
@@ -258,12 +564,19 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(self.week_picker(
-                theme,
-                format!("{} – {}", label(start), label(end - 1)),
-                start,
-                cx,
-            ))
+            .child(
+                btn_ghost(theme, "Today")
+                    .id("week-today")
+                    .when(offset == 0, |el| {
+                        el.opacity(0.45).cursor(gpui::CursorStyle::Arrow)
+                    })
+                    .when(offset != 0, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.pages.search.schedule_week = 0;
+                            cx.notify();
+                        }))
+                    }),
+            )
             .child(
                 icon_button(theme, Icon::ChevronRight, true)
                     .id("week-next")
@@ -271,176 +584,533 @@ impl Shell {
                         this.pages.search.schedule_week += 1;
                         cx.notify();
                     })),
+            );
+
+        let mode = tab_bar()
+            .child(
+                tab(theme, "My list", !show_all)
+                    .id("schedule-mine")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.search.show_all_airing = false;
+                        cx.notify();
+                    })),
             )
-            .child(div().flex_1())
+            .child(
+                tab(theme, "All airing", show_all)
+                    .id("schedule-all")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.search.show_all_airing = true;
+                        cx.notify();
+                    })),
+            );
+
+        let stamp_text = if offline {
+            let when = fetched.map_or("never".to_string(), |f| {
+                seiton_core::format::format_relative_time(f, now, "never")
+            });
+            format!("Offline · schedule from {when}")
+        } else if busy {
+            "Updating…".to_string()
+        } else {
+            fetched.map_or("Not updated yet".to_string(), |f| {
+                format!(
+                    "Updated {}",
+                    seiton_core::format::format_relative_time(f, now, "never")
+                )
+            })
+        };
+        let stamp = div()
+            .id("schedule-refresh")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded_full()
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(if offline {
+                theme.text_muted
+            } else {
+                theme.text_faint
+            })
+            .when(offline, |el| el.bg(wash(0.06)))
+            .child(
+                icon(if offline { Icon::Cloud } else { Icon::Sync })
+                    .size(px(13.0))
+                    .text_color(theme.text_faint),
+            )
+            .child(stamp_text)
+            .when(!offline, |el| {
+                let text = theme.text_muted;
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(wash(0.06)).text_color(text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_schedule(true, cx);
+                        // All airing reloads the shown week as well.
+                        this.pages.search.all_airing_week = None;
+                        cx.notify();
+                    }))
+            });
+
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0))
+            .child(nav)
+            .child(mode)
+            .when(!all, |el| el.child(self.status_filter(theme, cx)))
+            .child(stamp)
+    }
+
+    /// AIR-01: which list statuses the schedule shows.
+    fn status_filter(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let hidden = self.pages.search.schedule_hidden;
+        let open = self.select_open == Some(STATUS_MENU);
+        let shown: Vec<&str> = STATUSES
+            .iter()
+            .zip(hidden)
+            .filter(|(_, h)| !h)
+            .map(|((_, name), _)| *name)
+            .collect();
+        let label = match shown.len() {
+            0 => "No statuses".to_string(),
+            3 => "All statuses".to_string(),
+            _ => shown.join(", "),
+        };
+        let (muted, text) = (theme.text_muted, theme.text);
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("schedule-status-trigger")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(if open { text } else { muted })
+                    .when(open, |el| el.bg(wash(0.06)))
+                    .hover(move |s| s.bg(wash(0.06)).text_color(text))
+                    .child(icon(Icon::Filter).size(px(14.0)))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_open = if this.select_open == Some(STATUS_MENU) {
+                            None
+                        } else {
+                            Some(STATUS_MENU)
+                        };
+                        cx.notify();
+                    })),
+            )
+            .when(open, |el| {
+                let card = popover_card(theme)
+                    .w(px(200.0))
+                    .children(STATUSES.iter().enumerate().map(|(i, (_, name))| {
+                        select_row(theme, *name, !hidden[i])
+                            .id(ElementId::from(SharedString::from(format!(
+                                "schedule-status-{i}"
+                            ))))
+                            // Stays open so several statuses can be switched in a row.
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let hidden = &mut this.pages.search.schedule_hidden;
+                                hidden[i] = !hidden[i];
+                                cx.notify();
+                            }))
+                    }))
+                    .child(menu_separator())
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .child("The schedule keeps airing times for these statuses."),
+                    );
+                el.child(float(
+                    "schedule-status-menu",
+                    card,
+                    34.0,
+                    Shell::dismiss_select(cx),
+                ))
+            })
+    }
+
+    /// The next episodes of the list with a large countdown; the soonest takes the accent.
+    fn up_next(
+        &self,
+        theme: &Theme,
+        now: i64,
+        slots: &[Slot],
+        covers: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut row = div().flex().flex_row().gap(px(24.0));
+        for (i, slot) in slots.iter().enumerate() {
+            let countdown = relative_airing(slot.at, now);
+            let countdown = countdown.trim_start_matches("in ").to_string();
+            let item = div()
+                .id(ElementId::from(SharedString::from(format!(
+                    "up-{}-{}",
+                    slot.id.0, slot.episode
+                ))))
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .p(px(8.0))
+                .m(px(-8.0))
+                .rounded(px(layout::PANEL_RADIUS))
+                .hover(|s| s.bg(wash(0.04)))
+                .when(covers, |el| {
+                    el.child(self.slot_poster(theme, slot, 40.0, cx))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_BODY))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .truncate()
+                                .child(slot.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_faint)
+                                .truncate()
+                                .child(format!(
+                                    "Episode {} · {}",
+                                    slot.episode,
+                                    local_format(slot.at, "%a %H:%M")
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_TINY))
+                                .text_color(theme.text_faint)
+                                .child("in"),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_TITLE))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(if i == 0 { theme.accent } else { theme.text })
+                                .child(countdown),
+                        ),
+                );
+            row = row.child(opens(item, slot.id, cx));
+        }
+        // Keep each item a third of the row when fewer than three are coming.
+        for _ in slots.len()..3 {
+            row = row.child(div().flex_1().min_w(px(0.0)));
+        }
+        row
+    }
+
+    /// Nothing to show this week: say why and offer the two ways out.
+    fn empty_week(&self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
+        let filtered = !self.filter.is_empty();
+        let (title, hint) = if filtered {
+            (
+                "No matches this week".to_string(),
+                format!("No airing title matches \u{201c}{}\u{201d}.", self.filter),
+            )
+        } else if all {
+            (
+                "Nothing airing this week".to_string(),
+                "AniList has no episodes scheduled for this week.".to_string(),
+            )
+        } else {
+            (
+                "Nothing airing this week".to_string(),
+                "None of the shows on your list air this week. All airing shows everything on \
+                 air."
+                    .to_string(),
+            )
+        };
+        empty_state(theme, Icon::Calendar, &title, &hint)
+            .py(px(56.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child("Show all airing")
+                    .gap(px(6.0))
+                    .mt(px(6.0))
+                    .when(!all, |el| {
+                        el.child(
+                            btn_ghost(theme, "Show all airing")
+                                .id("empty-all")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pages.search.show_all_airing = true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
-                        seiton_ui::toggle::toggle_switch(theme, "all-airing", show_all)
-                            .id("all-airing-switch")
+                        btn_ghost(theme, "Next week")
+                            .id("empty-next")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.search.show_all_airing =
-                                    !this.pages.search.show_all_airing;
+                                this.pages.search.schedule_week += 1;
                                 cx.notify();
                             })),
                     ),
             )
-            .child(
-                btn_ghost(theme, "Refresh")
-                    .id("schedule-refresh")
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_schedule(true, cx))),
-            );
+    }
 
-        let mut body = div().flex().flex_col().gap(px(12.0)).child(nav);
-        if offline {
-            let stamp = fetched.map_or("never".to_string(), |f| {
-                seiton_core::format::format_relative_time(f, now, "never")
-            });
-            body = body.child(notice_chip(
-                theme,
-                true,
-                format!("Offline: showing the schedule as of {stamp}."),
-            ));
-        }
-        if rows.is_empty() {
-            return body.child(empty_state(
-                theme,
-                Icon::Calendar,
-                "Nothing airing",
-                "Airing times of the shows you are watching or planning appear here.",
-            ));
-        }
-
+    /// AIR-01: seven day columns; today carries the accent and a line at the current time.
+    #[allow(clippy::too_many_arguments)]
+    fn week_columns(
+        &self,
+        theme: &Theme,
+        now: i64,
+        bounds: &[i64; 8],
+        slots: &[Slot],
+        loading: bool,
+        all: bool,
+        covers: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let today = local_midnight(local_date(now));
         let mut columns = Vec::new();
         for day in 0..7 {
             let (d0, d1) = (bounds[day], bounds[day + 1]);
             let is_today = d0 == today;
-            let items: Vec<_> = rows
-                .iter()
-                .filter(|r| r.3 >= d0 && r.3 < d1)
-                .cloned()
-                .collect();
+            let date = local_date(d0);
             let mut col = div()
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
-                .p(px(8.0))
-                .rounded(px(layout::PANEL_RADIUS))
+                .gap(px(8.0))
+                .px(px(8.0))
+                .py(px(10.0))
+                .rounded(px(layout::CARD_RADIUS))
                 .border_1()
                 .border_color(if is_today {
-                    theme.accent.opacity(0.5)
+                    theme.accent.opacity(0.45)
                 } else {
-                    hairline(0.06)
+                    gpui::transparent_black()
                 })
-                .when(is_today, |el| el.bg(theme.accent_strong.opacity(0.06)))
+                .when(is_today, |el| el.bg(theme.accent_wash))
                 .child(
                     div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(if is_today {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
-                        .child(label(d0)),
+                        .flex()
+                        .flex_row()
+                        .items_end()
+                        .gap(px(6.0))
+                        .px(px(6.0))
+                        .pb(px(4.0))
+                        .when(d1 <= now, |el| el.opacity(0.7))
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(date.day().to_string()),
+                        )
+                        .child(
+                            div()
+                                .pb(px(2.0))
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_muted)
+                                .child(local_format(d0, "%a")),
+                        )
+                        .when(is_today, |el| {
+                            el.child(div().flex_1()).child(
+                                div()
+                                    .pb(px(3.0))
+                                    .text_size(ui_size(layout::TEXT_TINY))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.accent)
+                                    .child(seiton_ui::menu::tracked_upper("Today")),
+                            )
+                        }),
                 );
+            if loading {
+                for _ in 0..1 + (day * 5) % 3 {
+                    col = col.child(div().h(px(50.0)).rounded(px(8.0)).bg(wash(0.05)));
+                }
+                columns.push(col.into_any_element());
+                continue;
+            }
+            let items: Vec<&Slot> = slots.iter().filter(|s| s.at >= d0 && s.at < d1).collect();
             if items.is_empty() {
                 col = col.child(
                     div()
                         .px(px(6.0))
-                        .text_size(ui_size(layout::TEXT_TINY))
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_faint)
                         .child("No episodes"),
                 );
             }
-            for (id, title, ep, at, progress) in items {
-                let in_list = progress.is_some();
-                let progress = progress.unwrap_or(u32::MAX);
-                let time = Local
-                    .timestamp_opt(at, 0)
-                    .single()
-                    .map_or(String::new(), |d| d.format("%H:%M").to_string());
-                let aired = at <= now;
-                // Watched-behind: an aired episode more than one past progress.
-                let behind = in_list && aired && ep > progress.saturating_add(1);
-                col = col.child(
-                    div()
-                        .id(ElementId::from(SharedString::from(format!(
-                            "air-{}-{ep}",
-                            id.0
-                        ))))
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .p(px(6.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(wash(0.05)))
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .line_height(ui_size(15.0))
-                                .max_h(ui_size(30.0))
-                                .overflow_hidden()
-                                .text_color(if aired { theme.text_muted } else { theme.text })
-                                .when(show_all && in_list, |el| {
-                                    el.font_weight(gpui::FontWeight::SEMIBOLD)
-                                })
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_TINY))
-                                .truncate()
-                                .text_color(if behind {
-                                    theme.warning
-                                } else {
-                                    theme.text_faint
-                                })
-                                .child(format!("{time} · Ep {ep} · {}", relative_airing(at, now))),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                this.open_menu(
-                                    ContextMenu {
-                                        anime: id,
-                                        position: ev.position,
-                                    },
-                                    cx,
-                                )
-                            }),
-                        ),
-                );
+            let mut now_drawn = !is_today;
+            for slot in items {
+                if !now_drawn && slot.at > now {
+                    col = col.child(now_line(theme, now));
+                    now_drawn = true;
+                }
+                col = col.child(self.airing_card(theme, now, slot, all, covers, cx));
+            }
+            if !now_drawn {
+                col = col.child(now_line(theme, now));
             }
             columns.push(col.into_any_element());
         }
-        body.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_stretch()
-                .gap(px(8.0))
-                .children(columns),
-        )
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(14.0))
+            .children(columns)
     }
+
+    /// AIR-03/05: cover, local time, title, episode and its state (watched, behind,
+    /// countdown, or on the list when every airing anime shows).
+    fn airing_card(
+        &self,
+        theme: &Theme,
+        now: i64,
+        slot: &Slot,
+        all: bool,
+        covers: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let aired = slot.at <= now;
+        let off_list = all && slot.entry.is_none();
+        let quiet = aired || off_list;
+        let mut meta = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(ui_size(layout::TEXT_TINY))
+            .text_color(theme.text_faint)
+            .child(format!("Ep {}", slot.episode));
+        if all && slot.entry.is_some() {
+            meta = meta.child(div().size(px(6.0)).rounded_full().bg(theme.accent));
+        }
+        if let Some((progress, _)) = slot.entry.filter(|_| aired) {
+            if slot.episode <= progress {
+                meta = meta.child(
+                    icon(Icon::Check)
+                        .size(px(11.0))
+                        .text_color(theme.text_faint),
+                );
+            } else if let Some(n) = behind(slot.episode, progress) {
+                meta = meta.child(
+                    div()
+                        .px(px(6.0))
+                        .rounded_full()
+                        .bg(theme.accent_strong)
+                        .text_color(theme.on_accent)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(format!("{n} behind")),
+                );
+            }
+        }
+        if !aired {
+            meta = meta.child(
+                div()
+                    .when(slot.at - now < SOON_SECS, |el| el.text_color(theme.accent))
+                    .child(relative_airing(slot.at, now)),
+            );
+        }
+        let card = div()
+            .id(ElementId::from(SharedString::from(format!(
+                "air-{}-{}",
+                slot.id.0, slot.episode
+            ))))
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(10.0))
+            .px(px(6.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .hover(|s| s.bg(wash(0.06)))
+            .when(covers, |el| {
+                el.child(
+                    self.slot_poster(theme, slot, 28.0, cx)
+                        .when(quiet, |p| p.opacity(0.65)),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_TINY))
+                            .font_family(MONO_FONT)
+                            .text_color(theme.text_muted)
+                            .child(local_format(slot.at, "%H:%M")),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .line_height(ui_size(15.0))
+                            .max_h(ui_size(30.0))
+                            .overflow_hidden()
+                            .text_color(if quiet { theme.text_muted } else { theme.text })
+                            .when(!quiet, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                            .child(slot.title.clone()),
+                    )
+                    .child(meta),
+            );
+        opens(card, slot.id, cx)
+    }
+}
+
+/// The current time across today's column, between what aired and what is coming.
+fn now_line(theme: &Theme, now: i64) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .my(px(2.0))
+        .text_size(ui_size(layout::TEXT_TINY))
+        .font_family(MONO_FONT)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.accent)
+        .child(div().size(px(6.0)).rounded_full().bg(theme.accent))
+        .child(local_format(now, "%H:%M"))
+        .child(div().flex_1().h(px(1.5)).rounded_full().bg(theme.accent))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{local_date, relative_airing, week_bounds, week_offset};
+    use super::{
+        STATUSES, behind, local_date, relative_airing, status_shown, week_bounds, week_name,
+        week_offset,
+    };
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
+    use seiton_core::ListStatus;
 
     #[test]
     fn week_is_seven_local_days_from_monday() {
@@ -468,6 +1138,38 @@ mod tests {
             assert_eq!(week_offset(now, d(b[6])), Some(offset));
         }
         assert_eq!(week_offset(now, FuzzyDate::new(2024, 2, 30)), None);
+    }
+
+    #[test]
+    fn week_names() {
+        assert_eq!(week_name(0), "This week");
+        assert_eq!(week_name(1), "Next week");
+        assert_eq!(week_name(-1), "Last week");
+        assert_eq!(week_name(3), "In 3 weeks");
+        assert_eq!(week_name(-2), "2 weeks ago");
+    }
+
+    #[test]
+    fn behind_counts_unwatched_aired_episodes() {
+        // Only the episode that just aired is unwatched: not behind.
+        assert_eq!(behind(6, 5), None);
+        assert_eq!(behind(5, 5), None);
+        assert_eq!(behind(6, 3), Some(3));
+        assert_eq!(behind(1, 0), None);
+        assert_eq!(behind(2, 0), Some(2));
+    }
+
+    #[test]
+    fn status_filter() {
+        let mut hidden = [false; 3];
+        assert!(status_shown(&hidden, ListStatus::Current));
+        assert!(status_shown(&hidden, ListStatus::Repeating));
+        // Not in the schedule cache, so never shown.
+        assert!(!status_shown(&hidden, ListStatus::Paused));
+        hidden[1] = true;
+        assert_eq!(STATUSES[1].0, ListStatus::Planning);
+        assert!(!status_shown(&hidden, ListStatus::Planning));
+        assert!(status_shown(&hidden, ListStatus::Current));
     }
 
     #[test]

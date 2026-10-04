@@ -36,6 +36,8 @@ pub struct NowPlaying {
     pub unrecognized: Option<SharedString>,
     /// Raw media of the current playback (for manual match).
     pub media: Option<(Option<String>, Option<String>)>,
+    /// Playback position and duration in seconds, once mpv reports both.
+    pub position: Option<(f64, f64)>,
     pub connected: bool,
     ticking: bool,
 }
@@ -47,6 +49,7 @@ impl Default for NowPlaying {
             recognized: None,
             unrecognized: None,
             media: None,
+            position: None,
             connected: false,
             ticking: false,
         }
@@ -128,12 +131,14 @@ impl AppState {
                 self.media_closed(cx);
             }
             PlayerEvent::MediaChanged { path, title } => {
+                self.now.position = None;
                 if self.settings.recognition.detection_enabled {
                     self.now.media = Some((path.clone(), title.clone()));
                     self.recognize(path, title, cx);
                 }
             }
             PlayerEvent::Position { time_pos, duration } => {
+                self.now.position = Some((time_pos, duration));
                 let out = self.now.session.position(time_pos, duration);
                 self.handle_outputs(out, cx);
             }
@@ -152,6 +157,7 @@ impl AppState {
         }
         self.now.unrecognized = None;
         self.now.media = None;
+        self.now.position = None;
     }
 
     /// DET-05/06, MATCH-12: identify the playing file and start the update session.

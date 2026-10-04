@@ -226,6 +226,10 @@ impl Shell {
         if let Page::Anime(id) = page {
             return self.anime_page(id, window, cx);
         }
+        // Now Playing draws its own hero with the cover, playback and list update.
+        if let Page::NowPlaying = page {
+            return self.now_playing_page(cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Home => (
                 "Welcome back".into(),
@@ -265,11 +269,6 @@ impl Shell {
                 self.history_body(&theme, cx).into_any_element(),
                 true,
             ),
-            Page::NowPlaying => (
-                "What mpv is playing and how it was recognized".into(),
-                self.now_playing_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::Library => (
                 "Local files".into(),
                 self.library_body(&theme, cx).into_any_element(),
@@ -286,7 +285,7 @@ impl Shell {
                 self.settings_body(&theme, window, cx).into_any_element(),
                 false,
             ),
-            Page::Anime(_) => unreachable!("drawn above"),
+            Page::Anime(_) | Page::NowPlaying => unreachable!("drawn above"),
         };
         let header = div()
             .flex_none()

@@ -246,6 +246,10 @@ impl Shell {
         if page == Page::Schedule {
             return self.schedule_page(&theme, window, cx);
         }
+        // Now Playing draws its own hero with the cover, playback and list update.
+        if let Page::NowPlaying = page {
+            return self.now_playing_page(cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Seasons => (
                 "Anime by airing season".into(),
@@ -262,11 +266,6 @@ impl Shell {
                 self.history_body(&theme, cx).into_any_element(),
                 true,
             ),
-            Page::NowPlaying => (
-                "What mpv is playing and how it was recognized".into(),
-                self.now_playing_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::Library => (
                 "Local files".into(),
                 self.library_body(&theme, cx).into_any_element(),
@@ -279,6 +278,7 @@ impl Shell {
             ),
             Page::Home
             | Page::Anime(_)
+            | Page::NowPlaying
             | Page::Schedule
             | Page::Search
             | Page::Settings

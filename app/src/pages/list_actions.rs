@@ -98,9 +98,11 @@ impl ListUi {
             }
         })
         .detach();
+        // `rows(n)` alone only sets a one-line minimum height; auto-grow reserves the rows and
+        // grows with the text up to the cap, then scrolls (#36).
         let links = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .rows(10)
+                .auto_grow(8, 24)
                 .placeholder("Name|https://example.com")
         });
         Self {

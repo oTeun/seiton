@@ -27,6 +27,9 @@ pub mod layout {
     pub const FADE_BAND: f32 = 24.0;
     /// Content card / panel corner radius.
     pub const PANEL_RADIUS: f32 = 10.0;
+    /// Widest a column of settings-style cards grows; narrower windows use their full width
+    /// (#3).
+    pub const CONTENT_MAX_W: f32 = 1100.0;
     /// Buttons, chips.
     pub const CONTROL_RADIUS: f32 = 6.0;
     /// Popover/menu card radius.

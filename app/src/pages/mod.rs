@@ -226,6 +226,10 @@ impl Shell {
         if let Page::Anime(id) = page {
             return self.anime_page(id, window, cx);
         }
+        // The schedule's title is the week it shows (AIR-01).
+        if page == Page::Schedule {
+            return self.schedule_page(&theme, window, cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Home => (
                 "Welcome back".into(),
@@ -240,11 +244,6 @@ impl Shell {
                     false,
                 )
             }
-            Page::Schedule => (
-                "Airing times of your list".into(),
-                self.schedule_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::Search => (
                 "Find anime on AniList".into(),
                 self.search_body(&theme, cx).into_any_element(),
@@ -286,7 +285,7 @@ impl Shell {
                 self.settings_body(&theme, window, cx).into_any_element(),
                 false,
             ),
-            Page::Anime(_) => unreachable!("drawn above"),
+            Page::Anime(_) | Page::Schedule => unreachable!("drawn above"),
         };
         let header = div()
             .flex_none()

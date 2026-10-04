@@ -208,7 +208,11 @@ impl Shell {
 
 /// The poster for `anime` from any view, requesting it after this frame when unknown.
 pub fn poster_for(state: &Entity<AppState>, anime: &Anime, cx: &mut App) -> Option<ImageSource> {
-    let url = anime.cover_url.as_deref()?;
+    poster_for_url(state, anime.cover_url.as_deref()?, cx)
+}
+
+/// [`poster_for`] by cover url, for views that keep the url rather than the anime.
+pub fn poster_for_url(state: &Entity<AppState>, url: &str, cx: &mut App) -> Option<ImageSource> {
     let posters = &state.read(cx).posters;
     if let Some(source) = posters.get(url) {
         return Some(source);

@@ -45,6 +45,26 @@ impl Shell {
         crate::appearance::update(&self.state, cx, f);
     }
 
+    /// A segmented control bound to one appearance field (two or three choices).
+    fn appearance_segmented<T: Copy + PartialEq + 'static>(
+        &mut self,
+        theme: &Theme,
+        key: &'static str,
+        options: &[(T, &'static str)],
+        current: T,
+        set: fn(&mut AppearanceSettings, T),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.segmented(
+            theme,
+            key,
+            options,
+            current,
+            move |this, v, cx| this.set_appearance(cx, |a| set(a, v)),
+            cx,
+        )
+    }
+
     /// A select bound to one appearance field.
     fn appearance_select<T: Copy + PartialEq + 'static>(
         &mut self,
@@ -227,7 +247,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         let a = self.state.read(cx).settings.appearance.clone();
-        let scheme = self.appearance_select(
+        let scheme = self.appearance_segmented(
             theme,
             "color-scheme",
             &[
@@ -239,7 +259,7 @@ impl Shell {
             |a, v| a.color_scheme = v,
             cx,
         );
-        let surface = self.appearance_select(
+        let surface = self.appearance_segmented(
             theme,
             "surface",
             &[
@@ -269,7 +289,7 @@ impl Shell {
             |a, v| a.font_size = v,
             cx,
         );
-        let motion = self.appearance_select(
+        let motion = self.appearance_segmented(
             theme,
             "reduced-motion",
             &[

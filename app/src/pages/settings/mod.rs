@@ -164,16 +164,14 @@ pub enum TorrentTab {
     Downloads,
     Clients,
     Filters,
-    Cache,
 }
 
 impl TorrentTab {
-    pub const ALL: [TorrentTab; 5] = [
+    pub const ALL: [TorrentTab; 4] = [
         TorrentTab::Discovery,
         TorrentTab::Downloads,
         TorrentTab::Clients,
         TorrentTab::Filters,
-        TorrentTab::Cache,
     ];
 
     pub fn label(self) -> &'static str {
@@ -182,7 +180,6 @@ impl TorrentTab {
             TorrentTab::Downloads => "Downloads",
             TorrentTab::Clients => "Clients",
             TorrentTab::Filters => "Filters",
-            TorrentTab::Cache => "Cache",
         }
     }
 }

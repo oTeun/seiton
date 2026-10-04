@@ -419,6 +419,20 @@ impl Shell {
                 .into_any_element(),
         );
 
+        // Most people never need rules: the whole section folds away.
+        let count = s.library.match_rules.len() + s.library.hydration_rules.len();
+        let (rules_open, rules_trigger) = self.fold_trigger("library-rules", cx);
+        let rules = rules.all_advanced().fold(
+            rules_open,
+            "Matching and episode rules",
+            Some(match count {
+                0 => "None yet".to_string(),
+                1 => "1 rule".to_string(),
+                n => format!("{n} rules"),
+            }),
+            rules_trigger,
+        );
+
         vec![folders, scanning, rules]
     }
 }

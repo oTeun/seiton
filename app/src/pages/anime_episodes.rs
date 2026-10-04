@@ -135,7 +135,8 @@ impl Shell {
                 .map(FuzzyDate::parse)
         };
 
-        // One segment per episode (or page): watched, up next, in the library, aired.
+        // One segment per episode (or page): watched, up next, in the library, aired. The
+        // tooltip names it; no legend, to keep the section quiet.
         let accent = theme.accent;
         let mut strip = div()
             .h(px(16.0))
@@ -186,38 +187,6 @@ impl Shell {
                     })),
             );
         }
-        let legend_item = |color: Option<gpui::Hsla>, label: &'static str| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .w(px(10.0))
-                        .h(px(6.0))
-                        .rounded(px(2.0))
-                        .map(|el| match color {
-                            Some(c) => el.bg(c),
-                            None => el.border_1().border_color(accent.opacity(0.45)),
-                        }),
-                )
-                .child(label)
-        };
-        let legend = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(14.0))
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.text_faint)
-            .when(in_list, |el| {
-                el.child(legend_item(Some(accent), "Watched"))
-                    .child(legend_item(Some(theme.solid), "Up next"))
-            })
-            .child(legend_item(None, "In your library"))
-            .child(legend_item(Some(ink(0.10)), "Aired"));
-
         let mut list = div()
             .flex()
             .flex_col()
@@ -334,9 +303,9 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(12.0))
-                    .pl(px(10.0))
-                    .pr(px(10.0))
-                    .py(px(7.0))
+                    .pl(px(12.0))
+                    .pr(px(14.0))
+                    .py(px(10.0))
                     .when(n != first, |el| el.border_t_1().border_color(theme.border))
                     .when(is_next, |el| el.bg(accent.opacity(0.08)))
                     .hover(|s| s.bg(ink(0.04)))
@@ -436,14 +405,7 @@ impl Shell {
         }
         section(theme, "Episodes")
             .child(summary)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(strip)
-                    .child(legend),
-            )
+            .child(strip)
             .children(pager)
             .child(list)
     }

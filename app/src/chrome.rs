@@ -62,6 +62,7 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let (can_back, can_forward) = (state.can_go_back(), state.can_go_forward());
+        let on_search = state.page() == crate::nav::Page::Search;
 
         let cluster = div()
             .flex()
@@ -107,16 +108,20 @@ impl Shell {
                         ))
                     }),
             )
-            // NAV-05: the global search box (filters the list, Enter searches AniList).
+            // NAV-05: the global search box (filters the list, Enter searches AniList). On the
+            // Search page it is wider and says which key searches where (SRCH-05).
             .child(
                 div()
                     .id("titlebar-search")
                     .occlude()
                     .ml(px(12.0))
-                    .w(px(320.0))
+                    .w(px(if on_search { 480.0 } else { 320.0 }))
                     .child(
                         seiton_ui::input::search_field(&theme, &self.search)
-                            .child(self.search_clear_button(&theme, cx)),
+                            .child(self.search_clear_button(&theme, cx))
+                            .when(on_search, |el| {
+                                el.child(crate::searchbox::search_key_hints(&theme))
+                            }),
                     ),
             );
 

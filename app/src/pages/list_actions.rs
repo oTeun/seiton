@@ -527,8 +527,17 @@ impl Shell {
                     this.copy_entries(&[id], links, cx);
                 }))
         };
+        let has_links = !self.external_links(cx).is_empty();
         card.child(menu_separator())
             .child(sub("menu-search-on", "Search on", MenuSub::Search, cx))
+            .when(has_links, |el| {
+                el.child(sub(
+                    "menu-external",
+                    "External links",
+                    MenuSub::External,
+                    cx,
+                ))
+            })
             .child(copy("menu-copy-title", "Copy title", false, cx))
             .child(copy("menu-copy-link", "Copy link", true, cx))
     }

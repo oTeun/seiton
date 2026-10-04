@@ -327,7 +327,7 @@ pub fn describe(name: &str) -> (String, &'static str) {
         _ => None,
     };
     if let Some((label, group)) = known {
-        return (seiton_ui::i18n::tr_owned(label), group);
+        return (label.to_string(), group);
     }
     if let Some(d) = short.strip_prefix("OpenLibraryFolder")
         && d.len() == 1

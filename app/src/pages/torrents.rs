@@ -22,7 +22,6 @@ use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal, text_tooltip};
 use seiton_ui::frost::frosted;
-use seiton_ui::i18n::tr;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::{search_field, text_input};
 use seiton_ui::menu::{menu_row, menu_separator, popover_card, select_row, select_trigger};
@@ -908,9 +907,12 @@ impl Shell {
                     .gap(px(6.0))
                     .child(div().size(px(7.0)).rounded_full().bg(dot))
                     .child(if pending > 0 {
-                        SharedString::from(format!("{} ({pending})", tr("Downloads")))
+                        SharedString::from(format!(
+                            "{} ({pending})",
+                            SharedString::new_static("Downloads")
+                        ))
                     } else {
-                        tr("Downloads")
+                        SharedString::new_static("Downloads")
                     }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -927,7 +929,11 @@ impl Shell {
             let now = AppState::now();
             let mut list = div().flex().flex_col();
             if downloads.is_empty() {
-                list = list.child(div().p(px(10.0)).child(caption(theme, tr("No downloads"))));
+                list = list.child(
+                    div()
+                        .p(px(10.0))
+                        .child(caption(theme, SharedString::new_static("No downloads"))),
+                );
             }
             for d in downloads.into_iter().take(8) {
                 list = list.child(self.download_row(theme, d, now, "pop", true, cx));
@@ -940,7 +946,7 @@ impl Shell {
                 .child(list)
                 .child(
                     div().flex().flex_row().justify_end().p(px(6.0)).child(
-                        btn_ghost(theme, tr("Show all downloads"))
+                        btn_ghost(theme, SharedString::new_static("Show all downloads"))
                             .id("tor-dl-pop-all")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pages.torrents.open = None;
@@ -1312,7 +1318,7 @@ impl Shell {
             menu_row(&theme, false)
                 .id("tor-cm-reset")
                 .child(div().w(px(16.0)))
-                .child(tr("Reset to defaults"))
+                .child(SharedString::new_static("Reset to defaults"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pages.torrents.col_menu = None;
                     this.state.update(cx, |s, _| {
@@ -1785,14 +1791,19 @@ impl Shell {
             .border_color(theme.border)
             .bg(theme.surface_card);
         match transfers {
-            None => list = list.child(div().p(px(12.0)).child(caption(theme, tr("Loading...")))),
-            Some(Err(e)) => list = list.child(div().p(px(12.0)).child(notice_chip(theme, true, e))),
-            Some(Ok(v)) if v.is_empty() => {
+            None => {
                 list = list.child(
                     div()
                         .p(px(12.0))
-                        .child(caption(theme, tr("The client has no torrents."))),
+                        .child(caption(theme, SharedString::new_static("Loading..."))),
                 )
+            }
+            Some(Err(e)) => list = list.child(div().p(px(12.0)).child(notice_chip(theme, true, e))),
+            Some(Ok(v)) if v.is_empty() => {
+                list = list.child(div().p(px(12.0)).child(caption(
+                    theme,
+                    SharedString::new_static("The client has no torrents."),
+                )))
             }
             Some(Ok(v)) => {
                 use seiton_torrent::clients::TorrentStatus;
@@ -1884,7 +1895,7 @@ impl Shell {
                     div()
                         .text_size(ui_size(layout::TEXT_BODY))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(tr("Transfers")),
+                        .child(SharedString::new_static("Transfers")),
                 )
                 .child(list),
         )

@@ -902,14 +902,14 @@ fn test_build_dir_is_seeded_once() {
     std::fs::write(main.settings_path(), "{}").unwrap();
     std::fs::create_dir_all(main.logs_dir()).unwrap();
     std::fs::write(main.logs_dir().join("seiton.log"), "x").unwrap();
-    std::fs::create_dir_all(main.root().join("locales")).unwrap();
-    std::fs::write(main.root().join("locales").join("nl.json"), "{}").unwrap();
+    std::fs::create_dir_all(main.root().join("extra")).unwrap();
+    std::fs::write(main.root().join("extra").join("a.json"), "{}").unwrap();
 
     let test = main.test_build("pr-30");
     assert!(test.root().starts_with(main.root()));
     assert!(test.seed_from(&main).unwrap());
     assert!(test.settings_path().is_file());
-    assert!(test.root().join("locales").join("nl.json").is_file());
+    assert!(test.root().join("extra").join("a.json").is_file());
     assert!(!test.logs_dir().exists());
     let copy = Store::open(test.db_path()).unwrap();
     assert!(copy.get_entry(A).unwrap().is_some());

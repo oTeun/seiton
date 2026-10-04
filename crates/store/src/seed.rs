@@ -34,7 +34,7 @@ impl DataDirs {
     }
 
     /// Create this dir as a copy of `source` unless it already exists: settings, session,
-    /// locales and a snapshot of the database without the poster cache (its rows point at
+    /// other folders and a snapshot of the database without the poster cache (its rows point at
     /// `source`'s files). A database newer than this build, or one that cannot be read, is
     /// left out; the list then comes back from AniList. Returns whether it seeded.
     pub fn seed_from(&self, source: &DataDirs) -> Result<bool> {

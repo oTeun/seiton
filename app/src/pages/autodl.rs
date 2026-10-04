@@ -34,7 +34,6 @@ use super::torrents::{
 use super::torrents_filters::new_input;
 use crate::shell::Shell;
 use crate::state::AppState;
-use seiton_ui::i18n::tr;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AdTab {
@@ -113,9 +112,9 @@ impl PickerFilter {
     }
     fn label(self) -> SharedString {
         match self {
-            PickerFilter::Airing => tr("Showing airing only"),
-            PickerFilter::AiringUpcoming => tr("Showing airing & upcoming"),
-            PickerFilter::All => tr("Showing all"),
+            PickerFilter::Airing => SharedString::new_static("Showing airing only"),
+            PickerFilter::AiringUpcoming => SharedString::new_static("Showing airing & upcoming"),
+            PickerFilter::All => SharedString::new_static("Showing all"),
         }
     }
     fn accepts(self, s: Option<AiringStatus>) -> bool {
@@ -768,7 +767,7 @@ impl Shell {
                             })),
                     )
                     .child(
-                        btn_ghost(theme, tr("Multiple series at once"))
+                        btn_ghost(theme, SharedString::new_static("Multiple series at once"))
                             .id("ad-new-batch")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_batch_rule(window, cx)),
@@ -1386,7 +1385,7 @@ impl Shell {
             if entries.is_empty() {
                 list = list.child(caption(
                     &theme,
-                    tr("Pick the anime to create a rule for, one at a time."),
+                    SharedString::new_static("Pick the anime to create a rule for, one at a time."),
                 ));
             }
             for (id, title, dest, cmp) in entries.iter().cloned() {
@@ -1459,7 +1458,7 @@ impl Shell {
                 .child(self.rule_anime_picker(
                     &theme,
                     &anime_filter,
-                    tr("Add anime").to_string(),
+                    SharedString::new_static("Add anime").to_string(),
                     cx,
                 ))
                 .child(list)
@@ -1491,7 +1490,7 @@ impl Shell {
                 &theme,
                 format!(
                     "{} {}",
-                    tr("Will also use these titles:"),
+                    SharedString::new_static("Will also use these titles:"),
                     other_titles.join(", ")
                 ),
             )

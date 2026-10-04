@@ -34,15 +34,12 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     pub minimize_to_tray: bool,
     pub start_minimized: bool,
-    /// SHELL-13: UI language code (`nl`); empty = English.
-    pub language: String,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             title_language: TitleLanguage::Romaji,
-            language: String::new(),
             close_to_tray: false,
             minimize_to_tray: false,
             start_minimized: false,

@@ -14,6 +14,7 @@ use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_heading, menu_row, popover_card};
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use crate::actions::*;
 use crate::nav::Page;
@@ -299,6 +300,37 @@ impl Shell {
             )
             .children(menu)
     }
+}
+
+/// SRCH-05 on the Search page: which key searches where, inside the search box.
+pub(crate) fn search_key_hints(theme: &Theme) -> Div {
+    let key = |label: &'static str| {
+        div()
+            .px(px(5.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(theme.border_strong)
+            .text_size(ui_size(layout::TEXT_TINY))
+            .text_color(theme.text_muted)
+            .child(label)
+    };
+    let caption = |label: &'static str| {
+        div()
+            .mr(px(4.0))
+            .text_size(ui_size(layout::TEXT_TINY))
+            .text_color(theme.text_faint)
+            .child(label)
+    };
+    div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(key("Enter"))
+        .child(caption("AniList"))
+        .child(key("Ctrl+Enter"))
+        .child(caption("This computer"))
 }
 
 #[cfg(test)]

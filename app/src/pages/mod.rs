@@ -226,6 +226,10 @@ impl Shell {
         if let Page::Anime(id) = page {
             return self.anime_page(id, window, cx);
         }
+        // Search draws its own header: the query or filters in words (redesign).
+        if page == Page::Search {
+            return self.search_page(cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Home => (
                 "Welcome back".into(),
@@ -243,11 +247,6 @@ impl Shell {
             Page::Schedule => (
                 "Airing times of your list".into(),
                 self.schedule_body(&theme, cx).into_any_element(),
-                true,
-            ),
-            Page::Search => (
-                "Find anime on AniList".into(),
-                self.search_body(&theme, cx).into_any_element(),
                 true,
             ),
             Page::Seasons => (
@@ -286,7 +285,7 @@ impl Shell {
                 self.settings_body(&theme, window, cx).into_any_element(),
                 false,
             ),
-            Page::Anime(_) => unreachable!("drawn above"),
+            Page::Anime(_) | Page::Search => unreachable!("drawn above"),
         };
         let header = div()
             .flex_none()

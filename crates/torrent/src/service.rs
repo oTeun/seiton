@@ -120,6 +120,8 @@ pub enum TorrentEvent {
         title: String,
         ok: bool,
         message: String,
+        /// Anime to add to the list as Planning (the job's `add_to_list`, only when `ok`).
+        add_to_list: Option<MediaId>,
     },
     FiltersChanged,
     ArchiveChanged,
@@ -783,6 +785,7 @@ impl TorrentService {
         media_id: Option<MediaId>,
         destination: Option<PathBuf>,
         selection: Option<FileSelection>,
+        add_to_list: bool,
     ) {
         let s = self.settings_snapshot();
         let now = self.now();
@@ -791,6 +794,7 @@ impl TorrentService {
                 DownloadRequest::from_item(&t.item, media_id, None, DownloadOrigin::Search);
             req.destination = destination.clone();
             req.file_selection = selection.clone();
+            req.add_to_list = add_to_list && media_id.is_some();
             req.client = s.download.client;
             self.report(self.inner.db.enqueue_download(&req, now));
         }
@@ -2095,6 +2099,7 @@ impl TorrentService {
                         title: job.title.clone(),
                         ok: true,
                         message,
+                        add_to_list: job.media_id.filter(|_| job.add_to_list),
                     });
                 }
                 Err(e) => {
@@ -2128,6 +2133,7 @@ impl TorrentService {
                         title: job.title.clone(),
                         ok: false,
                         message,
+                        add_to_list: None,
                     });
                 }
             }

@@ -9,14 +9,16 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     px,
 };
-use gpui_base::input::InputState;
+use gpui_base::input::{InputEvent, InputState};
 use seiton_torrent::TorrentSettings;
 use seiton_torrent::model::FeedSource;
 use seiton_torrent::settings::{ClientKind, ExternalMode, NewAction, SortBy, SortOrder};
 use seiton_torrent::util::format_size;
 use seiton_ui::button::btn_ghost;
-use seiton_ui::theme::Theme;
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::toggle::toggle_switch;
+use seiton_ui::typography::ui_size;
 
 use super::kit::Section;
 use super::{TorrentTab, bind, validate};
@@ -42,7 +44,8 @@ pub struct TorSettingsForm {
     qbt_user: Entity<InputState>,
     qbt_pass: Entity<InputState>,
     qbt_category: Entity<InputState>,
-    qbt_tags: Entity<InputState>,
+    /// A tag to add to the qBittorrent tags (shown as chips).
+    qbt_tag_new: Entity<InputState>,
     qbt_path: Entity<InputState>,
     tr_host: Entity<InputState>,
     tr_port: Entity<InputState>,
@@ -88,7 +91,7 @@ impl TorSettingsForm {
             qbt_user: text_field(window, cx, "Username"),
             qbt_pass: masked(window, cx, "Password (stored in the system keyring)"),
             qbt_category: text_field(window, cx, "Category"),
-            qbt_tags: text_field(window, cx, "Tags, comma-separated"),
+            qbt_tag_new: text_field(window, cx, "Add a tag"),
             qbt_path: text_field(window, cx, "qbittorrent executable (optional)"),
             tr_host: text_field(window, cx, "127.0.0.1"),
             tr_port: text_field(window, cx, "9091"),
@@ -195,13 +198,16 @@ impl TorSettingsForm {
             validate::trimmed,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.category = v),
         );
-        bind(
+        cx.subscribe_in(
+            &self.qbt_tag_new,
             window,
-            cx,
-            &self.qbt_tags,
-            validate::trimmed,
-            |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.tags = v),
-        );
+            |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.add_qbt_tags(window, cx);
+                }
+            },
+        )
+        .detach();
         bind(
             window,
             cx,
@@ -281,7 +287,6 @@ impl Shell {
             (&f.qbt_port, s.clients.qbittorrent.port.to_string()),
             (&f.qbt_user, s.clients.qbittorrent.username.clone()),
             (&f.qbt_category, s.clients.qbittorrent.category.clone()),
-            (&f.qbt_tags, s.clients.qbittorrent.tags.clone()),
             (&f.qbt_path, s.clients.qbittorrent.path.clone()),
             (&f.tr_host, s.clients.transmission.host.clone()),
             (&f.tr_port, s.clients.transmission.port.to_string()),
@@ -317,6 +322,81 @@ impl Shell {
     fn tor_message(&mut self, m: impl Into<String>, cx: &mut Context<Self>) {
         self.pages.torrents.settings.message = Some(m.into());
         cx.notify();
+    }
+
+    /// Add the typed tag(s) to qBittorrent's tags.
+    fn add_qbt_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.pages.torrents.settings.qbt_tag_new.clone();
+        let typed = read_input(&input, cx);
+        if typed.is_empty() {
+            return;
+        }
+        self.tor_set(cx, |s| {
+            let q = &mut s.clients.qbittorrent;
+            q.tags = validate::add_tags(&q.tags, &typed);
+        });
+        set_input(&input, "", window, cx);
+    }
+
+    /// qBittorrent's tags as removable chips, then a field to add more.
+    fn qbt_tag_editor(&self, theme: &Theme, tags: &str, cx: &mut Context<Self>) -> AnyElement {
+        let chips = validate::split_tags(tags)
+            .into_iter()
+            .enumerate()
+            .map(|(i, tag)| {
+                let name = tag.clone();
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .pl(px(8.0))
+                    .pr(px(2.0))
+                    .py(px(2.0))
+                    .rounded(px(6.0))
+                    .bg(ink(0.06))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .child(tag)
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger("st-qbt-tag-rm".into(), i as u64))
+                            .p(px(2.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ink(0.10)))
+                            .child(
+                                icon(Icon::Close)
+                                    .size(px(12.0))
+                                    .text_color(theme.text_muted),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tor_set(cx, |s| {
+                                    let q = &mut s.clients.qbittorrent;
+                                    q.tags = validate::remove_tag(&q.tags, &name);
+                                })
+                            })),
+                    )
+            });
+        div()
+            .flex_1()
+            .max_w(px(560.0))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .children(chips)
+            .child(self.field(
+                theme,
+                &self.pages.torrents.settings.qbt_tag_new,
+                Some(160.0),
+            ))
+            .child(
+                btn_ghost(theme, "Add")
+                    .id("st-qbt-tag-add")
+                    .on_click(cx.listener(|this, _, window, cx| this.add_qbt_tags(window, cx))),
+            )
+            .into_any_element()
     }
 
     /// A typed password goes to the keyring and leaves the field.
@@ -888,18 +968,15 @@ impl Shell {
             )
             .row(
                 theme,
-                "qBittorrent category and tags",
+                "qBittorrent category",
                 "Optional.",
-                div()
-                    .flex_1()
-                    .max_w(px(560.0))
-                    .flex()
-                    .flex_row()
-                    .items_start()
-                    .gap(px(6.0))
-                    .child(self.field(theme, &f.qbt_category, None))
-                    .child(self.field(theme, &f.qbt_tags, None))
-                    .into_any_element(),
+                self.field(theme, &f.qbt_category, None).into_any_element(),
+            )
+            .row(
+                theme,
+                "qBittorrent tags",
+                "Optional. Press Enter to add a tag.",
+                self.qbt_tag_editor(theme, &qbt.tags, cx),
             )
             .row(
                 theme,

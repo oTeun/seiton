@@ -103,9 +103,48 @@ pub(crate) fn raw(text: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
+/// The tags of a comma-separated list (qBittorrent's format), trimmed, without empties.
+pub(crate) fn split_tags(tags: &str) -> Vec<String> {
+    tags.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `tags` with the tags typed in `new` added (commas separate several); duplicates are
+/// skipped, ignoring case like qBittorrent does.
+pub(crate) fn add_tags(tags: &str, new: &str) -> String {
+    let mut list = split_tags(tags);
+    for tag in split_tags(new) {
+        if !list.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+            list.push(tag);
+        }
+    }
+    list.join(",")
+}
+
+/// `tags` without `tag`.
+pub(crate) fn remove_tag(tags: &str, tag: &str) -> String {
+    split_tags(tags)
+        .into_iter()
+        .filter(|t| t != tag)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_lists() {
+        assert_eq!(split_tags(" anime, ,seiton ,"), ["anime", "seiton"]);
+        assert_eq!(add_tags("anime", "Seiton, ANIME , new"), "anime,Seiton,new");
+        assert_eq!(add_tags("", "  "), "");
+        assert_eq!(remove_tag("anime,seiton", "anime"), "seiton");
+        assert_eq!(remove_tag("anime", "other"), "anime");
+    }
 
     #[test]
     fn numbers_and_ranges() {

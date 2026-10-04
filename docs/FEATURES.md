@@ -309,7 +309,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 ## SET: settings dialog pages (Zeron-styled settings)
 
-- SET-GEN-01 [CORE] Settings shell: page tree, title, sections/cards (ZER `settings/widgets`), OK/Cancel apply-all; persisted in JSON.
+- SET-GEN-01 [CORE] Settings shell: page list with search, title, sections/cards (ZER `settings/widgets`), per-page reset to defaults; every value saves as it changes, text fields on Enter or blur with inline validation (Decisions 13); persisted in JSON.
 - SET-ACC-01 [CORE] Accounts: AniList login (loopback redirect or token paste, Seiton's client id), re-authorize, create-account link, score-format display.
 - SET-ACC-02 [CORE] Enable automatic synchronization; sync at startup.
 - SET-ACC-03 [SKIP] Service selector plus Kitsu (email, username, password, tokens) and MAL (username, tokens) groups.
@@ -358,6 +358,8 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 11. AniList: Seiton's registered client (id 15298, secret injected at build time); loopback redirect login preferred, token paste fallback (SYNC-02).
 
 12. Mapping provider (decided): AniZip. Seanime uses its own private undocumented server (URL base64-obscured in constants) and falls back to public AniZip (`https://api.ani.zip`). Recommendation: AniZip behind a `MappingProvider` trait with configurable base URL (MATCH-23). Confirm.
+
+13. Settings save model (#36): no OK/Cancel and no Save buttons. Toggles and selects save on change; text fields save on Enter, on blur, on switching settings page and on leaving Settings, and text that does not parse stays unsaved with a message under the field. Torrent filters save each change too.
 
 
 

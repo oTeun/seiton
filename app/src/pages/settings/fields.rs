@@ -66,7 +66,7 @@ pub(crate) fn bind<T: 'static>(
         let text = text.clone();
         Rc::new(
             move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                let Some(value) = text(&**cx) else {
+                let Some(value) = text(cx) else {
                     return Ok(());
                 };
                 // Not loaded (Settings not open) or unchanged: nothing to save.
@@ -81,7 +81,7 @@ pub(crate) fn bind<T: 'static>(
                 let result = parse(&value).map(|v| apply(this, v, window, cx));
                 if result.is_ok() {
                     // `apply` may have rewritten the field (passwords are cleared).
-                    let now = text(&**cx).unwrap_or_default();
+                    let now = text(cx).unwrap_or_default();
                     this.pages.settings.fields.saved.insert(id, now);
                 }
                 this.set_field_error(id, result.as_ref().err().cloned(), cx);
@@ -125,7 +125,7 @@ pub(crate) fn bind_text_area(
         let text = text.clone();
         Rc::new(
             move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                let Some(value) = text(&**cx) else {
+                let Some(value) = text(cx) else {
                     return Ok(());
                 };
                 let saved = this.pages.settings.fields.saved.get(&id);
@@ -203,7 +203,7 @@ impl Shell {
         state.errors.clear();
         state.saved.clear();
         for (id, text) in texts {
-            if let Some(t) = text(&**cx) {
+            if let Some(t) = text(cx) {
                 state.saved.insert(id, t);
             }
         }

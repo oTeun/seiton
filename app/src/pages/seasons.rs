@@ -1,37 +1,46 @@
 //! Seasons page (SEAS-02..05): every anime of one AniList season, grouped, sorted and shown
 //! as poster or detail tiles. The season list is cached by the sync engine, so the page
-//! renders offline from the store; F5 / Refresh downloads it again.
+//! renders offline from the store; F5 / the freshness pill downloads it again.
 
+use chrono::{Local, TimeZone as _};
 use gpui::{
-    ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement as _, MouseButton,
-    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    div, prelude::FluentBuilder as _, px,
+    AppContext as _, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_core::format::{
-    airing_status_name, format_date_range, format_name, format_season, strip_html,
+    airing_status_name, format_date_range, format_name, format_relative_time, format_season,
+    strip_html,
 };
 use seiton_core::{AiringStatus, Anime, AnimeId, FuzzyDate, ListGroup, MediaFormat, Season};
 use seiton_sync::Connectivity;
-use seiton_ui::badge::{badge, notice_chip};
+use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
+use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::loader::spinner;
 use seiton_ui::menu::{float, menu_heading, menu_row, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
-use seiton_ui::tabs::{tab, tab_bar};
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::tabs::tab;
+use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use super::{card, empty_state, section_title};
+use super::{empty_state, section_title};
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
 
 /// Oldest year listed on its own in the selector, and the oldest decade.
 const FIRST_YEAR: u16 = 2010;
 const FIRST_DECADE: u16 = 1960;
-const TILE_W: f32 = 132.0;
-const DETAIL_W: f32 = 360.0;
-const DETAIL_POSTER_W: f32 = 92.0;
+const TILE_W: f32 = 156.0;
+const TILE_GAP_X: f32 = 24.0;
+const TILE_GAP_Y: f32 = 32.0;
+const DETAIL_W: f32 = 420.0;
+const DETAIL_POSTER_W: f32 = 84.0;
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 // ---- options (SEAS-03) --------------------------------------------------------------------
 
@@ -243,44 +252,42 @@ pub fn matches_filter(item: &SeasonItem, needle: &str) -> bool {
 
 /// "TV · 12 eps · Airing".
 fn summary(a: &Anime, today_jst: &FuzzyDate) -> String {
-    let eps = match a.total_episodes() {
-        Some(1) => "1 ep".to_string(),
-        Some(n) => format!("{n} eps"),
-        None => "? eps".to_string(),
-    };
     format!(
-        "{} · {eps} · {}",
+        "{} · {} · {}",
         format_name(a.format),
+        episodes_label(a),
         airing_status_name(Some(a.airing_status(today_jst)))
     )
 }
 
-/// Hover text of a tile (SEAS-04).
-fn tooltip_text(item: &SeasonItem, today_jst: &FuzzyDate) -> String {
-    let a = &item.anime;
-    let mut lines = vec![item.title.to_string(), summary(a, today_jst)];
-    lines.push(format_date_range(
-        &a.start_date,
-        &a.end_date,
-        "Dates unknown",
-    ));
-    let mut extra = Vec::new();
-    if let Some(s) = a.average_score.or(a.mean_score).filter(|s| *s > 0) {
-        extra.push(format!("Score {s}%"));
+/// "12 eps", "1 ep" or "? eps".
+fn episodes_label(a: &Anime) -> String {
+    match a.total_episodes() {
+        Some(1) => "1 ep".to_string(),
+        Some(n) => format!("{n} eps"),
+        None => "? eps".to_string(),
     }
-    if let Some(p) = a.popularity.filter(|p| *p > 0) {
-        extra.push(format!("{p} users"));
+}
+
+/// "412k", "1.2M" or the plain number below a thousand.
+fn compact_count(n: u32) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => format!("{}k", (n + 500) / 1_000),
+        _ => format!("{:.1}M", f64::from(n) / 1_000_000.0),
     }
-    if !extra.is_empty() {
-        lines.push(extra.join(" · "));
-    }
-    if !a.genres.is_empty() {
-        lines.push(a.genres.join(", "));
-    }
-    if let Some(g) = item.list {
-        lines.push(format!("In list: {}", g.name()));
-    }
-    lines.join("\n")
+}
+
+/// Months a season covers: "Sep – Nov 2023", or "Dec 2023 – Feb 2024" across a new year.
+fn month_span(season: &Season) -> Option<String> {
+    let (from, to) = season.date_range()?;
+    let month = |d: &FuzzyDate| MONTHS.get(usize::from(d.month).checked_sub(1)?).copied();
+    let (a, b) = (month(&from)?, month(&to)?);
+    Some(if from.year == to.year {
+        format!("{a} \u{2013} {b} {}", to.year)
+    } else {
+        format!("{a} {} \u{2013} {b} {}", from.year, to.year)
+    })
 }
 
 // ---- page state ---------------------------------------------------------------------------
@@ -472,7 +479,42 @@ impl Shell {
             .child(wrapper)
     }
 
-    /// One row of a year with its season chips.
+    /// One season chip of the year strip (SEAS-02): solid when shown, a dot on the current one.
+    fn season_chip(
+        theme: &Theme,
+        label: &'static str,
+        active: bool,
+        now: bool,
+        id: ElementId,
+    ) -> gpui::Stateful<Div> {
+        let text = theme.text;
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(3.0))
+            .rounded_full()
+            .cursor_pointer()
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(if active {
+                theme.on_solid
+            } else {
+                theme.text_muted
+            })
+            .when(active, |el| el.bg(theme.solid))
+            .when(!active, |el| {
+                el.hover(move |s| s.bg(wash(0.06)).text_color(text))
+            })
+            .child(label)
+            .when(now, |el| {
+                el.child(div().size(px(5.0)).rounded_full().bg(theme.accent))
+            })
+    }
+
+    /// One row of a year with its season chips (selector popover).
     fn year_chips(
         &mut self,
         theme: &Theme,
@@ -491,7 +533,7 @@ impl Shell {
                 div()
                     .w(px(44.0))
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
+                    .text_color(theme.text_faint)
                     .child(year.to_string()),
             );
         for s in seasons {
@@ -508,13 +550,37 @@ impl Shell {
         row
     }
 
-    /// SEAS-02: latest seasons, per-year rows back to 2010, then decades.
+    /// SEAS-02: the season name as the page title; clicking it opens the selector (latest
+    /// seasons, per-year rows back to 2010, then decades).
     fn season_selector(&mut self, theme: &Theme, shown: Season, cx: &mut Context<Self>) -> Div {
         const KEY: &str = "seasons-season";
         let open = self.select_open == Some(KEY);
-        let mut wrapper = div().relative().w(px(150.0)).child(
-            select_trigger(theme, format_season(&shown, "Season"), open)
+        let hover = wash(0.06);
+        let mut wrapper = div().relative().child(
+            div()
                 .id("season-trigger")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .when(open, |el| el.bg(hover))
+                .hover(move |s| s.bg(hover))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_PAGE_TITLE + 8.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(format_season(&shown, "Season")),
+                )
+                .child(
+                    icon(Icon::ChevronDown)
+                        .size(px(14.0))
+                        .text_color(theme.text_faint),
+                )
+                .tooltip(text_tooltip("Pick a season"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.select_open = if this.select_open == Some(KEY) {
                         None
@@ -581,27 +647,377 @@ impl Shell {
                     }
                 }
             }
-            let card = popover_card(theme).w(px(330.0)).child(
+            let card = popover_card(theme).w(px(340.0)).child(
                 div()
                     .id("season-menu-scroll")
                     .max_h(px(420.0))
                     .overflow_y_scroll()
                     .child(list),
             );
-            wrapper = wrapper.child(float("season-menu", card, 34.0, Shell::dismiss_select(cx)));
+            wrapper = wrapper.child(float("season-menu", card, 44.0, Shell::dismiss_select(cx)));
         }
         wrapper
+    }
+
+    /// Season name, previous / next, month span and the freshness pill, then the year strip
+    /// and a one-line summary.
+    fn season_header(
+        &mut self,
+        theme: &Theme,
+        shown: Season,
+        summary: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let now = AppState::now();
+        let current = current_season();
+        let offline = self.state.read(cx).connectivity == Connectivity::Offline;
+        let st = &self.pages.seasons;
+        let (busy, fetched_at, failed) = (st.busy, st.fetched_at, st.error.is_some());
+
+        let title_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                icon_button(theme, Icon::ChevronLeft, true)
+                    .id("season-prev")
+                    .tooltip(text_tooltip("Previous season"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_season(shown.prev(), cx))),
+            )
+            .child(self.season_selector(theme, shown, cx))
+            .child(
+                icon_button(theme, Icon::ChevronRight, true)
+                    .id("season-next")
+                    .tooltip(text_tooltip("Next season"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_season(shown.next(), cx))),
+            )
+            .when_some(month_span(&shown), |el, span| {
+                el.child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .child(span),
+                )
+            })
+            .child(div().flex_1())
+            .child(self.freshness_pill(theme, offline, busy, fetched_at, failed, now, cx));
+
+        // The four seasons of the shown year, one click apart.
+        let mut years = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .mr(px(6.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(shown.year.to_string()),
+            );
+        for name in [
+            seiton_core::SeasonName::Winter,
+            seiton_core::SeasonName::Spring,
+            seiton_core::SeasonName::Summer,
+            seiton_core::SeasonName::Fall,
+        ] {
+            let s = Season::new(name, shown.year);
+            years = years.child(
+                Self::season_chip(
+                    theme,
+                    SEASON_LABELS[name as usize],
+                    s == shown,
+                    s == current,
+                    ElementId::from(SharedString::from(format!(
+                        "season-year-{}",
+                        s.to_key().unwrap_or_default()
+                    ))),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_season(s, cx))),
+            );
+        }
+        if shown != current {
+            years = years
+                .child(
+                    div()
+                        .mx(px(6.0))
+                        .w(px(1.0))
+                        .h(px(16.0))
+                        .bg(theme.border_strong),
+                )
+                .child(
+                    Self::season_chip(theme, "This season", false, false, "season-current".into())
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_season(current, cx))),
+                );
+        }
+
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(title_row)
+            .child(years);
+        if let Some(summary) = summary {
+            header = header.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(summary),
+            );
+        }
+        // Only a failed download while online is a warning; offline is the grey pill.
+        if let Some(e) = &self.pages.seasons.error {
+            header = header.child(
+                notice_chip(
+                    theme,
+                    true,
+                    format!(
+                        "Couldn't download {}: {e}",
+                        format_season(&shown, "this season")
+                    ),
+                )
+                .child(
+                    btn_ghost(theme, "Try again")
+                        .id("season-retry")
+                        .on_click(cx.listener(|this, _, _, cx| this.load_season(true, cx))),
+                ),
+            );
+        }
+        header
+    }
+
+    /// "Updated from AniList 2 hours ago"; grey "Offline · saved ..." without a network,
+    /// a spinner while downloading. Clicking refreshes (F5).
+    #[allow(clippy::too_many_arguments)] // the pill reads four bits of page state
+    fn freshness_pill(
+        &mut self,
+        theme: &Theme,
+        offline: bool,
+        busy: bool,
+        fetched_at: Option<i64>,
+        failed: bool,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let when = fetched_at.map(|f| format_relative_time(f, now, "earlier"));
+        let (glyph, label) = match (offline, busy, &when) {
+            (true, _, Some(w)) => (Icon::Offline, format!("Offline · saved {w}")),
+            (true, _, None) => (Icon::Offline, "Offline · not downloaded".to_string()),
+            (false, true, None) => (Icon::Spinner, "Downloading from AniList".to_string()),
+            (false, true, Some(_)) => (Icon::Spinner, "Updating from AniList".to_string()),
+            (false, false, Some(w)) if failed => (Icon::Sync, format!("Saved {w}")),
+            (false, false, Some(w)) => (Icon::Sync, format!("Updated from AniList {w}")),
+            (false, false, None) => (Icon::Sync, "Not downloaded yet".to_string()),
+        };
+        let (text, strong) = (theme.text, theme.border_strong);
+        let glyph_el = if glyph == Icon::Spinner {
+            spinner("season-refresh-spin", 13.0, theme.text_muted).into_any_element()
+        } else {
+            icon(glyph)
+                .size(px(13.0))
+                .text_color(theme.text_faint)
+                .into_any_element()
+        };
+        div()
+            .id("season-refresh")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .pl(px(7.0))
+            .pr(px(9.0))
+            .py(px(4.0))
+            .rounded_full()
+            .bg(ink(0.05))
+            .border_1()
+            .border_color(theme.border)
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(theme.text_muted)
+            .child(glyph_el)
+            .child(label)
+            .when(!offline, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.text_color(text).border_color(strong))
+                    .tooltip(text_tooltip("Download this season again (F5)"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_season(true, cx)))
+            })
+    }
+
+    /// A segmented switch: a quiet track holding [`seg_button`]s.
+    fn seg_track(theme: &Theme) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(ink(0.04))
+            .border_1()
+            .border_color(theme.border)
+    }
+
+    fn seg_button(
+        theme: &Theme,
+        id: &'static str,
+        glyph: Option<Icon>,
+        label: &'static str,
+        active: bool,
+    ) -> gpui::Stateful<Div> {
+        let text = theme.text;
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(3.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .text_size(ui_size(layout::TEXT_BODY))
+            .text_color(if active { theme.text } else { theme.text_muted })
+            .when(active, |el| el.bg(theme.selected_bg()))
+            .when(!active, |el| el.hover(move |s| s.text_color(text)))
+            .when_some(glyph, |el, g| el.child(icon(g).size(px(14.0))))
+            .child(label)
+    }
+
+    /// SEAS-03 options in one row: group switch, sort menu, the active filter, view switch.
+    fn season_toolbar(
+        &mut self,
+        theme: &Theme,
+        group_by: GroupBy,
+        sort_by: SortBy,
+        view: SeasonView,
+        filter: Option<(SharedString, usize, usize)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut groups = Self::seg_track(theme);
+        for g in GroupBy::ALL {
+            let (id, label) = match g {
+                GroupBy::Type => ("season-group-type", "Type"),
+                GroupBy::AiringStatus => ("season-group-airing", "Airing"),
+                GroupBy::ListStatus => ("season-group-list", "My list"),
+            };
+            groups = groups.child(
+                Self::seg_button(theme, id, None, label, g == group_by)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_group(g, cx))),
+            );
+        }
+        let caption = |label: &'static str| {
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_faint)
+                .child(label)
+        };
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(14.0))
+            .pb(px(12.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(caption("Group"))
+                    .child(groups),
+            )
+            .child(self.season_option_select(
+                theme,
+                "seasons-sort",
+                "Sort",
+                SortBy::ALL.iter().map(|s| (*s, s.label())).collect(),
+                sort_by,
+                |this, v, cx| this.pick_sort(v, cx),
+                cx,
+            ));
+        // SEAS-04: the titlebar filter shows here as a chip with its match count.
+        if let Some((text, shown, total)) = filter {
+            bar =
+                bar.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .pl(px(10.0))
+                        .pr(px(4.0))
+                        .py(px(3.0))
+                        .rounded_full()
+                        .bg(theme.accent_wash)
+                        .border_1()
+                        .border_color(theme.accent.opacity(0.45))
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .child(format!("\u{201c}{text}\u{201d}"))
+                        .child(
+                            div()
+                                .text_color(theme.text_muted)
+                                .child(format!("{shown} of {total}")),
+                        )
+                        .child(
+                            div()
+                                .id("season-filter-clear")
+                                .size(px(18.0))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(theme.text_muted)
+                                .hover(|s| s.bg(wash(0.10)))
+                                .tooltip(text_tooltip("Clear filter"))
+                                .child(icon(Icon::Close).size(px(11.0)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.clear_search_box(window, cx)
+                                })),
+                        ),
+                );
+        }
+        bar.child(div().flex_1()).child(
+            Self::seg_track(theme)
+                .child(
+                    Self::seg_button(
+                        theme,
+                        "season-view-images",
+                        Some(Icon::Grid),
+                        "Posters",
+                        view == SeasonView::Images,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_view(SeasonView::Images, cx))),
+                )
+                .child(
+                    Self::seg_button(
+                        theme,
+                        "season-view-details",
+                        Some(Icon::List),
+                        "Details",
+                        view == SeasonView::Details,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.pick_view(SeasonView::Details, cx)),
+                    ),
+                ),
+        )
     }
 
     fn tile_events(
         el: gpui::Stateful<Div>,
         id: AnimeId,
         url: String,
-        tooltip: String,
+        card: SeasonHoverCard,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         el.cursor_pointer()
-            .tooltip(text_tooltip(tooltip))
+            .tooltip(move |_, cx| cx.new(|_| card.clone()).into())
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.select(id, cx);
                 if ev.click_count() >= 1 {
@@ -632,32 +1048,133 @@ impl Shell {
         theme: &Theme,
         item: &SeasonItem,
         today: &FuzzyDate,
+        now: i64,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let id = item.anime.id;
-        let source = self.poster_of(&item.anime, cx);
-        let caption: SharedString = match item.list {
-            Some(g) => format!("In list: {}", g.name()).into(),
-            None => summary(&item.anime, today).into(),
-        };
+        let a = &item.anime;
+        let id = a.id;
+        let source = self.poster_of(a, cx);
         let selected = self.selected == Some(id);
+        let mut art = div()
+            .relative()
+            .flex_none()
+            .child(poster(
+                theme,
+                ElementId::from(SharedString::from(format!("season-poster-{}", id.0))),
+                source,
+                TILE_W,
+            ))
+            .when(selected, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(px(9.0))
+                        .border_2()
+                        .border_color(theme.accent),
+                )
+            });
+        match item.list {
+            // The list status rides on the cover.
+            Some(g) => {
+                art = art.child(
+                    div()
+                        .absolute()
+                        .top(px(7.0))
+                        .left(px(7.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .pl(px(6.0))
+                        .pr(px(7.0))
+                        .py(px(2.0))
+                        .rounded_full()
+                        // Sits on cover art, so the plate is dark in both themes.
+                        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
+                        .text_size(ui_size(layout::TEXT_TINY))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(gpui::white())
+                        .child(status_dot(theme, g, gpui::white()))
+                        .child(g.name()),
+                )
+            }
+            // Not on the list: a quick add that opens the menu's "Add to list" rows.
+            None => {
+                art = art.child(
+                    div()
+                        .id(ElementId::from(SharedString::from(format!(
+                            "season-add-{}",
+                            id.0
+                        ))))
+                        .absolute()
+                        .bottom(px(7.0))
+                        .right(px(7.0))
+                        .size(px(26.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(theme.solid)
+                        .text_color(theme.on_solid)
+                        .opacity(0.0)
+                        .group_hover("season-tile", |s| s.opacity(1.0))
+                        .cursor_pointer()
+                        .child(icon(Icon::Plus).size(px(13.0)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                this.open_menu(
+                                    ContextMenu {
+                                        anime: id,
+                                        position: ev.position,
+                                    },
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            }
+        }
         let el = div()
             .id(ElementId::from(SharedString::from(format!(
                 "season-{}",
                 id.0
             ))))
-            .rounded(px(8.0))
-            .when(selected, |el| el.bg(theme.selected_bg()))
-            .child(card(
-                theme,
-                ElementId::from(SharedString::from(format!("season-poster-{}", id.0))),
-                source,
-                TILE_W,
-                item.title.clone(),
-                caption,
-            ));
-        Self::tile_events(el, id, item.anime.url(), tooltip_text(item, today), cx)
-            .into_any_element()
+            .group("season-tile")
+            .w(px(TILE_W))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(art)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .px(px(2.0))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .line_height(ui_size(17.0))
+                            .max_h(ui_size(34.0))
+                            .overflow_hidden()
+                            .child(item.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .truncate()
+                            .child(tile_caption(a, now)),
+                    ),
+            );
+        Self::tile_events(el, id, a.url(), hover_card(item, today, now), cx).into_any_element()
     }
 
     fn detail_tile(
@@ -665,6 +1182,7 @@ impl Shell {
         theme: &Theme,
         item: &SeasonItem,
         today: &FuzzyDate,
+        now: i64,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let a = &item.anime;
@@ -672,80 +1190,119 @@ impl Shell {
         let source = self.poster_of(a, cx);
         let selected = self.selected == Some(id);
         let mut synopsis = strip_html(&a.description);
-        if synopsis.len() > 400 {
-            let cut = (0..=400)
+        if synopsis.len() > 300 {
+            let cut = (0..=300)
                 .rev()
                 .find(|i| synopsis.is_char_boundary(*i))
                 .unwrap_or(0);
             synopsis.truncate(cut);
             synopsis.push('…');
         }
-        let studios = a.studios.join(", ");
-        let mut text = div()
-            .flex_1()
-            .min_w_0()
+        let meta = [
+            format_name(a.format).to_string(),
+            episodes_label(a),
+            next_episode(a, now)
+                .unwrap_or_else(|| airing_status_name(Some(a.airing_status(today))).to_string()),
+        ];
+        let mut foot = a.genres.join(", ");
+        if let Some(studio) = a.studios.first() {
+            if !foot.is_empty() {
+                foot.push_str(" · ");
+            }
+            foot.push_str(studio);
+        }
+        let score = score_of(a);
+        let mut top = div()
             .flex()
-            .flex_col()
-            .gap(px(3.0))
+            .flex_row()
+            .items_start()
+            .justify_between()
+            .gap(px(10.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_size(ui_size(layout::TEXT_BODY))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .line_height(ui_size(17.0))
                     .max_h(ui_size(34.0))
                     .overflow_hidden()
                     .child(item.title.clone()),
-            )
+            );
+        if score > 0 {
+            let mut s = format!("{score}%");
+            if let Some(p) = a.popularity.filter(|p| *p > 0) {
+                s.push_str(&format!(" · {}", compact_count(p)));
+            }
+            top = top.child(
+                div()
+                    .flex_none()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(s),
+            );
+        }
+        let mut body = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(top)
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .truncate()
-                    .child(summary(a, today)),
-            )
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .child(format_date_range(
-                        &a.start_date,
-                        &a.end_date,
-                        "Dates unknown",
-                    )),
+                    .child(meta.join(" · ")),
             );
-        if !a.genres.is_empty() {
-            text = text.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .truncate()
-                    .child(a.genres.join(", ")),
-            );
-        }
-        if !studios.is_empty() {
-            text = text.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .truncate()
-                    .child(studios),
-            );
-        }
         if !synopsis.is_empty() {
-            text = text.child(
+            body = body.child(
                 div()
-                    .text_size(ui_size(layout::TEXT_TINY))
-                    .line_height(ui_size(14.0))
-                    .max_h(ui_size(42.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .line_height(ui_size(18.0))
+                    .max_h(ui_size(36.0))
                     .overflow_hidden()
                     .text_color(theme.text_faint)
                     .child(synopsis),
             );
         }
-        if let Some(g) = item.list {
-            text = text.child(div().flex().child(badge(theme, g.name())));
-        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .child(foot),
+                )
+                .when_some(item.list, |el, g| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .pl(px(7.0))
+                            .pr(px(8.0))
+                            .py(px(1.0))
+                            .rounded_full()
+                            .bg(ink(0.04))
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .text_size(ui_size(layout::TEXT_TINY))
+                            .child(status_dot(theme, g, theme.text_muted))
+                            .child(g.name()),
+                    )
+                }),
+        );
         let el = div()
             .id(ElementId::from(SharedString::from(format!(
                 "season-d-{}",
@@ -755,13 +1312,17 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_row()
-            .gap(px(12.0))
-            .p(px(10.0))
+            .gap(px(18.0))
+            .p(px(14.0))
             .rounded(px(layout::PANEL_RADIUS))
             .border_1()
-            .border_color(theme.border)
+            .border_color(if selected {
+                theme.accent.opacity(0.45)
+            } else {
+                theme.border
+            })
             .bg(if selected {
-                theme.selected_bg()
+                theme.accent_wash
             } else {
                 theme.surface_card
             })
@@ -774,8 +1335,37 @@ impl Shell {
                 source,
                 DETAIL_POSTER_W,
             ))
-            .child(text);
-        Self::tile_events(el, id, a.url(), tooltip_text(item, today), cx).into_any_element()
+            .child(body);
+        Self::tile_events(el, id, a.url(), hover_card(item, today, now), cx).into_any_element()
+    }
+
+    /// First download: grey poster shapes where the tiles will be (SEAS-04).
+    fn season_skeleton(theme: &Theme) -> Div {
+        let bar = |w: f32| div().w(px(w)).h(px(10.0)).rounded(px(4.0)).bg(ink(0.05));
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_x(px(TILE_GAP_X))
+            .gap_y(px(TILE_GAP_Y))
+            .children((0..12).map(|_| {
+                div()
+                    .w(px(TILE_W))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(TILE_W))
+                            .h(px(TILE_W * 1.5))
+                            .rounded(px(9.0))
+                            .bg(ink(0.05))
+                            .border_1()
+                            .border_color(theme.border),
+                    )
+                    .child(bar(TILE_W * 0.85))
+                    .child(bar(TILE_W * 0.55))
+            }))
     }
 
     pub(crate) fn seasons_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -790,90 +1380,18 @@ impl Shell {
         };
         let now = AppState::now();
         let today = seiton_core::jst_today(now);
-        let current = current_season();
-
-        let nav = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.0))
-            .child(
-                icon_button(theme, Icon::ChevronLeft, true)
-                    .id("season-prev")
-                    .tooltip(text_tooltip("Previous season"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_season(shown.prev(), cx))),
-            )
-            .child(self.season_selector(theme, shown, cx))
-            .child(
-                icon_button(theme, Icon::ChevronRight, true)
-                    .id("season-next")
-                    .tooltip(text_tooltip("Next season"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_season(shown.next(), cx))),
-            )
-            .when(shown != current, |el| {
-                el.child(
-                    btn_ghost(theme, "This season")
-                        .id("season-current")
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_season(current, cx))),
-                )
-            })
-            .child(div().flex_1())
-            .child(
-                btn_ghost(theme, "Refresh data")
-                    .id("season-refresh")
-                    .tooltip(text_tooltip("Download this season again (F5)"))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_season(true, cx))),
-            );
-
-        let options =
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(12.0))
-                .child(self.season_option_select(
-                    theme,
-                    "seasons-group",
-                    "Group by",
-                    GroupBy::ALL.iter().map(|g| (*g, g.label())).collect(),
-                    group_by,
-                    |this, v, cx| this.pick_group(v, cx),
-                    cx,
-                ))
-                .child(self.season_option_select(
-                    theme,
-                    "seasons-sort",
-                    "Sort by",
-                    SortBy::ALL.iter().map(|s| (*s, s.label())).collect(),
-                    sort_by,
-                    |this, v, cx| this.pick_sort(v, cx),
-                    cx,
-                ))
-                .child(div().flex_1())
-                .child(
-                    tab_bar()
-                        .child(
-                            tab(theme, "Images", view == SeasonView::Images)
-                                .id("season-view-images")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pick_view(SeasonView::Images, cx)
-                                })),
-                        )
-                        .child(
-                            tab(theme, "Details", view == SeasonView::Details)
-                                .id("season-view-details")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pick_view(SeasonView::Details, cx)
-                                })),
-                        ),
-                );
+        let season_label = format_season(&shown, "this season");
 
         let st = &self.pages.seasons;
         let state = self.state.read(cx);
         let offline = state.connectivity == Connectivity::Offline;
+        let (busy, fetched, failed) = (st.busy, st.fetched_at.is_some(), st.error.is_some());
         let total = st.anime.len();
+        let on_list = st
+            .anime
+            .iter()
+            .filter(|a| state.row(a.id).is_some())
+            .count();
         let filter = self.filter.clone();
         let mut items: Vec<SeasonItem> = st
             .anime
@@ -889,90 +1407,254 @@ impl Shell {
             .collect();
         sort_items(&mut items, sort_by);
 
-        let mut status = format!("{total} anime");
-        if let Some(f) = st.fetched_at {
-            status.push_str(&format!(
-                " · updated {}",
-                seiton_core::format::format_relative_time(f, now, "earlier")
-            ));
-        }
-        if st.busy {
-            status.push_str(" · loading...");
-        }
-        let mut body = div()
+        let summary = (total > 0).then(|| format!("{total} anime · {on_list} on your list"));
+        let header = self.season_header(theme, shown, summary, cx);
+        let filter_chip: Option<(SharedString, usize, usize)> = (!filter.is_empty() && total > 0)
+            .then(|| (filter.trim().to_string().into(), items.len(), total));
+        let toolbar = self.season_toolbar(theme, group_by, sort_by, view, filter_chip, cx);
+        let body = div()
+            .px(px(16.0))
+            .pt(px(12.0))
+            .pb(px(24.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(nav)
-            .child(options)
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child(status),
-            );
-        if offline && st.fetched_at.is_some() {
-            let when = seiton_core::format::format_relative_time(
-                st.fetched_at.unwrap_or(0),
-                now,
-                "earlier",
-            );
-            body = body.child(notice_chip(
-                theme,
-                true,
-                format!("Offline: showing this season as downloaded {when}."),
-            ));
-        }
-        if let Some(e) = &st.error {
-            body = body.child(notice_chip(theme, false, e.clone()));
-        }
+            .gap(px(24.0))
+            .child(header)
+            .child(toolbar);
 
-        // SEAS-04 empty states.
+        // SEAS-04 loading and empty states.
         if total == 0 {
-            let (title, hint) = if st.busy {
-                ("Loading season...", "Downloading the season from AniList.")
-            } else if st.fetched_at.is_none() && offline {
+            if busy && !offline {
+                return body.child(Self::season_skeleton(theme));
+            }
+            let (glyph, title, hint) = if offline && !fetched {
                 (
-                    "Not downloaded yet",
-                    "This season has not been downloaded yet. Connect to the internet and press Refresh data.",
+                    Icon::Offline,
+                    format!("{season_label} isn't saved yet"),
+                    "Seiton saves a season the first time it downloads it. Refresh (F5) once you're back online.".to_string(),
+                )
+            } else if failed {
+                (
+                    Icon::Warning,
+                    format!("{season_label} couldn't be downloaded"),
+                    "Try again in a moment.".to_string(),
                 )
             } else {
                 (
-                    "No anime found",
-                    "AniList lists no anime for this season yet.",
+                    Icon::Grid,
+                    "No anime announced yet".to_string(),
+                    format!("AniList lists nothing for {season_label} so far."),
                 )
             };
-            return body.child(empty_state(theme, Icon::Grid, title, hint));
+            return body.child(empty_state(theme, glyph, &title, &hint));
         }
         if items.is_empty() {
-            return body.child(empty_state(
-                theme,
-                Icon::Search,
-                "No items found.",
-                "Nothing in this season matches the filter.",
-            ));
+            return body.child(
+                empty_state(
+                    theme,
+                    Icon::Search,
+                    &format!(
+                        "Nothing in {season_label} matches \u{201c}{}\u{201d}",
+                        filter.trim()
+                    ),
+                    "The filter checks every AniList title, including Japanese and English names.",
+                )
+                .child(
+                    btn_ghost(theme, "Clear filter")
+                        .id("season-empty-clear")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.clear_search_box(window, cx)),
+                        ),
+                ),
+            );
         }
 
+        let mut groups = div().flex().flex_col().gap(px(40.0));
         for (label, group) in group_items(items, group_by, &today) {
             let tiles: Vec<gpui::AnyElement> = group
                 .iter()
                 .map(|item| match view {
-                    SeasonView::Images => self.image_tile(theme, item, &today, cx),
-                    SeasonView::Details => self.detail_tile(theme, item, &today, cx),
+                    SeasonView::Images => self.image_tile(theme, item, &today, now, cx),
+                    SeasonView::Details => self.detail_tile(theme, item, &today, now, cx),
                 })
                 .collect();
-            body = body
-                .child(section_title(theme, &format!("{label} ({})", group.len())))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(16.0))
-                        .children(tiles),
-                );
+            let (gap_x, gap_y) = match view {
+                SeasonView::Images => (TILE_GAP_X, TILE_GAP_Y),
+                SeasonView::Details => (20.0, 16.0),
+            };
+            groups = groups.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(section_title(theme, label))
+                            .child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.text_faint)
+                                    .child(group.len().to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_x(px(gap_x))
+                            .gap_y(px(gap_y))
+                            .children(tiles),
+                    ),
+            );
         }
-        body
+        body.child(groups)
+    }
+}
+
+/// Dot for a list status; Planning is a ring in `ring` colour.
+fn status_dot(theme: &Theme, group: ListGroup, ring: gpui::Hsla) -> Div {
+    let dot = div().flex_none().size(px(7.0)).rounded_full();
+    match group {
+        ListGroup::Watching => dot.bg(theme.accent),
+        ListGroup::Completed => dot.bg(theme.success),
+        ListGroup::Paused => dot.bg(theme.text_muted),
+        ListGroup::Dropped => dot.bg(theme.danger),
+        ListGroup::Planning => dot.border_1().border_color(ring),
+    }
+}
+
+/// "Ep 10 · Fri" for the next episode in local time, when it is still ahead.
+fn next_episode(a: &Anime, now: i64) -> Option<String> {
+    let next = a.next_airing.filter(|n| n.airing_at > now)?;
+    let day = Local
+        .timestamp_opt(next.airing_at, 0)
+        .single()
+        .map(|d| d.format("%a").to_string())?;
+    Some(format!("Ep {} · {day}", next.episode))
+}
+
+/// Caption under a poster: format, then the next episode or the episode count.
+fn tile_caption(a: &Anime, now: i64) -> String {
+    let second = next_episode(a, now).unwrap_or_else(|| episodes_label(a));
+    format!("{} · {second}", format_name(a.format))
+}
+
+/// Hover card of a tile (SEAS-04): the old tooltip's facts as labelled rows.
+fn hover_card(item: &SeasonItem, today: &FuzzyDate, now: i64) -> SeasonHoverCard {
+    let a = &item.anime;
+    let mut rows = vec![
+        ("Format", summary(a, today)),
+        (
+            "Aired",
+            format_date_range(&a.start_date, &a.end_date, "Dates unknown"),
+        ),
+    ];
+    if let Some(next) = next_episode(a, now) {
+        rows.push(("Next", next));
+    }
+    let mut score = Vec::new();
+    if let Some(s) = a.average_score.or(a.mean_score).filter(|s| *s > 0) {
+        score.push(format!("{s}%"));
+    }
+    if let Some(p) = a.popularity.filter(|p| *p > 0) {
+        score.push(format!("{} users", compact_count(p)));
+    }
+    if !score.is_empty() {
+        rows.push(("Score", score.join(" · ")));
+    }
+    if !a.studios.is_empty() {
+        rows.push(("Studio", a.studios.join(", ")));
+    }
+    if !a.genres.is_empty() {
+        rows.push(("Genres", a.genres.join(", ")));
+    }
+    rows.push((
+        "My list",
+        item.list
+            .map_or_else(|| "Not on your list".to_string(), |g| g.name().to_string()),
+    ));
+    let alt = [
+        &a.titles.romaji,
+        &a.titles.english,
+        &a.titles.user_preferred,
+    ]
+    .into_iter()
+    .find(|t| !t.is_empty() && t.as_str() != &*item.title)
+    .cloned();
+    SeasonHoverCard {
+        title: item.title.clone(),
+        alt: alt.map(SharedString::from),
+        rows: rows
+            .into_iter()
+            .map(|(k, v)| (k, SharedString::from(v)))
+            .collect(),
+    }
+}
+
+/// Frosted hover card for a season tile.
+#[derive(Clone)]
+pub struct SeasonHoverCard {
+    title: SharedString,
+    alt: Option<SharedString>,
+    rows: Vec<(&'static str, SharedString)>,
+}
+
+impl Render for SeasonHoverCard {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let mut rows = div().flex().flex_col().gap(px(3.0));
+        for (k, v) in &self.rows {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .flex_none()
+                            .text_color(theme.text_faint)
+                            .child(*k),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme.text)
+                            .child(v.clone()),
+                    ),
+            );
+        }
+        let card = div()
+            .w(px(280.0))
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(theme.float_bg())
+            .when(!theme.is_frost(), |el| el.shadow_lg())
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(theme.text_muted)
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(self.title.clone()),
+            )
+            .when_some(self.alt.clone(), |el, alt| {
+                el.child(div().mt(px(-5.0)).text_color(theme.text_faint).child(alt))
+            })
+            .child(rows);
+        frosted(layout::CARD_RADIUS, card)
     }
 }
 
@@ -1088,5 +1770,24 @@ mod tests {
         assert!(!matches_filter(&i, "meshi"));
         i.title = "My title".into();
         assert!(matches_filter(&i, "my t"));
+    }
+
+    #[test]
+    fn labels_and_spans() {
+        let mut a = Anime::new(AnimeId(1));
+        assert_eq!(episodes_label(&a), "? eps");
+        a.episodes = Some(1);
+        assert_eq!(episodes_label(&a), "1 ep");
+        a.episodes = Some(28);
+        assert_eq!(episodes_label(&a), "28 eps");
+
+        assert_eq!(compact_count(950), "950");
+        assert_eq!(compact_count(412_300), "412k");
+        assert_eq!(compact_count(1_250_000), "1.2M");
+
+        let fall = Season::new(seiton_core::SeasonName::Fall, 2023);
+        let winter = Season::new(seiton_core::SeasonName::Winter, 2024);
+        assert!(month_span(&fall).is_some_and(|s| s.starts_with("Sep") && s.ends_with("2023")));
+        assert!(month_span(&winter).is_some_and(|s| s.contains("2023") && s.ends_with("2024")));
     }
 }

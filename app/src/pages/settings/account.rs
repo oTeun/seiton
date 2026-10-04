@@ -4,10 +4,9 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::InputState;
 use seiton_anilist::auth::{CLIENT_ID, client_secret};
 use seiton_anilist::{
     AccessToken, AuthError, Callback, Grant, HttpConfig, LoopbackConfig, LoopbackServer,
@@ -16,7 +15,6 @@ use seiton_anilist::{
 use seiton_sync::AuthState;
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, btn_primary};
-use seiton_ui::input::text_input;
 use seiton_ui::theme::Theme;
 
 use super::kit::Section;
@@ -212,39 +210,20 @@ impl Shell {
             _ => None,
         };
 
-        let field = |input: &Entity<InputState>, save: AnyElement| {
-            div()
-                .w(px(360.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().flex_1().child(text_input(theme, input)))
-                .child(save)
-                .into_any_element()
-        };
-        let save_user = btn_ghost(theme, "Save")
-            .id("save-user")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let v = this
-                    .pages
-                    .settings
-                    .username
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .to_string();
-                this.state.update(cx, |s, cx| {
-                    s.settings.account.username = v;
-                    s.save_settings();
-                    s.services.sync.synchronize();
-                    cx.notify();
-                });
-            }))
-            .into_any_element();
-        let use_token = btn_ghost(theme, "Use token")
-            .id("use-token")
-            .on_click(cx.listener(|this, _, window, cx| this.use_pasted_token(window, cx)))
+        let token_field = div()
+            .flex_1()
+            .max_w(px(560.0))
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(8.0))
+            .child(self.field(theme, &token, None));
+        let token_field = token_field
+            .child(
+                btn_ghost(theme, "Use token")
+                    .id("use-token")
+                    .on_click(cx.listener(|this, _, window, cx| this.use_pasted_token(window, cx))),
+            )
             .into_any_element();
 
         let account = Section::new("AniList account")
@@ -259,13 +238,13 @@ impl Shell {
                 theme,
                 "Access token",
                 "Alternative to the browser login: paste an AniList access token.",
-                field(&token, use_token),
+                token_field,
             )
             .row(
                 theme,
                 "Public list",
                 "Without logging in, read this user's public list (read-only).",
-                field(&username, save_user),
+                self.field(theme, &username, None).into_any_element(),
             )
             .when_some(error.or(expired_hint), |s, e| {
                 s.child(div().p(px(12.0)).child(notice_chip(theme, false, e)))

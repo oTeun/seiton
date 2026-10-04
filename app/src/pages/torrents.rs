@@ -2196,8 +2196,10 @@ impl Shell {
                                 match confirm.clone() {
                                     TorConfirm::ClearArchive => svc.archive_clear(),
                                     TorConfirm::ResetFilters => {
-                                        this.pages.torrents.filters.working =
-                                            Some(seiton_torrent::filter::default_filters());
+                                        this.tor_filters_save(
+                                            seiton_torrent::filter::default_filters(),
+                                            cx,
+                                        );
                                     }
                                     TorConfirm::RemoveFinishedRules => {
                                         let n = svc.remove_finished_rules();

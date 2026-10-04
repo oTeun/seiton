@@ -5,6 +5,7 @@
 mod about;
 mod account;
 mod appearance;
+mod fields;
 mod general;
 mod import;
 mod kit;
@@ -14,6 +15,7 @@ mod network;
 mod playback;
 mod shortcuts;
 mod torrents;
+mod validate;
 
 use gpui::{
     Context, Div, ElementId, Entity, InteractiveElement as _, ParentElement as _, SharedString,
@@ -27,6 +29,7 @@ use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use appearance::FontPicker;
+pub(crate) use fields::{bind, bind_text_area};
 use kit::Section;
 pub(crate) use kit::{setting_row, settings_card};
 pub(crate) use library::LibraryForm;
@@ -143,18 +146,34 @@ pub struct SettingsForm {
     pub login_busy: bool,
     pub login_error: Option<String>,
     pub more: network::MoreForm,
+    /// Inline messages and saved texts of the auto-saving fields.
+    pub fields: fields::FieldState,
 }
 
 impl SettingsForm {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let username = super::text_field(window, cx, "AniList username");
+        bind(
+            window,
+            cx,
+            &username,
+            validate::trimmed,
+            |this, v, _, cx| {
+                if this.state.read(cx).settings.account.username != v {
+                    this.update_settings(cx, |s| s.account.username = v);
+                    this.state.read(cx).services.sync.synchronize();
+                }
+            },
+        );
         Self {
             page: SettingsPage::default(),
             torrent_tab: TorrentTab::default(),
-            username: super::text_field(window, cx, "AniList username"),
+            username,
             token: super::text_field(window, cx, "Paste an access token"),
             login_busy: false,
             login_error: None,
             more: network::MoreForm::new(window, cx),
+            fields: Default::default(),
         }
     }
 }
@@ -190,13 +209,23 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> gpui::Stateful<Di
 impl Shell {
     /// Open Settings at `page` (Torrents' Settings button, the first-run "Set up account").
     pub(crate) fn open_settings_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
-        self.show_settings_page(page, cx);
+        // Not on the settings yet (or about to reload them): no text is pending.
+        if self.pages.settings.page != page {
+            self.pages.settings.page = page;
+            self.select_open = None;
+        }
         self.state
             .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx));
     }
 
-    fn show_settings_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+    fn show_settings_page(
+        &mut self,
+        page: SettingsPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pages.settings.page != page {
+            self.commit_settings_fields(window, cx);
             self.pages.settings.page = page;
             self.select_open = None;
             self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -218,6 +247,7 @@ impl Shell {
             .sync_links(&s.list.external_links, window, cx);
         self.pages.library_settings.sync_from(&s, window, cx);
         self.sync_torrent_settings(window, cx);
+        self.mark_settings_fields_saved(cx);
     }
 
     /// The sections of `page`.
@@ -257,7 +287,8 @@ impl Shell {
                 .id(ElementId::from(SharedString::from(format!(
                     "settings-tor-tab-{t:?}"
                 ))))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_settings_fields(window, cx);
                     this.pages.settings.torrent_tab = t;
                     this.select_open = None;
                     this.pages.torrents.open = None;
@@ -281,8 +312,9 @@ impl Shell {
             .gap(px(2.0))
             .pr(px(16.0))
             .children(SettingsPage::ALL.map(|p| {
-                nav_row(theme, p, p == page)
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_settings_page(p, cx)))
+                nav_row(theme, p, p == page).on_click(
+                    cx.listener(move |this, _, window, cx| this.show_settings_page(p, window, cx)),
+                )
             }));
 
         let mut content = div().flex().flex_col().gap(px(20.0)).pb(px(24.0)).child(

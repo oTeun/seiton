@@ -123,34 +123,15 @@ impl Shell {
             )
             .child(editor)
             .child(
-                card_actions()
-                    .child(
-                        btn_ghost(theme, "Reset to defaults")
-                            .id("links-reset")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let text = seiton_core::links::DEFAULT_EXTERNAL_LINKS;
-                                this.pages.list.sync_links(text, window, cx);
-                                this.update_settings(cx, |s| s.list.external_links = text.into());
-                            })),
-                    )
-                    .child(
-                        btn_ghost(theme, "Save")
-                            .id("links-save")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let text = this.pages.list.links.read(cx).value().to_string();
-                                let n = seiton_core::links::parse_external_links(&text)
-                                    .iter()
-                                    .filter(|l| {
-                                        matches!(l, seiton_core::links::ExternalLink::Link { .. })
-                                    })
-                                    .count();
-                                this.update_settings(cx, |s| s.list.external_links = text);
-                                this.state.update(cx, |s, cx| {
-                                    s.flash(format!("External links saved ({n})."), false);
-                                    cx.notify();
-                                });
-                            })),
-                    ),
+                card_actions().child(
+                    btn_ghost(theme, "Reset to defaults")
+                        .id("links-reset")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let text = seiton_core::links::DEFAULT_EXTERNAL_LINKS;
+                            this.pages.list.sync_links(text, window, cx);
+                            this.update_settings(cx, |s| s.list.external_links = text.into());
+                        })),
+                ),
             );
 
         vec![actions, display, links]

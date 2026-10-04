@@ -13,11 +13,11 @@ use seiton_store::settings::{DEFAULT_NOTIFY_FORMAT, EpisodeAhead, HydrationRule,
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::Icon;
-use seiton_ui::input::text_input;
 use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
 
 use super::kit::{Section, card_actions, card_hint};
+use super::{bind, validate};
 use crate::shell::Shell;
 
 /// Text fields of the page (and the notification text on General).
@@ -31,13 +31,14 @@ pub struct LibraryForm {
     pub hyd_id: Entity<InputState>,
     pub hyd_episode: Entity<InputState>,
     pub hyd_kind: Entity<InputState>,
+    /// The last refused rule.
     pub error: Option<String>,
 }
 
 impl LibraryForm {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         let mut f = |p: &str| crate::pages::text_field(window, cx, p);
-        Self {
+        let form = Self {
             rescan: f("30"),
             min_size: f("10"),
             notify_format: f(DEFAULT_NOTIFY_FORMAT),
@@ -48,7 +49,46 @@ impl LibraryForm {
             hyd_episode: f("$1 - 25"),
             hyd_kind: f("main"),
             error: None,
-        }
+        };
+        bind(
+            window,
+            cx,
+            &form.rescan,
+            |t: &str| validate::number(t, 0, 24 * 60),
+            |this, v, _, cx| this.update_settings(cx, |s| s.library.rescan_minutes = v),
+        );
+        bind(
+            window,
+            cx,
+            &form.min_size,
+            |t: &str| validate::number(t, 0, 100_000),
+            |this, v, _, cx| {
+                this.state.update(cx, |s, cx| {
+                    if s.settings.library.min_file_size_mb != v {
+                        s.settings.library.min_file_size_mb = v;
+                        s.save_settings();
+                        s.scan_library(false, cx);
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        bind(
+            window,
+            cx,
+            &form.notify_format,
+            validate::trimmed,
+            |this, v, _, cx| {
+                this.update_settings(cx, |s| {
+                    s.recognition.notify_format = if v.is_empty() {
+                        DEFAULT_NOTIFY_FORMAT.into()
+                    } else {
+                        v
+                    }
+                })
+            },
+        );
+        form
     }
 
     pub fn sync_from(&self, s: &Settings, window: &mut Window, cx: &mut Context<Shell>) {
@@ -108,41 +148,6 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn save_library_numbers(&mut self, cx: &mut Context<Self>) {
-        let f = &self.pages.library_settings;
-        let (rescan, size, format) = (
-            read(&f.rescan, cx),
-            read(&f.min_size, cx),
-            read(&f.notify_format, cx),
-        );
-        let (Some(rescan), Some(size)) = (
-            rescan.parse::<u32>().ok().filter(|v| *v <= 24 * 60),
-            size.parse::<u32>().ok().filter(|v| *v <= 100_000),
-        ) else {
-            self.pages.library_settings.error =
-                Some("Rescan minutes must be 0-1440 and the minimum size a number of MiB.".into());
-            cx.notify();
-            return;
-        };
-        self.pages.library_settings.error = None;
-        self.state.update(cx, |s, cx| {
-            let size_changed = s.settings.library.min_file_size_mb != size;
-            s.settings.library.rescan_minutes = rescan;
-            s.settings.library.min_file_size_mb = size;
-            s.settings.recognition.notify_format = if format.is_empty() {
-                DEFAULT_NOTIFY_FORMAT.into()
-            } else {
-                format
-            };
-            s.save_settings();
-            s.flash("Library settings saved.", false);
-            if size_changed {
-                s.scan_library(false, cx);
-            }
-            cx.notify();
-        });
-    }
-
     /// Pick folders and add them to the library (Settings and the Library page).
     pub(crate) fn add_library_folder(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -161,38 +166,6 @@ impl Shell {
             });
         })
         .detach();
-    }
-
-    fn save_recognition(&mut self, cx: &mut Context<Self>) {
-        let f = &self.pages.settings.more;
-        let (poll, delay, percent) = (read(&f.poll, cx), read(&f.delay, cx), read(&f.percent, cx));
-        let parse =
-            |s: &str, lo: u32, hi: u32| s.parse::<u32>().ok().filter(|v| (lo..=hi).contains(v));
-        // An empty delay turns the countdown off (#36).
-        let delay = if delay.is_empty() {
-            Some(None)
-        } else {
-            parse(&delay, 0, 3600).map(Some)
-        };
-        match (parse(&poll, 1, 60), delay, parse(&percent, 1, 100)) {
-            (Some(p), Some(d), Some(pc)) => {
-                self.pages.settings.more.error = None;
-                self.update_settings(cx, |s| {
-                    s.recognition.poll_interval_secs = p;
-                    s.recognition.update_delay_secs = d;
-                    s.recognition.percent_threshold = pc as u8;
-                });
-                self.state
-                    .update(cx, |s, _| s.flash("Recognition settings saved.", false));
-            }
-            _ => {
-                self.pages.settings.more.error = Some(
-                    "Poll interval must be 1-60 s, delay empty or 0-3600 s and percent 1-100."
-                        .into(),
-                );
-                cx.notify();
-            }
-        }
     }
 
     fn add_match_rule(&mut self, cx: &mut Context<Self>) {
@@ -257,8 +230,6 @@ impl Shell {
         let error = f.error.clone();
         let more = &self.pages.settings.more;
         let (poll, delay, percent) = (more.poll.clone(), more.delay.clone(), more.percent.clone());
-        let rec_error = more.error.clone();
-        let field = |e: &Entity<InputState>, w: f32| div().w(px(w)).child(text_input(theme, e));
 
         // ---- folders ----
         let mut folders = Section::new("Folders").keywords("library add remove");
@@ -309,7 +280,6 @@ impl Shell {
 
         // ---- scanning ----
         let scanning = Section::new("Scanning")
-            .when_some(error, |s, e| s.notice(notice_chip(theme, false, e)))
             .row(
                 theme,
                 "Scan at startup",
@@ -338,26 +308,18 @@ impl Shell {
                 theme,
                 "Rescan every (minutes)",
                 "Periodic scan for changes; 0 turns it off.",
-                field(&rescan, 90.0).into_any_element(),
+                self.field(theme, &rescan, Some(90.0)).into_any_element(),
             )
             .row(
                 theme,
                 "Minimum file size (MiB)",
                 "Smaller video files are treated as samples and skipped.",
-                field(&min_size, 90.0).into_any_element(),
-            )
-            .child(
-                card_actions().child(
-                    btn_ghost(theme, "Save")
-                        .id("lib-save")
-                        .on_click(cx.listener(|this, _, _, cx| this.save_library_numbers(cx))),
-                ),
+                self.field(theme, &min_size, Some(90.0)).into_any_element(),
             );
 
         // ---- recognition ----
         let recognition = Section::new("Recognition")
             .keywords("mpv update list watched detect")
-            .when_some(rec_error, |s, e| s.notice(notice_chip(theme, false, e)))
             .row(
                 theme,
                 "Detect media playing in mpv",
@@ -374,19 +336,19 @@ impl Shell {
                 theme,
                 "Update after watching (percent)",
                 "Update the list once this much of the episode was watched.",
-                field(&percent, 90.0).into_any_element(),
+                self.field(theme, &percent, Some(90.0)).into_any_element(),
             )
             .row(
                 theme,
                 "Or after (seconds)",
                 "Optional countdown that also updates; empty is off, 0 updates at once.",
-                field(&delay, 90.0).into_any_element(),
+                self.field(theme, &delay, Some(90.0)).into_any_element(),
             )
             .row(
                 theme,
                 "Check for mpv every (seconds)",
                 "How often Seiton looks for a running mpv, 1-60.",
-                field(&poll, 90.0).into_any_element(),
+                self.field(theme, &poll, Some(90.0)).into_any_element(),
             )
             .row(
                 theme,
@@ -452,18 +414,12 @@ impl Shell {
                     |s, v| s.recognition.episode_ahead = v,
                     cx,
                 ),
-            )
-            .child(
-                card_actions().child(
-                    btn_ghost(theme, "Save numbers")
-                        .id("rec-save")
-                        .on_click(cx.listener(|this, _, _, cx| this.save_recognition(cx))),
-                ),
             );
 
         // ---- rules ----
         let mut rules = Section::new("Matching rules")
             .keywords("regex episode rule")
+            .when_some(error, |s, e| s.notice(notice_chip(theme, false, e)))
             .children(
                 rule_errors
                     .into_iter()
@@ -500,11 +456,13 @@ impl Shell {
             "New matching rule",
             "Path regex and AniList id.",
             div()
+                .flex_1()
                 .flex()
                 .flex_row()
+                .items_start()
                 .gap(px(8.0))
-                .child(field(&rp, 220.0))
-                .child(field(&ri, 90.0))
+                .child(self.field(theme, &rp, None))
+                .child(self.field(theme, &ri, Some(100.0)))
                 .child(
                     btn_ghost(theme, "Add")
                         .id("mrule-add")
@@ -545,13 +503,15 @@ impl Shell {
             "New episode rule",
             "File name regex, anime id (optional), episode, kind.",
             div()
+                .flex_1()
                 .flex()
                 .flex_row()
+                .items_start()
                 .gap(px(6.0))
-                .child(field(&hp, 170.0))
-                .child(field(&hi, 70.0))
-                .child(field(&he, 80.0))
-                .child(field(&hk, 60.0))
+                .child(self.field(theme, &hp, None))
+                .child(self.field(theme, &hi, Some(90.0)))
+                .child(self.field(theme, &he, Some(90.0)))
+                .child(self.field(theme, &hk, Some(70.0)))
                 .child(
                     btn_ghost(theme, "Add")
                         .id("hrule-add")

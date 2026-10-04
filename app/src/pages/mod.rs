@@ -341,6 +341,9 @@ impl Shell {
     ) {
         self.pages.score_open = None;
         self.pages.list.selection.clear();
+        if page != Page::Settings {
+            self.leave_settings_fields(window, cx);
+        }
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),

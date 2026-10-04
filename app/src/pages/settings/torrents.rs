@@ -1,25 +1,25 @@
 //! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part), one
 //! tab each: discovery (11.1), downloads (11.2) with the advanced values (11.5), clients with
 //! keyring passwords and Test (11.4), filters (11.3, `torrents_filters.rs`) and the torrent
-//! caches (11.6). Values save immediately; text fields save with their card's Save button.
+//! caches (11.6). Everything saves as it changes; text fields when Enter is pressed or they
+//! lose focus (#36).
 
 use gpui::{
     AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    px,
 };
 use gpui_base::input::InputState;
 use seiton_torrent::TorrentSettings;
 use seiton_torrent::model::FeedSource;
 use seiton_torrent::settings::{ClientKind, ExternalMode, NewAction, SortBy, SortOrder};
 use seiton_torrent::util::format_size;
-use seiton_ui::button::{btn_ghost, btn_primary};
-use seiton_ui::input::text_input;
+use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
 
-use super::TorrentTab;
-use super::kit::{Section, card_actions};
+use super::kit::Section;
+use super::{TorrentTab, bind, validate};
 use crate::pages::text_field;
 use crate::pages::torrents::{caption, read_input, select_box, set_input};
 use crate::shell::Shell;
@@ -68,7 +68,7 @@ fn masked(window: &mut Window, cx: &mut Context<Shell>, placeholder: &str) -> En
 
 impl TorSettingsForm {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        Self {
+        let f = Self {
             interval: text_field(window, cx, "60"),
             custom_name: text_field(window, cx, "Name"),
             custom_url: text_field(
@@ -100,19 +100,167 @@ impl TorSettingsForm {
             tr_test: None,
             message: None,
             cache: None,
-        }
+        };
+        f.bind_all(window, cx);
+        f
+    }
+
+    /// Every field saves itself (#36).
+    fn bind_all(&self, window: &mut Window, cx: &mut Context<Shell>) {
+        bind(
+            window,
+            cx,
+            &self.interval,
+            |t: &str| validate::number(t, 10, 3600),
+            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.check_interval_min = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.search_override,
+            validate::search_url,
+            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_url_override = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.fallback_folder,
+            validate::optional_folder,
+            |this, v, _, cx| this.tor_set(cx, |s| s.download.fallback_folder = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.app_path,
+            validate::optional_file,
+            |this, v, _, cx| this.tor_set(cx, |s| s.download.external.path = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.app_args,
+            validate::trimmed,
+            |this, v, _, cx| this.tor_set(cx, |s| s.download.external.extra_args = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.archive_limit,
+            |t: &str| validate::number(t, 0, 1_000_000),
+            |this, v, _, cx| this.tor_set(cx, |s| s.filter.archive_limit = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.torrent_dir,
+            validate::optional_folder,
+            |this, v, _, cx| this.tor_set(cx, |s| s.download.torrent_file_dir = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.subfolder_template,
+            validate::trimmed,
+            |this, v, _, cx| {
+                this.tor_set(cx, |s| {
+                    s.download.subfolder_template = if v.is_empty() { "%romaji%".into() } else { v }
+                })
+            },
+        );
+        bind(
+            window,
+            cx,
+            &self.qbt_host,
+            validate::host,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.host = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.qbt_port,
+            validate::port,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.port = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.qbt_user,
+            validate::trimmed,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.username = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.qbt_category,
+            validate::trimmed,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.category = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.qbt_tags,
+            validate::trimmed,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.tags = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.qbt_path,
+            validate::optional_file,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.path = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.qbt_pass,
+            validate::raw,
+            |this, v, window, cx| this.store_client_password(QBT_SECRET, v, window, cx),
+        );
+        bind(
+            window,
+            cx,
+            &self.tr_host,
+            validate::host,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.transmission.host = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.tr_port,
+            validate::port,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.transmission.port = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.tr_user,
+            validate::trimmed,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.transmission.username = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.tr_path,
+            validate::optional_file,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.transmission.path = v),
+        );
+        bind(
+            window,
+            cx,
+            &self.tr_pass,
+            validate::raw,
+            |this, v, window, cx| this.store_client_password(TRANSMISSION_SECRET, v, window, cx),
+        );
     }
 }
 
 impl Shell {
     /// Load the torrent settings into the fields (Settings page opened).
     pub(crate) fn sync_torrent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Opening the settings discards an unsaved filter working copy.
         self.state.update(cx, |st, _| {
             st.refresh_torrent_settings();
             st.torrent.filters = st.services.torrents.filters();
         });
-        self.pages.torrents.filters.working = None;
         let (s, stats) = self.state.update(cx, |st, _| {
             (
                 st.torrent.settings.clone(),
@@ -171,31 +319,48 @@ impl Shell {
         cx.notify();
     }
 
-    fn save_discovery_fields(&mut self, cx: &mut Context<Self>) {
-        let f = &self.pages.torrents.settings;
-        let interval = read_input(&f.interval, cx);
-        let search = read_input(&f.search_override, cx);
-        match interval.parse::<u32>() {
-            Ok(n) if (10..=3600).contains(&n) => {
-                self.tor_set(cx, |s| {
-                    s.discovery.check_interval_min = n;
-                    s.discovery.search_url_override = search;
-                });
-                self.tor_message("Discovery settings saved.", cx);
-            }
-            _ => self.tor_message("The interval must be 10 to 3600 minutes.", cx),
+    /// A typed password goes to the keyring and leaves the field.
+    fn store_client_password(
+        &mut self,
+        account: &'static str,
+        password: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if password.is_empty() {
+            return;
         }
+        let msg = match seiton_platform::secrets::save_secret(account, &password) {
+            Ok(()) => "Password stored in the system keyring.".to_string(),
+            Err(e) => format!("Could not store the password in the keyring: {e}"),
+        };
+        self.state
+            .read(cx)
+            .services
+            .torrents
+            .set_client_secrets(crate::torrents::load_secrets());
+        let f = &self.pages.torrents.settings;
+        let input = if account == QBT_SECRET {
+            f.qbt_pass.clone()
+        } else {
+            f.tr_pass.clone()
+        };
+        set_input(&input, "", window, cx);
+        self.tor_message(msg, cx);
     }
 
     fn add_custom_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let f = &self.pages.torrents.settings;
         let (name_e, url_e) = (f.custom_name.clone(), f.custom_url.clone());
         let name = read_input(&name_e, cx);
-        let url = read_input(&url_e, cx);
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            self.tor_message("Enter an http(s) feed URL.", cx);
-            return;
-        }
+        let url = match validate::http_url(&read_input(&url_e, cx)) {
+            Ok(url) => url,
+            Err(e) => {
+                self.set_field_error(url_e.entity_id(), Some(e), cx);
+                return;
+            }
+        };
+        self.set_field_error(url_e.entity_id(), None, cx);
         let sources = self.state.read(cx).torrent.sources.clone();
         let n = (1..)
             .find(|n| !sources.iter().any(|s| s.id == format!("custom:{n}")))
@@ -264,48 +429,6 @@ impl Shell {
         cx.notify();
     }
 
-    fn save_clients(&mut self, cx: &mut Context<Self>) {
-        let f = &self.pages.torrents.settings;
-        let r = |e: &Entity<InputState>| read_input(e, cx);
-        let (qh, qp, qu, qc, qt, qx) = (
-            r(&f.qbt_host),
-            r(&f.qbt_port),
-            r(&f.qbt_user),
-            r(&f.qbt_category),
-            r(&f.qbt_tags),
-            r(&f.qbt_path),
-        );
-        let (th, tp, tu, tx) = (r(&f.tr_host), r(&f.tr_port), r(&f.tr_user), r(&f.tr_path));
-        let (qpass, tpass) = (r(&f.qbt_pass), r(&f.tr_pass));
-        let (Ok(qp), Ok(tp)) = (qp.parse::<u16>(), tp.parse::<u16>()) else {
-            self.tor_message("Ports must be numbers from 1 to 65535.", cx);
-            return;
-        };
-        self.tor_set(cx, |s| {
-            let q = &mut s.clients.qbittorrent;
-            (q.host, q.port, q.username, q.category, q.tags, q.path) = (qh, qp, qu, qc, qt, qx);
-            let t = &mut s.clients.transmission;
-            (t.host, t.port, t.username, t.path) = (th, tp, tu, tx);
-        });
-        let mut msg = "Client settings saved.".to_string();
-        for (account, value) in [(QBT_SECRET, &qpass), (TRANSMISSION_SECRET, &tpass)] {
-            if value.is_empty() {
-                continue;
-            }
-            if let Err(e) = seiton_platform::secrets::save_secret(account, value) {
-                msg = format!("Could not store the password in the keyring: {e}");
-            }
-        }
-        if !qpass.is_empty() || !tpass.is_empty() {
-            self.state
-                .read(cx)
-                .services
-                .torrents
-                .set_client_secrets(crate::torrents::load_secrets());
-        }
-        self.tor_message(msg, cx);
-    }
-
     fn clear_client_password(&mut self, account: &'static str, cx: &mut Context<Self>) {
         let msg = match seiton_platform::secrets::save_secret(account, "") {
             Ok(()) => "Password removed from the keyring.".to_string(),
@@ -320,12 +443,8 @@ impl Shell {
     }
 
     fn test_client(&mut self, kind: ClientKind, window: &mut Window, cx: &mut Context<Self>) {
-        // Use the typed fields: save first so the test sees them.
-        self.save_clients(cx);
-        let f = &self.pages.torrents.settings;
-        let (qp, tp) = (f.qbt_pass.clone(), f.tr_pass.clone());
-        set_input(&qp, "", window, cx);
-        set_input(&tp, "", window, cx);
+        // Test what is typed: save pending fields first.
+        self.commit_settings_fields(window, cx);
         let svc = self.state.read(cx).services.torrents.clone();
         let slot = move |this: &mut Shell, v: Option<String>| match kind {
             ClientKind::QBittorrent => this.pages.torrents.settings.qbt_test = v,
@@ -351,65 +470,6 @@ impl Shell {
         cx.notify();
     }
 
-    fn pick_folder_into(
-        &mut self,
-        input: Entity<InputState>,
-        files: bool,
-        then: Option<fn(&mut Shell, &mut Context<Shell>)>,
-        cx: &mut Context<Self>,
-    ) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files,
-            directories: !files,
-            multiple: false,
-            prompt: Some(if files { "Select" } else { "Select Folder" }.into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(p) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                set_input(&input, p.display().to_string(), window, cx);
-                if let Some(f) = then {
-                    f(this, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn save_download_fields(&mut self, cx: &mut Context<Self>) {
-        let f = &self.pages.torrents.settings;
-        let (folder, path, args, dir, tpl, limit) = (
-            read_input(&f.fallback_folder, cx),
-            read_input(&f.app_path, cx),
-            read_input(&f.app_args, cx),
-            read_input(&f.torrent_dir, cx),
-            read_input(&f.subfolder_template, cx),
-            read_input(&f.archive_limit, cx),
-        );
-        let Ok(limit) = limit.parse::<u32>() else {
-            self.tor_message("The archive limit must be a number.", cx);
-            return;
-        };
-        self.tor_set(cx, |s| {
-            s.download.fallback_folder = folder;
-            s.download.external.path = path;
-            s.download.external.extra_args = args;
-            s.download.torrent_file_dir = dir;
-            s.download.subfolder_template = if tpl.is_empty() {
-                "%romaji%".into()
-            } else {
-                tpl
-            };
-            s.filter.archive_limit = limit;
-        });
-        self.tor_message("Download settings saved.", cx);
-    }
-
     /// The sections of every tab, each with its tab.
     pub(super) fn settings_torrents(
         &mut self,
@@ -429,12 +489,6 @@ impl Shell {
             f.message.clone(),
             f.cache.clone(),
         );
-        let field = |e: &Entity<InputState>, w: f32| {
-            div()
-                .w(px(w))
-                .child(text_input(theme, e))
-                .into_any_element()
-        };
 
         // ---- discovery (11.1) ----
         let source_opts: Vec<(String, SharedString)> = sources
@@ -511,7 +565,8 @@ impl Shell {
                 theme,
                 "Custom search URL",
                 "Overrides the search feed when set; %title% is replaced by the title.",
-                field(&self.pages.torrents.settings.search_override, 320.0),
+                self.field(theme, &self.pages.torrents.settings.search_override, None)
+                    .into_any_element(),
             )
             .row(
                 theme,
@@ -529,7 +584,8 @@ impl Shell {
                 theme,
                 "Interval (minutes)",
                 "10 to 3600 minutes.",
-                field(&self.pages.torrents.settings.interval, 100.0),
+                self.field(theme, &self.pages.torrents.settings.interval, Some(100.0))
+                    .into_any_element(),
             )
             .row(
                 theme,
@@ -537,13 +593,6 @@ impl Shell {
                 "Notify, or download the selected torrents at once. Notifications can be turned \
                  off under Notifications > Torrents.",
                 new_action,
-            )
-            .child(
-                card_actions().child(
-                    btn_primary(theme, "Save")
-                        .id("st-save-discovery")
-                        .on_click(cx.listener(|this, _, _, cx| this.save_discovery_fields(cx))),
-                ),
             );
         for src in custom_sources {
             let id = src.id.clone();
@@ -568,11 +617,18 @@ impl Shell {
             "Add a custom feed",
             "Any RSS feed; a URL with %title% can also search.",
             div()
+                .flex_1()
+                .max_w(px(560.0))
                 .flex()
                 .flex_row()
+                .items_start()
                 .gap(px(6.0))
-                .child(field(&self.pages.torrents.settings.custom_name, 110.0))
-                .child(field(&self.pages.torrents.settings.custom_url, 240.0))
+                .child(self.field(
+                    theme,
+                    &self.pages.torrents.settings.custom_name,
+                    Some(140.0),
+                ))
+                .child(self.field(theme, &self.pages.torrents.settings.custom_url, None))
                 .child(btn_ghost(theme, "Add").id("st-add-feed").on_click(
                     cx.listener(|this, _, window, cx| this.add_custom_source(window, cx)),
                 ))
@@ -640,6 +696,7 @@ impl Shell {
         let fallback_on = use_folder && s.download.fallback_on_folder;
         let folder_input = self.pages.torrents.settings.fallback_folder.clone();
         let app_input = self.pages.torrents.settings.app_path.clone();
+        let app_args = self.pages.torrents.settings.app_args.clone();
         let mut downloads = Section::new("Downloads")
             .keywords("folder magnet client queue")
             .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
@@ -686,21 +743,7 @@ impl Shell {
                     theme,
                     "Download folder",
                     "",
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .child(field(&folder_input, 280.0))
-                        .child(btn_ghost(theme, "...").id("st-browse-folder").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.pick_folder_into(
-                                    folder_input.clone(),
-                                    false,
-                                    Some(|this, cx| this.save_download_fields(cx)),
-                                    cx,
-                                )
-                            }),
-                        ))
+                    self.path_field(theme, &folder_input, true, cx)
                         .into_any_element(),
                 )
                 .row(
@@ -742,24 +785,15 @@ impl Shell {
                     el.row(
                         theme,
                         "Custom application",
-                        "Executable and extra arguments.",
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .child(field(&app_input, 220.0))
-                            .child(field(&self.pages.torrents.settings.app_args, 110.0))
-                            .child(btn_ghost(theme, "...").id("st-browse-app").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.pick_folder_into(
-                                        app_input.clone(),
-                                        true,
-                                        Some(|this, cx| this.save_download_fields(cx)),
-                                        cx,
-                                    )
-                                }),
-                            ))
+                        "The executable that opens .torrent files.",
+                        self.path_field(theme, &app_input, false, cx)
                             .into_any_element(),
+                    )
+                    .row(
+                        theme,
+                        "Extra arguments",
+                        "Passed to the application before the torrent.",
+                        self.field(theme, &app_args, None).into_any_element(),
                     )
                 })
                 .child(div().px(px(16.0)).py(px(6.0)).child(caption(
@@ -786,26 +820,30 @@ impl Shell {
                 theme,
                 "Download path for .torrent files",
                 "Advanced: empty keeps them in the data folder.",
-                field(&self.pages.torrents.settings.torrent_dir, 280.0),
+                self.path_field(theme, &self.pages.torrents.settings.torrent_dir, true, cx)
+                    .into_any_element(),
             )
             .row(
                 theme,
                 "Subfolder name",
                 "Advanced: format string for the anime subfolder.",
-                field(&self.pages.torrents.settings.subfolder_template, 200.0),
+                self.field(
+                    theme,
+                    &self.pages.torrents.settings.subfolder_template,
+                    None,
+                )
+                .into_any_element(),
             )
             .row(
                 theme,
                 "Archive limit",
                 "Advanced: how many handled torrents to remember (0 = this session only).",
-                field(&self.pages.torrents.settings.archive_limit, 100.0),
-            )
-            .child(
-                card_actions().child(
-                    btn_primary(theme, "Save")
-                        .id("st-save-downloads")
-                        .on_click(cx.listener(|this, _, _, cx| this.save_download_fields(cx))),
-                ),
+                self.field(
+                    theme,
+                    &self.pages.torrents.settings.archive_limit,
+                    Some(100.0),
+                )
+                .into_any_element(),
             );
 
         // ---- clients (11.4) ----
@@ -820,11 +858,14 @@ impl Shell {
                 "qBittorrent",
                 "Web UI address and login. Enable the Web UI in qBittorrent's options.",
                 div()
+                    .flex_1()
+                    .max_w(px(560.0))
                     .flex()
                     .flex_row()
+                    .items_start()
                     .gap(px(6.0))
-                    .child(field(&f.qbt_host, 160.0))
-                    .child(field(&f.qbt_port, 80.0))
+                    .child(self.field(theme, &f.qbt_host, None))
+                    .child(self.field(theme, &f.qbt_port, Some(90.0)))
                     .into_any_element(),
             )
             .row(
@@ -832,11 +873,14 @@ impl Shell {
                 "qBittorrent login",
                 "The password is kept in the system keyring.",
                 div()
+                    .flex_1()
+                    .max_w(px(560.0))
                     .flex()
                     .flex_row()
+                    .items_start()
                     .gap(px(6.0))
-                    .child(field(&f.qbt_user, 120.0))
-                    .child(field(&f.qbt_pass, 180.0))
+                    .child(self.field(theme, &f.qbt_user, None))
+                    .child(self.field(theme, &f.qbt_pass, None))
                     .child(btn_ghost(theme, "Clear").id("st-qbt-clear").on_click(
                         cx.listener(|this, _, _, cx| this.clear_client_password(QBT_SECRET, cx)),
                     ))
@@ -847,18 +891,22 @@ impl Shell {
                 "qBittorrent category and tags",
                 "Optional.",
                 div()
+                    .flex_1()
+                    .max_w(px(560.0))
                     .flex()
                     .flex_row()
+                    .items_start()
                     .gap(px(6.0))
-                    .child(field(&f.qbt_category, 120.0))
-                    .child(field(&f.qbt_tags, 180.0))
+                    .child(self.field(theme, &f.qbt_category, None))
+                    .child(self.field(theme, &f.qbt_tags, None))
                     .into_any_element(),
             )
             .row(
                 theme,
                 "qBittorrent executable",
                 "Started when the Web UI cannot be reached (optional).",
-                field(&f.qbt_path, 300.0),
+                self.path_field(theme, &f.qbt_path, false, cx)
+                    .into_any_element(),
             )
             .row(
                 theme,
@@ -901,7 +949,7 @@ impl Shell {
                 "Test connection",
                 qbt_test
                     .as_deref()
-                    .unwrap_or("Saves the fields above, then connects."),
+                    .unwrap_or("Saves what you typed above, then connects."),
                 btn_ghost(theme, "Test")
                     .id("st-qbt-test")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -914,11 +962,14 @@ impl Shell {
                 "Transmission",
                 "RPC address and login.",
                 div()
+                    .flex_1()
+                    .max_w(px(560.0))
                     .flex()
                     .flex_row()
+                    .items_start()
                     .gap(px(6.0))
-                    .child(field(&f.tr_host, 160.0))
-                    .child(field(&f.tr_port, 80.0))
+                    .child(self.field(theme, &f.tr_host, None))
+                    .child(self.field(theme, &f.tr_port, Some(90.0)))
                     .into_any_element(),
             )
             .row(
@@ -926,11 +977,14 @@ impl Shell {
                 "Transmission login",
                 "The password is kept in the system keyring.",
                 div()
+                    .flex_1()
+                    .max_w(px(560.0))
                     .flex()
                     .flex_row()
+                    .items_start()
                     .gap(px(6.0))
-                    .child(field(&f.tr_user, 120.0))
-                    .child(field(&f.tr_pass, 180.0))
+                    .child(self.field(theme, &f.tr_user, None))
+                    .child(self.field(theme, &f.tr_pass, None))
                     .child(
                         btn_ghost(theme, "Clear")
                             .id("st-tr-clear")
@@ -944,7 +998,8 @@ impl Shell {
                 theme,
                 "Transmission executable",
                 "Started when RPC cannot be reached (optional).",
-                field(&f.tr_path, 300.0),
+                self.path_field(theme, &f.tr_path, false, cx)
+                    .into_any_element(),
             )
             .row(
                 theme,
@@ -963,24 +1018,13 @@ impl Shell {
                 "Test connection",
                 tr_test
                     .as_deref()
-                    .unwrap_or("Saves the fields above, then connects."),
+                    .unwrap_or("Saves what you typed above, then connects."),
                 btn_ghost(theme, "Test")
                     .id("st-tr-test")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.test_client(ClientKind::Transmission, window, cx)
                     }))
                     .into_any_element(),
-            )
-            .child(
-                card_actions().child(btn_primary(theme, "Save").id("st-save-clients").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.save_clients(cx);
-                        let f = &this.pages.torrents.settings;
-                        let (a, b) = (f.qbt_pass.clone(), f.tr_pass.clone());
-                        set_input(&a, "", window, cx);
-                        set_input(&b, "", window, cx);
-                    }),
-                )),
             );
 
         // ---- cache (11.6) ----

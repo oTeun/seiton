@@ -8,15 +8,14 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
-use seiton_store::settings::ProxyKind;
+use seiton_store::settings::{ProxyKind, ProxySettings};
 use seiton_store::{CacheKind, Settings};
-use seiton_ui::badge::notice_chip;
 use seiton_ui::button::btn_ghost;
-use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
 use seiton_ui::theme::Theme;
 
-use super::kit::{Section, card_actions};
+use super::kit::Section;
+use super::{bind, validate};
 use crate::shell::Shell;
 
 /// HIST-04 choices (0 = keep everything).
@@ -40,7 +39,6 @@ pub struct MoreForm {
     pub proxy_port: Entity<InputState>,
     pub proxy_user: Entity<InputState>,
     pub proxy_pass: Entity<InputState>,
-    pub error: Option<String>,
 }
 
 impl MoreForm {
@@ -52,7 +50,7 @@ impl MoreForm {
             let placeholder = "Password";
             cx.new_input(window, placeholder, true)
         };
-        Self {
+        let f = Self {
             poll: field("3", window, cx),
             delay: field("Off", window, cx),
             percent: field("85", window, cx),
@@ -63,8 +61,85 @@ impl MoreForm {
             proxy_port: field("Port", window, cx),
             proxy_user: field("Username", window, cx),
             proxy_pass: pass,
-            error: None,
-        }
+        };
+        bind(
+            window,
+            cx,
+            &f.poll,
+            |t: &str| validate::number(t, 1, 60),
+            |this, v, _, cx| this.update_settings(cx, |s| s.recognition.poll_interval_secs = v),
+        );
+        bind(
+            window,
+            cx,
+            &f.percent,
+            |t: &str| validate::number(t, 1, 100),
+            |this, v, _, cx| {
+                this.update_settings(cx, |s| s.recognition.percent_threshold = v as u8)
+            },
+        );
+        // #36: empty turns the countdown off, 0 updates at once.
+        bind(
+            window,
+            cx,
+            &f.delay,
+            |t: &str| validate::optional_number(t, 0, 3600),
+            |this, v, _, cx| this.update_settings(cx, |s| s.recognition.update_delay_secs = v),
+        );
+        bind(
+            window,
+            cx,
+            &f.mpv_path,
+            validate::optional_file,
+            |this, v, _, cx| {
+                this.update_settings(cx, |s| s.mpv.path = (!v.is_empty()).then(|| v.into()))
+            },
+        );
+        bind(
+            window,
+            cx,
+            &f.mpv_ipc,
+            validate::trimmed,
+            |this, v, _, cx| {
+                this.update_settings(cx, |s| {
+                    s.mpv.ipc_name = if v.is_empty() { "seiton-mpv".into() } else { v }
+                })
+            },
+        );
+        bind(window, cx, &f.mpv_args, validate::raw, |this, v, _, cx| {
+            this.update_settings(cx, |s| {
+                s.mpv.extra_args = v.split_whitespace().map(str::to_owned).collect()
+            })
+        });
+        bind(
+            window,
+            cx,
+            &f.proxy_host,
+            validate::host,
+            |this, v, _, cx| this.update_proxy(cx, |p| p.host = v),
+        );
+        bind(
+            window,
+            cx,
+            &f.proxy_port,
+            validate::optional_port,
+            |this, v, _, cx| this.update_proxy(cx, |p| p.port = v),
+        );
+        bind(
+            window,
+            cx,
+            &f.proxy_user,
+            validate::trimmed,
+            |this, v, _, cx| this.update_proxy(cx, |p| p.username = v),
+        );
+        bind(
+            window,
+            cx,
+            &f.proxy_pass,
+            validate::raw,
+            |this, v, _, cx| this.update_proxy(cx, |p| p.password = v),
+        );
+        f
     }
 
     /// Load the current values into the fields.
@@ -174,32 +249,15 @@ fn cache_label(k: CacheKind) -> &'static str {
 }
 
 impl Shell {
-    fn save_proxy(&mut self, cx: &mut Context<Self>) {
-        let f = &self.pages.settings.more;
-        let host = f.proxy_host.read(cx).value().trim().to_string();
-        let port_text = f.proxy_port.read(cx).value().trim().to_string();
-        let user = f.proxy_user.read(cx).value().trim().to_string();
-        let pass = f.proxy_pass.read(cx).value().to_string();
-        let port = if port_text.is_empty() {
-            Some(0)
-        } else {
-            port_text.parse::<u16>().ok()
-        };
-        let Some(port) = port else {
-            self.pages.settings.more.error = Some("The proxy port must be a number.".into());
-            cx.notify();
-            return;
-        };
-        self.pages.settings.more.error = None;
-        self.update_settings(cx, |s| {
-            s.proxy.host = host;
-            s.proxy.port = port;
-            s.proxy.username = user;
-            s.proxy.password = pass;
-        });
-        self.state.update(cx, |s, _| {
-            s.flash("Proxy saved; it applies after restarting Seiton.", false)
-        });
+    /// Change the proxy; it is read at startup, so say so when it changed.
+    fn update_proxy(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProxySettings)) {
+        let before = self.state.read(cx).settings.proxy.clone();
+        self.update_settings(cx, |s| f(&mut s.proxy));
+        if self.state.read(cx).settings.proxy != before {
+            self.state.update(cx, |s, _| {
+                s.flash("Proxy saved; it applies after restarting Seiton.", false)
+            });
+        }
     }
 
     fn clear_cache(&mut self, kind: CacheKind, cx: &mut Context<Self>) {
@@ -292,14 +350,12 @@ impl Shell {
             .cache_sizes()
             .unwrap_or_default();
         let f = &self.pages.settings.more;
-        let error = f.error.clone();
         let (host, port, user, pass) = (
             f.proxy_host.clone(),
             f.proxy_port.clone(),
             f.proxy_user.clone(),
             f.proxy_pass.clone(),
         );
-        let field = |e: &Entity<InputState>, w: f32| div().w(px(w)).child(text_input(theme, e));
 
         // ---- proxy ----
         let kind = self.choice(
@@ -316,7 +372,6 @@ impl Shell {
         );
         let network = Section::new("Network")
             .keywords("proxy online offline connection")
-            .when_some(error, |s, e| s.notice(notice_chip(theme, false, e)))
             .row(
                 theme,
                 "Connection",
@@ -342,11 +397,14 @@ impl Shell {
                     "Proxy server",
                     "Host and port.",
                     div()
+                        .flex_1()
+                        .max_w(px(560.0))
                         .flex()
                         .flex_row()
+                        .items_start()
                         .gap(px(8.0))
-                        .child(field(&host, 200.0))
-                        .child(field(&port, 80.0))
+                        .child(self.field(theme, &host, None))
+                        .child(self.field(theme, &port, Some(90.0)))
                         .into_any_element(),
                 )
                 .row(
@@ -354,19 +412,15 @@ impl Shell {
                     "Proxy authentication",
                     "Optional.",
                     div()
+                        .flex_1()
+                        .max_w(px(560.0))
                         .flex()
                         .flex_row()
+                        .items_start()
                         .gap(px(8.0))
-                        .child(field(&user, 140.0))
-                        .child(field(&pass, 140.0))
+                        .child(self.field(theme, &user, None))
+                        .child(self.field(theme, &pass, None))
                         .into_any_element(),
-                )
-                .child(
-                    card_actions().child(
-                        btn_ghost(theme, "Save proxy")
-                            .id("proxy-save")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_proxy(cx))),
-                    ),
                 )
             });
 

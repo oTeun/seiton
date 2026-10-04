@@ -105,6 +105,21 @@ impl ListUi {
                 .auto_grow(8, 24)
                 .placeholder("Name|https://example.com")
         });
+        // Settings > Anime List: saved when the editor loses focus (#36).
+        super::settings::bind_text_area(window, cx, &links, |this, text, _, cx| {
+            if this.state.read(cx).settings.list.external_links == text {
+                return;
+            }
+            let n = parse_external_links(&text)
+                .iter()
+                .filter(|l| matches!(l, ExternalLink::Link { .. }))
+                .count();
+            this.update_settings(cx, |s| s.list.external_links = text);
+            this.state.update(cx, |s, cx| {
+                s.flash(format!("External links saved ({n})."), false);
+                cx.notify();
+            });
+        });
         Self {
             selection: Selection::default(),
             column_target: None,

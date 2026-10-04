@@ -1,14 +1,8 @@
 //! Settings > General: title language, startup and tray (SET-APP-08, SHELL-09/12), every
 //! notification switch (AIR-06, SYNC-11/12, SET-REC-04, NP-13) and adult content.
 
-use gpui::{
-    Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
-};
+use gpui::{Context, InteractiveElement as _, IntoElement as _, StatefulInteractiveElement as _};
 use seiton_core::TitleLanguage;
-use seiton_ui::badge::notice_chip;
-use seiton_ui::button::btn_ghost;
-use seiton_ui::input::text_input;
 use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
 
@@ -116,9 +110,7 @@ impl Shell {
             );
 
         let format = self.pages.library_settings.notify_format.clone();
-        let notify_error = self.pages.library_settings.error.clone();
         let notifications = Section::new("Notifications")
-            .when_some(notify_error, |s, e| s.notice(notice_chip(theme, false, e)))
             .row(
                 theme,
                 "New episodes",
@@ -208,18 +200,7 @@ impl Shell {
                 theme,
                 "Notification text",
                 "%title%, %episode%, %total%, %group%, %resolution% and %file% are replaced.",
-                div()
-                    .w(px(320.0))
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .child(div().flex_1().child(text_input(theme, &format)))
-                    .child(
-                        btn_ghost(theme, "Save")
-                            .id("notify-format-save")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_library_numbers(cx))),
-                    )
-                    .into_any_element(),
+                self.field(theme, &format, None).into_any_element(),
             );
 
         let content = Section::new("Content").row(

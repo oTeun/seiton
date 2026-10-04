@@ -151,14 +151,6 @@ impl ListFilter {
         Self::all().into_iter().find(|f| f.id() == s)
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            ListFilter::InList => "In my list",
-            ListFilter::NotInList => "Not in my list",
-            ListFilter::Group(g) => g.name(),
-        }
-    }
-
     /// `group` is the result's list group, `None` when it is not in the list.
     pub fn matches(self, group: Option<ListGroup>) -> bool {
         match self {

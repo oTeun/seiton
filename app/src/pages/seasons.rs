@@ -62,14 +62,6 @@ impl GroupBy {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            GroupBy::AiringStatus => "Airing status",
-            GroupBy::ListStatus => "List status",
-            GroupBy::Type => "Type",
-        }
-    }
-
     pub fn from_id(id: &str) -> Self {
         Self::ALL
             .into_iter()

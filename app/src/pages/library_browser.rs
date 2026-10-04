@@ -1,7 +1,7 @@
-//! Library page file browser (LIBR-08, MATCH-16): pick a library folder, browse its tree
-//! with Anime / Episode columns, and act on a file: play, details, lock / ignore / unmatch,
-//! rename (F2), move to the recycle bin, show in the file manager. Executables are listed but
-//! never renamed or deleted.
+//! Library page file browser (LIBR-08, MATCH-16): the tree of one library folder (or of every
+//! folder) with Anime / Episode / Size columns, and an inspector for the selected entry: play,
+//! the anime page, lock / unmatch / ignore, rename (F2), move to the recycle bin and show in
+//! the file manager. Executables are listed but never renamed or deleted.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -14,28 +14,51 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use seiton_library::LibraryIndex;
 use seiton_library::files::{DirEntryInfo, is_executable, list_dir};
-use seiton_store::FileAction;
+use seiton_store::{FileAction, LocalFileRow};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::poster::poster;
+use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use super::section_title;
 use crate::nav::Page;
 use crate::shell::Shell;
 
 /// Most rows drawn at once (huge folders stay responsive).
 const MAX_ROWS: usize = 1500;
 
+/// Below this window width the inspector opens under the selected row instead of beside
+/// the tree.
+const SIDE_INSPECTOR_MIN_WIDTH: f32 = 1180.0;
+
+/// The three views of the Library page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LibraryView {
+    #[default]
+    Anime,
+    Files,
+    Unrecognized,
+}
+
+/// The open dropdown of the Library page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryMenu {
+    Scan,
+    /// The menu of one folder card.
+    Folder(usize),
+}
+
 #[derive(Default)]
 pub struct LibraryBrowser {
-    /// Index into the library folders.
-    pub location: usize,
+    /// Library folder the views show (an index into the folders); `None` shows all of them.
+    pub scope: Option<usize>,
+    pub view: LibraryView,
+    pub menu: Option<LibraryMenu>,
     expanded: HashSet<PathBuf>,
     listings: HashMap<PathBuf, Vec<DirEntryInfo>>,
     pub selected: Option<PathBuf>,
-    renaming: Option<(PathBuf, Entity<InputState>)>,
+    pub(super) renaming: Option<(PathBuf, Entity<InputState>)>,
     confirm_delete: Option<PathBuf>,
     /// `AppState::data_version` the listings were read at.
     version: u64,
@@ -58,6 +81,82 @@ struct TreeRow {
     entry: DirEntryInfo,
     depth: usize,
     expanded: bool,
+    /// A library folder itself (the top level of the "All folders" tree).
+    root: bool,
+}
+
+/// "1.4 GB", "212 MB": file sizes for the tree and the inspector.
+pub(super) fn human_size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= 1024.0 * MB {
+        format!("{:.1} GB", b / (1024.0 * MB))
+    } else if b >= MB {
+        format!("{:.0} MB", b / MB)
+    } else {
+        format!("{:.0} KB", (b / 1024.0).max(1.0))
+    }
+}
+
+/// The parser's reading of a file name (MATCH-16 `parsed`): title, episode, group, folder.
+pub(super) struct ParsedName {
+    pub title: Option<String>,
+    pub episode: Option<String>,
+    pub group: Option<String>,
+    pub folder: Option<String>,
+}
+
+impl ParsedName {
+    pub fn of(row: &LocalFileRow) -> Self {
+        let text = |key: &str| {
+            row.parsed
+                .get(key)
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_f64().map(|n| n.to_string()))
+                })
+                .filter(|s| !s.trim().is_empty())
+        };
+        Self {
+            title: text("title"),
+            episode: text("episode"),
+            group: text("group"),
+            folder: text("folder"),
+        }
+    }
+
+    /// `Read as "Title" · episode 3 · SubsPlease`.
+    pub fn summary(&self) -> String {
+        let mut parts = vec![match &self.title {
+            Some(t) => format!("Read as \u{201C}{t}\u{201D}"),
+            None => "No title found in the name".to_string(),
+        }];
+        if let Some(e) = &self.episode {
+            parts.push(format!("episode {e}"));
+        }
+        if let Some(g) = &self.group {
+            parts.push(g.clone());
+        }
+        parts.join(" \u{B7} ")
+    }
+}
+
+/// A ghost button with a hairline outline (secondary actions).
+pub(super) fn btn_outline(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    btn_ghost(theme, label)
+        .text_color(theme.text)
+        .border_1()
+        .border_color(theme.border_strong)
+}
+
+/// Uppercase group label inside the inspector.
+fn group_label(theme: &Theme, label: &str) -> Div {
+    div()
+        .text_size(ui_size(layout::TEXT_TINY))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.text_faint)
+        .child(SharedString::from(seiton_ui::menu::tracked_upper(label)))
 }
 
 impl Shell {
@@ -67,11 +166,19 @@ impl Shell {
             return;
         }
         if let Some(p) = self.pages.browser.selected.clone() {
-            self.start_rename(p, window, cx);
+            let roots = self.state.read(cx).settings.library.folders.clone();
+            if !roots.contains(&p) {
+                self.start_rename(p, window, cx);
+            }
         }
     }
 
-    fn start_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_rename(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if is_executable(&path) {
             self.state.update(cx, |s, cx| {
                 s.flash("Programs cannot be renamed here.", true);
@@ -99,7 +206,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some((path, input)) = self.pages.browser.renaming.take() else {
             return;
         };
@@ -123,9 +230,73 @@ impl Shell {
         cx.notify();
     }
 
-    fn browser_rows(&mut self, root: &Path) -> Vec<TreeRow> {
+    /// The rename field with Save and Cancel, for a tree row or a Not recognized row.
+    pub(super) fn rename_field(
+        &mut self,
+        theme: &Theme,
+        key: impl Into<SharedString>,
+        input: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key: SharedString = key.into();
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(div().flex_1().min_w_0().child(text_input(theme, input)))
+            .child(
+                btn_primary(theme, "Save")
+                    .id(ElementId::from(SharedString::from(format!("{key}-save"))))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_rename(cx);
+                    })),
+            )
+            .child(
+                btn_ghost(theme, "Cancel")
+                    .id(ElementId::from(SharedString::from(format!("{key}-cancel"))))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.pages.browser.renaming = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// The rows of the tree: one folder's contents, or every folder as a top-level node.
+    fn browser_rows(&mut self, folders: &[PathBuf]) -> Vec<TreeRow> {
         let mut out = Vec::new();
-        self.walk_tree(root, 0, &mut out);
+        match self.pages.browser.scope.filter(|i| *i < folders.len()) {
+            Some(i) => {
+                let root = folders[i].clone();
+                self.walk_tree(&root, 0, &mut out);
+            }
+            None => {
+                for f in folders {
+                    if out.len() >= MAX_ROWS {
+                        break;
+                    }
+                    let expanded = f.is_dir() && self.pages.browser.expanded.contains(f);
+                    out.push(TreeRow {
+                        entry: DirEntryInfo {
+                            path: f.clone(),
+                            name: f.display().to_string(),
+                            is_dir: true,
+                            size: 0,
+                        },
+                        depth: 0,
+                        expanded,
+                        root: true,
+                    });
+                    if expanded {
+                        self.walk_tree(f, 1, &mut out);
+                    }
+                }
+            }
+        }
         out
     }
 
@@ -142,6 +313,7 @@ impl Shell {
                 entry: e,
                 depth,
                 expanded,
+                root: false,
             });
             if expanded {
                 self.walk_tree(&path, depth + 1, out);
@@ -149,7 +321,13 @@ impl Shell {
         }
     }
 
-    pub(crate) fn library_browser(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// The Files view: the tree, plus the inspector beside it on wide windows.
+    pub(crate) fn library_files(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (folders, index, version) = {
             let s = self.state.read(cx);
             (
@@ -158,88 +336,129 @@ impl Shell {
                 s.data_version,
             )
         };
-        if folders.is_empty() {
-            return div();
-        }
         if self.pages.browser.version != version {
             self.pages.browser.version = version;
             self.pages.browser.invalidate();
         }
-        let loc = self.pages.browser.location.min(folders.len() - 1);
-        let root = folders[loc].clone();
-
-        // The folder picker uses the same segmented tabs as the list view switcher.
-        let mut chips = seiton_ui::tabs::tab_bar().flex_wrap();
-        for (i, f) in folders.iter().enumerate() {
-            let label = f.display().to_string();
-            let chip = seiton_ui::tabs::tab(theme, label, i == loc);
-            chips = chips.child(
-                chip.id(ElementId::from(SharedString::from(format!("lib-loc-{i}"))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.browser.location = i;
-                        this.pages.browser.selected = None;
-                        cx.notify();
-                    })),
-            );
+        if let Some(i) = self.pages.browser.scope.filter(|i| *i < folders.len())
+            && !folders[i].is_dir()
+        {
+            let kept = index.as_deref().map_or(0, |ix| {
+                ix.rows()
+                    .iter()
+                    .filter(|r| r.shelved && Path::new(&r.root) == folders[i])
+                    .count()
+            });
+            return super::library::not_connected_notice(theme, &folders[i], kept);
         }
-
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(section_title(theme, "Files"))
-            .child(chips);
-        if !root.is_dir() {
-            return body.child(seiton_ui::badge::notice_chip(
-                theme,
-                true,
-                "This folder is not available right now; its files are kept until it returns.",
-            ));
-        }
-        let rows = self.browser_rows(&root);
+        let wide = window.viewport_size().width >= px(SIDE_INSPECTOR_MIN_WIDTH);
+        let rows = self.browser_rows(&folders);
         let header = div()
             .flex()
             .flex_row()
-            .gap(px(12.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .text_size(ui_size(layout::TEXT_SMALL))
+            .items_center()
+            .gap(px(16.0))
+            .pl(px(12.0))
+            .pr(px(14.0))
+            .py(px(9.0))
+            .bg(ink(0.02))
+            .text_size(ui_size(layout::TEXT_TINY))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.text_faint)
-            .child(div().flex_1().min_w_0().child("Name"))
-            .child(div().w(px(220.0)).flex_none().child("Anime"))
-            .child(div().w(px(70.0)).flex_none().child("Episode"));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(seiton_ui::menu::tracked_upper("Name")),
+            )
+            .child(
+                div()
+                    .w(px(210.0))
+                    .flex_none()
+                    .child(seiton_ui::menu::tracked_upper("Anime")),
+            )
+            .child(
+                div()
+                    .w(px(52.0))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child(seiton_ui::menu::tracked_upper("Ep")),
+            )
+            .child(
+                div()
+                    .w(px(64.0))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child(seiton_ui::menu::tracked_upper("Size")),
+            );
         let mut list = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .rounded(px(layout::PANEL_RADIUS))
             .border_1()
             .border_color(theme.border)
+            .bg(theme.surface_card)
+            .overflow_hidden()
             .child(header);
         if rows.is_empty() {
             list = list.child(
                 div()
-                    .p(px(12.0))
+                    .p(px(16.0))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
                     .child("This folder is empty."),
             );
         }
         let truncated = rows.len() >= MAX_ROWS;
+        let mut inspector = None;
         for (i, r) in rows.into_iter().enumerate() {
-            list = list.child(self.browser_row(theme, i, r, index.as_deref(), cx));
+            let selected = self.pages.browser.selected.as_deref() == Some(r.entry.path.as_path());
+            if selected {
+                let panel =
+                    self.browser_inspector(theme, &r.entry, r.root, index.as_deref(), cx);
+                if wide {
+                    inspector = Some(panel);
+                    list = list.child(self.browser_row(theme, i, r, index.as_deref(), cx));
+                } else {
+                    list = list
+                        .child(self.browser_row(theme, i, r, index.as_deref(), cx))
+                        .child(div().px(px(12.0)).pb(px(12.0)).child(panel));
+                }
+            } else {
+                list = list.child(self.browser_row(theme, i, r, index.as_deref(), cx));
+            }
         }
-        body = body.child(list);
+        let mut tree = div().flex_1().min_w_0().flex().flex_col().gap(px(8.0)).child(list);
         if truncated {
-            body = body.child(
+            tree = tree.child(
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
+                    .text_color(theme.text_faint)
                     .child(format!(
                         "Showing the first {MAX_ROWS} entries; collapse folders to see more."
                     )),
             );
         }
-        body
+        let mut out = div().flex().flex_row().items_start().gap(px(24.0)).child(tree);
+        if wide {
+            out = out.child(div().w(px(300.0)).flex_none().child(inspector.unwrap_or_else(
+                || {
+                    div()
+                        .rounded(px(layout::CARD_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .p(px(20.0))
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_muted)
+                        .child("Select a file to see how it was matched and what you can do with it.")
+                },
+            )));
+        }
+        out
     }
 
     fn browser_row(
@@ -253,9 +472,13 @@ impl Shell {
         let path = r.entry.path.clone();
         let selected = self.pages.browser.selected.as_deref() == Some(path.as_path());
         let stored = index.and_then(|ix| ix.row(&path)).cloned();
+        let is_dir = r.entry.is_dir;
+        let exe = !is_dir && is_executable(&path);
+        let offline = r.root && !path.is_dir();
         let state = self.state.read(cx);
-        let (anime_label, episode_label, anime_id) = match &stored {
-            Some(row) if row.ignored => ("Ignored".to_string(), String::new(), None),
+        // MATCH-16 states as text: the anime, "Ignored", "Not recognized" or "Program".
+        let (anime_label, locked, episode_label, anime_id, dim) = match &stored {
+            Some(row) if row.ignored => ("Ignored".to_string(), false, String::new(), None, true),
             Some(row) => match row.media_id {
                 Some(id) => {
                     let title = state
@@ -277,16 +500,17 @@ impl Shell {
                         ("nc", _) => "OP/ED".into(),
                         _ => String::new(),
                     };
-                    let title = if row.locked {
-                        format!("{title} (locked)")
-                    } else {
-                        title
-                    };
-                    (title, ep, Some(id))
+                    (title, row.locked, ep, Some(id), false)
                 }
-                None => ("Not recognized".to_string(), String::new(), None),
+                None => ("Not recognized".to_string(), false, String::new(), None, true),
             },
-            None => (String::new(), String::new(), None),
+            None if exe => ("Program".to_string(), false, String::new(), None, true),
+            None => (String::new(), false, String::new(), None, false),
+        };
+        let size = if is_dir {
+            String::new()
+        } else {
+            human_size(r.entry.size)
         };
         let renaming = self
             .pages
@@ -295,106 +519,122 @@ impl Shell {
             .as_ref()
             .filter(|(p, _)| *p == path)
             .map(|(_, e)| e.clone());
-        let confirm = self.pages.browser.confirm_delete.as_deref() == Some(path.as_path());
-        let is_dir = r.entry.is_dir;
-        let exe = !is_dir && is_executable(&path);
 
-        let glyph = if is_dir {
-            if r.expanded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            }
-        } else if exe {
+        let glyph = if exe {
             Icon::Warning
+        } else if is_dir {
+            Icon::Folder
         } else if anime_id.is_some() {
             Icon::Play
         } else {
             Icon::List
         };
         let name_cell: AnyElement = match renaming {
-            Some(input) => div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .child(div().flex_1().child(text_input(theme, &input)))
-                .child(
-                    btn_primary(theme, "Save")
-                        .id(("lib-rename-save", i))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.commit_rename(cx);
-                        })),
-                )
-                .child(
-                    btn_ghost(theme, "Cancel")
-                        .id(("lib-rename-cancel", i))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.pages.browser.renaming = None;
-                            cx.notify();
-                        })),
-                )
+            Some(input) => self
+                .rename_field(theme, format!("lib-rename-{i}"), &input, cx)
                 .into_any_element(),
-            None => div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .pl(px(r.depth as f32 * 16.0))
-                .child(icon(glyph).size(px(13.0)).text_color(if exe {
-                    theme.warning
+            None => {
+                let chevron = if r.expanded {
+                    Icon::ChevronDown
                 } else {
-                    theme.text_muted
-                }))
-                .child(div().truncate().child(r.entry.name.clone()))
-                .into_any_element(),
-        };
-
-        let toggle_path = path.clone();
-        let mut el = div()
-            .id(("lib-row", i))
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(hairline(0.05))
-            .when(selected, |el| el.bg(theme.selected_bg()))
-            .when(!selected, |el| el.hover(|s| s.bg(wash(0.04))))
-            .child(
+                    Icon::ChevronRight
+                };
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(12.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .child(name_cell)
+                    .gap(px(7.0))
+                    .pl(px(r.depth as f32 * 18.0))
                     .child(
                         div()
-                            .w(px(220.0))
+                            .w(px(11.0))
                             .flex_none()
-                            .truncate()
-                            .text_color(theme.text_muted)
-                            .child(anime_label),
+                            .when(is_dir && !offline, |el| {
+                                el.child(
+                                    icon(chevron)
+                                        .size(px(11.0))
+                                        .text_color(theme.text_faint),
+                                )
+                            }),
                     )
+                    .child(icon(if offline { Icon::Offline } else { glyph }).size(px(13.0)).text_color(
+                        if exe {
+                            theme.warning
+                        } else {
+                            theme.text_faint
+                        },
+                    ))
                     .child(
                         div()
-                            .w(px(70.0))
-                            .flex_none()
                             .truncate()
-                            .text_color(theme.text_muted)
-                            .child(episode_label),
-                    ),
+                            .text_color(if dim { theme.text_muted } else { theme.text })
+                            .when(is_dir, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                            .child(r.entry.name.clone()),
+                    )
+                    .when(offline, |el| {
+                        el.child(seiton_ui::badge::badge(theme, "Not connected"))
+                    })
+                    .into_any_element()
+            }
+        };
+
+        let toggle_path = path.clone();
+        let el = div()
+            .id(("lib-row", i))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(16.0))
+            .pl(px(12.0))
+            .pr(px(14.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(hairline(0.05))
+            .text_size(ui_size(layout::TEXT_BODY))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(theme.selected_bg()))
+            .when(!selected, |el| el.hover(|s| s.bg(wash(0.04))))
+            .child(name_cell)
+            .child(
+                div()
+                    .w(px(210.0))
+                    .flex_none()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(if dim { theme.text_faint } else { theme.text_muted })
+                    .child(div().truncate().when(dim, |el| el.italic()).child(anime_label))
+                    .when(locked, |el| el.child(seiton_ui::badge::badge(theme, "Locked"))),
+            )
+            .child(
+                div()
+                    .w(px(52.0))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(episode_label),
+            )
+            .child(
+                div()
+                    .w(px(64.0))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(size),
             )
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                 let b = &mut this.pages.browser;
                 if is_dir {
-                    if !b.expanded.remove(&toggle_path) {
+                    if !offline && !b.expanded.remove(&toggle_path) {
                         b.expanded.insert(toggle_path.clone());
                     }
                 } else if ev.click_count() >= 2
@@ -402,83 +642,180 @@ impl Shell {
                 {
                     this.open_details(id, cx);
                 }
+                if this.pages.browser.selected.as_ref() != Some(&toggle_path) {
+                    this.pages.browser.confirm_delete = None;
+                }
                 this.pages.browser.selected = Some(toggle_path.clone());
                 cx.notify();
             }));
-
-        if selected && !exe {
-            el = el.child(self.browser_actions(theme, i, &path, is_dir, &stored, confirm, cx));
-        }
         el.into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn browser_actions(
+    /// The inspector for the selected entry: what it is, how it was matched, and its actions.
+    fn browser_inspector(
         &mut self,
         theme: &Theme,
-        i: usize,
-        path: &Path,
-        is_dir: bool,
-        stored: &Option<seiton_store::LocalFileRow>,
-        confirm: bool,
+        entry: &DirEntryInfo,
+        root: bool,
+        index: Option<&LibraryIndex>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut bar = div()
+        let path = entry.path.clone();
+        let is_dir = entry.is_dir;
+        let exe = !is_dir && is_executable(&path);
+        let stored = index.and_then(|ix| ix.row(&path)).cloned();
+        let confirm = self.pages.browser.confirm_delete.as_deref() == Some(path.as_path());
+        let where_ = path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+
+        let mut panel = div()
             .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .pb(px(6.0));
-        if confirm {
-            let p = path.to_path_buf();
-            return bar
-                .child(
-                    div()
-                        .text_color(theme.warning)
-                        .child("Move this to the recycle bin?"),
-                )
-                .child(
-                    btn_danger(theme, "Move to recycle bin")
-                        .id(("lib-trash-ok", i))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.pages.browser.confirm_delete = None;
-                            if this.state.update(cx, |s, cx| s.trash_file(&p, cx)) {
-                                this.pages.browser.selected = None;
-                                this.pages.browser.invalidate();
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    btn_ghost(theme, "Cancel")
-                        .id(("lib-trash-cancel", i))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.pages.browser.confirm_delete = None;
-                            cx.notify();
-                        })),
-                );
-        }
-        let button = |label: &'static str, key: &'static str| btn_ghost(theme, label).id((key, i));
-        if let Some(row) = stored {
-            let p = path.to_path_buf();
-            if let (Some(id), "main", Some(ep)) = (row.media_id, row.kind.as_str(), row.episode) {
-                bar = bar
-                    .child(button("Play", "lib-play").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
-                        },
-                    )))
-                    .child(button("Details", "lib-details").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_details(id, cx);
-                        },
-                    )));
+            .flex_col()
+            .gap(px(20.0))
+            .p(px(20.0))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(if root {
+                                path.display().to_string()
+                            } else {
+                                entry.name.clone()
+                            }),
+                    )
+                    .when(!root, |el| {
+                        el.child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_faint)
+                                .child(where_),
+                        )
+                    }),
+            );
+
+        let button = |label: &'static str, key: &'static str| btn_outline(theme, label).id(key);
+
+        if let Some(row) = stored.as_ref().filter(|_| !is_dir) {
+            let parsed = ParsedName::of(row);
+            // Match: the anime with its poster, or why there is none.
+            match row.media_id.filter(|_| !row.ignored) {
+                Some(id) => {
+                    let anime = self.state.read(cx).services.store.get_anime(id).ok().flatten();
+                    let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
+                    let state = self.state.read(cx);
+                    let title = state
+                        .row(id)
+                        .map(|r| r.title.to_string())
+                        .or_else(|| anime.as_ref().map(|a| state.title_of(a).to_string()))
+                        .unwrap_or_else(|| format!("#{id}"));
+                    let what = match (row.kind.as_str(), row.episode) {
+                        ("main", Some(e)) => format!("Episode {e}"),
+                        ("special", Some(e)) => format!("Special {e}"),
+                        ("nc", _) => "Opening / ending".to_string(),
+                        _ => "Extra".to_string(),
+                    };
+                    let what = if row.locked {
+                        format!("{what} \u{B7} match locked")
+                    } else {
+                        what
+                    };
+                    panel = panel.child(
+                        div()
+                            .id("lib-insp-anime")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .p(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(ink(0.04))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(wash(0.07)))
+                            .child(poster(theme, ("lib-insp-poster", id.0 as usize), source, 34.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(ui_size(layout::TEXT_BODY))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(ui_size(layout::TEXT_SMALL))
+                                            .text_color(theme.text_faint)
+                                            .child(what),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
+                    );
+                    if let ("main", Some(ep)) = (row.kind.as_str(), row.episode) {
+                        panel = panel.child(
+                            btn_primary(theme, format!("Play episode {ep}"))
+                                .id("lib-play")
+                                .w_full()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
+                                })),
+                        );
+                    }
+                }
+                None => {
+                    let hint = if row.ignored {
+                        "Ignored. Scans skip this file and it is never matched."
+                    } else {
+                        "Not recognized. Rename the file or add a matching rule, then scan again."
+                    };
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(ink(0.04))
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child(icon(Icon::Info).size(px(14.0)).text_color(theme.text_faint))
+                            .child(div().flex_1().min_w_0().child(hint)),
+                    );
+                }
             }
+            // What the parser read from the name.
+            let mut facts: Vec<(&'static str, String)> = Vec::new();
+            if let Some(t) = parsed.title.clone() {
+                facts.push(("Read as", t));
+            }
+            if let Some(e) = parsed.episode.clone() {
+                facts.push(("Episode", e));
+            }
+            if let Some(g) = parsed.group.clone() {
+                facts.push(("Group", g));
+            }
+            if let Some(f) = parsed.folder.clone() {
+                facts.push(("Folder", f));
+            }
+            facts.push(("Size", human_size(entry.size)));
+            panel = panel.child(fact_list(theme, facts));
+
+            // Match actions (MATCH-16).
+            let p = path.clone();
             let action = |a: FileAction, label: &'static str, key: &'static str| {
                 let p = p.clone();
                 button(label, key).on_click(cx.listener(move |this, _, _, cx| {
@@ -486,44 +823,35 @@ impl Shell {
                     this.state.update(cx, |s, cx| s.file_action(&p, a, cx));
                 }))
             };
-            if row.media_id.is_some() {
-                bar = bar.child(if row.locked {
+            let mut actions = div().flex().flex_row().flex_wrap().gap(px(6.0));
+            if row.media_id.is_some() && !row.ignored {
+                actions = actions.child(if row.locked {
                     action(FileAction::Unlock, "Unlock", "lib-unlock")
                 } else {
                     action(FileAction::Lock, "Lock match", "lib-lock")
                 });
-                bar = bar.child(action(FileAction::Unmatch, "Unmatch", "lib-unmatch"));
+                actions = actions.child(action(FileAction::Unmatch, "Unmatch", "lib-unmatch"));
             }
-            bar = bar.child(if row.ignored {
+            actions = actions.child(if row.ignored {
                 action(FileAction::Unignore, "Unignore", "lib-unignore")
             } else {
                 action(FileAction::Ignore, "Ignore", "lib-ignore")
             });
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(group_label(theme, "Match"))
+                    .child(actions),
+            );
+        } else if !is_dir {
+            panel = panel.child(fact_list(theme, vec![("Size", human_size(entry.size))]));
         }
-        let (rp, dp, op) = (path.to_path_buf(), path.to_path_buf(), path.to_path_buf());
-        bar.child(button("Rename (F2)", "lib-rename").on_click(cx.listener(
-            move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.start_rename(rp.clone(), window, cx);
-            },
-        )))
-        .child(
-            button(
-                if is_dir {
-                    "Delete folder..."
-                } else {
-                    "Delete..."
-                },
-                "lib-delete",
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.pages.browser.confirm_delete = Some(dp.clone());
-                this.pages.browser.renaming = None;
-                cx.notify();
-            })),
-        )
-        .child(button("Show in folder", "lib-reveal").on_click(cx.listener(
+
+        // File actions.
+        let op = path.clone();
+        let reveal = button("Show in folder", "lib-reveal").on_click(cx.listener(
             move |this, _, _, cx| {
                 cx.stop_propagation();
                 if let Err(e) = seiton_platform::shell::open_path(&op) {
@@ -533,6 +861,163 @@ impl Shell {
                     });
                 }
             },
-        )))
+        ));
+        let mut file = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        let mut hint = None;
+        if root {
+            file = file.child(reveal);
+            hint = Some("Remove the folder from the library in its card's menu.");
+        } else if exe {
+            file = file.child(reveal);
+            hint = Some("Programs are listed but never renamed or deleted here.");
+        } else {
+            let (rp, dp) = (path.clone(), path.clone());
+            file = file
+                .child(
+                    button("Rename (F2)", "lib-rename").on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_rename(rp.clone(), window, cx);
+                        },
+                    )),
+                )
+                .child(reveal)
+                .child(
+                    btn_ghost(
+                        theme,
+                        if is_dir {
+                            "Delete folder..."
+                        } else {
+                            "Delete..."
+                        },
+                    )
+                    .text_color(theme.danger)
+                    .id("lib-delete")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.pages.browser.confirm_delete = Some(dp.clone());
+                        this.pages.browser.renaming = None;
+                        cx.notify();
+                    })),
+                );
+        }
+        let mut file_group = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(group_label(theme, if is_dir { "Folder" } else { "File" }))
+            .child(file);
+        if let Some(h) = hint {
+            file_group = file_group.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(h),
+            );
+        }
+        if confirm {
+            let p = path.clone();
+            file_group = file_group.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(theme.danger.opacity(0.10))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .child(if is_dir {
+                        "Move this folder and everything in it to the recycle bin?"
+                    } else {
+                        "Move this file to the recycle bin?"
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(
+                                btn_danger(theme, "Move to recycle bin")
+                                    .id("lib-trash-ok")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.pages.browser.confirm_delete = None;
+                                        if this.state.update(cx, |s, cx| s.trash_file(&p, cx)) {
+                                            this.pages.browser.selected = None;
+                                            this.pages.browser.invalidate();
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                btn_ghost(theme, "Cancel")
+                                    .id("lib-trash-cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.pages.browser.confirm_delete = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+        panel.child(file_group)
+    }
+}
+
+/// Label / value pairs in two columns.
+fn fact_list(theme: &Theme, facts: Vec<(&'static str, String)>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .children(facts.into_iter().map(|(k, v)| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(80.0))
+                        .flex_none()
+                        .text_color(theme.text_faint)
+                        .child(k),
+                )
+                .child(div().flex_1().min_w_0().text_color(theme.text).child(v))
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_like_a_file_manager() {
+        assert_eq!(human_size(1_503_238_553), "1.4 GB");
+        assert_eq!(human_size(222_298_112), "212 MB");
+        assert_eq!(human_size(10), "1 KB");
+    }
+
+    #[test]
+    fn parsed_name_summary() {
+        let p = ParsedName {
+            title: Some("Dandadan".into()),
+            episode: Some("3".into()),
+            group: Some("SubsPlease".into()),
+            folder: None,
+        };
+        assert_eq!(
+            p.summary(),
+            "Read as \u{201C}Dandadan\u{201D} \u{B7} episode 3 \u{B7} SubsPlease"
+        );
+        let none = ParsedName {
+            title: None,
+            episode: None,
+            group: None,
+            folder: None,
+        };
+        assert_eq!(none.summary(), "No title found in the name");
     }
 }

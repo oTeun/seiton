@@ -1684,20 +1684,24 @@ impl Shell {
             .anime
             .total_episodes()
             .map_or("?".to_string(), |t| t.to_string());
-        let mut caption = vec![format_name(row.anime.format).to_string()];
-        caption.push(if row.entry.score > 0 {
-            fmt.format_or(row.entry.score, "-").to_string()
+        let score = if row.entry.score > 0 {
+            fmt.format_or(row.entry.score, "-")
         } else {
             seiton_core::score::format_average(row.anime.average_score, "-")
-        });
-        if waiting {
-            caption.push("waiting to sync".into());
-        }
-        let caption = caption
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" \u{b7} ");
+        };
+        let caption = [
+            format_name(row.anime.format).to_string(),
+            score,
+            if waiting {
+                "waiting to sync".to_string()
+            } else {
+                String::new()
+            },
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
         let next = row.entry.progress + 1;
 
         let step = |glyph: Icon, delta: i32, cx: &mut Context<Self>| {

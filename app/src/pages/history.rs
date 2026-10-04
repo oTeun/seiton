@@ -151,7 +151,8 @@ impl Shell {
                 };
                 let extra = q.last_error.as_ref().map(|e| {
                     div()
-                        .max_w(px(260.0))
+                        .min_w_0()
+                        .max_w(gpui::relative(0.4))
                         .truncate()
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.warning)

@@ -110,7 +110,8 @@ pub(crate) fn settings_card(theme: &Theme) -> Div {
         // otherwise have a zero minimum size in flex columns).
         .overflow_hidden()
         .flex_shrink_0()
-        .max_w(px(720.0))
+        .w_full()
+        .max_w(px(layout::CONTENT_MAX_W))
         .rounded(px(layout::PANEL_RADIUS))
         .border_1()
         .border_color(theme.border)

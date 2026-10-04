@@ -728,11 +728,12 @@ impl Shell {
                 parts.push("not checked yet".into());
             }
             // The countdown ticks only while the feed is shown, as before.
-            if on_feed && !checking {
-                if let Some(at) = svc.next_check_at() {
-                    self.tick_countdown(cx);
-                    parts.push(format!("next check in {}", countdown(at - now)));
-                }
+            if on_feed
+                && !checking
+                && let Some(at) = svc.next_check_at()
+            {
+                self.tick_countdown(cx);
+                parts.push(format!("next check in {}", countdown(at - now)));
             }
             caption(theme, parts.join(" · "))
         };

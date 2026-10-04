@@ -1078,6 +1078,9 @@ impl Shell {
                     .when(long && !open, |el| el.line_clamp(SYNOPSIS_LINES))
                     .child(if synopsis.is_empty() {
                         "No synopsis.".to_string()
+                    } else if long && !open {
+                        // Collapsed: one paragraph, so the clamp counts wrapped lines only.
+                        synopsis.split_whitespace().collect::<Vec<_>>().join(" ")
                     } else {
                         synopsis
                     }),
@@ -1470,6 +1473,20 @@ fn chips(theme: &Theme, items: impl IntoIterator<Item = String>) -> Div {
                 .text_color(theme.text_muted)
                 .child(label)
         }))
+}
+
+/// A section whose heading row also carries a short note on the right.
+pub(super) fn section_with(theme: &Theme, title: &str, aside: impl gpui::IntoElement) -> Div {
+    div().flex().flex_col().gap(px(10.0)).min_w_0().child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(section_title(theme, title))
+            .child(aside),
+    )
 }
 
 /// A page section without a frame: its heading over the content.

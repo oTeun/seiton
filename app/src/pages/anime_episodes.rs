@@ -17,7 +17,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
 
-use super::anime::section;
+use super::anime::section_with;
 use crate::shell::Shell;
 use crate::state::AppState;
 
@@ -104,7 +104,7 @@ impl Shell {
             .text_color(theme.text_faint)
             .child(summary.join(" · "));
         if count == 0 {
-            return section(theme, "Episodes").child(summary).child(
+            return section_with(theme, "Episodes", summary).child(
                 div()
                     .text_color(theme.text_muted)
                     .child("No episodes are known yet."),
@@ -176,7 +176,7 @@ impl Shell {
                         } else if upcoming {
                             el.bg(ink(0.04))
                         } else {
-                            el.bg(ink(0.10))
+                            el.bg(ink(0.14))
                         }
                     })
                     .hover(|s| s.opacity(0.8))
@@ -403,8 +403,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        section(theme, "Episodes")
-            .child(summary)
+        section_with(theme, "Episodes", summary)
             .child(strip)
             .children(pager)
             .child(list)

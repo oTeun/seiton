@@ -14,7 +14,7 @@ use gpui::{
 };
 use seiton_core::{Anime, AnimeId, EntryPatch, ScoreFormat};
 use seiton_store::{HistoryKind, QueueAction};
-use seiton_sync::{Activity, Connectivity};
+use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -179,6 +179,11 @@ fn change_line(theme: &Theme, lead: Option<(&'static str, Hsla)>, rest: String) 
         .children(text)
 }
 
+/// Zero-height box whose left edge sits `menu_w` px left of its parent's right edge.
+fn right_anchor(menu_w: f32) -> Div {
+    div().absolute().top_0().right_0().w(px(menu_w))
+}
+
 /// Small rounded label at the end of a queue row: Waiting, Sending or Rejected.
 fn pill(theme: &Theme, glyph: Option<Icon>, label: &'static str, color: Hsla) -> Div {
     div()
@@ -245,6 +250,7 @@ impl Shell {
         let fmt = state.score_format();
         let now = crate::state::AppState::now();
         let online = state.connectivity != Connectivity::Offline;
+        let signed_in = matches!(state.auth, AuthState::LoggedIn);
         let pushing = match state.activity {
             Activity::Pushing { remaining } => Some(remaining),
             _ => None,
@@ -308,6 +314,13 @@ impl Shell {
                 theme.text_muted,
                 format!("{} waiting to sync", plural(n, "change", "changes")),
                 "You're offline. They'll be sent when AniList is reachable again.".into(),
+            )
+        } else if !signed_in {
+            (
+                Some(Icon::Cloud),
+                theme.text_muted,
+                format!("{} waiting to sync", plural(n, "change", "changes")),
+                "They're sent once you sign in to AniList.".into(),
             )
         } else if n_rejected > 0 {
             (
@@ -431,12 +444,15 @@ impl Shell {
                                 })),
                         )
                         .when(queue_menu_open, |el| {
-                            el.child(float(
+                            // Right-align the menu under the trigger: `float` anchors at
+                            // its parent's top-left, so that parent starts one menu width left
+                            // of the trigger's right edge.
+                            el.child(right_anchor(250.0).child(float(
                                 "history-queue-float",
                                 queue_menu,
                                 32.0,
                                 Shell::dismiss_select(cx),
-                            ))
+                            )))
                         }),
                 )
             });
@@ -752,12 +768,15 @@ impl Shell {
                                 })),
                         )
                         .when(log_menu_open, |el| {
-                            el.child(float(
+                            // Right-align the menu under the trigger: `float` anchors at
+                            // its parent's top-left, so that parent starts one menu width left
+                            // of the trigger's right edge.
+                            el.child(right_anchor(230.0).child(float(
                                 "history-log-float",
                                 menu,
                                 32.0,
                                 Shell::dismiss_select(cx),
-                            ))
+                            )))
                         }),
                 )
             });

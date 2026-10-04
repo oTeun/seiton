@@ -103,12 +103,12 @@ impl Shell {
             } else {
                 "Play an episode in mpv (or use Play next on a list entry) and it shows up here."
             };
-            return body.child(div().max_w(px(720.0)).flex().child(empty_state(
-                theme,
-                Icon::Play,
-                "Nothing playing",
-                hint,
-            )));
+            return body.child(
+                div()
+                    .max_w(px(layout::CONTENT_MAX_W))
+                    .flex()
+                    .child(empty_state(theme, Icon::Play, "Nothing playing", hint)),
+            );
         }
 
         let name = path
@@ -266,7 +266,7 @@ impl Shell {
         };
         body = body.child(
             settings_card(theme)
-                .max_w(px(720.0))
+                .max_w(px(layout::CONTENT_MAX_W))
                 .child(div().p(px(16.0)).child(hero)),
         );
 
@@ -279,7 +279,7 @@ impl Shell {
             body = body
                 .child(
                     div()
-                        .max_w(px(720.0))
+                        .max_w(px(layout::CONTENT_MAX_W))
                         .flex()
                         .flex_row()
                         .items_end()
@@ -303,7 +303,7 @@ impl Shell {
         body = body.child(
             div()
                 .id("np-page-details-toggle")
-                .max_w(px(720.0))
+                .max_w(px(layout::CONTENT_MAX_W))
                 .flex()
                 .flex_row()
                 .items_center()

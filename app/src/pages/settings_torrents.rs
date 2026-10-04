@@ -479,7 +479,6 @@ impl Shell {
             |this, v, _, cx| this.tor_set(cx, |s| s.discovery.new_action = v),
             cx,
         );
-        let notify_on = self.state.read(cx).settings.notifications.torrents;
         let custom_sources: Vec<FeedSource> =
             sources.iter().filter(|s| !s.builtin).cloned().collect();
         let mut discovery = settings_card(theme)
@@ -533,23 +532,9 @@ impl Shell {
             .child(setting_row(
                 theme,
                 "When there are new torrents",
-                "Notify, or download the selected torrents at once.",
+                "Notify, or download the selected torrents at once. Notifications can be turned \
+                 off under Notifications > Torrents.",
                 new_action,
-            ))
-            .child(setting_row(
-                theme,
-                "Torrent notifications",
-                "Desktop notifications for new torrents, the auto-downloader and download errors.",
-                toggle_switch(theme, "st-notify", notify_on)
-                    .id("st-notify-sw")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.update(cx, |s, _| {
-                            s.settings.notifications.torrents = !notify_on;
-                            s.save_settings();
-                        });
-                        cx.notify();
-                    }))
-                    .into_any_element(),
             ))
             .child(
                 div()

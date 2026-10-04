@@ -247,6 +247,8 @@ pub struct SearchState {
     pub all_airing_week: Option<i32>,
     pub all_airing: Vec<seiton_anilist::AiringEntry>,
     pub all_airing_busy: bool,
+    /// Schedule statuses switched off: Watching, Planning, Rewatching (AIR-01).
+    pub schedule_hidden: [bool; 3],
     generation: u64,
 }
 

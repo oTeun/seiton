@@ -1,5 +1,6 @@
-//! Anime page (issue #2, MEDIA-09/10/11): banner, information, list entry, recognition
-//! settings and the episode list, as a page of the main window with back/forward history.
+//! Anime page (issue #2, MEDIA-09/10/11; layout #58): a banner hero with the title, actions and
+//! the list panel, then the synopsis and episode list beside the details, related anime and
+//! recognition settings. A page of the main window with back/forward history.
 //! Opening refreshes the anime from AniList when online (at most every few minutes; F5
 //! always does); offline the cached data is shown.
 
@@ -21,15 +22,15 @@ use seiton_core::format::{
 use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup, ListStatus, Titles};
 use seiton_mapping::AnimeMapping;
 use seiton_store::QueueItem;
-use seiton_ui::button::{btn_danger, btn_ghost, btn_primary, icon_button};
+use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
-use seiton_ui::theme::{Theme, hairline, ink, layout};
+use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
-use super::list_actions::MenuSub;
 use super::{section_title, text_field};
 use crate::date_picker::date_field;
 use crate::nav::Page;
@@ -41,12 +42,16 @@ const REFRESH_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Anime remembered from search results, relations and refreshes before the oldest go.
 const MAX_HINTS: usize = 200;
 const POSTER_W: f32 = crate::posters::MAX_POSTER_W;
-const BANNER_H: f32 = 340.0;
+const BANNER_H: f32 = 250.0;
 /// How far the poster reaches up into the banner.
-const POSTER_OVERLAP: f32 = 130.0;
+const POSTER_OVERLAP: f32 = 140.0;
+/// Width of the list panel and the most the side column grows.
+const PANEL_W: f32 = 320.0;
 /// Synopses longer than this start collapsed to [`SYNOPSIS_LINES`] lines.
-const SYNOPSIS_COLLAPSE_CHARS: usize = 320;
-const SYNOPSIS_LINES: usize = 4;
+const SYNOPSIS_COLLAPSE_CHARS: usize = 240;
+const SYNOPSIS_LINES: usize = 3;
+/// Keeps synopsis lines readable on wide windows.
+const SYNOPSIS_MAX_W: f32 = 680.0;
 
 /// Editable recognition settings and notes (MEDIA-11).
 struct AnimeForm {
@@ -74,6 +79,10 @@ pub struct AnimePage {
     pub(super) episode_page: Option<usize>,
     /// Long synopsis shown in full.
     synopsis_open: bool,
+    /// List panel showing dates, rewatches and notes.
+    entry_open: bool,
+    /// Recognition settings unfolded.
+    recognition_open: bool,
 }
 
 impl AnimePage {
@@ -93,6 +102,8 @@ impl AnimePage {
             mapping: None,
             episode_page: None,
             synopsis_open: false,
+            entry_open: false,
+            recognition_open: false,
         }
     }
 
@@ -152,6 +163,8 @@ impl Shell {
             self.pages.anime.shown = Some(id);
             self.pages.anime.episode_page = None;
             self.pages.anime.synopsis_open = false;
+            self.pages.anime.entry_open = false;
+            self.pages.anime.recognition_open = false;
             self.fill_anime_form(id, window, cx);
         }
         if self.page_anime(id, cx).is_none() {
@@ -243,8 +256,8 @@ impl Shell {
         .detach();
     }
 
-    /// MEDIA-11: display title, recognition synonyms, folder; plus the entry notes.
-    fn save_personal(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+    /// MEDIA-11: display title, recognition synonyms and folder.
+    fn save_recognition(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         let f = &self.pages.anime.form;
         let display_title = f.display_title.read(cx).value().trim().to_string();
         let synonyms: Vec<String> = f
@@ -257,20 +270,29 @@ impl Shell {
             .map(str::to_owned)
             .collect();
         let folder = f.folder.read(cx).value().trim().to_string();
-        let notes = f.notes.read(cx).value().to_string();
         self.state.update(cx, |s, cx| {
             let settings = AnimeUserSettings {
                 display_title,
                 synonyms,
                 folder,
             };
-            if let Err(e) = s.services.store.set_anime_user(id, &settings) {
-                s.flash(format!("Could not save: {e}"), true);
+            match s.services.store.set_anime_user(id, &settings) {
+                Ok(()) => {
+                    s.reload_list();
+                    s.flash("Saved.", false);
+                }
+                Err(e) => s.flash(format!("Could not save: {e}"), true),
             }
+            cx.notify();
+        });
+    }
+
+    /// MEDIA-10: the entry notes, through the store and the sync queue.
+    fn save_notes(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        let notes = self.pages.anime.form.notes.read(cx).value().to_string();
+        self.state.update(cx, |s, cx| {
             if s.row(id).is_some_and(|r| r.entry.notes != notes) {
                 s.edit_entry(id, |e| e.notes = notes, cx);
-            } else {
-                s.reload_list();
             }
             s.flash("Saved.", false);
             cx.notify();
@@ -292,7 +314,8 @@ impl Shell {
         None
     }
 
-    /// The page: banner, header with actions, list entry, then information and episodes.
+    /// The page: banner hero with the title, actions and list panel, then the synopsis and
+    /// episodes beside the details, related anime and recognition settings.
     pub(super) fn anime_page(
         &mut self,
         id: AnimeId,
@@ -323,73 +346,76 @@ impl Shell {
             .flex()
             .flex_col()
             .pb(px(24.0))
-            .child(self.anime_hero(&theme, &anime, cx))
+            .child(self.anime_hero(&theme, &anime, window, cx))
             .child(
                 div()
                     .px(px(24.0))
+                    .pt(px(20.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(16.0))
-                    .child(self.anime_entry(&theme, &anime, window, cx))
+                    .flex_row()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(px(24.0))
                     .child(
                         div()
+                            .flex_grow(2.0)
+                            .flex_basis(px(420.0))
+                            .min_w_0()
                             .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_start()
-                            .gap(px(16.0))
-                            .child(
-                                div()
-                                    .flex_grow(2.0)
-                                    .flex_basis(px(420.0))
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(16.0))
-                                    .child(self.anime_synopsis(&theme, &anime, cx))
-                                    .child(self.anime_episodes(&theme, &anime, cx)),
-                            )
-                            .child(
-                                div()
-                                    .flex_grow(1.0)
-                                    .flex_basis(px(280.0))
-                                    .max_w(px(380.0))
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(16.0))
-                                    .child(self.anime_personal(&theme, id, cx))
-                                    .child(self.anime_info(&theme, &anime, cx))
-                                    .children(self.anime_relations(&theme, &anime, cx)),
-                            ),
+                            .flex_col()
+                            .gap(px(22.0))
+                            .child(self.anime_synopsis(&theme, &anime, cx))
+                            .child(self.anime_episodes(&theme, &anime, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_grow(1.0)
+                            .flex_basis(px(280.0))
+                            .max_w(px(PANEL_W))
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(22.0))
+                            .child(self.anime_details(&theme, &anime))
+                            .children(anime_scores(&theme, &anime))
+                            .children(anime_tags(&theme, &anime))
+                            .children(self.anime_links(&theme, &anime, cx))
+                            .children(self.anime_relations(&theme, &anime, cx))
+                            .child(self.anime_recognition(&theme, id, cx)),
                     ),
             );
         seiton_ui::scroll::scroll_column("anime-scroll", &self.scroll, body).into_any_element()
     }
 
-    /// Banner with the poster, titles and the page actions.
-    fn anime_hero(&mut self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Div {
+    /// Banner with the poster, the title block with its actions, and the list panel.
+    fn anime_hero(
+        &mut self,
+        theme: &Theme,
+        anime: &Anime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let id = anime.id;
         let banner = self.banner_of(anime, cx);
         let source = self.poster_of(anime, cx);
         let state = self.state.read(cx);
         let title = state.title_of(anime);
-        let in_list = state.row(id).is_some();
+        let next = state
+            .row(id)
+            .map(|r| seiton_library::next_episode_number(Some(&r.entry), anime.total_episodes()));
         let mut alt: Vec<String> = alt_titles(&anime.titles, &title);
         alt.dedup();
-        let summary = [
+        let eyebrow = [
             format_name(anime.format).to_string(),
-            anime
-                .total_episodes()
-                .map(|n| format!("{n} episodes"))
-                .unwrap_or_default(),
-            airing_status_name(anime.status).to_string(),
             format_season(&anime.season_info(), ""),
+            airing_status_name(anime.status).to_string(),
+            anime.studios.first().cloned().unwrap_or_default(),
         ]
         .into_iter()
         .filter(|s| !s.is_empty() && s != "Unknown")
         .collect::<Vec<_>>()
-        .join(" · ");
+        .join("  ·  ");
+        let stats = hero_stats(anime);
 
         let banner_el = div()
             .relative()
@@ -414,16 +440,15 @@ impl Shell {
                 linear_color_stop(theme.bg, 1.0),
             )));
 
-        let action = |key: &'static str, glyph: Icon, label: &'static str| {
-            btn_ghost(theme, label)
-                .id(key)
-                .gap(px(6.0))
-                .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
-        };
-        let next = state
-            .row(id)
-            .map(|r| seiton_library::next_episode_number(Some(&r.entry), anime.total_episodes()));
-        let mut actions = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        // Play first; the rest of the anime's actions live in More, the same menu as a right
+        // click on the anime anywhere else (MEDIA-01).
+        let mut actions = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0));
+        // Not on the list, the list panel offers the add buttons instead.
         if let Some(n) = next {
             actions = actions.child(
                 btn_primary(theme, format!("Play episode {n}"))
@@ -432,76 +457,135 @@ impl Shell {
                         this.state.update(cx, |s, cx| s.play_next(id, cx));
                     })),
             );
-        } else if !in_list {
-            actions = actions.child(
-                btn_primary(theme, "Add to Planning")
-                    .id("anime-add-planning")
-                    .on_click({
-                        let anime = anime.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            this.state.update(cx, |s, cx| {
-                                s.add_to_list(&anime, ListStatus::Planning, cx)
-                            });
-                        })
-                    }),
-            );
         }
+        actions = actions.child(
+            action_button(theme, Icon::Cloud, "Find torrents", true)
+                .id("anime-torrents")
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_find_torrents(id, window, cx)),
+                ),
+        );
         if let Some(url) = anime.trailer_url() {
             actions = actions.child(
-                action("anime-trailer", Icon::Play, "Watch trailer")
+                action_button(theme, Icon::Play, "Trailer", false)
+                    .id("anime-trailer")
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
             );
         }
         actions = actions
             .child(
-                action("anime-folder", Icon::Folder, "Open folder").on_click(cx.listener(
-                    move |this, _, _, cx| this.state.update(cx, |s, cx| s.open_folder(id, cx)),
-                )),
+                action_button(theme, Icon::Folder, "Folder", false)
+                    .id("anime-folder")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.update(cx, |s, cx| s.open_folder(id, cx))
+                    })),
             )
             .child(
-                action("anime-torrents", Icon::Cloud, "Find torrents").on_click(
-                    cx.listener(move |this, _, window, cx| this.open_find_torrents(id, window, cx)),
-                ),
-            )
-            // SET-APP-06 / MEDIA-05: the context menu's link submenus, anchored here.
-            .child(
-                action("anime-search-on", Icon::Search, "Search on").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        this.open_link_menu(id, MenuSub::Search, ev, cx);
-                    }),
-                ),
-            )
-            .when(self.has_external_links(cx), |el| {
-                el.child(
-                    action("anime-external", Icon::ArrowRight, "External links").on_mouse_down(
+                action_button(theme, Icon::More, "More", false)
+                    .id("anime-more")
+                    .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.open_link_menu(id, MenuSub::External, ev, cx);
+                            this.open_menu(
+                                ContextMenu {
+                                    anime: id,
+                                    position: ev.position,
+                                },
+                                cx,
+                            );
+                            cx.stop_propagation();
                         }),
                     ),
-                )
-            })
-            .child(
-                action("anime-anilist", Icon::ArrowRight, "AniList")
-                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&id.anilist_url()))),
             )
             .child(
                 icon_button(theme, Icon::Sync, self.pages.anime.refreshing != Some(id))
                     .id("anime-refresh")
+                    .size(px(30.0))
+                    .tooltip(text_tooltip("Refresh from AniList (F5)"))
                     .on_click(cx.listener(move |this, _, _, cx| this.refresh_anime(id, cx))),
             );
 
+        let (muted, text) = (theme.text_muted, theme.text);
+        let ident = div()
+            .flex_grow(1.0)
+            .flex_basis(px(320.0))
+            .min_w_0()
+            .pb(px(4.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .when(!eyebrow.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(muted)
+                        .child(eyebrow),
+                )
+            })
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .line_height(ui_size(32.0))
+                    .child(title),
+            )
+            .when(!alt.is_empty(), |el| {
+                el.child(
+                    div()
+                        .mt(px(-4.0))
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(muted)
+                        .truncate()
+                        .child(alt.join("  /  ")),
+                )
+            })
+            .when(!stats.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_end()
+                        .gap(px(18.0))
+                        .children(stats.into_iter().map(|(value, label)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_end()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(ui_size(layout::TEXT_TITLE))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(text)
+                                        .child(value),
+                                )
+                                .child(
+                                    div()
+                                        .pb(px(1.0))
+                                        .text_size(ui_size(layout::TEXT_SMALL))
+                                        .text_color(muted)
+                                        .child(label),
+                                )
+                        })),
+                )
+            })
+            .when(!anime.genres.is_empty(), |el| {
+                el.child(chips(theme, anime.genres.iter().cloned()))
+            })
+            .child(div().pt(px(4.0)).child(actions));
+
+        let panel = self.anime_entry(theme, anime, window, cx);
         div().flex().flex_col().child(banner_el).child(
             div()
                 .relative()
                 .px(px(24.0))
                 .mt(px(-POSTER_OVERLAP))
-                .pb(px(16.0))
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_end()
-                .gap(px(20.0))
+                .gap(px(24.0))
                 .child(
                     div()
                         .id("anime-poster")
@@ -517,64 +601,13 @@ impl Shell {
                         ))
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&id.anilist_url()))),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_PAGE_TITLE + 4.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .line_height(ui_size(28.0))
-                                .child(title),
-                        )
-                        .children(alt.into_iter().map(|a| {
-                            div()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_muted)
-                                .truncate()
-                                .child(a)
-                        }))
-                        .child(
-                            div()
-                                .pt(px(2.0))
-                                .text_size(ui_size(layout::TEXT_BODY))
-                                .text_color(theme.text_muted)
-                                .child(summary),
-                        )
-                        .child(div().pt(px(10.0)).child(actions)),
-                ),
+                .child(ident)
+                .child(panel),
         )
     }
 
-    fn has_external_links(&self, cx: &Context<Self>) -> bool {
-        !seiton_core::links::parse_external_links(&self.state.read(cx).settings.list.external_links)
-            .is_empty()
-    }
-
-    fn open_link_menu(
-        &mut self,
-        id: AnimeId,
-        sub: MenuSub,
-        ev: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_menu(
-            ContextMenu {
-                anime: id,
-                position: ev.position,
-            },
-            cx,
-        );
-        self.pages.list.menu_sub = Some(sub);
-        cx.stop_propagation();
-    }
-
-    /// MEDIA-10: the list entry (status, progress, score, dates, rewatch) and its sync state,
-    /// or the add buttons.
+    /// MEDIA-10: the list panel. Status, score and progress up front; dates, rewatches, notes
+    /// and removal folded away. Not on the list: the two add buttons.
     fn anime_entry(
         &mut self,
         theme: &Theme,
@@ -583,38 +616,62 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = anime.id;
+        let panel = div()
+            .flex_none()
+            .w(px(PANEL_W))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .p(px(14.0))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(theme.surface_card)
+            .shadow_lg();
         let state = self.state.read(cx);
         let Some(row) = state.row(id).cloned() else {
-            let mut buttons = div().flex().flex_row().flex_wrap().gap(px(6.0));
             // Only the common two; the status can be changed right after adding.
-            for group in [ListGroup::Watching, ListGroup::Planning] {
+            let add = |group: ListGroup, primary: bool, cx: &mut Context<Self>| {
                 let anime = anime.clone();
-                buttons = buttons.child(
-                    btn_ghost(theme, group.name())
-                        .id(ElementId::from(SharedString::from(format!(
-                            "anime-add-{}",
-                            group.name()
-                        ))))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state
-                                .update(cx, |s, cx| s.add_to_list(&anime, group.status(), cx));
-                        })),
+                let label = if primary {
+                    format!("Add to {}", group.name())
+                } else {
+                    group.name().to_string()
+                };
+                let button = if primary {
+                    btn_primary(theme, label)
+                } else {
+                    btn_ghost(theme, label)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                };
+                button
+                    .id(ElementId::from(SharedString::from(format!(
+                        "anime-add-{}",
+                        group.name()
+                    ))))
+                    .flex_1()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state
+                            .update(cx, |s, cx| s.add_to_list(&anime, group.status(), cx));
+                    }))
+            };
+            return panel
+                .child(section_title(theme, "My list"))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_muted)
+                        .child("Not on your list yet. Add it, then change the status any time."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(add(ListGroup::Watching, true, cx))
+                        .child(add(ListGroup::Planning, false, cx)),
                 );
-            }
-            return card(theme).child(section_title(theme, "My list")).child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_color(theme.text_muted)
-                            .child("Not on your list. Add it as"),
-                    )
-                    .child(buttons),
-            );
         };
         let fmt = state.score_format();
         let queued = state.services.store.queue_item(id).ok().flatten();
@@ -634,7 +691,8 @@ impl Shell {
         };
         let status_select = div()
             .relative()
-            .w(px(150.0))
+            .flex_1()
+            .min_w_0()
             .child(
                 select_trigger(theme, group.name(), status_open)
                     .id("anime-status")
@@ -642,7 +700,7 @@ impl Shell {
             )
             .when(status_open, |el| {
                 let menu = popover_card(theme)
-                    .w(px(150.0))
+                    .w(px(170.0))
                     .children(ListGroup::ALL.map(|g| {
                         select_row(theme, g.name(), g == group)
                             .id(ElementId::from(SharedString::from(format!(
@@ -665,6 +723,7 @@ impl Shell {
         let current_score = row.entry.score;
         let score_select = div()
             .relative()
+            .flex_none()
             .w(px(96.0))
             .child(
                 select_trigger(theme, fmt.format_or(current_score, "-"), score_open)
@@ -700,36 +759,146 @@ impl Shell {
                     Shell::dismiss_select(cx),
                 ))
             });
+
         let total = anime.total_episodes();
-        let progress =
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    icon_button(theme, Icon::Minus, row.entry.progress > 0)
-                        .id("anime-dec")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.update(cx, |s, cx| s.increment(id, -1, cx))
-                        })),
-                )
-                .child(div().min_w(px(64.0)).text_center().child(
-                    seiton_core::format::format_progress(row.entry.progress, total),
-                ))
-                .child(
-                    icon_button(
-                        theme,
-                        Icon::Plus,
-                        total.is_none_or(|t| row.entry.progress < t),
+        let watched = row.entry.progress;
+        let ratio = total
+            .filter(|t| *t > 0)
+            .map_or(0.0, |t| (watched as f32 / t as f32).min(1.0));
+        let progress = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_PAGE_TITLE + 2.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(watched.to_string()),
                     )
-                    .id("anime-inc")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.update(cx, |s, cx| s.increment(id, 1, cx))
-                    })),
-                );
-        let rewatching = row.entry.status.is_rewatching();
-        let labelled = |label: &'static str, control: Div| {
+                    .child(
+                        div()
+                            .pb(px(2.0))
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .text_color(theme.text_faint)
+                            .child(format!(
+                                "/ {}",
+                                total.map_or_else(|| "?".to_string(), |t| t.to_string())
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(ink(0.10))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(ratio))
+                            .rounded(px(3.0))
+                            .bg(theme.accent),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(2.0))
+                    .child(
+                        icon_button(theme, Icon::Minus, watched > 0)
+                            .id("anime-dec")
+                            .size(px(28.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.increment(id, -1, cx))
+                            })),
+                    )
+                    .child(
+                        icon_button(theme, Icon::Plus, total.is_none_or(|t| watched < t))
+                            .id("anime-inc")
+                            .size(px(28.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.increment(id, 1, cx))
+                            })),
+                    ),
+            );
+
+        let (chip, problem) = self.sync_state(theme, id, queued.as_ref(), now, cx);
+        let open = self.pages.anime.entry_open;
+        let text = theme.text;
+        let more_toggle = div()
+            .id("anime-entry-more")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .pt(px(10.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(theme.text_muted)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(text))
+            .child("Dates, rewatches and notes")
+            .child(
+                icon(if open {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                })
+                .size(px(12.0))
+                .text_color(theme.text_faint),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pages.anime.entry_open = !this.pages.anime.entry_open;
+                cx.notify();
+            }));
+        let details = if open {
+            Some(self.entry_details(theme, id, &row, cx))
+        } else {
+            None
+        };
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(section_title(theme, "My list"))
+                    .child(chip),
+            )
+            .children(problem)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(status_select)
+                    .child(score_select),
+            )
+            .child(progress)
+            .child(more_toggle)
+            .children(details)
+    }
+
+    /// The folded part of the list panel: dates, rewatches, notes and removal.
+    fn entry_details(
+        &mut self,
+        theme: &Theme,
+        id: AnimeId,
+        row: &crate::state::Row,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let labelled = |label: &'static str, control: AnyElement| {
             div()
                 .flex()
                 .flex_col()
@@ -753,7 +922,7 @@ impl Shell {
             };
             labelled(
                 label,
-                div().child(date_field(
+                date_field(
                     theme,
                     key,
                     self.dates.view(key),
@@ -777,9 +946,10 @@ impl Shell {
                         })
                     },
                     cx,
-                )),
+                ),
             )
         };
+        let rewatching = row.entry.status.is_rewatching();
         let rewatch = btn_ghost(
             theme,
             if rewatching {
@@ -806,42 +976,47 @@ impl Shell {
                 )
             })
         }));
+        let repeat = row.entry.repeat;
         let title = row.title.clone();
-        card(theme)
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(date("Started", row.entry.started_at, true, cx))
+                    .child(date("Completed", row.entry.completed_at, false, cx)),
+            )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(section_title(theme, "My list"))
-                    .child(self.sync_chip(theme, id, queued.as_ref(), now, cx)),
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .child(match repeat {
+                        1 => "Rewatched once".to_string(),
+                        n => format!("Rewatched {n} times"),
+                    })
+                    .child(rewatch),
             )
+            .child(labelled(
+                "Notes",
+                text_input(theme, &self.pages.anime.form.notes).into_any_element(),
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
-                    .items_end()
-                    .gap(px(20.0))
-                    .child(labelled("Status", status_select))
-                    .child(labelled("Episodes", progress))
-                    .child(labelled("Score", score_select))
-                    .child(date("Started", row.entry.started_at, true, cx))
-                    .child(date("Completed", row.entry.completed_at, false, cx))
-                    .child(labelled(
-                        "Rewatched",
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(format!("{}x", row.entry.repeat))
-                            .child(rewatch),
-                    ))
-                    .child(div().flex_1())
+                    .items_center()
+                    .justify_between()
                     .child(
-                        btn_danger(theme, "Remove from list...")
+                        btn_ghost(theme, "Remove from list...")
+                            .text_color(theme.danger)
                             .id("anime-remove")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.confirm = Some(Confirm::Remove {
@@ -850,56 +1025,79 @@ impl Shell {
                                 });
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        btn_ghost(theme, "Save notes")
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .id("anime-save-notes")
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_notes(id, cx))),
                     ),
             )
     }
 
-    /// Whether the entry is on AniList, waiting in the update queue, or failed (SYNC-11).
-    fn sync_chip(
+    /// SYNC-11: a short chip for the panel header, plus a warning box when AniList refused
+    /// the last change. Offline and rate-limited changes are only waiting, not failed: the
+    /// sync engine does not record an error for them.
+    fn sync_state(
         &self,
         theme: &Theme,
         id: AnimeId,
         queued: Option<&QueueItem>,
         now: i64,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let chip = |color: gpui::Hsla, glyph: Icon, text: String| {
+    ) -> (Div, Option<Div>) {
+        let chip = |color: gpui::Hsla, glyph: Icon, text: &'static str| {
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(color)
                 .child(icon(glyph).size(px(12.0)).text_color(color))
                 .child(text)
         };
         match queued {
-            None => chip(theme.text_faint, Icon::Check, "Synced with AniList".into()),
-            Some(q) if q.in_flight => chip(theme.text_muted, Icon::Sync, "Sending...".into()),
+            None => (chip(theme.text_faint, Icon::Check, "Synced"), None),
+            Some(q) if q.in_flight => (chip(theme.text_muted, Icon::Sync, "Sending..."), None),
             Some(q) if q.last_error.is_some() => {
                 let error = q.last_error.clone().unwrap_or_default();
                 let when = format_relative_time(q.next_attempt_at, now, "");
-                chip(
-                    theme.warning,
-                    Icon::Warning,
-                    format!("Not synced: {error} (retry {when})"),
-                )
-                .max_w(px(520.0))
-                .child(
-                    btn_ghost(theme, "Retry now")
-                        .id("anime-retry")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.read(cx).services.sync.retry_now(id);
-                            cx.notify();
-                        })),
+                let warning = div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(theme.warning.opacity(0.12))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.warning)
+                    .child(
+                        icon(Icon::Warning)
+                            .size(px(12.0))
+                            .mt(px(2.0))
+                            .text_color(theme.warning),
+                    )
+                    .child(div().flex_1().min_w_0().child(format!(
+                        "AniList refused the last change: {error} (retry {when})"
+                    )))
+                    .child(
+                        btn_ghost(theme, "Retry")
+                            .id("anime-retry")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.read(cx).services.sync.retry_now(id);
+                                cx.notify();
+                            })),
+                    );
+                (
+                    chip(theme.warning, Icon::Warning, "Not synced"),
+                    Some(warning),
                 )
             }
-            Some(_) => chip(
-                theme.text_muted,
-                Icon::Cloud,
-                "Waiting to sync with AniList".into(),
-            ),
+            Some(_) => (chip(theme.text_muted, Icon::Cloud, "Waiting to sync"), None),
         }
     }
 
@@ -909,12 +1107,12 @@ impl Shell {
         let long = synopsis.chars().count() > SYNOPSIS_COLLAPSE_CHARS
             || synopsis.lines().count() > SYNOPSIS_LINES;
         let open = self.pages.anime.synopsis_open;
-        card(theme)
-            .child(section_title(theme, "Synopsis"))
+        section(theme, "Synopsis")
             .child(
                 div()
+                    .max_w(px(SYNOPSIS_MAX_W))
                     .text_size(ui_size(layout::TEXT_BODY))
-                    .line_height(ui_size(20.0))
+                    .line_height(ui_size(21.0))
                     .text_color(theme.text_muted)
                     .when(long && !open, |el| el.line_clamp(SYNOPSIS_LINES))
                     .child(if synopsis.is_empty() {
@@ -953,25 +1151,20 @@ impl Shell {
             })
     }
 
-    /// MEDIA-09: format, episodes, dates, studios, genres, tags, scores, links.
-    fn anime_info(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Div {
+    /// MEDIA-09: format, episodes, dates, studios, producers and synonyms.
+    fn anime_details(&self, theme: &Theme, anime: &Anime) -> Div {
         let now = AppState::now();
+        let episodes = match (anime.total_episodes(), anime.duration.filter(|d| *d > 0)) {
+            (Some(n), Some(d)) => format!("{n} × {}", format_duration_minutes(d, "")),
+            (Some(n), None) => n.to_string(),
+            (None, Some(d)) => format!("? × {}", format_duration_minutes(d, "")),
+            (None, None) => "?".to_string(),
+        };
         let mut lines: Vec<(&str, String)> = vec![
             ("Format", format_name(anime.format).to_string()),
-            (
-                "Episodes",
-                anime
-                    .total_episodes()
-                    .map_or("?".to_string(), |n| n.to_string()),
-            ),
+            ("Episodes", episodes),
+            ("Status", airing_status_name(anime.status).to_string()),
         ];
-        if anime.duration.is_some() {
-            lines.push((
-                "Duration",
-                format_duration_minutes(anime.duration.unwrap_or(0), "Unknown"),
-            ));
-        }
-        lines.push(("Status", airing_status_name(anime.status).to_string()));
         if let Some(next) = anime.next_airing {
             lines.push((
                 "Next episode",
@@ -982,11 +1175,11 @@ impl Shell {
                 ),
             ));
         }
-        lines.push(("Season", format_season(&anime.season_info(), "Unknown")));
         lines.push((
             "Aired",
             format_date_range(&anime.start_date, &anime.end_date, "Unknown"),
         ));
+        lines.push(("Season", format_season(&anime.season_info(), "Unknown")));
         let join = |v: &[String], sep: &str| (!v.is_empty()).then(|| v.join(sep));
         if let Some(s) = join(&anime.studios, ", ") {
             lines.push(("Studios", s));
@@ -994,60 +1187,36 @@ impl Shell {
         if let Some(s) = join(&anime.producers, ", ") {
             lines.push(("Producers", s));
         }
-        if let Some(s) = join(&anime.genres, ", ") {
-            lines.push(("Genres", s));
-        }
-        let tags: Vec<String> = anime.visible_tags().map(|t| t.name.clone()).collect();
-        if let Some(s) = join(&tags, ", ") {
-            lines.push(("Tags", s));
-        }
-        lines.push((
-            "Average score",
-            seiton_core::score::format_average(anime.average_score, "-"),
-        ));
-        lines.push((
-            "Mean score",
-            seiton_core::score::format_average(anime.mean_score, "-"),
-        ));
-        if let Some(p) = anime.popularity {
-            lines.push(("Popularity", format_number(p as i64, "-")));
-        }
         if let Some(s) = join(&anime.synonyms, "; ") {
             lines.push(("Synonyms", s));
         }
-        let links = self
-            .pages
-            .anime
-            .links
-            .get(&anime.id)
-            .cloned()
-            .unwrap_or_default();
-        card(theme)
-            .child(section_title(theme, "Information"))
-            .children(lines.into_iter().map(|(k, v)| info_line(theme, k, v)))
-            .when(!links.is_empty(), |el| {
-                el.child(
-                    div()
-                        .pt(px(6.0))
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(4.0))
-                        .children(links.into_iter().enumerate().map(|(i, l)| {
-                            let url = l.url;
-                            btn_ghost(theme, l.site)
-                                .id(("anime-link", i))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    if seiton_core::links::is_web_url(&url) {
-                                        cx.open_url(&url);
-                                    }
-                                }))
-                        })),
-                )
-            })
+        section(theme, "Details").children(lines.into_iter().map(|(k, v)| info_line(theme, k, v)))
     }
 
-    /// Prequel, sequel and the other related anime; each opens its page.
+    /// AniList's own links (streaming sites, official site), from a refresh.
+    fn anime_links(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Option<Div> {
+        let links = self.pages.anime.links.get(&anime.id)?.clone();
+        if links.is_empty() {
+            return None;
+        }
+        Some(section(theme, "Links").child(
+            div().flex().flex_row().flex_wrap().gap(px(6.0)).children(
+                links.into_iter().enumerate().map(|(i, l)| {
+                    let url = l.url;
+                    action_button(theme, Icon::ArrowRight, l.site, true)
+                        .id(("anime-link", i))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if seiton_core::links::is_web_url(&url) {
+                                cx.open_url(&url);
+                            }
+                        }))
+                }),
+            ),
+        ))
+    }
+
+    /// Prequel, sequel and the other related anime with their covers when known; each opens
+    /// its page.
     fn anime_relations(
         &mut self,
         theme: &Theme,
@@ -1062,23 +1231,27 @@ impl Shell {
             .relations
             .iter()
             .map(|r| {
-                // Prefer the user's title choice when the related anime is known locally.
                 let known = state
                     .row(r.id)
+                    .map(|row| row.anime.clone())
+                    .or_else(|| self.pages.anime.hints.get(&r.id).cloned());
+                // Prefer the user's title choice when the related anime is known locally.
+                let title = state
+                    .row(r.id)
                     .map(|row| row.title.clone())
-                    .or_else(|| self.pages.anime.hints.get(&r.id).map(|a| state.title_of(a)));
-                let title =
-                    known
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| match r.title.is_empty() {
-                            true => SharedString::from(format!("#{}", r.id)),
-                            false => SharedString::from(r.title.clone()),
-                        });
-                (r.clone(), title, state.row(r.id).is_some())
+                    .or_else(|| known.as_ref().map(|a| state.title_of(a)))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| match r.title.is_empty() {
+                        true => SharedString::from(format!("#{}", r.id)),
+                        false => SharedString::from(r.title.clone()),
+                    });
+                let on_list = state.row(r.id).map(|row| row.entry.status.group().name());
+                (r.clone(), title, on_list, known)
             })
             .collect();
-        let mut list = card(theme).child(section_title(theme, "Related"));
-        for (i, (rel, title, in_list)) in rows.into_iter().enumerate() {
+        let mut list = section(theme, "Related");
+        for (i, (rel, title, on_list, known)) in rows.into_iter().enumerate() {
+            let source = known.as_ref().and_then(|a| self.poster_of(a, cx));
             let caption = [rel.relation_type.name(), format_name(rel.format)]
                 .into_iter()
                 .filter(|s| !s.is_empty() && *s != "Unknown")
@@ -1090,13 +1263,14 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .mx(px(-8.0))
-                    .rounded(px(layout::CONTROL_RADIUS))
+                    .gap(px(10.0))
+                    .px(px(6.0))
+                    .py(px(5.0))
+                    .mx(px(-6.0))
+                    .rounded(px(8.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(ink(0.05)))
+                    .child(poster(theme, ("anime-relation-poster", i), source, 34.0))
                     .child(
                         div()
                             .flex_1()
@@ -1111,8 +1285,14 @@ impl Shell {
                                     .child(caption),
                             ),
                     )
-                    .when(in_list, |el| {
-                        el.child(icon(Icon::List).size(px(12.0)).text_color(theme.text_faint))
+                    .when_some(on_list, |el, status| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.accent)
+                                .child(status),
+                        )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.page_anime(rel.id, cx).is_none() {
@@ -1142,10 +1322,35 @@ impl Shell {
         Some(list)
     }
 
-    /// MEDIA-11: recognition settings and the entry notes.
-    fn anime_personal(&self, theme: &Theme, id: AnimeId, cx: &mut Context<Self>) -> Div {
+    /// MEDIA-11: display title, extra names and folder, folded to a one-line summary since
+    /// they are set once and rarely changed.
+    fn anime_recognition(&self, theme: &Theme, id: AnimeId, cx: &mut Context<Self>) -> Div {
+        let open = self.pages.anime.recognition_open;
+        let user = self
+            .state
+            .read(cx)
+            .user
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        let mut summary: Vec<String> = Vec::new();
+        if !user.display_title.is_empty() {
+            summary.push("Own title".into());
+        }
+        if !user.folder.is_empty() {
+            summary.push(format!("Folder {}", user.folder));
+        }
+        match user.synonyms.len() {
+            0 => {}
+            1 => summary.push("1 extra name".into()),
+            n => summary.push(format!("{n} extra names")),
+        }
+        let summary = if summary.is_empty() {
+            "Nothing set".to_string()
+        } else {
+            summary.join(" · ")
+        };
         let form = &self.pages.anime.form;
-        let in_list = self.state.read(cx).row(id).is_some();
         let field = |label: &str, input: &Entity<InputState>| {
             div()
                 .flex()
@@ -1159,20 +1364,212 @@ impl Shell {
                 )
                 .child(text_input(theme, input))
         };
-        card(theme)
-            .child(section_title(theme, "Recognition and notes"))
-            .child(field("Display title", &form.display_title))
-            .child(field("Synonyms", &form.synonyms))
-            .child(field("Folder", &form.folder))
-            .when(in_list, |el| el.child(field("Notes", &form.notes)))
+        let header = div()
+            .id("anime-recognition-toggle")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .cursor_pointer()
             .child(
-                div().flex().flex_row().justify_end().child(
-                    btn_ghost(theme, "Save")
-                        .id("anime-save-personal")
-                        .on_click(cx.listener(move |this, _, _, cx| this.save_personal(id, cx))),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child("Recognition"),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .truncate()
+                            .child(summary),
+                    ),
             )
+            .child(
+                icon(if open {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                })
+                .size(px(14.0))
+                .text_color(theme.text_faint),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pages.anime.recognition_open = !this.pages.anime.recognition_open;
+                cx.notify();
+            }));
+        let save = btn_ghost(theme, "Save")
+            .border_1()
+            .border_color(theme.border_strong)
+            .id("anime-save-recognition")
+            .on_click(cx.listener(move |this, _, _, cx| this.save_recognition(id, cx)));
+        card(theme).p(px(12.0)).child(header).when(open, |el| {
+            el.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child("How Seiton finds this anime in file names and your library."),
+            )
+            .child(field("Display title", &form.display_title))
+            .child(field("Extra names", &form.synonyms))
+            .child(field("Folder", &form.folder))
+            .child(div().flex().flex_row().justify_end().child(save))
+        })
     }
+}
+
+/// Score, episodes and popularity under the title: (value, label).
+fn hero_stats(anime: &Anime) -> Vec<(String, String)> {
+    let mut stats = Vec::new();
+    if let Some(s) = anime.average_score.filter(|s| *s > 0) {
+        stats.push((format!("{s}%"), "average".to_string()));
+    }
+    if let Some(n) = anime.total_episodes() {
+        let label = match anime.duration.filter(|d| *d > 0) {
+            Some(d) => format!("episodes · {}", format_duration_minutes(d, "")),
+            None => "episodes".to_string(),
+        };
+        stats.push((n.to_string(), label));
+    }
+    if let Some(p) = anime.popularity.filter(|p| *p > 0) {
+        stats.push((format_number(p as i64, "-"), "on AniList lists".to_string()));
+    }
+    stats
+}
+
+/// Average and mean score as bars, with the popularity.
+fn anime_scores(theme: &Theme, anime: &Anime) -> Option<Div> {
+    let bars: Vec<(&'static str, u8)> =
+        [("Average", anime.average_score), ("Mean", anime.mean_score)]
+            .into_iter()
+            .filter_map(|(label, s)| s.filter(|s| *s > 0).map(|s| (label, s.min(100))))
+            .collect();
+    if bars.is_empty() {
+        return None;
+    }
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(section_title(theme, "Scores"))
+        .when_some(anime.popularity.filter(|p| *p > 0), |el, p| {
+            el.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(format!("{} on lists", format_number(p as i64, "-"))),
+            )
+        });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(header)
+            .children(bars.into_iter().map(|(label, s)| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .flex_none()
+                            .text_color(theme.text_muted)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(5.0))
+                            .rounded(px(3.0))
+                            .bg(ink(0.10))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(f32::from(s) / 100.0))
+                                    .rounded(px(3.0))
+                                    .bg(theme.success),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(format!("{s}%")),
+                    )
+            })),
+    )
+}
+
+/// The tags AniList lists for the anime (spoilers as the settings allow).
+fn anime_tags(theme: &Theme, anime: &Anime) -> Option<Div> {
+    let tags: Vec<String> = anime.visible_tags().map(|t| t.name.clone()).collect();
+    (!tags.is_empty()).then(|| section(theme, "Tags").child(chips(theme, tags)))
+}
+
+/// A quiet button with a leading icon; `outline` adds a border for the second action.
+fn action_button(theme: &Theme, glyph: Icon, label: impl Into<SharedString>, outline: bool) -> Div {
+    let (muted, text) = (theme.text_muted, theme.text);
+    div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(7.0))
+        .px(px(12.0))
+        .py(px(6.0))
+        .rounded(px(8.0))
+        .text_size(ui_size(layout::TEXT_BODY))
+        .cursor_pointer()
+        .text_color(if outline { text } else { muted })
+        .when(outline, |el| {
+            el.border_1().border_color(theme.border_strong)
+        })
+        .hover(move |s| s.text_color(text).bg(ink(0.06)))
+        .child(icon(glyph).size(px(14.0)).text_color(muted))
+        .child(label.into())
+}
+
+fn chips(theme: &Theme, items: impl IntoIterator<Item = String>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(6.0))
+        .children(items.into_iter().map(|label| {
+            div()
+                .px(px(9.0))
+                .py(px(2.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .bg(ink(0.06))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .child(label)
+        }))
+}
+
+/// A page section without a frame: its heading over the content.
+pub(super) fn section(theme: &Theme, title: &str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .min_w_0()
+        .child(section_title(theme, title))
 }
 
 /// Romaji/English/native titles other than the one shown.
@@ -1201,25 +1598,16 @@ fn info_line(theme: &Theme, label: &str, value: String) -> Div {
     div()
         .flex()
         .flex_row()
-        .gap(px(8.0))
+        .gap(px(12.0))
         .text_size(ui_size(layout::TEXT_SMALL))
-        .border_b_1()
-        .border_color(hairline(0.04))
-        .pb(px(4.0))
         .child(
             div()
-                .w(px(96.0))
+                .w(px(92.0))
                 .flex_none()
                 .text_color(theme.text_faint)
                 .child(SharedString::from(label.to_string())),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(theme.text_muted)
-                .child(value),
-        )
+        .child(div().flex_1().min_w_0().text_color(theme.text).child(value))
 }
 
 #[cfg(test)]

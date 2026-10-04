@@ -11,7 +11,7 @@ use super::{SettingsPage, TorrentTab};
 /// Pages (and torrent tabs) with a Reset button.
 pub(crate) fn resettable(page: SettingsPage, tab: TorrentTab) -> bool {
     match page {
-        SettingsPage::Torrents => !matches!(tab, TorrentTab::Filters | TorrentTab::Cache),
+        SettingsPage::Torrents => tab != TorrentTab::Filters,
         SettingsPage::Import | SettingsPage::Shortcuts | SettingsPage::About => false,
         _ => true,
     }
@@ -73,7 +73,7 @@ pub(crate) fn reset_torrents(tab: TorrentTab, t: &mut TorrentSettings) {
             t.filter.archive_limit = d.filter.archive_limit;
         }
         TorrentTab::Clients => t.clients = d.clients,
-        TorrentTab::Filters | TorrentTab::Cache => {}
+        TorrentTab::Filters => {}
     }
 }
 

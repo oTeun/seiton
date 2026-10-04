@@ -11,8 +11,10 @@ use gpui_base::input::InputState;
 use seiton_store::settings::{ProxyKind, ProxySettings};
 use seiton_store::{CacheKind, Settings};
 use seiton_ui::button::btn_ghost;
+use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
-use seiton_ui::theme::Theme;
+use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::typography::ui_size;
 
 use super::kit::Section;
 use super::{bind, validate};
@@ -358,7 +360,7 @@ impl Shell {
         );
 
         // ---- proxy ----
-        let kind = self.choice(
+        let kind = self.setting_segmented(
             theme,
             "proxy-kind",
             &[
@@ -376,19 +378,36 @@ impl Shell {
                 theme,
                 "Connection",
                 "Everything works offline; caches are refreshed when online.",
+                // Offline is a normal state: a grey chip, never a warning.
                 div()
-                    .text_color(if offline {
-                        theme.warning
-                    } else {
-                        theme.text_muted
-                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .px(px(8.0))
+                    .py(px(1.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(ink(0.06))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(
+                        icon(if offline { Icon::Offline } else { Icon::Check })
+                            .size(px(12.0))
+                            .text_color(if offline {
+                                theme.text_faint
+                            } else {
+                                theme.success
+                            }),
+                    )
                     .child(if offline { "Offline" } else { "Online" })
                     .into_any_element(),
             )
             .row(
                 theme,
-                "Proxy type",
-                "Used for AniList, AniZip and images.",
+                "Proxy",
+                "Used for AniList, AniZip and images. Applies after restarting Seiton.",
                 kind,
             )
             .when(s.proxy.kind != ProxyKind::None, |sec| {
@@ -425,7 +444,7 @@ impl Shell {
             });
 
         // ---- cache ----
-        let mut cache = Section::new("Cache").keywords("clear storage");
+        let mut cache = Section::new("Storage").keywords("cache clear");
         for (kind, size) in sizes {
             cache = cache.row(
                 theme,
@@ -448,6 +467,7 @@ impl Shell {
             self.history_limit_select(theme, s.history.limit, cx),
         );
 
-        vec![network, cache, history]
+        let torrent_caches = self.settings_torrent_caches(theme, cx);
+        vec![network, cache, torrent_caches, history]
     }
 }

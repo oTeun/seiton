@@ -63,7 +63,7 @@ impl Shell {
                     cx,
                 ),
             )
-            .row(
+            .sub(
                 theme,
                 "List them first",
                 "Float highlighted rows to the top of the list.",
@@ -74,6 +74,7 @@ impl Shell {
                     |s, v| s.library.float_available = v,
                     cx,
                 ),
+                s.library.highlight_available,
             )
             .row(
                 theme,

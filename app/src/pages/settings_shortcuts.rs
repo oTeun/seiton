@@ -15,7 +15,7 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 use super::section_title;
-use super::settings::settings_card;
+use super::settings::{ROW_SEPARATOR_OVERLAP, settings_card};
 use crate::keymap::{self, Keymap, RecordOutcome};
 use crate::shell::Shell;
 
@@ -133,6 +133,7 @@ impl Shell {
             .py(px(7.0))
             .border_b_1()
             .border_color(theme.hairline(0.06))
+            .mb(px(-ROW_SEPARATOR_OVERLAP))
             .when(recording, |el| el.bg(theme.accent_wash.opacity(0.35)))
             .child(
                 div()

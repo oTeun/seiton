@@ -274,7 +274,7 @@ impl Shell {
                     .p(px(GUTTER))
                     .child(
                         div()
-                            .max_w(px(520.0))
+                            .max_w(px(580.0))
                             .w_full()
                             .flex()
                             .flex_col()
@@ -620,10 +620,10 @@ impl Shell {
             let strong = theme.border_strong;
             div()
                 .id(key)
-                .flex_basis(px(240.0))
+                .flex_basis(px(200.0))
                 .flex_grow(1.0)
-                .min_w(px(200.0))
-                .max_w(px(400.0))
+                .min_w(px(180.0))
+                .max_w(px(360.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -634,7 +634,7 @@ impl Shell {
                 .cursor_pointer()
                 .when(selected, |el| {
                     el.border_color(theme.accent.opacity(0.45))
-                        .bg(theme.accent_wash)
+                        .bg(theme.accent.opacity(0.08))
                 })
                 .when(!selected, |el| {
                     el.border_color(theme.border)
@@ -792,10 +792,9 @@ impl Shell {
         row.child(
             div()
                 .id("library-add-card")
-                .flex_basis(px(240.0))
-                .flex_grow(1.0)
-                .min_w(px(200.0))
-                .max_w(px(400.0))
+                .flex_basis(px(150.0))
+                .flex_none()
+                .min_w(px(150.0))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1155,6 +1154,7 @@ impl Shell {
                 play_slot.child(
                     div()
                         .id(("library-anime-play", i))
+                        .group("library-play")
                         .size(px(28.0))
                         .rounded_full()
                         .flex()
@@ -1173,7 +1173,12 @@ impl Shell {
                                 })
                         })
                         .tooltip(seiton_ui::dialog::text_tooltip("Play the next episode"))
-                        .child(icon(Icon::Play).size(px(11.0)))
+                        .child(
+                            icon(Icon::Play)
+                                .size(px(11.0))
+                                .text_color(if filled { on_solid } else { muted })
+                                .group_hover("library-play", move |s| s.text_color(on_solid)),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.state.update(cx, |s, cx| s.play_episode(id, next, cx));

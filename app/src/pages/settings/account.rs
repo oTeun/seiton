@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    AnyElement, Context, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_anilist::auth::{CLIENT_ID, client_secret};
@@ -15,6 +15,7 @@ use seiton_anilist::{
 use seiton_sync::AuthState;
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::icons::Icon;
 use seiton_ui::theme::Theme;
 
 use super::kit::Section;
@@ -23,6 +24,81 @@ use crate::state::AppState;
 
 /// SET-ACC-01: AniList's sign-up page.
 const SIGNUP_URL: &str = "https://anilist.co/signup";
+
+/// Who is logged in and what is still on its way to AniList, for the account card above the
+/// page list and the top of Account & Sync.
+pub(super) struct SyncSummary {
+    pub name: Option<String>,
+    pub logged_in: bool,
+    pub expired: bool,
+    /// Queued changes not (yet) rejected: offline, or simply not sent yet.
+    pub waiting: usize,
+    /// Queued changes AniList refused while online.
+    pub failed: usize,
+    pub offline: bool,
+}
+
+/// Being offline is normal: while offline every queued change counts as waiting. Online, a
+/// queued change with an error from its last attempt counts as failed (the queue keeps only
+/// the message, not why it failed).
+pub(super) fn sync_summary(state: &AppState) -> SyncSummary {
+    let offline = state.connectivity == seiton_sync::Connectivity::Offline;
+    let failed = if offline || state.queue_len == 0 {
+        0
+    } else {
+        state
+            .services
+            .store
+            .queue_list()
+            .map(|q| q.iter().filter(|i| i.last_error.is_some()).count())
+            .unwrap_or(0)
+    };
+    SyncSummary {
+        name: state.viewer.as_ref().map(|v| v.name.clone()),
+        logged_in: matches!(state.auth, AuthState::LoggedIn),
+        expired: matches!(state.auth, AuthState::Expired(_)),
+        waiting: state.queue_len.saturating_sub(failed),
+        failed,
+        offline,
+    }
+}
+
+impl SyncSummary {
+    /// Icon, colour and text of the one-line sync state.
+    pub fn status(&self, theme: &Theme) -> (Option<Icon>, Hsla, String) {
+        if self.expired {
+            (
+                Some(Icon::Warning),
+                theme.warning,
+                "Log in again".to_string(),
+            )
+        } else if !self.logged_in {
+            (None, theme.text_faint, "Not logged in".to_string())
+        } else if self.failed > 0 {
+            (
+                Some(Icon::Warning),
+                theme.warning,
+                format!("{} not synced", self.failed),
+            )
+        } else if self.waiting > 0 {
+            (
+                Some(if self.offline {
+                    Icon::Offline
+                } else {
+                    Icon::Cloud
+                }),
+                theme.text_muted,
+                if self.offline {
+                    format!("{} waiting · offline", self.waiting)
+                } else {
+                    format!("{} waiting", self.waiting)
+                },
+            )
+        } else {
+            (Some(Icon::Check), theme.text_faint, "Synced".to_string())
+        }
+    }
+}
 
 impl Shell {
     fn save_token_and_login(&mut self, token: AccessToken, cx: &mut Context<Self>) {

@@ -226,6 +226,10 @@ impl Shell {
         if let Page::Anime(id) = page {
             return self.anime_page(id, window, cx);
         }
+        // Settings draw their own page list and header (#36, redesign).
+        if page == Page::Settings {
+            return self.settings_body(&theme, window, cx).into_any_element();
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Home => (
                 "Welcome back".into(),
@@ -280,13 +284,7 @@ impl Shell {
                 self.torrents_body(&theme, window, cx).into_any_element(),
                 true,
             ),
-            // The settings draw their own page list and scroll column (#36).
-            Page::Settings => (
-                "Preferences".into(),
-                self.settings_body(&theme, window, cx).into_any_element(),
-                false,
-            ),
-            Page::Anime(_) => unreachable!("drawn above"),
+            Page::Anime(_) | Page::Settings => unreachable!("drawn above"),
         };
         let header = div()
             .flex_none()

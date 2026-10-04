@@ -1,15 +1,16 @@
 //! The settings toolkit (#36): rows, cards and the [`Section`] builder every settings page is
-//! made of, plus the toggle and select controls bound to a `Settings` field. Other pages reuse
-//! [`setting_row`] and [`settings_card`] for their own key/value cards.
+//! made of, plus the toggle, select and segmented controls bound to a `Settings` field. Other
+//! pages reuse [`setting_row`] and [`settings_card`] for their own key/value cards.
 
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use seiton_store::Settings;
+use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
-use seiton_ui::theme::{Theme, hairline, layout};
+use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
@@ -22,42 +23,119 @@ use crate::shell::Shell;
 /// line at the bottom (#11). Rows outside a card just sit 1px closer together.
 pub(crate) const ROW_SEPARATOR_OVERLAP: f32 = 1.0;
 
-/// A settings row: title and hint on the left, control on the right.
-pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Div {
+/// Horizontal padding of settings rows (the redesign's roomier rows).
+const ROW_PAD_X: f32 = 20.0;
+/// Vertical padding of settings rows.
+const ROW_PAD_Y: f32 = 16.0;
+/// Rows that depend on a switch are indented by this much, behind a thin line.
+const SUB_INDENT: f32 = 18.0;
+/// Opacity of rows whose switch is off.
+const DISABLED_OPACITY: f32 = 0.42;
+
+/// Title and hint of a row; an empty hint adds no line, so one-line rows centre their title.
+fn row_label(theme: &Theme, title: &str, hint: &str) -> Div {
     div()
+        .flex_1()
+        .min_w_0()
         .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0))
-        .px(px(16.0))
-        .py(px(12.0))
-        .border_b_1()
-        .border_color(hairline(0.06))
-        .mb(px(-ROW_SEPARATOR_OVERLAP))
+        .flex_col()
+        .gap(px(2.0))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .child(SharedString::from(title.to_string())),
-                )
-                // An empty hint adds no line, so one-line rows centre their title.
-                .when(!hint.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(hint.to_string())),
-                    )
-                }),
+                .text_size(ui_size(layout::TEXT_BODY))
+                .child(SharedString::from(title.to_string())),
         )
-        .child(control)
+        .when(!hint.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(SharedString::from(hint.to_string())),
+            )
+        })
+}
+
+/// The separator every row draws below itself (see [`ROW_SEPARATOR_OVERLAP`]).
+fn separated(el: Div) -> Div {
+    el.border_b_1()
+        .border_color(hairline(0.06))
+        .mb(px(-ROW_SEPARATOR_OVERLAP))
+}
+
+/// A settings row: title and hint on the left, control on the right. Compact; used by other
+/// pages' key/value cards. Settings pages use [`Section::row`], which is roomier.
+pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Div {
+    separated(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .px(px(16.0))
+            .py(px(12.0)),
+    )
+    .child(row_label(theme, title, hint))
+    .child(control)
+}
+
+/// The roomy row of the settings pages: control on the right.
+fn page_row(theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Div {
+    separated(
+        div()
+            .min_h(px(64.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(24.0))
+            .px(px(ROW_PAD_X))
+            .py(px(ROW_PAD_Y)),
+    )
+    .child(row_label(theme, title, hint))
+    .child(control)
+}
+
+/// A row whose control needs the full width (paths, URLs, templates): label above, control
+/// below.
+fn stack_row(theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Div {
+    separated(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .px(px(ROW_PAD_X))
+            .py(px(ROW_PAD_Y)),
+    )
+    .child(row_label(theme, title, hint))
+    .child(div().w_full().flex().flex_row().child(control))
+}
+
+/// A row that only matters while a switch above it is on: indented behind a thin line, dimmed
+/// and not clickable while `enabled` is false.
+fn sub_row(theme: &Theme, inner: Div, enabled: bool) -> Div {
+    div()
+        .relative()
+        .pl(px(ROW_PAD_X))
+        .child(
+            div()
+                .ml(px(2.0))
+                .pl(px(SUB_INDENT))
+                .border_l_1()
+                .border_color(theme.border)
+                .child(
+                    inner
+                        .px(px(0.0))
+                        .pr(px(ROW_PAD_X))
+                        .py(px(12.0))
+                        .min_h(px(52.0)),
+                ),
+        )
+        .when(!enabled, |el| {
+            el.opacity(DISABLED_OPACITY)
+                // Swallow clicks so a switch that is off really disables its rows.
+                .child(div().absolute().top_0().left_0().size_full().occlude())
+        })
 }
 
 pub(crate) fn settings_card(theme: &Theme) -> Div {
@@ -68,7 +146,7 @@ pub(crate) fn settings_card(theme: &Theme) -> Div {
         .flex_shrink_0()
         .w_full()
         .max_w(px(layout::CONTENT_MAX_W))
-        .rounded(px(layout::PANEL_RADIUS))
+        .rounded(px(layout::CARD_RADIUS))
         .border_1()
         .border_color(theme.border)
         .bg(theme.surface_card)
@@ -77,10 +155,10 @@ pub(crate) fn settings_card(theme: &Theme) -> Div {
 /// A padded muted line inside a card (explanations above a list, empty states).
 pub(crate) fn card_hint(theme: &Theme, text: impl Into<SharedString>) -> Div {
     div()
-        .px(px(16.0))
-        .py(px(10.0))
+        .px(px(ROW_PAD_X))
+        .py(px(12.0))
         .text_size(ui_size(layout::TEXT_SMALL))
-        .text_color(theme.text_muted)
+        .text_color(theme.text_faint)
         .child(text.into())
 }
 
@@ -88,7 +166,7 @@ pub(crate) fn card_hint(theme: &Theme, text: impl Into<SharedString>) -> Div {
 pub(crate) fn card_actions() -> Div {
     div()
         .px(px(16.0))
-        .py(px(10.0))
+        .py(px(12.0))
         .flex()
         .flex_row()
         .flex_wrap()
@@ -108,10 +186,39 @@ pub(crate) fn matches(words: &[String], text: &str) -> bool {
 }
 
 enum Item {
-    /// A row and the text search looks at (its title and hint).
-    Row { text: String, el: AnyElement },
+    /// A row and the text search looks at (its title and hint). `advanced` rows sit in the
+    /// section's Advanced fold.
+    Row {
+        text: String,
+        el: AnyElement,
+        advanced: bool,
+    },
     /// Anything else (button bars, explanations): shown with the whole section only.
-    Other(AnyElement),
+    Other { el: AnyElement, advanced: bool },
+}
+
+impl Item {
+    fn advanced(&self) -> bool {
+        match self {
+            Item::Row { advanced, .. } | Item::Other { advanced, .. } => *advanced,
+        }
+    }
+
+    fn set_advanced(&mut self) {
+        match self {
+            Item::Row { advanced, .. } | Item::Other { advanced, .. } => *advanced = true,
+        }
+    }
+}
+
+/// The closed or open "Advanced" fold at the bottom of a section.
+struct Fold {
+    open: bool,
+    label: &'static str,
+    /// Shown next to the label; `None` counts the rows ("3 settings").
+    summary: Option<String>,
+    /// Clickable, empty; filled in by [`Section::render`].
+    trigger: Stateful<Div>,
 }
 
 /// One block of a settings page: a heading and a card of rows. Pages return a list of these
@@ -119,9 +226,12 @@ enum Item {
 pub(crate) struct Section {
     title: &'static str,
     keywords: &'static str,
+    description: Option<SharedString>,
+    meta: Option<AnyElement>,
     notices: Vec<AnyElement>,
     items: Vec<Item>,
     footer: Vec<AnyElement>,
+    fold: Option<Fold>,
     bare: bool,
 }
 
@@ -130,9 +240,12 @@ impl Section {
         Self {
             title,
             keywords: "",
+            description: None,
+            meta: None,
             notices: Vec::new(),
             items: Vec::new(),
             footer: Vec::new(),
+            fold: None,
             bare: false,
         }
     }
@@ -143,16 +256,60 @@ impl Section {
         self
     }
 
+    /// A short line under the heading.
+    pub fn description(mut self, text: impl Into<SharedString>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// Something at the right end of the heading (a chip, a count).
+    pub fn meta(mut self, el: impl IntoElement) -> Self {
+        self.meta = Some(el.into_any_element());
+        self
+    }
+
     /// Items are drawn as they are, without the card (blocks that bring their own card).
     pub fn bare(mut self) -> Self {
         self.bare = true;
         self
     }
 
-    /// A [`setting_row`].
+    /// A row with the control on the right.
     pub fn row(self, theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Self {
-        let el = setting_row(theme, title, hint, control);
+        let el = page_row(theme, title, hint, control);
         self.row_el(format!("{title} {hint}"), el)
+    }
+
+    /// A row whose control takes the full width under the label (paths, URLs, templates).
+    pub fn stacked(self, theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Self {
+        let el = stack_row(theme, title, hint, control);
+        self.row_el(format!("{title} {hint}"), el)
+    }
+
+    /// A row that depends on the switch row above it; dimmed while `enabled` is false.
+    pub fn sub(
+        self,
+        theme: &Theme,
+        title: &str,
+        hint: &str,
+        control: AnyElement,
+        enabled: bool,
+    ) -> Self {
+        let inner = page_row(theme, title, hint, control);
+        self.row_el(format!("{title} {hint}"), sub_row(theme, inner, enabled))
+    }
+
+    /// [`Section::sub`] with the control under the label.
+    pub fn sub_stacked(
+        self,
+        theme: &Theme,
+        title: &str,
+        hint: &str,
+        control: AnyElement,
+        enabled: bool,
+    ) -> Self {
+        let inner = stack_row(theme, title, hint, control);
+        self.row_el(format!("{title} {hint}"), sub_row(theme, inner, enabled))
     }
 
     /// A custom row found by `text`.
@@ -160,19 +317,56 @@ impl Section {
         self.items.push(Item::Row {
             text: text.into(),
             el: el.into_any_element(),
+            advanced: false,
         });
         self
     }
 
     /// A non-row child of the card.
     pub fn child(mut self, el: impl IntoElement) -> Self {
-        self.items.push(Item::Other(el.into_any_element()));
+        self.items.push(Item::Other {
+            el: el.into_any_element(),
+            advanced: false,
+        });
         self
     }
 
     pub fn children(mut self, els: impl IntoIterator<Item = impl IntoElement>) -> Self {
-        self.items
-            .extend(els.into_iter().map(|el| Item::Other(el.into_any_element())));
+        self.items.extend(els.into_iter().map(|el| Item::Other {
+            el: el.into_any_element(),
+            advanced: false,
+        }));
+        self
+    }
+
+    /// Move the item added last into the Advanced fold.
+    pub fn advanced(mut self) -> Self {
+        if let Some(item) = self.items.last_mut() {
+            item.set_advanced();
+        }
+        self
+    }
+
+    /// Move every item added so far into the fold (a section that is folded as a whole).
+    pub fn all_advanced(mut self) -> Self {
+        self.items.iter_mut().for_each(Item::set_advanced);
+        self
+    }
+
+    /// The fold for the advanced items: `trigger` comes from [`Shell::fold_trigger`].
+    pub fn fold(
+        mut self,
+        open: bool,
+        label: &'static str,
+        summary: Option<String>,
+        trigger: Stateful<Div>,
+    ) -> Self {
+        self.fold = Some(Fold {
+            open,
+            label,
+            summary,
+            trigger,
+        });
         self
     }
 
@@ -201,32 +395,125 @@ impl Section {
 
     /// The section for a search (`words` from [`search_words`]; empty = no search): a matching
     /// title shows everything, otherwise only the matching rows. `None` when nothing matches.
+    /// While searching, folded rows are shown in place; otherwise they follow the fold's
+    /// trigger when it is open.
     pub fn render(self, theme: &Theme, words: &[String]) -> Option<Div> {
-        let whole =
-            words.is_empty() || matches(words, &format!("{} {}", self.title, self.keywords));
-        let items: Vec<AnyElement> = self
+        let searching = !words.is_empty();
+        let whole = !searching || matches(words, &format!("{} {}", self.title, self.keywords));
+        let fold_open = searching || self.fold.as_ref().is_some_and(|f| f.open);
+        let adv_rows = self
             .items
-            .into_iter()
-            .filter_map(|item| match item {
+            .iter()
+            .filter(|i| i.advanced() && matches!(i, Item::Row { .. }))
+            .count();
+        let has_advanced = self.items.iter().any(Item::advanced);
+        let mut main = Vec::new();
+        let mut folded = Vec::new();
+        for item in self.items {
+            let advanced = item.advanced();
+            let shown = match item {
                 Item::Row { el, .. } if whole => Some(el),
-                Item::Row { text, el } => matches(words, &text).then_some(el),
-                Item::Other(el) => whole.then_some(el),
-            })
-            .collect();
-        if items.is_empty() {
+                Item::Row { text, el, .. } => matches(words, &text).then_some(el),
+                Item::Other { el, .. } => whole.then_some(el),
+            };
+            if let Some(el) = shown {
+                if advanced {
+                    folded.push(el);
+                } else {
+                    main.push(el);
+                }
+            }
+        }
+        if main.is_empty() && folded.is_empty() && !(whole && has_advanced) {
             return None;
+        }
+        let mut items = main;
+        match self.fold {
+            Some(fold) if has_advanced && !searching => {
+                let summary = fold.summary.unwrap_or_else(|| {
+                    format!("{adv_rows} setting{}", if adv_rows == 1 { "" } else { "s" })
+                });
+                let trigger = separated(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(ROW_PAD_X))
+                        .py(px(14.0)),
+                )
+                .child(
+                    fold.trigger
+                        .flex_1()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_muted)
+                        .child(fold.label)
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_faint)
+                                .child(summary),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            icon(if fold.open {
+                                Icon::ChevronUp
+                            } else {
+                                Icon::ChevronDown
+                            })
+                            .size(px(14.0))
+                            .text_color(theme.text_faint),
+                        ),
+                );
+                items.push(trigger.into_any_element());
+                if fold.open {
+                    items.extend(folded);
+                }
+            }
+            _ => {
+                if fold_open {
+                    items.extend(folded);
+                }
+            }
         }
         let body = if self.bare {
             div().flex().flex_col().gap(px(12.0)).children(items)
         } else {
             settings_card(theme).children(items)
         };
+        let heading = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(section_title(theme, self.title))
+            .children(self.meta);
         Some(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
-                .child(section_title(theme, self.title))
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(heading)
+                        .when_some(self.description, |el, d| {
+                            el.child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.text_faint)
+                                    .child(d),
+                            )
+                        }),
+                )
                 .children(self.notices)
                 .child(body)
                 .when(whole, |el| el.children(self.footer)),
@@ -264,6 +551,91 @@ impl Shell {
             .id(ElementId::from(SharedString::from(format!("{key}-switch"))))
             .on_click(cx.listener(move |this, _, _, cx| this.update_settings(cx, |s| set(s, !on))))
             .into_any_element()
+    }
+
+    /// The clickable part of a section's Advanced fold; clicking opens or closes the fold
+    /// named `key`. Returns whether it is open and the trigger for [`Section::fold`].
+    pub(crate) fn fold_trigger(
+        &mut self,
+        key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> (bool, Stateful<Div>) {
+        let open = self.pages.settings.folds.contains(key);
+        let trigger = div()
+            .id(ElementId::from(SharedString::from(format!("{key}-fold"))))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let folds = &mut this.pages.settings.folds;
+                if !folds.remove(key) {
+                    folds.insert(key);
+                }
+                cx.notify();
+            }));
+        (open, trigger)
+    }
+
+    /// A segmented control for two or three choices; `pick` runs for a click on another
+    /// option.
+    pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
+        &mut self,
+        theme: &Theme,
+        key: &'static str,
+        options: &[(T, &'static str)],
+        current: T,
+        pick: impl Fn(&mut Shell, T, &mut Context<Shell>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (text, muted, active_bg) = (theme.text, theme.text_muted, theme.surface_card);
+        div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .p(px(2.0))
+            .gap(px(2.0))
+            .rounded(px(8.0))
+            .bg(ink(0.06))
+            .children(options.iter().map(|&(v, label)| {
+                let active = v == current;
+                let pick = pick.clone();
+                div()
+                    .id(ElementId::from(SharedString::from(format!(
+                        "{key}-seg-{label}"
+                    ))))
+                    .px(px(10.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .cursor_pointer()
+                    .text_color(if active { text } else { muted })
+                    .when(active, |el| el.bg(active_bg).shadow_sm())
+                    .when(!active, |el| el.hover(move |s| s.text_color(text)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !active {
+                            pick(this, v, cx);
+                        }
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    /// [`Shell::segmented`] bound to one `Settings` field; saves on click.
+    pub(crate) fn setting_segmented<T: Copy + PartialEq + 'static>(
+        &mut self,
+        theme: &Theme,
+        key: &'static str,
+        options: &[(T, &'static str)],
+        current: T,
+        set: fn(&mut Settings, T),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.segmented(
+            theme,
+            key,
+            options,
+            current,
+            move |this, v, cx| this.update_settings(cx, |s| set(s, v)),
+            cx,
+        )
     }
 
     /// A select bound to one `Settings` field; saves on pick.

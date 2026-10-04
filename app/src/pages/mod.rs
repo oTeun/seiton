@@ -30,7 +30,7 @@ use gpui::{
 };
 use gpui_base::input::InputState;
 use seiton_core::{AnimeId, ListGroup};
-use seiton_ui::button::{btn_danger, btn_ghost};
+use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
@@ -261,7 +261,7 @@ impl Shell {
                 true,
             ),
             Page::History => (
-                "Recent changes and queued updates".into(),
+                "Every change you make to your list, newest first".into(),
                 self.history_body(&theme, cx).into_any_element(),
                 true,
             ),
@@ -657,14 +657,23 @@ impl Shell {
             ),
             Confirm::ClearQueue => (
                 "Clear the update queue?".into(),
-                "Changes that have not been sent to AniList will be lost. Merge keeps them in \
-                 your local list without sending them."
+                "Changes that have not been sent to AniList will be lost. Keep locally applies \
+                 them to your list here without sending them."
                     .into(),
                 "Clear queue".into(),
             ),
+            Confirm::MergeQueue => (
+                "Keep changes locally?".into(),
+                "They stay in your list on this computer but are not sent to AniList. The next \
+                 sync from AniList brings back AniList's values."
+                    .into(),
+                "Keep locally".into(),
+            ),
             Confirm::ClearHistory => (
                 "Clear history?".into(),
-                "The local history log is deleted. Your list is not affected.".into(),
+                "The local history log is deleted. Your list and anything waiting to sync are \
+                 not affected."
+                    .into(),
                 "Clear history".into(),
             ),
             Confirm::ResetSettings { page, tab } => (
@@ -676,6 +685,11 @@ impl Shell {
             ),
         };
         let is_queue = matches!(confirm, Confirm::ClearQueue);
+        let action_button = if matches!(confirm, Confirm::MergeQueue) {
+            btn_primary(&theme, action)
+        } else {
+            btn_danger(&theme, action)
+        };
         let card =
             dialog_card(&theme)
                 .id("confirm-card")
@@ -698,21 +712,21 @@ impl Shell {
                             }),
                         ))
                         .when(is_queue, |el| {
-                            el.child(btn_ghost(&theme, "Merge").id("confirm-merge").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.confirm = None;
-                                    this.merge_queue(cx);
-                                }),
-                            ))
+                            el.child(
+                                btn_ghost(&theme, "Keep locally")
+                                    .id("confirm-merge")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm = None;
+                                        this.merge_queue(cx);
+                                    })),
+                            )
                         })
-                        .child(
-                            btn_danger(&theme, action)
-                                .id("confirm-ok")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm = None;
-                                    this.run_confirm(confirm.clone(), window, cx);
-                                })),
-                        ),
+                        .child(action_button.id("confirm-ok").on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.confirm = None;
+                                this.run_confirm(confirm.clone(), window, cx);
+                            },
+                        ))),
                 );
         Some(modal("confirm", window.viewport_size(), div().child(card)))
     }
@@ -738,6 +752,7 @@ impl Shell {
                 }
                 cx.notify();
             }),
+            Confirm::MergeQueue => self.merge_queue(cx),
             Confirm::ClearHistory => self.state.update(cx, |s, cx| {
                 if let Err(e) = s.services.store.history_clear() {
                     s.flash(format!("Could not clear history: {e}"), true);

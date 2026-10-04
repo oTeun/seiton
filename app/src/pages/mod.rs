@@ -35,7 +35,6 @@ use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
-use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -185,41 +184,6 @@ pub(crate) fn progress_bar(theme: &Theme, progress: u32, total: Option<u32>) -> 
                 .w(gpui::relative(ratio))
                 .rounded_full()
                 .bg(theme.accent_strong),
-        )
-}
-
-/// A poster card: 2:3 poster, title and a caption line.
-pub(crate) fn card(
-    theme: &Theme,
-    id: impl Into<ElementId>,
-    source: Option<gpui::ImageSource>,
-    width: f32,
-    title: SharedString,
-    caption: SharedString,
-) -> Div {
-    let id: ElementId = id.into();
-    div()
-        .w(px(width))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(poster(theme, id, source, width))
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .line_height(ui_size(17.0))
-                // Two lines, always: captions line up across a row of cards.
-                .h(ui_size(34.0))
-                .overflow_hidden()
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(caption),
         )
 }
 

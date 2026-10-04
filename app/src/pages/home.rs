@@ -19,13 +19,11 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
 
-use super::{card, section_title};
+use super::section_title;
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
 
-/// Search result cards (`anime_card`, shared with the Search page).
-const CARD_W: f32 = 132.0;
 /// Continue watching keeps this many shows (NP-11).
 const SHELF_LIMIT: usize = 20;
 const SHELF_W: f32 = 140.0;
@@ -96,63 +94,6 @@ impl Shell {
             div().px(px(40.0)).pt(px(36.0)).pb(px(44.0)).child(body),
         )
         .into_any_element()
-    }
-
-    pub(crate) fn anime_card(
-        &mut self,
-        theme: &Theme,
-        key: &str,
-        id: AnimeId,
-        title: SharedString,
-        caption: SharedString,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let anime = self
-            .state
-            .read(cx)
-            .row(id)
-            .map(|r| r.anime.clone())
-            .or_else(|| self.pages.search.anime(id));
-        let source = anime.and_then(|a| self.poster_of(&a, cx));
-        let playing = super::list_library::is_playing(self.state.read(cx), id);
-        div()
-            .id(ElementId::from(SharedString::from(format!(
-                "{key}-{}",
-                id.0
-            ))))
-            .cursor_pointer()
-            .rounded(px(8.0))
-            .child(card(
-                theme,
-                ElementId::from(SharedString::from(format!("{key}-poster-{}", id.0))),
-                source,
-                CARD_W,
-                title,
-                caption,
-            ))
-            .when(playing, |el| {
-                el.relative()
-                    .child(super::list_library::playing_badge(theme))
-            })
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                this.select(id, cx);
-                if ev.click_count() >= 1 {
-                    this.open_details(id, cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.open_menu(
-                        ContextMenu {
-                            anime: id,
-                            position: ev.position,
-                        },
-                        cx,
-                    )
-                }),
-            )
-            .into_any_element()
     }
 
     fn home_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {

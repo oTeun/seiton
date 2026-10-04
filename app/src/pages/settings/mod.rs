@@ -597,17 +597,15 @@ impl Shell {
                 .gap(px(1.0))
                 .child(section_title(theme, group).px(px(10.0)).pb(px(4.0)));
             for p in SettingsPage::ALL.into_iter().filter(|p| p.group() == group) {
-                let badge = (p == SettingsPage::Account)
-                    .then(|| {
-                        if sum.failed > 0 {
-                            Some((sum.failed, theme.warning))
-                        } else if sum.waiting > 0 {
-                            Some((sum.waiting, theme.text_faint))
-                        } else {
-                            None
-                        }
-                    })
-                    .flatten();
+                let badge = if p != SettingsPage::Account {
+                    None
+                } else if sum.failed > 0 {
+                    Some((sum.failed, theme.warning))
+                } else if sum.waiting > 0 {
+                    Some((sum.waiting, theme.text_faint))
+                } else {
+                    None
+                };
                 list = list.child(
                     nav_row(theme, p, !searching && p == current)
                         .when_some(badge, |el, (n, color)| {

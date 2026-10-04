@@ -140,7 +140,7 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
         )
         .child(
             div()
-                .max_w(px(360.0))
+                .max_w(px(480.0))
                 .text_center()
                 .text_size(ui_size(layout::TEXT_BODY))
                 .text_color(theme.text_muted)

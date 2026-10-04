@@ -1,6 +1,7 @@
-//! "Find torrents" drawer (spec 9.7, 12, 14.6) and the per-anime torrent search settings
-//! (MEDIA-13, 11.7): provider, smart search, episode/resolution/batch/best-release options,
-//! results with episode previews and multi-select download.
+//! "Find torrents" drawer (spec 9.7, 12, 14.6): provider, smart search with episode and
+//! batch options, results with episode previews and multi-select download. Laid out top to
+//! bottom in the order it is used (issue #50); the per-anime search title (MEDIA-13) is
+//! no longer edited here.
 
 use std::path::PathBuf;
 
@@ -13,26 +14,29 @@ use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
 use seiton_torrent::AnimeLookup as _;
 use seiton_torrent::download::FileSelection;
-use seiton_torrent::filter;
 use seiton_torrent::magnet::TorrentFileEntry;
-use seiton_torrent::repo::AnimePrefs;
 use seiton_torrent::search::{
     DownloadInfo, SmartSearchOptions, TorrentPreview, download_info, provider_settings,
     should_look_for_batches,
 };
 use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
-use seiton_ui::button::{btn_ghost, btn_primary};
-use seiton_ui::dialog::{dialog_card, dialog_title, modal, text_tooltip};
+use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable, text_tooltip};
+use seiton_ui::icons::Icon;
+use seiton_ui::input::text_input;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
-use super::torrents::{caption, checkbox, input_field, labeled, read_input, select_box};
+use super::torrents::{caption, checkbox, read_input, select_box, set_input};
 use super::torrents_filters::new_input;
 use crate::nav::Page;
 use crate::shell::Shell;
 use crate::state::AppState;
+
+/// Provider select value that searches every provider (replaces "Search across providers").
+const ALL_PROVIDERS: &str = "*all";
 
 pub struct FindDrawer {
     media_id: AnimeId,
@@ -41,9 +45,7 @@ pub struct FindDrawer {
     smart: bool,
     query: Entity<InputState>,
     episode: Entity<InputState>,
-    resolution: String,
     batch: bool,
-    best: bool,
     info: DownloadInfo,
     is_movie: bool,
     results: Vec<TorrentPreview>,
@@ -53,13 +55,7 @@ pub struct FindDrawer {
     error: Option<String>,
     destination: Entity<InputState>,
     smart_select: bool,
-    search_title: Entity<InputState>,
-    use_first_synonym: bool,
-    fansub: String,
     generation: u64,
-    /// "Search across providers" (9.7): extra providers after the main one.
-    across: bool,
-    extra: Vec<String>,
     /// Bumped on every query/episode edit; a search runs 500 ms after the last one.
     debounce: u64,
     /// "Select files..." (14.6) for the selected result.
@@ -118,7 +114,6 @@ impl Shell {
             });
             return;
         };
-        let svc = self.state.read(cx).services.torrents.clone();
         let info = download_info(&view, &available, 0);
         let episode = info
             .episodes_to_download
@@ -135,7 +130,6 @@ impl Shell {
             .find(|s| s.id == provider)
             .is_some_and(|s| s.search_url.is_some());
         let smart = provider_settings(&provider, has_search).can_smart_search;
-        let prefs = svc.anime_prefs(id);
         let dest = self.default_destination(id, cx);
         let (in_list, api_client) = {
             let s = self.state.read(cx);
@@ -144,7 +138,12 @@ impl Shell {
                 s.torrent.settings.download.client != seiton_torrent::ClientKind::External,
             )
         };
-        let query = new_input(window, cx, "");
+        let title: SharedString = view.preferred_title.clone().into();
+        let query = {
+            use gpui::AppContext as _;
+            let t = title.clone();
+            cx.new(|cx| InputState::new(window, cx).placeholder(t))
+        };
         let episode_input = new_input(window, cx, &episode.to_string());
         // Query and episode searches are debounced by 500 ms (9.7).
         for input in [&query, &episode_input] {
@@ -157,14 +156,12 @@ impl Shell {
         }
         self.pages.torrents.find = Some(FindDrawer {
             media_id: id,
-            title: view.preferred_title.clone().into(),
+            title,
             provider,
             smart,
             query,
             episode: episode_input,
-            resolution: String::new(),
             batch,
-            best: false,
             is_movie: view.is_movie_or_single_episode(),
             info,
             results: Vec::new(),
@@ -174,12 +171,7 @@ impl Shell {
             error: None,
             destination: new_input(window, cx, &dest.display().to_string()),
             smart_select: false,
-            search_title: new_input(window, cx, &prefs.search_title),
-            use_first_synonym: prefs.use_first_synonym,
-            fansub: filter::fansub_preference_text(&svc.fansub_groups(id)),
             generation: 0,
-            across: false,
-            extra: Vec::new(),
             debounce: 0,
             files: None,
             add_to_list: !in_list,
@@ -258,13 +250,29 @@ impl Shell {
     }
 
     fn run_find(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        let searchable: Vec<(String, bool)> = self
+            .state
+            .read(cx)
+            .torrent
+            .sources
+            .iter()
+            .filter_map(|s| {
+                let p = provider_settings(&s.id, s.search_url.is_some());
+                p.can_search.then(|| (s.id.clone(), p.can_smart_search))
+            })
+            .collect();
         let Some(d) = self.pages.torrents.find.as_mut() else {
             return;
         };
-        let mut providers = vec![d.provider.clone()];
-        if d.across {
-            providers.extend(d.extra.iter().filter(|p| **p != d.provider).cloned());
-        }
+        let providers = if d.provider == ALL_PROVIDERS {
+            // The service checks smart support on the first provider only, so a
+            // smart-capable one leads; the others fall back to a plain search.
+            let mut all = searchable;
+            all.sort_by_key(|(_, smart)| !smart);
+            all.into_iter().map(|(id, _)| id).collect()
+        } else {
+            vec![d.provider.clone()]
+        };
         let req = SearchRequest {
             media_id: d.media_id,
             providers,
@@ -273,8 +281,7 @@ impl Shell {
                 query: d.query.read(cx).value().trim().to_string(),
                 batch: d.batch,
                 episode_number: d.episode.read(cx).value().trim().parse().unwrap_or(0),
-                resolution: d.resolution.clone(),
-                best_releases: d.best,
+                ..SmartSearchOptions::default()
             },
             fresh,
         };
@@ -385,49 +392,47 @@ impl Shell {
             })
             .collect();
         let d = self.pages.torrents.find.as_ref()?;
+        let all = d.provider == ALL_PROVIDERS;
         let can_smart = sources
             .iter()
-            .find(|(id, _, _)| *id == d.provider)
-            .is_some_and(|(_, _, s)| *s);
+            .any(|(id, _, s)| *s && (all || *id == d.provider));
+        let provider_name: SharedString = if all {
+            "All providers".into()
+        } else {
+            sources
+                .iter()
+                .find(|(id, _, _)| *id == d.provider)
+                .map(|(_, n, _)| n.clone())
+                .unwrap_or_else(|| d.provider.clone().into())
+        };
+        let mut provider_options: Vec<(String, SharedString)> = sources
+            .iter()
+            .map(|(id, n, _)| (id.clone(), n.clone()))
+            .collect();
+        if sources.len() > 1 {
+            provider_options.push((ALL_PROVIDERS.to_string(), "All providers".into()));
+        }
+        let smart_ids: Vec<String> = sources
+            .iter()
+            .filter(|(_, _, s)| *s)
+            .map(|(id, _, _)| id.clone())
+            .collect();
         let provider_sel = select_box(
             &theme,
             open.as_deref(),
             "find-provider",
-            180.0,
+            150.0,
             &d.provider,
-            sources
-                .iter()
-                .map(|(id, n, _)| (id.clone(), n.clone()))
-                .collect(),
+            provider_options,
             move |this, v, _, cx| {
-                let smart = provider_settings(&v, true).can_smart_search;
+                let smart = if v == ALL_PROVIDERS {
+                    !smart_ids.is_empty()
+                } else {
+                    smart_ids.contains(&v)
+                };
                 if let Some(d) = this.pages.torrents.find.as_mut() {
                     d.provider = v;
                     d.smart = smart;
-                }
-                this.run_find(false, cx);
-            },
-            cx,
-        );
-        let res_sel = select_box(
-            &theme,
-            open.as_deref(),
-            "find-res",
-            110.0,
-            &d.resolution,
-            [
-                ("", "Any"),
-                ("1080", "1080"),
-                ("720", "720"),
-                ("540", "540"),
-                ("480", "480"),
-            ]
-            .iter()
-            .map(|(v, l)| (v.to_string(), SharedString::from(*l)))
-            .collect(),
-            |this, v, _, cx| {
-                if let Some(d) = this.pages.torrents.find.as_mut() {
-                    d.resolution = v;
                 }
                 this.run_find(false, cx);
             },
@@ -477,64 +482,61 @@ impl Shell {
                 .child(smart_el)
                 .into_any_element()
         };
-        let across_el = switch(
-            "find-across",
-            "Search across providers",
-            d.across,
-            true,
-            |d| d.across = !d.across,
-            cx,
-        );
-        let extra_chips = d.across.then(|| {
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(4.0))
-                .child(caption(&theme, SharedString::new_static("Also search:")))
-                .children(sources.iter().filter(|(id, _, _)| *id != d.provider).map(
-                    |(id, name, _)| {
-                        let on = d.extra.contains(id);
-                        let id2 = id.clone();
-                        if on {
-                            badge_accent(&theme, name.clone())
-                        } else {
-                            badge(&theme, name.clone())
-                        }
-                        .id(ElementId::from(SharedString::from(format!(
-                            "find-extra-{id}"
-                        ))))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(d) = this.pages.torrents.find.as_mut() {
-                                if let Some(p) = d.extra.iter().position(|x| *x == id2) {
-                                    d.extra.remove(p);
-                                } else {
-                                    d.extra.push(id2.clone());
-                                }
-                            }
-                            this.run_find(false, cx);
-                        }))
-                    },
-                ))
-        });
-        let options = div()
+
+        // Header: title and close.
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                dialog_title(&theme, format!("Find torrents · {}", d.title))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(
+                icon_button(&theme, Icon::Close, true)
+                    .id("find-close")
+                    .tooltip(text_tooltip("Close (Esc)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.torrents.find = None;
+                        cx.notify();
+                    })),
+            );
+
+        // Search row: query, provider, Search.
+        let query_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_1().min_w_0().child(text_input(&theme, &d.query)))
+            .child(provider_sel)
+            .child(
+                btn_primary(&theme, "Search")
+                    .id("find-search")
+                    .on_click(cx.listener(|this, _, _, cx| this.run_find(false, cx))),
+            );
+
+        // Filter row: smart search, then its episode and batch options.
+        let filters = div()
             .flex()
             .flex_row()
             .flex_wrap()
-            .items_end()
-            .gap(px(10.0))
-            .child(labeled(&theme, "Provider", provider_sel))
+            .items_center()
+            .gap(px(16.0))
             .child(smart_el)
-            .child(across_el)
             .when(d.smart, |el| {
                 el.child(
                     div()
-                        .w(px(80.0))
-                        .child(input_field(&theme, "Episode", &d.episode)),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(caption(&theme, SharedString::new_static("Episode")))
+                        .child(div().w(px(64.0)).child(text_input(&theme, &d.episode))),
                 )
-                .child(labeled(&theme, "Resolution", res_sel))
                 .child(switch(
                     "find-batch",
                     "Batch",
@@ -543,40 +545,7 @@ impl Shell {
                     |d| d.batch = !d.batch,
                     cx,
                 ))
-                .child(switch(
-                    "find-best",
-                    "Best releases",
-                    d.best,
-                    d.provider == "nyaa",
-                    |d| d.best = !d.best,
-                    cx,
-                ))
             });
-        let query_row = div()
-            .flex()
-            .flex_row()
-            .items_end()
-            .gap(px(8.0))
-            .child(div().flex_1().child(input_field(
-                &theme,
-                if d.smart {
-                    "Query (empty = the anime's titles)"
-                } else {
-                    "Query"
-                },
-                &d.query,
-            )))
-            .child(
-                btn_primary(&theme, "Search")
-                    .id("find-search")
-                    .on_click(cx.listener(|this, _, _, cx| this.run_find(false, cx))),
-            )
-            .child(
-                btn_ghost(&theme, "Refresh")
-                    .id("find-refresh")
-                    .tooltip(text_tooltip("Search again, bypassing the cache"))
-                    .on_click(cx.listener(|this, _, _, cx| this.run_find(true, cx))),
-            );
 
         // Results.
         let mut results = div().flex().flex_col();
@@ -655,12 +624,72 @@ impl Shell {
         } else if let Some(e) = &d.error {
             notice_chip(&theme, true, e.clone()).into_any_element()
         } else if d.results.is_empty() {
-            caption(&theme, "No torrents found.").into_any_element()
+            caption(&theme, format!("No results · {provider_name}")).into_any_element()
         } else if d.stale {
             notice_chip(&theme, false, "Offline: cached results.").into_any_element()
         } else {
-            caption(&theme, format!("{} torrents", d.results.len())).into_any_element()
+            caption(
+                &theme,
+                format!("{} torrents · {provider_name}", d.results.len()),
+            )
+            .into_any_element()
         };
+        let well_header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(hairline(0.08))
+            .child(div().flex_1().min_w_0().child(status))
+            .child(
+                icon_button(&theme, Icon::Sync, true)
+                    .id("find-refresh")
+                    .tooltip(text_tooltip("Search again, bypassing the cache"))
+                    .on_click(cx.listener(|this, _, _, cx| this.run_find(true, cx))),
+            );
+        // The empty state says what was searched and what to try next (issue #50).
+        let empty = (!d.loading && d.error.is_none() && d.results.is_empty()).then(|| {
+            let typed = d.query.read(cx).value().trim().to_string();
+            let what = if !typed.is_empty() {
+                format!("No torrents found for \u{201c}{typed}\u{201d}")
+            } else if d.smart && d.batch {
+                "No batch torrents found for this anime".to_string()
+            } else if d.smart {
+                format!(
+                    "No torrents found for episode {}",
+                    d.episode.read(cx).value().trim()
+                )
+            } else {
+                "No torrents found for this anime's title".to_string()
+            };
+            let hint = match (d.smart, d.batch, all) {
+                (true, true, false) => {
+                    "Try turning Batch or Smart search off, or search All providers."
+                }
+                (true, true, true) => "Try turning Batch or Smart search off.",
+                (true, false, false) => "Try turning Smart search off, or search All providers.",
+                (true, false, true) => "Try turning Smart search off.",
+                (false, _, false) => "Try another query, or search All providers.",
+                (false, _, true) => "Try another query.",
+            };
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .py(px(48.0))
+                .px(px(16.0))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text)
+                        .child(SharedString::from(what)),
+                )
+                .child(caption(&theme, SharedString::new_static(hint)))
+        });
 
         // Download footer (14.6).
         let n = d.selected.len();
@@ -771,11 +800,58 @@ impl Shell {
                     .border_color(hairline(0.08))
                     .child(body)
             });
+        // Destination with a folder picker.
+        let dest_e = d.destination.clone();
+        let destination = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(caption(&theme, SharedString::new_static("Save to")))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(text_input(&theme, &d.destination)),
+                    )
+                    .child(
+                        icon_button(&theme, Icon::Folder, true)
+                            .id("find-browse")
+                            .tooltip(text_tooltip("Choose folder"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Destination".into()),
+                                });
+                                let dest_e = dest_e.clone();
+                                cx.spawn(async move |this, cx| {
+                                    let Ok(Ok(Some(p))) = rx.await else { return };
+                                    let Some(p) = p.into_iter().next() else {
+                                        return;
+                                    };
+                                    let _ = this.update_in(cx, |_, window, cx| {
+                                        set_input(&dest_e, p.display().to_string(), window, cx)
+                                    });
+                                })
+                                .detach();
+                            })),
+                    ),
+            );
         let footer = div()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(input_field(&theme, "Destination", &d.destination))
+            .pt(px(12.0))
+            .border_t_1()
+            .border_color(hairline(0.08))
+            .child(destination)
             .when(can_smart_select, |el| {
                 el.child(switch(
                     "find-smart-select",
@@ -818,16 +894,24 @@ impl Shell {
                         })),
                 )
             });
-        // Pinned below the scrolling body so Close stays reachable in short windows.
+
+        // Actions: the one link that leaves the drawer, and the primary download.
+        let media = d.media_id;
         let actions = div()
             .flex()
             .flex_row()
+            .items_center()
             .gap(px(8.0))
             .child(
-                btn_ghost(&theme, "Close")
-                    .id("find-close")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                btn_ghost(&theme, "Search the feed for this anime")
+                    .id("find-feed")
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.pages.torrents.find = None;
+                        this.pages.torrents.tab = super::torrents::TorTab::Feed;
+                        this.state.update(cx, |s, cx| {
+                            s.services.torrents.search_anime(media);
+                            s.navigate(Page::Torrents, cx);
+                        });
                         cx.notify();
                     })),
             )
@@ -846,134 +930,48 @@ impl Shell {
                 .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
             );
 
-        // MEDIA-13: per-anime search title.
-        let media = d.media_id;
-        let use_first = d.use_first_synonym;
-        let search_title = d.search_title.clone();
-        let prefs =
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .pt(px(8.0))
-                .border_t_1()
-                .border_color(hairline(0.08))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_end()
-                        .gap(px(8.0))
-                        .child(div().flex_1().child(input_field(
-                            &theme,
-                            "Torrent search title (empty = default)",
-                            &search_title,
-                        )))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(checkbox(&theme, use_first).id("find-first-syn").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        if let Some(d) = this.pages.torrents.find.as_mut() {
-                                            d.use_first_synonym = !d.use_first_synonym;
-                                        }
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(caption(&theme, "Use the first alternative title")),
-                        )
-                        .child(btn_ghost(&theme, "Save").id("find-prefs-save").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let title = read_input(&search_title, cx);
-                                let first = this
-                                    .pages
-                                    .torrents
-                                    .find
-                                    .as_ref()
-                                    .is_some_and(|d| d.use_first_synonym);
-                                this.state.update(cx, |s, cx| {
-                                    s.services.torrents.set_anime_prefs(
-                                        media,
-                                        AnimePrefs {
-                                            search_title: title,
-                                            use_first_synonym: first,
-                                        },
-                                    );
-                                    s.torrent_list_changed();
-                                    s.flash("Torrent search title saved.", false);
-                                    cx.notify();
-                                });
-                            }),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(caption(
-                            &theme,
-                            format!("Fansub group preference: {}", d.fansub),
-                        ))
-                        .child(div().flex_1())
-                        .child(
-                            btn_ghost(&theme, "Search the feed for this anime")
-                                .id("find-feed")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pages.torrents.find = None;
-                                    this.pages.torrents.tab = super::torrents::TorTab::Feed;
-                                    this.state.update(cx, |s, cx| {
-                                        s.services.torrents.search_anime(media);
-                                        s.navigate(Page::Torrents, cx);
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            btn_ghost(&theme, "New auto-download rule...")
-                                .id("find-rule")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.pages.torrents.find = None;
-                                    this.state
-                                        .update(cx, |s, cx| s.navigate(Page::Torrents, cx));
-                                    this.open_new_rule(Some(media), None, window, cx);
-                                })),
-                        ),
-                );
-
-        let viewport = window.viewport_size();
-        let body = div()
-            .id("find-body")
+        // Results well: status and refresh on top, the list fills the remaining height.
+        let well = div()
             .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+            .min_h(px(200.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(options)
-            .children(extra_chips)
-            .child(query_row)
-            .child(status)
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(hairline(0.08))
+            .bg(wash(0.02))
+            .overflow_hidden()
+            .child(well_header)
             .child(
                 div()
                     .id("find-results")
-                    .max_h(px(320.0))
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
+                    .children(empty)
                     .child(results),
-            )
-            .child(footer)
-            .child(prefs);
+            );
+
+        let viewport = window.viewport_size();
         let card = dialog_card(&theme)
-            .w(px(780.0))
-            .max_h(viewport.height - px(48.0))
+            .w(px(720.0))
+            .h(viewport.height - px(96.0))
+            .max_h(px(760.0))
             .id("find-card")
-            .child(dialog_title(&theme, format!("Find torrents · {}", d.title)))
-            .child(body)
+            .child(header)
+            .child(query_row)
+            .child(filters)
+            .child(well)
+            .child(footer)
             .child(actions);
-        Some(modal("find-modal", viewport, div().child(card)))
+        Some(modal_dismissable(
+            "find-modal",
+            viewport,
+            div().child(card),
+            cx.listener(|this, _, _, cx| {
+                this.pages.torrents.find = None;
+                cx.notify();
+            }),
+        ))
     }
 }

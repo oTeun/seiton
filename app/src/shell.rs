@@ -325,6 +325,14 @@ impl Render for Shell {
                     cx.notify();
                     return;
                 }
+                // Esc closes the Find torrents drawer; an open select inside it goes first.
+                if this.pages.torrents.find.is_some() {
+                    if this.pages.torrents.open.take().is_none() {
+                        this.pages.torrents.find = None;
+                    }
+                    cx.notify();
+                    return;
+                }
                 if let Some(key) = this.select_open.take() {
                     // SRCH-02: Esc on an open search filter clears it.
                     this.clear_search_filter(key, cx);

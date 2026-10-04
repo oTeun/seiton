@@ -29,7 +29,8 @@ use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
-use super::torrents::{caption, checkbox, quiet_label, read_input, select_box, set_input};
+use super::quiet_label;
+use super::torrents::{caption, checkbox, read_input, select_box, set_input};
 use super::torrents_filters::new_input;
 use crate::nav::Page;
 use crate::shell::Shell;

@@ -103,6 +103,20 @@ pub(crate) fn text_field(
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
 }
 
+/// A grey icon and text for normal states such as offline or waiting to sync: being
+/// offline is not an error, so this is never a warning (shared by the redesigned pages).
+pub(crate) fn quiet_label(theme: &Theme, glyph: Icon, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_muted)
+        .child(icon(glyph).size(px(13.0)).text_color(theme.text_faint))
+        .child(text.into())
+}
+
 /// Icon, headline and hint for a page with nothing to show.
 pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -> Div {
     div()

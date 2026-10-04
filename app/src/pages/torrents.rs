@@ -29,7 +29,7 @@ use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use super::{empty_state, text_field};
+use super::{empty_state, quiet_label, text_field};
 use crate::nav::Page;
 use crate::shell::Shell;
 use crate::state::AppState;
@@ -64,19 +64,6 @@ pub(crate) fn caption(theme: &Theme, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(ui_size(layout::TEXT_SMALL))
         .text_color(theme.text_muted)
-        .child(text.into())
-}
-
-/// A grey icon and text for normal states such as offline or waiting (never a warning).
-pub(crate) fn quiet_label(theme: &Theme, glyph: Icon, text: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(ui_size(layout::TEXT_SMALL))
-        .text_color(theme.text_muted)
-        .child(icon(glyph).size(px(13.0)).text_color(theme.text_faint))
         .child(text.into())
 }
 

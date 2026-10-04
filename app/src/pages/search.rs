@@ -24,7 +24,7 @@ use seiton_ui::theme::{Theme, grey, hairline, ink, layout, wash};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
-use super::empty_state;
+use super::{empty_state, quiet_label};
 use crate::shell::{ContextMenu, Shell};
 
 /// Results per AniList page.
@@ -2101,19 +2101,6 @@ fn segment_button(theme: &Theme, label: &'static str, count: usize, active: bool
                 .text_color(theme.text_faint)
                 .child(count.to_string()),
         )
-}
-
-/// A grey icon and text: offline and local states, which are normal, not warnings.
-fn quiet_label(theme: &Theme, glyph: Icon, text: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(ui_size(layout::TEXT_SMALL))
-        .text_color(theme.text_muted)
-        .child(icon(glyph).size(px(13.0)).text_color(theme.text_faint))
-        .child(text.into())
 }
 
 /// The list status cell of List view: a coloured dot, the status and progress.

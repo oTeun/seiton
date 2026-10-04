@@ -533,7 +533,9 @@ pub fn torrent_follows_rule(
     season_and_episode_match(t, rule, m, strict_season)
 }
 
-/// `isEpisodeAlreadyHandled` (13.6.6).
+/// `isEpisodeAlreadyHandled` (13.6.6), per anime rather than per rule (#37): an item of any
+/// rule for the episode counts, except this rule's own delayed item, which stays open for
+/// upgrades.
 pub fn episode_already_handled(
     episode: u32,
     offset: u32,
@@ -551,9 +553,8 @@ pub fn episode_already_handled(
         return true;
     }
     queued.iter().any(|i| {
-        i.rule_id == rule_id
-            && i.media_id == media
-            && !i.is_delayed
+        i.media_id == media
+            && !(i.rule_id == rule_id && i.is_delayed)
             && (i.episode == episode || alt == Some(i.episode))
     })
 }
@@ -616,8 +617,27 @@ pub struct RunInput<'a> {
     /// Mapping offsets by media.
     pub offsets: &'a HashMap<MediaId, u32>,
     pub items: &'a [AutoDlItem],
+    /// Episode ranges `(media, first, last)` of downloads that are queued, being added or
+    /// already in the client, manual ones included (#37). A batch covers its whole range.
+    pub downloading: &'a [(MediaId, u32, u32)],
     pub strict_season_check: bool,
     pub now: i64,
+}
+
+/// Whether a download in `downloading` already covers `episode` of `media` (or its
+/// offset-adjusted number).
+fn episode_downloading(
+    downloading: &[(MediaId, u32, u32)],
+    media: MediaId,
+    episode: u32,
+    offset: u32,
+) -> bool {
+    let alt = (offset != 0).then(|| episode.saturating_sub(offset));
+    downloading.iter().any(|&(m, lo, hi)| {
+        m == media
+            && ((lo..=hi).contains(&episode)
+                || alt.is_some_and(|a| a > 0 && (lo..=hi).contains(&a)))
+    })
 }
 
 /// Rule media data from the lookup; `None` when the anime is not in the list.
@@ -645,6 +665,8 @@ pub fn rule_media(lookup: &dyn AnimeLookup, id: MediaId, offset: u32) -> Option<
 /// 13.5-13.8: group candidates and decide per (rule, episode).
 pub fn plan_run(input: &RunInput<'_>) -> Vec<Action> {
     let mut actions = Vec::new();
+    // Episodes picked earlier in this run, so two rules for one anime pick it once (#37).
+    let mut planned: HashSet<(MediaId, u32)> = HashSet::new();
     let library = |m: MediaId, e: u32| input.lookup.is_episode_available(m, e);
     for rule in input
         .rules
@@ -673,6 +695,13 @@ pub fn plan_run(input: &RunInput<'_>) -> Vec<Action> {
                 continue;
             };
             if ep == 0
+                || planned.contains(&(rule.media_id, ep))
+                || episode_downloading(
+                    input.downloading,
+                    rule.media_id,
+                    ep,
+                    rule.custom_episode_offset,
+                )
                 || episode_already_handled(
                     ep,
                     rule.custom_episode_offset,
@@ -705,6 +734,7 @@ pub fn plan_run(input: &RunInput<'_>) -> Vec<Action> {
             let Some(best) = select_best_candidate(cands) else {
                 continue;
             };
+            planned.insert((rule.media_id, ep));
             let stored = queued
                 .iter()
                 .find(|i| i.episode == ep && i.rule_id == rule.id);
@@ -1147,10 +1177,14 @@ mod tests {
         };
         assert!(h(5, 0, 1, 1));
         assert!(h(7, 0, 1, 1));
-        assert!(!h(8, 0, 3, 1));
+        // Queued by other rules for the same anime (#37).
+        assert!(h(8, 0, 3, 1));
+        assert!(h(7, 0, 3, 1));
         assert!(!h(10, 0, 1, 1));
         assert!(!h(5, 0, 1, 99));
+        // The rule's own delayed item stays open for upgrades; another rule's blocks.
         assert!(!h(42, 0, 1, 10));
+        assert!(h(42, 0, 2, 10));
         assert!(h(13, 12, 1, 2));
         assert!(h(13, 12, 3, 20));
         assert!(!h(14, 12, 3, 20));
@@ -1199,6 +1233,7 @@ mod tests {
                 lookup: &l,
                 offsets: &HashMap::new(),
                 items,
+                downloading: &[],
                 strict_season_check: true,
                 now,
             })
@@ -1297,5 +1332,64 @@ mod tests {
             .is_empty()
         );
         assert_eq!(next_delay_due(&[item]), Some(600));
+    }
+
+    /// #37: one anime, several rules or releases: each episode is picked once.
+    #[test]
+    fn episode_picked_once() {
+        let l = lookup();
+        let rule = |id: i64| AutoDlRule {
+            id,
+            enabled: true,
+            media_id: MediaId(7),
+            comparison_title: "One Piece".into(),
+            ..Default::default()
+        };
+        let rules = [rule(1), rule(2)];
+        let torrents = [
+            nt("[SubsPlease] One Piece - 1000 (1080p).mkv"),
+            nt("[Erai-raws] One Piece - 1000 [1080p].mkv"),
+            nt("[SubsPlease] One Piece - 1000v2 (1080p).mkv"),
+            nt("[SubsPlease] One Piece - 1001 (1080p).mkv"),
+        ];
+        let run = |items: &[AutoDlItem], downloading: &[(MediaId, u32, u32)]| {
+            let mut eps: Vec<(i64, u32)> = plan_run(&RunInput {
+                rules: &rules,
+                profiles: &[],
+                torrents: &torrents,
+                existing_hashes: &HashSet::new(),
+                lookup: &l,
+                offsets: &HashMap::new(),
+                items,
+                downloading,
+                strict_season_check: true,
+                now: 0,
+            })
+            .into_iter()
+            .map(|a| match a {
+                Action::Download {
+                    rule_id, episode, ..
+                } => (rule_id, episode),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+            eps.sort_unstable();
+            eps
+        };
+        // Two rules, three releases of 1000: one download per episode, by the first rule.
+        assert_eq!(run(&[], &[]), [(1, 1000), (1, 1001)]);
+        // Queued by rule 2 only: rule 1 does not pick it again.
+        let queued = AutoDlItem {
+            rule_id: 2,
+            media_id: MediaId(7),
+            episode: 1000,
+            ..Default::default()
+        };
+        assert_eq!(run(&[queued], &[]), [(1, 1001)]);
+        // Downloading (manual or rule download, not in the library yet).
+        assert_eq!(run(&[], &[(MediaId(7), 1000, 1000)]), [(1, 1001)]);
+        // A batch download covers its whole range; other anime do not count.
+        assert!(run(&[], &[(MediaId(7), 990, 1010)]).is_empty());
+        assert_eq!(run(&[], &[(MediaId(8), 990, 1010)]).len(), 2);
     }
 }

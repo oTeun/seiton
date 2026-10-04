@@ -230,12 +230,11 @@ impl Shell {
         if page == Page::Settings {
             return self.settings_body(&theme, window, cx).into_any_element();
         }
+        // Home draws its own greeting.
+        if page == Page::Home {
+            return self.home_page(cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
-            Page::Home => (
-                "Welcome back".into(),
-                self.home_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::AnimeList(group) => {
                 let n = self.state.read(cx).list_counts[group as usize];
                 (
@@ -284,7 +283,7 @@ impl Shell {
                 self.torrents_body(&theme, window, cx).into_any_element(),
                 true,
             ),
-            Page::Anime(_) | Page::Settings => unreachable!("drawn above"),
+            Page::Home | Page::Anime(_) | Page::Settings => unreachable!("drawn above"),
         };
         let header = div()
             .flex_none()
@@ -387,7 +386,7 @@ impl Shell {
     /// F5 (NAV-07): refresh what the page shows.
     pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
         match self.state.read(cx).page() {
-            Page::Schedule | Page::Home => self.refresh_schedule(true, cx),
+            Page::Schedule => self.refresh_schedule(true, cx),
             Page::Search => self.search_filters_changed(cx),
             Page::Seasons => self.load_season(true, cx),
             Page::Statistics => self.load_stats(cx),
@@ -398,7 +397,7 @@ impl Shell {
             // TOR-06: F5 checks the feed.
             Page::Torrents => self.state.read(cx).services.torrents.check_now(),
             Page::Anime(id) => self.refresh_anime(id, cx),
-            Page::History | Page::Settings | Page::NowPlaying => {
+            Page::Home | Page::History | Page::Settings | Page::NowPlaying => {
                 self.state.read(cx).services.sync.synchronize();
             }
         }

@@ -8,10 +8,11 @@ use gpui::{
     px,
 };
 use seiton_core::{AnimeId, ListStatus};
+use seiton_matching::THRESHOLD_MATCH;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::menu_row;
-use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use crate::shell::Shell;
@@ -43,13 +44,82 @@ fn row(
         .child(label.into())
 }
 
-/// Matcher score as shown next to a candidate (synonym hits score infinity).
-pub fn candidate_score(score: f64) -> String {
-    if score.is_finite() {
-        format!("score {score:.2}")
-    } else {
-        "synonym".into()
+/// How likely a candidate is, from its matcher score (#12). The matcher accepts a match at
+/// [`THRESHOLD_MATCH`]; user synonyms score infinity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+    Synonym,
+}
+
+impl Confidence {
+    pub fn of(score: f64) -> Self {
+        if !score.is_finite() {
+            Confidence::Synonym
+        } else if score >= THRESHOLD_MATCH {
+            Confidence::High
+        } else if score >= THRESHOLD_MATCH / 2.0 {
+            Confidence::Medium
+        } else {
+            Confidence::Low
+        }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Confidence::Low => "Unlikely",
+            Confidence::Medium => "Possible",
+            Confidence::High => "Likely",
+            Confidence::Synonym => "Your synonym",
+        }
+    }
+
+    /// Filled bars of the three-bar meter.
+    fn bars(self) -> usize {
+        match self {
+            Confidence::Low => 1,
+            Confidence::Medium => 2,
+            Confidence::High | Confidence::Synonym => 3,
+        }
+    }
+}
+
+/// Three-bar confidence meter and its label, shown next to a candidate.
+fn confidence_meter(theme: &Theme, score: f64) -> Div {
+    let c = Confidence::of(score);
+    div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .gap(px(2.0))
+                .children((0..3).map(|i| {
+                    div()
+                        .w(px(3.0))
+                        .h(px(5.0 + 3.0 * i as f32))
+                        .rounded(px(1.0))
+                        .bg(if i < c.bars() {
+                            theme.accent_strong
+                        } else {
+                            ink(0.12)
+                        })
+                })),
+        )
+        .child(
+            div()
+                .w(px(76.0))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .child(c.label()),
+        )
 }
 
 impl Shell {
@@ -96,13 +166,7 @@ impl Shell {
                             .text_size(ui_size(layout::TEXT_BODY))
                             .child(title),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .child(candidate_score(score)),
-                    )
+                    .child(confidence_meter(theme, score))
                     .child(
                         btn_ghost(theme, "This is it")
                             .flex_none()
@@ -265,5 +329,21 @@ impl Shell {
                 },
             )),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confidence_levels() {
+        assert_eq!(Confidence::of(f64::INFINITY), Confidence::Synonym);
+        assert_eq!(Confidence::of(THRESHOLD_MATCH), Confidence::High);
+        assert_eq!(Confidence::of(14.2), Confidence::High);
+        assert_eq!(Confidence::of(THRESHOLD_MATCH / 2.0), Confidence::Medium);
+        assert_eq!(Confidence::of(0.83), Confidence::Low);
+        assert_eq!(Confidence::of(-4.0), Confidence::Low);
+        assert_eq!(Confidence::of(0.83).label(), "Unlikely");
     }
 }

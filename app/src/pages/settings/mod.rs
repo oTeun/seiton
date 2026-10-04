@@ -13,6 +13,7 @@ mod library;
 mod list;
 mod network;
 mod playback;
+mod reset;
 mod shortcuts;
 mod torrents;
 mod validate;
@@ -23,6 +24,7 @@ use gpui::{
     px,
 };
 use gpui_base::input::{InputEvent, InputState};
+use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::tabs::{tab, tab_bar};
@@ -37,7 +39,7 @@ pub(crate) use library::LibraryForm;
 pub(crate) use shortcuts::ShortcutsState;
 pub(crate) use torrents::TorSettingsForm;
 
-use crate::shell::Shell;
+use crate::shell::{Confirm, Shell};
 
 /// Width of the settings page list.
 const NAV_WIDTH: f32 = 196.0;
@@ -104,6 +106,15 @@ impl SettingsPage {
             SettingsPage::Shortcuts => Icon::Grid,
             SettingsPage::About => Icon::Info,
         }
+    }
+}
+
+/// "General", or "Torrents > Clients" for a torrent tab (the reset dialog).
+pub(crate) fn reset_title(page: SettingsPage, tab: TorrentTab) -> String {
+    if page == SettingsPage::Torrents {
+        format!("{} \u{203a} {}", page.label(), tab.label())
+    } else {
+        page.label().to_string()
     }
 }
 
@@ -347,6 +358,54 @@ impl Shell {
         results
     }
 
+    /// Put one page (or torrent tab) back to its defaults (after the confirmation).
+    pub(crate) fn reset_settings_page(
+        &mut self,
+        page: SettingsPage,
+        tab: TorrentTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Pending text on other pages is saved first; this page's is replaced.
+        self.commit_settings_fields(window, cx);
+        match page {
+            SettingsPage::Appearance => {
+                crate::appearance::update(&self.state, cx, |a| *a = Default::default())
+            }
+            SettingsPage::Torrents => self.state.update(cx, |s, _| {
+                s.update_torrent_settings(|t| reset::reset_torrents(tab, t))
+            }),
+            _ => {
+                let before = self.state.read(cx).settings.clone();
+                self.update_settings(cx, |s| reset::reset_settings(page, s));
+                let after = self.state.read(cx).settings.clone();
+                self.state.update(cx, |s, cx| {
+                    if before.startup.autostart != after.startup.autostart {
+                        crate::system::set_autostart(s, after.startup.autostart);
+                    }
+                    if before.library.watch_folders != after.library.watch_folders {
+                        s.restart_watcher(cx);
+                    }
+                    if before.library.min_file_size_mb != after.library.min_file_size_mb {
+                        s.scan_library(false, cx);
+                    }
+                    if before.app.title_language != after.app.title_language {
+                        s.reload_list();
+                    }
+                    s.data_version += 1;
+                });
+            }
+        }
+        self.state.update(cx, |s, cx| {
+            s.flash(
+                format!("{} reset to defaults.", reset_title(page, tab)),
+                false,
+            );
+            cx.notify();
+        });
+        self.load_settings_fields(window, cx);
+    }
+
     /// Load the stored values into every settings text field (Settings opened).
     pub(crate) fn load_settings_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = self.state.read(cx).settings.clone();
@@ -435,12 +494,35 @@ impl Shell {
             }));
 
         let content = if words.is_empty() {
-            let mut content = div().flex().flex_col().gap(px(20.0)).pb(px(24.0)).child(
-                div()
-                    .text_size(ui_size(layout::TEXT_TITLE))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(page.label()),
-            );
+            let tab = self.pages.settings.torrent_tab;
+            let title = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_TITLE))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(page.label()),
+                )
+                .when(reset::resettable(page, tab), |el| {
+                    el.child(
+                        btn_ghost(theme, "Reset to defaults")
+                            .id("settings-reset-page")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm = Some(Confirm::ResetSettings { page, tab });
+                                cx.notify();
+                            })),
+                    )
+                });
+            let mut content = div()
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .pb(px(24.0))
+                .child(title);
             if page == SettingsPage::Torrents {
                 content = content.child(self.torrent_tabs(theme, cx));
             }

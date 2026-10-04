@@ -667,6 +667,13 @@ impl Shell {
                 "The local history log is deleted. Your list is not affected.".into(),
                 "Clear history".into(),
             ),
+            Confirm::ResetSettings { page, tab } => (
+                format!("Reset {} to defaults?", settings::reset_title(*page, *tab)).into(),
+                "The settings on this page go back to their defaults. Library folders, rules, \
+                 feeds, filters and passwords are kept."
+                    .into(),
+                "Reset".into(),
+            ),
         };
         let is_queue = matches!(confirm, Confirm::ClearQueue);
         let card =
@@ -701,17 +708,18 @@ impl Shell {
                         .child(
                             btn_danger(&theme, action)
                                 .id("confirm-ok")
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.confirm = None;
-                                    this.run_confirm(confirm.clone(), cx);
+                                    this.run_confirm(confirm.clone(), window, cx);
                                 })),
                         ),
                 );
         Some(modal("confirm", window.viewport_size(), div().child(card)))
     }
 
-    fn run_confirm(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
+    fn run_confirm(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match confirm {
+            Confirm::ResetSettings { page, tab } => self.reset_settings_page(page, tab, window, cx),
             Confirm::Remove { anime, .. } => {
                 self.state.update(cx, |s, cx| s.remove(anime, cx));
             }

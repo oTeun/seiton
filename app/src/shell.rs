@@ -63,9 +63,17 @@ pub struct ContextMenu {
 /// A pending confirmation (UI-12).
 #[derive(Clone, Debug)]
 pub enum Confirm {
-    Remove { anime: AnimeId, title: SharedString },
+    Remove {
+        anime: AnimeId,
+        title: SharedString,
+    },
     ClearQueue,
     ClearHistory,
+    /// Settings > Reset to defaults for one page (#36).
+    ResetSettings {
+        page: crate::pages::settings::SettingsPage,
+        tab: crate::pages::settings::TorrentTab,
+    },
 }
 
 impl Shell {

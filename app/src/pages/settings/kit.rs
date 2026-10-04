@@ -227,7 +227,6 @@ pub(crate) struct Section {
     title: &'static str,
     keywords: &'static str,
     description: Option<SharedString>,
-    meta: Option<AnyElement>,
     notices: Vec<AnyElement>,
     items: Vec<Item>,
     footer: Vec<AnyElement>,
@@ -241,7 +240,6 @@ impl Section {
             title,
             keywords: "",
             description: None,
-            meta: None,
             notices: Vec::new(),
             items: Vec::new(),
             footer: Vec::new(),
@@ -259,12 +257,6 @@ impl Section {
     /// A short line under the heading.
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
         self.description = Some(text.into());
-        self
-    }
-
-    /// Something at the right end of the heading (a chip, a count).
-    pub fn meta(mut self, el: impl IntoElement) -> Self {
-        self.meta = Some(el.into_any_element());
         self
     }
 
@@ -486,14 +478,7 @@ impl Section {
         } else {
             settings_card(theme).children(items)
         };
-        let heading = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(section_title(theme, self.title))
-            .children(self.meta);
+        let heading = section_title(theme, self.title);
         Some(
             div()
                 .flex()

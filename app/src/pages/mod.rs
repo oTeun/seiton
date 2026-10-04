@@ -242,12 +242,11 @@ impl Shell {
         if page == Page::Search {
             return self.search_page(cx);
         }
+        // The schedule's title is the week it shows (AIR-01).
+        if page == Page::Schedule {
+            return self.schedule_page(&theme, window, cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
-            Page::Schedule => (
-                "Airing times of your list".into(),
-                self.schedule_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::Seasons => (
                 "Anime by airing season".into(),
                 self.seasons_body(&theme, cx).into_any_element(),
@@ -278,7 +277,12 @@ impl Shell {
                 self.torrents_body(&theme, window, cx).into_any_element(),
                 true,
             ),
-            Page::Home | Page::Anime(_) | Page::Search | Page::Settings | Page::AnimeList(_) => {
+            Page::Home
+            | Page::Anime(_)
+            | Page::Schedule
+            | Page::Search
+            | Page::Settings
+            | Page::AnimeList(_) => {
                 unreachable!("drawn above")
             }
         };

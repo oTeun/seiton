@@ -1,8 +1,8 @@
 //! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part), one
 //! tab each: discovery (11.1), downloads (11.2) with the advanced values (11.5), clients with
-//! keyring passwords and Test (11.4), filters (11.3, `torrents_filters.rs`) and the torrent
-//! caches (11.6). Everything saves as it changes; text fields when Enter is pressed or they
-//! lose focus (#36).
+//! keyring passwords and Test (11.4) and filters (11.3, `torrents_filters.rs`). The torrent
+//! caches (11.6) are shown under Network & Storage. Everything saves as it changes; text fields
+//! when Enter is pressed or they lose focus (#36).
 
 use gpui::{
     AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
@@ -550,6 +550,71 @@ impl Shell {
         cx.notify();
     }
 
+    /// The torrent caches (11.6), shown under Settings > Network & Storage.
+    pub(super) fn settings_torrent_caches(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let cache = self.pages.torrents.settings.cache.clone();
+        // ---- cache (11.6) ----
+        let stats = cache.unwrap_or_default();
+        let clear = |key: &'static str, what: u8, cx: &mut Context<Self>| {
+            btn_ghost(theme, "Clear")
+                .id(key)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let svc = this.state.read(cx).services.torrents.clone();
+                    match what {
+                        0 => svc.clear_torrent_files(),
+                        1 => svc.archive_clear(),
+                        2 => svc.clear_feed_cache(false),
+                        _ => svc.clear_feed_cache(true),
+                    }
+                    this.pages.torrents.settings.cache = Some(svc.cache_stats());
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        Section::new("Torrent caches")
+            .keywords("clear")
+            .row(
+                theme,
+                "Torrent files",
+                &format!(
+                    "{} item(s), {}",
+                    stats.torrent_files.0,
+                    format_size(stats.torrent_files.1)
+                ),
+                clear("st-clear-files", 0, cx),
+            )
+            .row(
+                theme,
+                "Torrent history",
+                &format!("{} item(s)", stats.history),
+                clear("st-clear-history", 1, cx),
+            )
+            .row(
+                theme,
+                "Torrent feed cache",
+                &format!(
+                    "{} item(s), {}. Offline, this is the only copy of the feed.",
+                    stats.feed_cache.0,
+                    format_size(stats.feed_cache.1)
+                ),
+                clear("st-clear-feeds", 2, cx),
+            )
+            .row(
+                theme,
+                "Torrent search cache",
+                &format!(
+                    "{} item(s), {}",
+                    stats.search_cache.0,
+                    format_size(stats.search_cache.1)
+                ),
+                clear("st-clear-search", 3, cx),
+            )
+    }
+
     /// The sections of every tab, each with its tab.
     pub(super) fn settings_torrents(
         &mut self,
@@ -562,12 +627,11 @@ impl Shell {
         };
         let open = self.pages.torrents.open.clone();
         let f = &self.pages.torrents.settings;
-        let (feed_test, qbt_test, tr_test, message, cache) = (
+        let (feed_test, qbt_test, tr_test, message) = (
             f.feed_test.clone(),
             f.qbt_test.clone(),
             f.tr_test.clone(),
             f.message.clone(),
-            f.cache.clone(),
         );
 
         // ---- discovery (11.1) ----
@@ -1104,63 +1168,6 @@ impl Shell {
                     .into_any_element(),
             );
 
-        // ---- cache (11.6) ----
-        let stats = cache.unwrap_or_default();
-        let clear = |key: &'static str, what: u8, cx: &mut Context<Self>| {
-            btn_ghost(theme, "Clear")
-                .id(key)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let svc = this.state.read(cx).services.torrents.clone();
-                    match what {
-                        0 => svc.clear_torrent_files(),
-                        1 => svc.archive_clear(),
-                        2 => svc.clear_feed_cache(false),
-                        _ => svc.clear_feed_cache(true),
-                    }
-                    this.pages.torrents.settings.cache = Some(svc.cache_stats());
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
-        let caches = Section::new("Torrent caches")
-            .keywords("clear")
-            .row(
-                theme,
-                "Torrent files",
-                &format!(
-                    "{} item(s), {}",
-                    stats.torrent_files.0,
-                    format_size(stats.torrent_files.1)
-                ),
-                clear("st-clear-files", 0, cx),
-            )
-            .row(
-                theme,
-                "Torrent history",
-                &format!("{} item(s)", stats.history),
-                clear("st-clear-history", 1, cx),
-            )
-            .row(
-                theme,
-                "Torrent feed cache",
-                &format!(
-                    "{} item(s), {}. Offline, this is the only copy of the feed.",
-                    stats.feed_cache.0,
-                    format_size(stats.feed_cache.1)
-                ),
-                clear("st-clear-feeds", 2, cx),
-            )
-            .row(
-                theme,
-                "Torrent search cache",
-                &format!(
-                    "{} item(s), {}",
-                    stats.search_cache.0,
-                    format_size(stats.search_cache.1)
-                ),
-                clear("st-clear-search", 3, cx),
-            );
-
         let filters = Section::new("Filters")
             .keywords("filter prefer discard")
             .bare()
@@ -1170,7 +1177,6 @@ impl Shell {
             (TorrentTab::Downloads, downloads),
             (TorrentTab::Clients, clients),
             (TorrentTab::Filters, filters),
-            (TorrentTab::Cache, caches),
         ]
     }
 }

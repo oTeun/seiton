@@ -3,7 +3,7 @@
 //! `crate::appearance::update`.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -14,7 +14,7 @@ use seiton_store::settings::{
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::theme::{Theme, grey, hairline, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
 
@@ -43,6 +43,100 @@ const ACCENTS: [AccentPreset; 7] = [
 impl Shell {
     fn set_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppearanceSettings)) {
         crate::appearance::update(&self.state, cx, f);
+    }
+
+    /// The theme as three picture tiles (System, Light, Dark).
+    fn theme_tiles(
+        &mut self,
+        theme: &Theme,
+        current: ColorScheme,
+        os: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let system = format!("System ({os})");
+        let options: [(ColorScheme, SharedString); 3] = [
+            (ColorScheme::System, system.into()),
+            (ColorScheme::Light, "Light".into()),
+            (ColorScheme::Dark, "Dark".into()),
+        ];
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(16.0))
+            .px(px(20.0))
+            .py(px(20.0))
+            .border_b_1()
+            .border_color(hairline(0.06))
+            .mb(px(-1.0))
+            .children(options.into_iter().map(|(scheme, label)| {
+                let selected = scheme == current;
+                let shot = match scheme {
+                    ColorScheme::Light => mini_window(theme, false),
+                    ColorScheme::Dark => mini_window(theme, true),
+                    ColorScheme::System => div()
+                        .flex()
+                        .flex_row()
+                        .size_full()
+                        .child(mini_window(theme, false).w_1_2())
+                        .child(mini_window(theme, true).w_1_2()),
+                };
+                div()
+                    .id(ElementId::from(SharedString::from(format!(
+                        "theme-tile-{scheme:?}"
+                    ))))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .h(px(76.0))
+                            .w_full()
+                            .rounded(px(9.0))
+                            .overflow_hidden()
+                            .when(selected, |el| el.border_2().border_color(theme.accent))
+                            .when(!selected, |el| {
+                                el.border_1().border_color(theme.border_strong)
+                            })
+                            .child(shot),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(if selected {
+                                theme.text
+                            } else {
+                                theme.text_muted
+                            })
+                            .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_appearance(cx, |a| a.color_scheme = scheme)
+                    }))
+            }))
+    }
+
+    /// A segmented control bound to one appearance field (two or three choices).
+    fn appearance_segmented<T: Copy + PartialEq + 'static>(
+        &mut self,
+        theme: &Theme,
+        key: &'static str,
+        options: &[(T, &'static str)],
+        current: T,
+        set: fn(&mut AppearanceSettings, T),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.segmented(
+            theme,
+            key,
+            options,
+            current,
+            move |this, v, cx| this.set_appearance(cx, |a| set(a, v)),
+            cx,
+        )
     }
 
     /// A select bound to one appearance field.
@@ -227,19 +321,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         let a = self.state.read(cx).settings.appearance.clone();
-        let scheme = self.appearance_select(
-            theme,
-            "color-scheme",
-            &[
-                (ColorScheme::System, "System"),
-                (ColorScheme::Light, "Light"),
-                (ColorScheme::Dark, "Dark"),
-            ],
-            a.color_scheme,
-            |a, v| a.color_scheme = v,
-            cx,
-        );
-        let surface = self.appearance_select(
+        let surface = self.appearance_segmented(
             theme,
             "surface",
             &[
@@ -269,7 +351,7 @@ impl Shell {
             |a, v| a.font_size = v,
             cx,
         );
-        let motion = self.appearance_select(
+        let motion = self.appearance_segmented(
             theme,
             "reduced-motion",
             &[
@@ -301,11 +383,9 @@ impl Shell {
         let font = self.font_picker(theme, &a.font_family, cx);
         let colours = Section::new("Colours")
             .keywords("dark light mode")
-            .row(
-                theme,
-                "Theme",
-                &format!("Light, dark, or follow the system (currently {os})."),
-                scheme,
+            .row_el(
+                format!("Theme light dark system follow (currently {os})"),
+                self.theme_tiles(theme, a.color_scheme, os, cx),
             )
             .row(
                 theme,
@@ -362,4 +442,33 @@ impl Shell {
             );
         vec![colours.footer(preview), text, motion]
     }
+}
+
+/// A tiny picture of the app window in light or dark, for the theme tiles.
+fn mini_window(theme: &Theme, dark: bool) -> Div {
+    let (sidebar, main, line, title) = if dark {
+        (grey(0x1b), grey(0x07), grey(0x2a), grey(0xdd))
+    } else {
+        (grey(0xf2), grey(0xff), grey(0xe4), grey(0x33))
+    };
+    let bar = |w: f32, c: gpui::Hsla| div().h(px(4.0)).w(gpui::relative(w)).rounded(px(2.0)).bg(c);
+    div()
+        .size_full()
+        .flex()
+        .flex_row()
+        .child(div().w(px(18.0)).h_full().bg(sidebar))
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .bg(main)
+                .p(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(bar(0.5, title))
+                .child(bar(0.8, line))
+                .child(bar(0.3, theme.accent))
+                .child(bar(0.65, line)),
+        )
 }

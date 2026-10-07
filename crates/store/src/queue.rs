@@ -361,6 +361,24 @@ impl Store {
         })
     }
 
+    /// Not sent for a reason that is not the item's fault (offline, rate limit): keep the row,
+    /// clear any earlier error and try again at `retry_at`. The attempt does not count, so the
+    /// page shows the change as waiting rather than failed.
+    pub fn queue_postpone(&self, id: i64, retry_at: i64) -> Result<()> {
+        self.write(|tx| {
+            let n = tx.execute(
+                "UPDATE update_queue SET last_error = NULL, next_attempt_at = ?2,
+                        in_flight = 0, in_flight_action = NULL
+                 WHERE id = ?1",
+                params![id, retry_at],
+            )?;
+            if n == 0 {
+                return Err(StoreError::NotFound(format!("queue {id}")));
+            }
+            Ok(())
+        })
+    }
+
     /// Explicit user action only ("Clear queue"). Pending removals are restored locally.
     pub fn queue_clear(&self) -> Result<usize> {
         self.write(|tx| {

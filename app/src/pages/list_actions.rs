@@ -313,7 +313,7 @@ impl Shell {
             .update(cx, |s, cx| s.apply_batch(&ids, &edit, cx));
     }
 
-    fn open_batch_input(
+    pub(crate) fn open_batch_input(
         &mut self,
         kind: BatchInput,
         ids: Vec<AnimeId>,
@@ -424,10 +424,9 @@ impl Shell {
         parse_external_links(&self.state.read(cx).settings.list.external_links)
     }
 
-    /// The list toolbar's "More" menu: export, selection, external links.
+    /// The list toolbar's "More" menu: export and selection.
     pub(crate) fn list_more_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let open = self.select_open == Some("list-more");
-        let links = self.external_links(cx);
         div()
             .relative()
             .child(
@@ -448,7 +447,7 @@ impl Shell {
                         .id(ElementId::from(SharedString::from(key)))
                         .child(label)
                 };
-                let mut card = popover_card(theme)
+                let card = popover_card(theme)
                     .w(px(240.0))
                     .child(
                         item("more-export".into(), "Export as Markdown...".into())
@@ -471,25 +470,6 @@ impl Shell {
                             }),
                         ),
                     );
-                if !links.is_empty() {
-                    card = card
-                        .child(menu_separator())
-                        .child(menu_heading(theme, "External links"));
-                    for (i, link) in links.into_iter().enumerate() {
-                        card = match link {
-                            ExternalLink::Separator => card.child(menu_separator()),
-                            ExternalLink::Link { name, url } => {
-                                card.child(item(format!("more-link-{i}"), name.into()).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.select_open = None;
-                                        cx.open_url(&url);
-                                        cx.notify();
-                                    }),
-                                ))
-                            }
-                        };
-                    }
-                }
                 el.child(float(
                     "list-more-menu",
                     card,
@@ -506,7 +486,7 @@ impl Shell {
             && self.pages.list.selection.contains(anime)
     }
 
-    /// Extra rows of the single-anime context menu: search links, external links, copy.
+    /// Extra rows of the single-anime context menu: search links and copy.
     pub(crate) fn menu_extra_rows(
         &self,
         card: Div,

@@ -68,6 +68,8 @@ pub enum Confirm {
         title: SharedString,
     },
     ClearQueue,
+    /// HIST-03 "Keep locally": apply the queue to the local list without sending it.
+    MergeQueue,
     ClearHistory,
     /// Settings > Reset to defaults for one page (#36).
     ResetSettings {

@@ -416,6 +416,9 @@ async fn offline_queue_survives_and_drains_after_probe() {
     assert_eq!(saves(&h), ["save:1"]);
     assert_eq!(h.svc.connectivity(), Connectivity::Offline);
     assert_eq!(h.store.queue_len().unwrap(), 2);
+    // Offline is waiting, not a failure: no error is recorded on the item.
+    let q = h.store.queue_item(AnimeId(1)).unwrap().unwrap();
+    assert_eq!((q.last_error, q.attempts), (None, 0));
 
     // Probes back off: 15 s, then 30 s. Come back online in between.
     advance(20).await; // probe at +15 failed

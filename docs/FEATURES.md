@@ -42,7 +42,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-01 [CORE] Shell layout: unified custom titlebar, resizable animated sidebar, main content as inset rounded card over glass (ZER shell, PANEL_RADIUS 10).
 - UI-02 [CORE] Frosted-glass surfaces via zeronsh/zui gpui fork (BackdropBlur, EdgeFade); Linux window opaque (GLASS_ALPHA 1.0), macOS/Windows 0.80.
 - UI-03 [CORE] Zeron Dark token set (oklch neutrals, indigo accent, danger/warning/success, ink/hairline/wash helpers, layout constants).
-- UI-04 [CORE] Typography: bundled Geist + Geist Mono (16 TTF, OFL), rem-based sizes, fallback fonts per OS.
+- UI-04 [CORE] Typography: bundled Geist + Geist Mono (16 TTF, OFL), optional bundled Libron (OFL), rem-based sizes, fallback fonts per OS.
 - UI-05 [CORE] Solar icon set (CC BY 4.0, tinted SVG), replaces Taiga Material Symbols; only icons Seiton needs.
 - UI-06 [CORE] Motion: cubic-bezier evaluator, presets (hover fade 150 ms, menu, dialog, collapse, tab slide), animated sidebar width.
 - UI-07 [CORE] Component recipes as free fns over Theme: buttons (ghost/primary/danger), inputs, toggle switch, select/dropdown, menu rows, popover card, modal + scrim, tooltip, tabs, badges.

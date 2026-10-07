@@ -1,10 +1,12 @@
 //! Bundled Geist and Geist Mono (SIL OFL 1.1, see `assets/fonts/Geist-OFL.txt`), the
-//! user's UI font choice and base size (UI-18).
+//! optional bundled Libron (SIL OFL 1.1, see `assets/fonts/Libron-OFL.txt`), the user's UI
+//! font choice and base size (UI-18).
 //!
 //! Text sizes are rem based: [`ui_size`] takes the Zeron px value at the default base of
 //! 16 and the window's rem size (`window.set_rem_size`, from [`Typography::base_size`])
 //! scales every label at once. Weights used across the UI are NORMAL, MEDIUM and
-//! SEMIBOLD; italics are not bundled.
+//! SEMIBOLD; italics are not bundled. Libron ships only Regular and Bold, so MEDIUM
+//! renders as Regular and SEMIBOLD as Bold.
 
 use std::borrow::Cow;
 
@@ -14,12 +16,14 @@ use gpui::{App, Global, Rems, SharedString, Styled, rems};
 pub const UI_FONT: &str = "Geist";
 /// Monospace family name.
 pub const MONO_FONT: &str = "Geist Mono";
+/// Bundled alternative UI family (<https://github.com/nicoverbruggen/libron>).
+pub const LIBRON_FONT: &str = "Libron";
 /// gpui's name for the platform UI font (Segoe UI on Windows).
 pub const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 /// The design base size; layout px constants are quoted at this size.
 pub const DEFAULT_BASE_SIZE: f32 = 16.0;
 
-const FACES: [&[u8]; 8] = [
+const FACES: [&[u8]; 10] = [
     include_bytes!("../assets/fonts/Geist.ttf"),
     include_bytes!("../assets/fonts/Geist-Medium.ttf"),
     include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
@@ -28,6 +32,8 @@ const FACES: [&[u8]; 8] = [
     include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
     include_bytes!("../assets/fonts/GeistMono-SemiBold.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/Libron.ttf"),
+    include_bytes!("../assets/fonts/Libron-Bold.ttf"),
 ];
 
 /// Register the bundled faces with gpui's text system. Failure is logged, not
@@ -35,7 +41,7 @@ const FACES: [&[u8]; 8] = [
 pub fn register_fonts(cx: &App) {
     let fonts = FACES.iter().map(|face| Cow::Borrowed(*face)).collect();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        tracing::warn!(error = %err, "failed to register bundled Geist fonts");
+        tracing::warn!(error = %err, "failed to register bundled fonts");
     }
 }
 
@@ -96,17 +102,25 @@ pub fn family_label(family: &str) -> &str {
     }
 }
 
-/// Families a user can pick: Geist and System UI first, then installed families
-/// (hidden `.`-prefixed names and the mono face dropped), sorted and deduplicated.
+/// Families a user can pick: Geist, Libron and System UI first, then installed families
+/// (hidden `.`-prefixed names and the bundled faces dropped), sorted and deduplicated.
 pub fn font_choices(installed: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut rest: Vec<String> = installed
         .into_iter()
         .map(|f| f.trim().to_string())
-        .filter(|f| !f.is_empty() && !f.starts_with('.') && f != UI_FONT && f != MONO_FONT)
+        .filter(|f| {
+            !f.is_empty()
+                && !f.starts_with('.')
+                && ![UI_FONT, MONO_FONT, LIBRON_FONT].contains(&f.as_str())
+        })
         .collect();
     rest.sort_by_key(|f| f.to_lowercase());
     rest.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let mut out = vec![String::new(), SYSTEM_UI_FONT.to_string()];
+    let mut out = vec![
+        String::new(),
+        LIBRON_FONT.to_string(),
+        SYSTEM_UI_FONT.to_string(),
+    ];
     out.extend(rest);
     out
 }
@@ -148,14 +162,16 @@ mod tests {
                 "arial",
                 "Geist",
                 "Geist Mono",
+                "Libron",
                 "Arial",
                 "",
             ]
             .map(String::from),
         );
-        assert_eq!(got, ["", SYSTEM_UI_FONT, "arial", "Segoe UI"]);
+        assert_eq!(got, ["", LIBRON_FONT, SYSTEM_UI_FONT, "arial", "Segoe UI"]);
         assert_eq!(family_label(""), "Geist (default)");
         assert_eq!(family_label(SYSTEM_UI_FONT), "System UI");
+        assert_eq!(family_label(LIBRON_FONT), "Libron");
         assert_eq!(family_label("Arial"), "Arial");
     }
 }

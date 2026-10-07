@@ -402,7 +402,7 @@ impl Shell {
         let text = Section::new("Text").keywords("font size").row(
             theme,
             "Font",
-            "Geist ships with Seiton; System UI uses the Windows font.",
+            "Geist and Libron ship with Seiton; System UI uses the Windows font.",
             font,
         );
         let text = text.row(

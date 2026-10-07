@@ -60,6 +60,14 @@ Copyright 2024 The Geist Project Authors (<https://github.com/vercel/geist-font>
 `crates/ui/assets/fonts/`. Licensed under the SIL Open Font License, Version 1.1; the full text is
 in `crates/ui/assets/fonts/Geist-OFL.txt` and at <https://openfontlicense.org>.
 
+## Libron font (SIL OFL 1.1)
+
+Libron (c) 2026 Nico Verbruggen (<https://github.com/nicoverbruggen/libron>), with Reserved Font
+Name Libron; based on Readerly (c) 2026 Nico Verbruggen and Newsreader (c) 2020 The Newsreader
+Project Authors. Regular and Bold from release v0.30 are embedded unmodified from
+`crates/ui/assets/fonts/`. Licensed under the SIL Open Font License, Version 1.1; the full text is
+in `crates/ui/assets/fonts/Libron-OFL.txt`.
+
 ## Solar Icons (CC BY 4.0)
 
 Most icons in `crates/ui/assets/icons/` are from **Solar Icons** (Linear weight) by **480 Design /

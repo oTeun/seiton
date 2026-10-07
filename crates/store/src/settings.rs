@@ -431,7 +431,7 @@ pub struct AppearanceSettings {
     pub color_scheme: ColorScheme,
     pub accent: AccentPreset,
     pub surface: SurfaceStyle,
-    /// UI font family; empty = bundled Geist, `.SystemUIFont` = the OS UI font (UI-18).
+    /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
     /// UI base size in px (rem), 12-20; 16 is the design size (UI-18).
     pub font_size: u8,

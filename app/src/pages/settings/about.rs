@@ -15,6 +15,7 @@ const SOURCE_URL: &str = "https://github.com/oTeun/seiton";
 const NOTICES: &str = include_str!("../../../../THIRD_PARTY_NOTICES.md");
 const LICENSE: &str = include_str!("../../../../LICENSE");
 const FONT_LICENSE: &str = include_str!("../../../../crates/ui/assets/fonts/Geist-OFL.txt");
+const LIBRON_LICENSE: &str = include_str!("../../../../crates/ui/assets/fonts/Libron-OFL.txt");
 
 /// The notices plus the licence texts they refer to, as one plain-text file.
 fn notices_text() -> String {
@@ -22,6 +23,8 @@ fn notices_text() -> String {
         "Seiton {VERSION}\n\n{NOTICES}\n\n\
          ---------------------------------------------------------------------------\n\
          Geist fonts: SIL Open Font License 1.1\n\n{FONT_LICENSE}\n\n\
+         ---------------------------------------------------------------------------\n\
+         Libron font: SIL Open Font License 1.1\n\n{LIBRON_LICENSE}\n\n\
          ---------------------------------------------------------------------------\n\
          Seiton: GNU General Public License v3.0 or later\n\n{LICENSE}"
     )

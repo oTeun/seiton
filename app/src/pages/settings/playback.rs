@@ -1,7 +1,9 @@
-//! Settings > Playback: the mpv executable, IPC name and arguments (SET-MPV-01) and adding
-//! the IPC server to mpv.conf (DET-18).
+//! Settings > Playback: the mpv executable, IPC name and arguments (SET-MPV-01), adding the
+//! IPC server to mpv.conf (DET-18), recognition and the list update triggers
+//! (SET-REC-01..03), and what happens after an episode is recognized (SET-REC-04, NP-13).
 
 use gpui::{Context, InteractiveElement as _, IntoElement as _, StatefulInteractiveElement as _};
+use seiton_store::settings::EpisodeAhead;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::Theme;
 
@@ -47,16 +49,37 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
+        let s = self.state.read(cx).settings.clone();
         let f = &self.pages.settings.more;
         let (mpv_path, mpv_ipc, mpv_args) =
             (f.mpv_path.clone(), f.mpv_ipc.clone(), f.mpv_args.clone());
+        let (poll, delay, percent) = (f.poll.clone(), f.delay.clone(), f.percent.clone());
+        let format = self.pages.library_settings.notify_format.clone();
+
+        // ---- mpv ----
+        let (advanced_open, advanced) = self.fold_trigger("playback-mpv-advanced", cx);
         let mpv = Section::new("mpv")
             .keywords("player video")
-            .row(
+            .stacked(
                 theme,
                 "mpv executable",
                 "Leave empty to use mpv from PATH.",
                 self.path_field(theme, &mpv_path, false, cx)
+                    .into_any_element(),
+            )
+            .stacked(
+                theme,
+                "Extra arguments",
+                "Passed to mpv when Seiton starts playback.",
+                self.field(theme, &mpv_args, None).into_any_element(),
+            )
+            .row(
+                theme,
+                "Detect mpv you start yourself",
+                "Adds the IPC server to mpv.conf so Seiton also sees mpv started outside Seiton.",
+                btn_ghost(theme, "Add to mpv.conf")
+                    .id("mpv-conf")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_to_mpv_conf(cx)))
                     .into_any_element(),
             )
             .row(
@@ -65,21 +88,175 @@ impl Shell {
                 "Pipe (Windows) or socket name Seiton connects to.",
                 self.field(theme, &mpv_ipc, Some(220.0)).into_any_element(),
             )
+            .advanced()
             .row(
                 theme,
-                "Extra arguments",
-                "Passed to mpv when Seiton starts playback.",
-                self.field(theme, &mpv_args, None).into_any_element(),
+                "Check for mpv every (seconds)",
+                "How often Seiton looks for a running mpv, 1-60.",
+                self.field(theme, &poll, Some(90.0)).into_any_element(),
+            )
+            .advanced()
+            .fold(advanced_open, "Advanced", None, advanced);
+
+        // ---- updating the list (moved from Library) ----
+        let on = s.recognition.detection_enabled;
+        let updating = Section::new("Updating your list")
+            .keywords("recognition mpv update list watched detect")
+            .row(
+                theme,
+                "Detect media playing in mpv",
+                "Seiton recognizes episodes you play in mpv and updates your list.",
+                self.setting_toggle(
+                    theme,
+                    "rec-enabled",
+                    on,
+                    |s, v| s.recognition.detection_enabled = v,
+                    cx,
+                ),
+            )
+            .sub(
+                theme,
+                "Update after watching (percent)",
+                "Update the list once this much of the episode was watched.",
+                self.field(theme, &percent, Some(90.0)).into_any_element(),
+                on,
+            )
+            .sub(
+                theme,
+                "Or after (seconds)",
+                "Optional countdown that also updates; empty is off, 0 updates at once.",
+                self.field(theme, &delay, Some(90.0)).into_any_element(),
+                on,
+            )
+            .sub(
+                theme,
+                "Wait for mpv to close",
+                "Update only after the player is closed.",
+                self.setting_toggle(
+                    theme,
+                    "rec-wait-close",
+                    s.recognition.wait_for_close,
+                    |s, v| s.recognition.wait_for_close = v,
+                    cx,
+                ),
+                on,
+            )
+            .sub(
+                theme,
+                "Pause the countdown while paused",
+                "Stop counting down while playback is paused.",
+                self.setting_toggle(
+                    theme,
+                    "rec-pause",
+                    s.recognition.pause_countdown_while_paused,
+                    |s, v| s.recognition.pause_countdown_while_paused = v,
+                    cx,
+                ),
+                on,
+            )
+            .sub(
+                theme,
+                "Ask before updating",
+                "Show Update / Cancel instead of updating automatically.",
+                self.setting_toggle(
+                    theme,
+                    "rec-confirm",
+                    s.recognition.ask_confirmation,
+                    |s, v| s.recognition.ask_confirmation = v,
+                    cx,
+                ),
+                on,
+            )
+            .sub(
+                theme,
+                "Ignore files outside library folders",
+                "Only update for files inside your library folders.",
+                self.setting_toggle(
+                    theme,
+                    "rec-library-only",
+                    s.recognition.ignore_outside_library,
+                    |s, v| s.recognition.ignore_outside_library = v,
+                    cx,
+                ),
+                on,
+            )
+            .sub(
+                theme,
+                "Episode ahead of the next one",
+                "When the playing episode skips ahead of your progress.",
+                self.choice(
+                    theme,
+                    "rec-ahead",
+                    &[
+                        (EpisodeAhead::Confirm, "Ask to confirm"),
+                        (EpisodeAhead::Allow, "Update anyway"),
+                        (EpisodeAhead::Ignore, "Ignore"),
+                    ],
+                    s.recognition.episode_ahead,
+                    |s, v| s.recognition.episode_ahead = v,
+                    cx,
+                ),
+                on,
+            );
+
+        // ---- after recognizing (moved from General) ----
+        let after = Section::new("After recognizing an episode")
+            .keywords("notification notify window")
+            .row(
+                theme,
+                "Recognized episodes",
+                "Show a notification for each episode Seiton recognizes.",
+                self.setting_toggle(
+                    theme,
+                    "rec-notify-ok",
+                    s.recognition.notify_recognized,
+                    |s, v| s.recognition.notify_recognized = v,
+                    cx,
+                ),
+            )
+            .sub_stacked(
+                theme,
+                "Notification text",
+                "%title%, %episode%, %total%, %group%, %resolution% and %file% are replaced.",
+                self.field(theme, &format, None).into_any_element(),
+                s.recognition.notify_recognized,
             )
             .row(
                 theme,
-                "mpv started elsewhere",
-                "Add the IPC server to mpv.conf so Seiton also sees mpv you start yourself.",
-                btn_ghost(theme, "Add to mpv.conf")
-                    .id("mpv-conf")
-                    .on_click(cx.listener(|this, _, _, cx| this.add_to_mpv_conf(cx)))
-                    .into_any_element(),
+                "Unrecognized media",
+                "Show a notification when a playing file matches nothing on your list.",
+                self.setting_toggle(
+                    theme,
+                    "rec-notify-fail",
+                    s.recognition.notify_not_recognized,
+                    |s, v| s.recognition.notify_not_recognized = v,
+                    cx,
+                ),
+            )
+            .row(
+                theme,
+                "Show Seiton when recognized",
+                "Bring the window forward to the now-playing bar.",
+                self.setting_toggle(
+                    theme,
+                    "rec-show-ok",
+                    s.recognition.show_on_recognized,
+                    |s, v| s.recognition.show_on_recognized = v,
+                    cx,
+                ),
+            )
+            .row(
+                theme,
+                "Show Seiton when not recognized",
+                "Bring the window forward to pick the right anime.",
+                self.setting_toggle(
+                    theme,
+                    "rec-show-fail",
+                    s.recognition.show_on_not_recognized,
+                    |s, v| s.recognition.show_on_not_recognized = v,
+                    cx,
+                ),
             );
-        vec![mpv]
+        vec![mpv, updating, after]
     }
 }

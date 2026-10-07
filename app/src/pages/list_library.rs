@@ -1,5 +1,5 @@
 //! Anime List decorations from the library (LIST-11, LIST-12, SET-APP-04), kept out of
-//! `list.rs`: the progress bar with "in library" and "aired" segments, the row highlight for
+//! `list.rs`: the progress bar with "in library" and "aired" segments, the "Play N" pill for
 //! anime whose next episode is available, and floating those rows to the top.
 
 use std::sync::Arc;
@@ -10,7 +10,8 @@ use seiton_ui::theme::{Theme, ink};
 
 use crate::state::{AppState, Row};
 
-/// LIST-12: the row's next episode is in the library (and highlighting is on).
+/// LIST-12: the row's next episode is in the library (and highlighting is on): the row shows
+/// a "Play N" pill.
 pub(crate) fn highlight_row(state: &AppState, row: &Row) -> bool {
     state.settings.library.highlight_available && is_next_available(state, row)
 }
@@ -62,11 +63,6 @@ pub(crate) fn playing_badge(theme: &Theme) -> Div {
         )
 }
 
-/// Background of a highlighted row.
-pub(crate) fn highlight_bg(theme: &Theme) -> gpui::Hsla {
-    theme.accent_wash
-}
-
 /// LIST-11: the progress bar's library and airing segments, `None` for the plain bar. Split
 /// from [`library_progress_bar`] so rows can read the state before borrowing `cx` mutably.
 pub(crate) fn progress_segments(state: &AppState, row: &Row) -> Option<BarSegments> {
@@ -106,11 +102,13 @@ pub(crate) fn library_progress_bar(
     let Some(s) = segments else {
         return super::progress_bar(theme, row.entry.progress, row.anime.total_episodes());
     };
+    // Same legend as the anime page's episode strip: filled = watched, outlined = in the
+    // library, grey = aired.
     let mut bar = div()
         .flex_1()
-        .h(px(4.0))
+        .h(px(5.0))
         .rounded_full()
-        .bg(ink(0.08))
+        .bg(ink(0.06))
         .relative()
         .overflow_hidden();
     if s.aired > 0.0 {
@@ -121,7 +119,7 @@ pub(crate) fn library_progress_bar(
                 .left_0()
                 .h_full()
                 .w(gpui::relative(s.aired))
-                .bg(ink(0.12)),
+                .bg(ink(0.10)),
         );
     }
     for &(a, b) in &s.available {
@@ -132,7 +130,9 @@ pub(crate) fn library_progress_bar(
                 .h_full()
                 .left(gpui::relative(a))
                 .w(gpui::relative(b - a))
-                .bg(theme.accent.opacity(0.45)),
+                .rounded(px(1.0))
+                .border_1()
+                .border_color(theme.accent.opacity(0.45)),
         );
     }
     bar.child(
@@ -143,6 +143,6 @@ pub(crate) fn library_progress_bar(
             .h_full()
             .w(gpui::relative(s.watched))
             .rounded_full()
-            .bg(theme.accent_strong),
+            .bg(theme.accent),
     )
 }

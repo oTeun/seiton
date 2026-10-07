@@ -29,6 +29,7 @@ use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
+use super::quiet_label;
 use super::torrents::{caption, checkbox, read_input, select_box, set_input};
 use super::torrents_filters::new_input;
 use crate::nav::Page;
@@ -564,7 +565,7 @@ impl Shell {
                 badges = badges.child(badge_success(&theme, "Best"));
             }
             if t.confirmed {
-                badges = badges.child(badge_success(&theme, "Confirmed"));
+                badges = badges.child(badge_accent(&theme, "Confirmed"));
             }
             if let Some(e) = p.episode {
                 badges = badges.child(badge(&theme, format!("Ep {e}")));
@@ -575,9 +576,9 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .px(px(6.0))
-                    .py(px(5.0))
+                    .gap(px(10.0))
+                    .px(px(10.0))
+                    .py(px(9.0))
                     .border_b_1()
                     .border_color(hairline(0.05))
                     .cursor_pointer()
@@ -626,7 +627,8 @@ impl Shell {
         } else if d.results.is_empty() {
             caption(&theme, format!("No results · {provider_name}")).into_any_element()
         } else if d.stale {
-            notice_chip(&theme, false, "Offline: cached results.").into_any_element()
+            // Offline is a normal state: grey, not the red chip (redesign).
+            quiet_label(&theme, Icon::Cloud, "Offline · cached results").into_any_element()
         } else {
             caption(
                 &theme,

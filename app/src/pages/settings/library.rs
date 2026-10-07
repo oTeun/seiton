@@ -1,6 +1,6 @@
 //! Settings > Library: folders (SET-LIB-01), scanning and watching (LIBR-05/07, SET-LIB-02),
-//! minimum file size (SET-ADV-02), recognition and list update triggers (SET-REC-01..03) and
-//! matching / episode rules (MATCH-17).
+//! minimum file size (SET-ADV-02) and matching / episode rules (MATCH-17). Recognition and the
+//! list update triggers (SET-REC-01..03) are under Playback.
 
 use gpui::{
     AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_base::input::InputState;
 use seiton_store::Settings;
-use seiton_store::settings::{DEFAULT_NOTIFY_FORMAT, EpisodeAhead, HydrationRule, MatchRule};
+use seiton_store::settings::{DEFAULT_NOTIFY_FORMAT, HydrationRule, MatchRule};
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::Icon;
@@ -20,7 +20,7 @@ use super::kit::{Section, card_actions, card_hint};
 use super::{bind, validate};
 use crate::shell::Shell;
 
-/// Text fields of the page (and the notification text on General).
+/// Text fields of the page (and the notification text on Playback).
 pub struct LibraryForm {
     pub rescan: Entity<InputState>,
     pub min_size: Entity<InputState>,
@@ -228,8 +228,6 @@ impl Shell {
             f.hyd_kind.clone(),
         );
         let error = f.error.clone();
-        let more = &self.pages.settings.more;
-        let (poll, delay, percent) = (more.poll.clone(), more.delay.clone(), more.percent.clone());
 
         // ---- folders ----
         let mut folders = Section::new("Folders").keywords("library add remove");
@@ -315,105 +313,6 @@ impl Shell {
                 "Minimum file size (MiB)",
                 "Smaller video files are treated as samples and skipped.",
                 self.field(theme, &min_size, Some(90.0)).into_any_element(),
-            );
-
-        // ---- recognition ----
-        let recognition = Section::new("Recognition")
-            .keywords("mpv update list watched detect")
-            .row(
-                theme,
-                "Detect media playing in mpv",
-                "Seiton recognizes episodes you play in mpv and updates your list.",
-                self.setting_toggle(
-                    theme,
-                    "rec-enabled",
-                    s.recognition.detection_enabled,
-                    |s, v| s.recognition.detection_enabled = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Update after watching (percent)",
-                "Update the list once this much of the episode was watched.",
-                self.field(theme, &percent, Some(90.0)).into_any_element(),
-            )
-            .row(
-                theme,
-                "Or after (seconds)",
-                "Optional countdown that also updates; empty is off, 0 updates at once.",
-                self.field(theme, &delay, Some(90.0)).into_any_element(),
-            )
-            .row(
-                theme,
-                "Check for mpv every (seconds)",
-                "How often Seiton looks for a running mpv, 1-60.",
-                self.field(theme, &poll, Some(90.0)).into_any_element(),
-            )
-            .row(
-                theme,
-                "Wait for mpv to close",
-                "Update only after the player is closed.",
-                self.setting_toggle(
-                    theme,
-                    "rec-wait-close",
-                    s.recognition.wait_for_close,
-                    |s, v| s.recognition.wait_for_close = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Pause the countdown while paused",
-                "Stop counting down while playback is paused.",
-                self.setting_toggle(
-                    theme,
-                    "rec-pause",
-                    s.recognition.pause_countdown_while_paused,
-                    |s, v| s.recognition.pause_countdown_while_paused = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Ask before updating",
-                "Show Update / Cancel instead of updating automatically.",
-                self.setting_toggle(
-                    theme,
-                    "rec-confirm",
-                    s.recognition.ask_confirmation,
-                    |s, v| s.recognition.ask_confirmation = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Ignore files outside library folders",
-                "Only update for files inside your library folders.",
-                self.setting_toggle(
-                    theme,
-                    "rec-library-only",
-                    s.recognition.ignore_outside_library,
-                    |s, v| s.recognition.ignore_outside_library = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Episode ahead of the next one",
-                "When the playing episode skips ahead of your progress.",
-                self.choice(
-                    theme,
-                    "rec-ahead",
-                    &[
-                        (EpisodeAhead::Confirm, "Ask to confirm"),
-                        (EpisodeAhead::Allow, "Update anyway"),
-                        (EpisodeAhead::Ignore, "Ignore"),
-                    ],
-                    s.recognition.episode_ahead,
-                    |s, v| s.recognition.episode_ahead = v,
-                    cx,
-                ),
             );
 
         // ---- rules ----
@@ -520,7 +419,21 @@ impl Shell {
                 .into_any_element(),
         );
 
-        vec![folders, scanning, recognition, rules]
+        // Most people never need rules: the whole section folds away.
+        let count = s.library.match_rules.len() + s.library.hydration_rules.len();
+        let (rules_open, rules_trigger) = self.fold_trigger("library-rules", cx);
+        let rules = rules.all_advanced().fold(
+            rules_open,
+            "Matching and episode rules",
+            Some(match count {
+                0 => "None yet".to_string(),
+                1 => "1 rule".to_string(),
+                n => format!("{n} rules"),
+            }),
+            rules_trigger,
+        );
+
+        vec![folders, scanning, rules]
     }
 }
 

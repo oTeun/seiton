@@ -1,5 +1,6 @@
-//! Settings > General: title language, startup and tray (SET-APP-08, SHELL-09/12), every
-//! notification switch (AIR-06, SYNC-11/12, SET-REC-04, NP-13) and adult content.
+//! Settings > General: title language, startup and tray (SET-APP-08, SHELL-09/12), the airing,
+//! sync and torrent notifications (AIR-06, SYNC-11/12) and adult content. Notifications about
+//! recognized episodes (SET-REC-04, NP-13) are under Playback.
 
 use gpui::{Context, InteractiveElement as _, IntoElement as _, StatefulInteractiveElement as _};
 use seiton_core::TitleLanguage;
@@ -17,7 +18,7 @@ impl Shell {
     ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
 
-        let language = self.choice_then(
+        let language = self.segmented(
             theme,
             "title-language",
             &[
@@ -26,9 +27,9 @@ impl Shell {
                 (TitleLanguage::Native, "Native"),
             ],
             s.app.title_language,
-            |s, v| s.app.title_language = v,
-            // The list caches display titles.
-            |this, cx| {
+            |this, v, cx| {
+                this.update_settings(cx, |s| s.app.title_language = v);
+                // The list caches display titles.
                 this.state.update(cx, |s, cx| {
                     s.reload_list();
                     cx.notify();
@@ -109,8 +110,8 @@ impl Shell {
                 ),
             );
 
-        let format = self.pages.library_settings.notify_format.clone();
         let notifications = Section::new("Notifications")
+            .description("Notifications about recognized episodes are under Playback.")
             .row(
                 theme,
                 "New episodes",
@@ -147,60 +148,6 @@ impl Shell {
                     |s, v| s.notifications.torrents = v,
                     cx,
                 ),
-            )
-            .row(
-                theme,
-                "Recognized episodes",
-                "Show a notification for each episode Seiton recognizes.",
-                self.setting_toggle(
-                    theme,
-                    "rec-notify-ok",
-                    s.recognition.notify_recognized,
-                    |s, v| s.recognition.notify_recognized = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Unrecognized media",
-                "Show a notification when a playing file matches nothing on your list.",
-                self.setting_toggle(
-                    theme,
-                    "rec-notify-fail",
-                    s.recognition.notify_not_recognized,
-                    |s, v| s.recognition.notify_not_recognized = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Show Seiton when recognized",
-                "Bring the window forward to the now-playing bar.",
-                self.setting_toggle(
-                    theme,
-                    "rec-show-ok",
-                    s.recognition.show_on_recognized,
-                    |s, v| s.recognition.show_on_recognized = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Show Seiton when not recognized",
-                "Bring the window forward to pick the right anime.",
-                self.setting_toggle(
-                    theme,
-                    "rec-show-fail",
-                    s.recognition.show_on_not_recognized,
-                    |s, v| s.recognition.show_on_not_recognized = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Notification text",
-                "%title%, %episode%, %total%, %group%, %resolution% and %file% are replaced.",
-                self.field(theme, &format, None).into_any_element(),
             );
 
         let content = Section::new("Content").row(

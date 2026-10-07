@@ -547,20 +547,22 @@ impl SyncService {
                 Err(e) => {
                     let msg = e.to_string();
                     let now = self.now();
-                    let (retry_at, stop) = match classify(&e) {
+                    // `waiting`: not the item's fault, so it is postponed rather than failed
+                    // and the page shows it as waiting to sync, not as an error.
+                    let (retry_at, stop, waiting) = match classify(&e) {
                         Failure::Offline => {
                             self.note_offline();
-                            // Not the item's fault: due again as soon as we are back.
-                            (now, true)
+                            // Due again as soon as we are back.
+                            (now, true, true)
                         }
                         Failure::RateLimited(wait) => {
                             // The limit is per client: hold every push, not just this item.
                             self.state().hold_until = Some(now + wait);
-                            (now + wait, true)
+                            (now + wait, true, true)
                         }
                         Failure::Unauthorized(m) => {
                             self.set_auth(AuthState::Expired(m));
-                            (now + RETRY_SECS, true)
+                            (now + RETRY_SECS, true, false)
                         }
                         Failure::Degraded => {
                             self.note_degraded();
@@ -569,17 +571,22 @@ impl SyncService {
                                 anime_id: item.anime_id,
                                 error: msg.clone(),
                             });
-                            (now + RETRY_SECS, true)
+                            (now + RETRY_SECS, true, false)
                         }
                         Failure::Permanent => {
                             self.emit(SyncEvent::UpdateFailed {
                                 anime_id: item.anime_id,
                                 error: msg.clone(),
                             });
-                            (now + RETRY_SECS, false)
+                            (now + RETRY_SECS, false, false)
                         }
                     };
-                    if let Err(e) = store.queue_fail(item.id, &msg, retry_at) {
+                    let saved = if waiting {
+                        store.queue_postpone(item.id, retry_at)
+                    } else {
+                        store.queue_fail(item.id, &msg, retry_at)
+                    };
+                    if let Err(e) = saved {
                         self.emit(SyncEvent::Error(e.to_string()));
                     }
                     if stop {

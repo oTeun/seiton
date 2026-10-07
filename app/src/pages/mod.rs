@@ -30,12 +30,11 @@ use gpui::{
 };
 use gpui_base::input::InputState;
 use seiton_core::{AnimeId, ListGroup};
-use seiton_ui::button::{btn_danger, btn_ghost};
+use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
-use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -101,6 +100,20 @@ pub(crate) fn text_field(
 ) -> Entity<InputState> {
     let placeholder = placeholder.to_owned();
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+}
+
+/// A grey icon and text for normal states such as offline or waiting to sync: being
+/// offline is not an error, so this is never a warning (shared by the redesigned pages).
+pub(crate) fn quiet_label(theme: &Theme, glyph: Icon, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_muted)
+        .child(icon(glyph).size(px(13.0)).text_color(theme.text_faint))
+        .child(text.into())
 }
 
 /// Icon, headline and hint for a page with nothing to show.
@@ -174,41 +187,6 @@ pub(crate) fn progress_bar(theme: &Theme, progress: u32, total: Option<u32>) -> 
         )
 }
 
-/// A poster card: 2:3 poster, title and a caption line.
-pub(crate) fn card(
-    theme: &Theme,
-    id: impl Into<ElementId>,
-    source: Option<gpui::ImageSource>,
-    width: f32,
-    title: SharedString,
-    caption: SharedString,
-) -> Div {
-    let id: ElementId = id.into();
-    div()
-        .w(px(width))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(poster(theme, id, source, width))
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .line_height(ui_size(17.0))
-                // Two lines, always: captions line up across a row of cards.
-                .h(ui_size(34.0))
-                .overflow_hidden()
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(caption),
-        )
-}
-
 pub(crate) fn section_title(theme: &Theme, title: &str) -> Div {
     menu_heading(theme, title).px(px(0.0))
 }
@@ -226,30 +204,35 @@ impl Shell {
         if let Page::Anime(id) = page {
             return self.anime_page(id, window, cx);
         }
+        // Settings draw their own page list and header (#36, redesign).
+        if page == Page::Settings {
+            return self.settings_body(&theme, window, cx).into_any_element();
+        }
+        // Home draws its own greeting.
+        if page == Page::Home {
+            return self.home_page(cx);
+        }
+        // The Anime List draws its own header with the group tabs (list.rs).
+        if let Page::AnimeList(group) = page {
+            return self.list_page(group, window, cx);
+        }
+        // Search draws its own header: the query or filters in words (redesign).
+        if page == Page::Search {
+            return self.search_page(cx);
+        }
+        // The schedule's title is the week it shows (AIR-01).
+        if page == Page::Schedule {
+            return self.schedule_page(&theme, window, cx);
+        }
+        // Now Playing draws its own hero with the cover, playback and list update.
+        if let Page::NowPlaying = page {
+            return self.now_playing_page(cx);
+        }
+        // The Library draws its own header with folder cards and views (LIBR-08).
+        if page == Page::Library {
+            return self.library_page(window, cx);
+        }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
-            Page::Home => (
-                "Welcome back".into(),
-                self.home_body(&theme, cx).into_any_element(),
-                true,
-            ),
-            Page::AnimeList(group) => {
-                let n = self.state.read(cx).list_counts[group as usize];
-                (
-                    format!("{n} entries").into(),
-                    self.list_body(&theme, group, window, cx),
-                    false,
-                )
-            }
-            Page::Schedule => (
-                "Airing times of your list".into(),
-                self.schedule_body(&theme, cx).into_any_element(),
-                true,
-            ),
-            Page::Search => (
-                "Find anime on AniList".into(),
-                self.search_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::Seasons => (
                 "Anime by airing season".into(),
                 self.seasons_body(&theme, cx).into_any_element(),
@@ -261,18 +244,8 @@ impl Shell {
                 true,
             ),
             Page::History => (
-                "Recent changes and queued updates".into(),
+                "Every change you make to your list, newest first".into(),
                 self.history_body(&theme, cx).into_any_element(),
-                true,
-            ),
-            Page::NowPlaying => (
-                "What mpv is playing and how it was recognized".into(),
-                self.now_playing_body(&theme, cx).into_any_element(),
-                true,
-            ),
-            Page::Library => (
-                "Local files".into(),
-                self.library_body(&theme, cx).into_any_element(),
                 true,
             ),
             Page::Torrents => (
@@ -280,13 +253,16 @@ impl Shell {
                 self.torrents_body(&theme, window, cx).into_any_element(),
                 true,
             ),
-            // The settings draw their own page list and scroll column (#36).
-            Page::Settings => (
-                "Preferences".into(),
-                self.settings_body(&theme, window, cx).into_any_element(),
-                false,
-            ),
-            Page::Anime(_) => unreachable!("drawn above"),
+            Page::Home
+            | Page::Anime(_)
+            | Page::Library
+            | Page::NowPlaying
+            | Page::Schedule
+            | Page::Search
+            | Page::Settings
+            | Page::AnimeList(_) => {
+                unreachable!("drawn above")
+            }
         };
         let header = div()
             .flex_none()
@@ -389,7 +365,7 @@ impl Shell {
     /// F5 (NAV-07): refresh what the page shows.
     pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
         match self.state.read(cx).page() {
-            Page::Schedule | Page::Home => self.refresh_schedule(true, cx),
+            Page::Schedule => self.refresh_schedule(true, cx),
             Page::Search => self.search_filters_changed(cx),
             Page::Seasons => self.load_season(true, cx),
             Page::Statistics => self.load_stats(cx),
@@ -400,7 +376,7 @@ impl Shell {
             // TOR-06: F5 checks the feed.
             Page::Torrents => self.state.read(cx).services.torrents.check_now(),
             Page::Anime(id) => self.refresh_anime(id, cx),
-            Page::History | Page::Settings | Page::NowPlaying => {
+            Page::Home | Page::History | Page::Settings | Page::NowPlaying => {
                 self.state.read(cx).services.sync.synchronize();
             }
         }
@@ -548,6 +524,17 @@ impl Shell {
                 },
             )),
         );
+        if let Some(url) = anime.as_ref().and_then(|a| a.trailer_url()) {
+            card = card.child(
+                item("trailer", Some(Icon::Play), "Watch trailer".into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.menu = None;
+                        cx.open_url(&url);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
         if unrecognized {
             card = card.child(
                 item(
@@ -580,22 +567,6 @@ impl Shell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.menu = None;
                 this.open_find_torrents(id, window, cx);
-            })),
-        );
-        // TOR 9.6: "Search > torrent feed" with the anime's search title (MEDIA-13).
-        card = card.child(
-            item(
-                "feed-search",
-                Some(Icon::Search),
-                "Search torrent feed".into(),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = None;
-                this.pages.torrents.tab = torrents::TorTab::Feed;
-                this.state.update(cx, |s, cx| {
-                    s.services.torrents.search_anime(id);
-                    s.navigate(Page::Torrents, cx);
-                });
             })),
         );
         card = self.menu_extra_rows(card, &theme, id, cx);
@@ -657,14 +628,23 @@ impl Shell {
             ),
             Confirm::ClearQueue => (
                 "Clear the update queue?".into(),
-                "Changes that have not been sent to AniList will be lost. Merge keeps them in \
-                 your local list without sending them."
+                "Changes that have not been sent to AniList will be lost. Keep locally applies \
+                 them to your list here without sending them."
                     .into(),
                 "Clear queue".into(),
             ),
+            Confirm::MergeQueue => (
+                "Keep changes locally?".into(),
+                "They stay in your list on this computer but are not sent to AniList. The next \
+                 sync from AniList brings back AniList's values."
+                    .into(),
+                "Keep locally".into(),
+            ),
             Confirm::ClearHistory => (
                 "Clear history?".into(),
-                "The local history log is deleted. Your list is not affected.".into(),
+                "The local history log is deleted. Your list and anything waiting to sync are \
+                 not affected."
+                    .into(),
                 "Clear history".into(),
             ),
             Confirm::ResetSettings { page, tab } => (
@@ -676,6 +656,11 @@ impl Shell {
             ),
         };
         let is_queue = matches!(confirm, Confirm::ClearQueue);
+        let action_button = if matches!(confirm, Confirm::MergeQueue) {
+            btn_primary(&theme, action)
+        } else {
+            btn_danger(&theme, action)
+        };
         let card =
             dialog_card(&theme)
                 .id("confirm-card")
@@ -698,21 +683,21 @@ impl Shell {
                             }),
                         ))
                         .when(is_queue, |el| {
-                            el.child(btn_ghost(&theme, "Merge").id("confirm-merge").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.confirm = None;
-                                    this.merge_queue(cx);
-                                }),
-                            ))
+                            el.child(
+                                btn_ghost(&theme, "Keep locally")
+                                    .id("confirm-merge")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm = None;
+                                        this.merge_queue(cx);
+                                    })),
+                            )
                         })
-                        .child(
-                            btn_danger(&theme, action)
-                                .id("confirm-ok")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm = None;
-                                    this.run_confirm(confirm.clone(), window, cx);
-                                })),
-                        ),
+                        .child(action_button.id("confirm-ok").on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.confirm = None;
+                                this.run_confirm(confirm.clone(), window, cx);
+                            },
+                        ))),
                 );
         Some(modal("confirm", window.viewport_size(), div().child(card)))
     }
@@ -738,6 +723,7 @@ impl Shell {
                 }
                 cx.notify();
             }),
+            Confirm::MergeQueue => self.merge_queue(cx),
             Confirm::ClearHistory => self.state.update(cx, |s, cx| {
                 if let Err(e) = s.services.store.history_clear() {
                     s.flash(format!("Could not clear history: {e}"), true);

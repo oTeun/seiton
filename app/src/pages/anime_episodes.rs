@@ -1,11 +1,16 @@
-//! Episodes of the anime page (issue #2, layout #58): a strip with every episode (or page, for
-//! long shows) at a glance, then the current page with each episode's title and air date
-//! (AniZip mapping cache), watched and aired state, the library file with a play button, and
-//! whether the change that set it has reached AniList.
+//! Episodes of the anime page (issue #2, layout #58): numbered cubes for every episode (or around
+//! the current page, for long shows) that play the file or shake when there is none, then the
+//! current page with each episode's title and air date (AniZip mapping cache), watched and aired
+//! state, the library file with a play button, and whether the change that set it has reached
+//! AniList.
+
+use std::f32::consts::PI;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use seiton_core::episodes::{Airing, airing, episode_count, episode_pages};
 use seiton_core::format::{format_duration_minutes, format_relative_time};
@@ -23,8 +28,13 @@ use crate::state::AppState;
 
 /// Episodes per page: long shows stay fast to draw and easy to scan.
 const PAGE_SIZE: u32 = 15;
-/// Up to this many episodes the strip has a segment per episode; longer shows get one per page.
-const STRIP_MAX_SEGMENTS: u32 = 60;
+/// Up to this many episodes the strip has a cube per episode; longer shows get cubes for the
+/// current page and its neighbours, and one range cube on each side for the rest.
+const STRIP_MAX_CUBES: u32 = 60;
+/// Size of an episode cube; four-digit numbers make it wider.
+const CUBE: f32 = 28.0;
+/// The shake of a cube whose episode has no file.
+const SHAKE: Duration = Duration::from_millis(360);
 /// Up to this many pages the pager is a row of ranges; more get the arrow pager.
 const PAGE_CHIPS_MAX: usize = 8;
 
@@ -52,13 +62,30 @@ fn episode_sync(queued: Option<&QueueItem>, n: u32) -> EpisodeSync {
     }
 }
 
-/// The episode ranges the strip draws: one per episode, or one per page for long shows.
-fn strip_segments(count: u32) -> Vec<(u32, u32)> {
-    if count <= STRIP_MAX_SEGMENTS {
-        (1..=count).map(|n| (n, n)).collect()
-    } else {
-        episode_pages(count, PAGE_SIZE)
+/// The cubes the strip draws as episode ranges: one per episode, or for long shows the
+/// episodes of `current` and its neighbouring pages between two ranges that open a page.
+fn strip_cubes(count: u32, current: usize) -> Vec<(u32, u32)> {
+    if count <= STRIP_MAX_CUBES {
+        return (1..=count).map(|n| (n, n)).collect();
     }
+    let pages = episode_pages(count, PAGE_SIZE);
+    let current = current.min(pages.len() - 1);
+    let from = current.saturating_sub(1);
+    let to = (current + 1).min(pages.len() - 1);
+    let mut cubes = Vec::new();
+    if from > 0 {
+        cubes.push((1, pages[from - 1].1));
+    }
+    cubes.extend((pages[from].0..=pages[to].1).map(|n| (n, n)));
+    if to + 1 < pages.len() {
+        cubes.push((pages[to + 1].0, count));
+    }
+    cubes
+}
+
+/// Horizontal offset of a shaking cube at `t` (0..1): three damped swings of up to 4 px.
+fn shake_offset(t: f32) -> f32 {
+    4.0 * (1.0 - t) * (t * 6.0 * PI).sin()
 }
 
 /// The page showing the next episode to watch.
@@ -135,16 +162,18 @@ impl Shell {
                 .map(FuzzyDate::parse)
         };
 
-        // One segment per episode (or page): watched, up next, in the library, aired. The
-        // tooltip names it; no legend, to keep the section quiet.
+        // One cube per episode: up next, watched, in the library, aired or upcoming by colour.
+        // Clicking plays the file, or shakes the cube when there is none. Ranges on long shows
+        // open their page.
         let accent = theme.accent;
-        let mut strip = div()
-            .h(px(16.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0));
-        for (i, (a, b)) in strip_segments(count).into_iter().enumerate() {
+        let shake = self
+            .pages
+            .anime
+            .episode_shake
+            .filter(|&(_, _, at)| at.elapsed() < SHAKE);
+        let mut strip = div().flex().flex_row().flex_wrap().gap(px(4.0));
+        for (a, b) in strip_cubes(count, current) {
+            let single = a == b;
             let watched = in_list && b <= progress;
             let is_next = next_episode.is_some_and(|n| (a..=b).contains(&n));
             let has_file = available.iter().any(|n| (a..=b).contains(n));
@@ -152,40 +181,72 @@ impl Shell {
                 airing(anime, a, air_date(a), today),
                 Airing::Upcoming { .. }
             );
-            let label = if a == b {
-                format!("Episode {a}")
+            let tip = if single {
+                match mapping
+                    .and_then(|m| m.episode(a))
+                    .and_then(|m| m.best_title())
+                {
+                    Some(title) => format!("Episode {a}: {title}"),
+                    None => format!("Episode {a}"),
+                }
             } else {
                 format!("Episodes {a}-{b}")
             };
             let page = ((a - 1) / PAGE_SIZE) as usize;
-            strip = strip.child(
-                div()
-                    .id(("anime-ep-seg", i))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(if is_next { 14.0 } else { 8.0 }))
-                    .rounded(px(2.0))
-                    .cursor_pointer()
-                    .map(|el| {
-                        if is_next {
-                            el.bg(theme.solid)
-                        } else if watched {
-                            el.bg(accent)
-                        } else if has_file {
-                            el.border_1().border_color(accent.opacity(0.45))
-                        } else if upcoming {
-                            el.bg(ink(0.04))
-                        } else {
-                            el.bg(ink(0.14))
-                        }
-                    })
-                    .hover(|s| s.opacity(0.8))
-                    .tooltip(text_tooltip(label))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            let cube = div()
+                .id(("anime-ep-cube", a as usize))
+                .h(px(CUBE))
+                .min_w(px(CUBE))
+                .px(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.0))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .map(|el| {
+                    if is_next {
+                        el.bg(theme.solid).text_color(theme.on_solid)
+                    } else if watched {
+                        el.bg(accent).text_color(theme.on_accent)
+                    } else if has_file {
+                        el.border_1()
+                            .border_color(accent.opacity(0.6))
+                            .text_color(theme.text)
+                    } else if upcoming {
+                        el.bg(ink(0.04)).text_color(theme.text_faint)
+                    } else {
+                        el.bg(ink(0.14)).text_color(theme.text_muted)
+                    }
+                })
+                .hover(|s| s.opacity(0.8))
+                .child(if single {
+                    a.to_string()
+                } else {
+                    format!("{a}-{b}")
+                })
+                .tooltip(text_tooltip(tip))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !single {
                         this.pages.anime.episode_page = Some(page);
-                        cx.notify();
-                    })),
-            );
+                    } else if has_file {
+                        this.state.update(cx, |s, cx| s.play_episode(id, a, cx));
+                    } else {
+                        // A new key per click restarts the animation.
+                        let key = this.pages.anime.episode_shake.map_or(0, |(_, k, _)| k + 1);
+                        this.pages.anime.episode_shake = Some((a, key, Instant::now()));
+                    }
+                    cx.notify();
+                }));
+            strip = strip.child(match shake {
+                Some((n, key, _)) if single && n == a => cube
+                    .with_animation(("anime-ep-shake", key), Animation::new(SHAKE), |el, t| {
+                        el.relative().left(px(shake_offset(t)))
+                    })
+                    .into_any_element(),
+                _ => cube.into_any_element(),
+            });
         }
         let mut list = div()
             .flex()
@@ -589,13 +650,36 @@ mod tests {
     }
 
     #[test]
-    fn long_shows_get_a_strip_segment_per_page() {
-        assert_eq!(strip_segments(0), vec![]);
-        assert_eq!(strip_segments(3), vec![(1, 1), (2, 2), (3, 3)]);
-        assert_eq!(strip_segments(60).len(), 60);
-        let long = strip_segments(1100);
-        assert_eq!(long.len(), 74);
-        assert_eq!((long[0], long[73]), ((1, 15), (1096, 1100)));
+    fn long_shows_get_cubes_around_the_current_page() {
+        assert_eq!(strip_cubes(0, 0), vec![]);
+        assert_eq!(strip_cubes(3, 0), vec![(1, 1), (2, 2), (3, 3)]);
+        assert_eq!(strip_cubes(60, 3).len(), 60);
+        // First page: episodes 1-30, then the rest as one range.
+        let first = strip_cubes(1100, 0);
+        assert_eq!(first.len(), 31);
+        assert_eq!(
+            (first[0], first[29], first[30]),
+            ((1, 1), (30, 30), (31, 1100))
+        );
+        // Page 391-405: 376-420 between two ranges.
+        let middle = strip_cubes(1100, 26);
+        assert_eq!(middle.len(), 47);
+        assert_eq!((middle[0], middle[1]), ((1, 375), (376, 376)));
+        assert_eq!((middle[45], middle[46]), ((420, 420), (421, 1100)));
+        // Last page (1096-1100): 1081-1100 after one range, and a page past the end clamps.
+        let last = strip_cubes(1100, 73);
+        assert_eq!(
+            (last[0], last[1], last.len()),
+            ((1, 1080), (1081, 1081), 21)
+        );
+        assert_eq!(strip_cubes(1100, 99), last);
+    }
+
+    #[test]
+    fn the_shake_settles() {
+        assert_eq!(shake_offset(0.0), 0.0);
+        assert!(shake_offset(1.0 / 12.0) > 3.0);
+        assert!(shake_offset(1.0).abs() < 1e-5);
     }
 
     #[test]

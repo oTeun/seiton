@@ -77,6 +77,8 @@ pub struct AnimePage {
     pub(super) mapping: Option<(AnimeId, Arc<AnimeMapping>)>,
     /// Episode page; `None` shows the one with the next episode to watch.
     pub(super) episode_page: Option<usize>,
+    /// Episode cube shaking because it has no file: episode, animation key, start.
+    pub(super) episode_shake: Option<(u32, usize, Instant)>,
     /// Long synopsis shown in full.
     synopsis_open: bool,
     /// List panel showing dates, rewatches and notes.
@@ -101,6 +103,7 @@ impl AnimePage {
             refreshing: None,
             mapping: None,
             episode_page: None,
+            episode_shake: None,
             synopsis_open: false,
             entry_open: false,
             recognition_open: false,
@@ -162,6 +165,7 @@ impl Shell {
         if self.pages.anime.shown != Some(id) {
             self.pages.anime.shown = Some(id);
             self.pages.anime.episode_page = None;
+            self.pages.anime.episode_shake = None;
             self.pages.anime.synopsis_open = false;
             self.pages.anime.entry_open = false;
             self.pages.anime.recognition_open = false;

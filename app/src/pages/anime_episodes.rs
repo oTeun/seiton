@@ -5,7 +5,7 @@
 //! AniList.
 
 use std::f32::consts::PI;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement as _,
@@ -81,6 +81,13 @@ fn strip_cubes(count: u32, current: usize) -> Vec<(u32, u32)> {
         cubes.push((pages[to + 1].0, count));
     }
     cubes
+}
+
+/// The page a cube opens: the one holding its last episode for the left range, so it steps back
+/// one page like the right range steps forward.
+fn cube_page((a, b): (u32, u32)) -> usize {
+    let n = if a == 1 { b } else { a };
+    ((n - 1) / PAGE_SIZE) as usize
 }
 
 /// Horizontal offset of a shaking cube at `t` (0..1): three damped swings of up to 4 px.
@@ -166,11 +173,7 @@ impl Shell {
         // Clicking plays the file, or shakes the cube when there is none. Ranges on long shows
         // open their page.
         let accent = theme.accent;
-        let shake = self
-            .pages
-            .anime
-            .episode_shake
-            .filter(|&(_, _, at)| at.elapsed() < SHAKE);
+        let shake = self.pages.anime.episode_shake;
         let mut strip = div().flex().flex_row().flex_wrap().gap(px(4.0));
         for (a, b) in strip_cubes(count, current) {
             let single = a == b;
@@ -192,7 +195,7 @@ impl Shell {
             } else {
                 format!("Episodes {a}-{b}")
             };
-            let page = ((a - 1) / PAGE_SIZE) as usize;
+            let page = cube_page((a, b));
             let cube = div()
                 .id(("anime-ep-cube", a as usize))
                 .h(px(CUBE))
@@ -234,13 +237,15 @@ impl Shell {
                         this.state.update(cx, |s, cx| s.play_episode(id, a, cx));
                     } else {
                         // A new key per click restarts the animation.
-                        let key = this.pages.anime.episode_shake.map_or(0, |(_, k, _)| k + 1);
-                        this.pages.anime.episode_shake = Some((a, key, Instant::now()));
+                        let key = this.pages.anime.episode_shake.map_or(0, |(_, k)| k + 1);
+                        this.pages.anime.episode_shake = Some((a, key));
                     }
                     cx.notify();
                 }));
+            // The last shaken cube keeps its wrapper after the shake settles: dropping it would
+            // change the cube's element id between mouse down and up and lose the click.
             strip = strip.child(match shake {
-                Some((n, key, _)) if single && n == a => cube
+                Some((n, key)) if single && n == a => cube
                     .with_animation(("anime-ep-shake", key), Animation::new(SHAKE), |el, t| {
                         el.relative().left(px(shake_offset(t)))
                     })
@@ -673,6 +678,16 @@ mod tests {
             ((1, 1080), (1081, 1081), 21)
         );
         assert_eq!(strip_cubes(1100, 99), last);
+    }
+
+    #[test]
+    fn range_cubes_open_the_neighbouring_page() {
+        // Page 391-405 (26) shows 376-420: the ranges open 361-375 (24) and 421-435 (28).
+        let middle = strip_cubes(1100, 26);
+        assert_eq!(cube_page(middle[0]), 24);
+        assert_eq!(cube_page(middle[46]), 28);
+        assert_eq!(cube_page((1, 1)), 0);
+        assert_eq!(cube_page((16, 16)), 1);
     }
 
     #[test]

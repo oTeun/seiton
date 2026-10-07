@@ -77,8 +77,8 @@ pub struct AnimePage {
     pub(super) mapping: Option<(AnimeId, Arc<AnimeMapping>)>,
     /// Episode page; `None` shows the one with the next episode to watch.
     pub(super) episode_page: Option<usize>,
-    /// Episode cube shaking because it has no file: episode, animation key, start.
-    pub(super) episode_shake: Option<(u32, usize, Instant)>,
+    /// Episode cube last shaken because it has no file: episode, animation key.
+    pub(super) episode_shake: Option<(u32, usize)>,
     /// Long synopsis shown in full.
     synopsis_open: bool,
     /// List panel showing dates, rewatches and notes.

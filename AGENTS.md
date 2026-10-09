@@ -11,28 +11,6 @@ Seiton is an offline-first desktop anime tracker in Rust: a Cargo workspace with
 Feature ids such as `LIST-04` or `TOR-07` come from `docs/FEATURES.md`; product decisions are in
 its "Decisions" section.
 
-## Build machine rules (read first)
-
-Agents often run on a small shared VPS (`iplay`: few CPUs, limited RAM and disk) with several
-threads at once, each in its own git worktree with its own `target/`. A full build of the GPUI
-app takes several GB of disk per worktree, and its link step can exhaust memory and freeze the
-whole machine. That happened on 2026-10-03.
-
-- **Do not run `cargo build`, `cargo run`, `cargo test --workspace` or `cargo clippy --workspace`
-  on the VPS.** These compile `app` and gpui. CI no longer runs on pushes or PRs; the app is
-  checked when a release is cut or when the CI workflow is started by hand (Actions > CI >
-  Run workflow).
-- Local checks that are fine: `cargo fmt --all`, plus `cargo check`, `cargo test` and
-  `cargo clippy` **scoped to the gpui-free crates you changed**, for example
-  `cargo test -p seiton-torrent` or `cargo clippy -p seiton-matching --all-targets -- -D warnings`.
-  Never pass `-p seiton` or `-p seiton-ui`.
-- Run one cargo command at a time. Do not start parallel builds across worktrees.
-- Do not copy or share `target/` directories between worktrees, and do not set a shared
-  `CARGO_TARGET_DIR`. Parallel threads would block on each other's build lock.
-- If `uptime` shows a load average far above the CPU count, or `free -h` shows little available
-  memory, wait for CI instead of compiling.
-- On a real dev machine (not the VPS) the full commands in CONTRIBUTING.md are fine.
-
 ## Workflow
 
 GitHub flow; see CONTRIBUTING.md for the full version.

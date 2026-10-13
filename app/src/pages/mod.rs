@@ -561,7 +561,7 @@ impl Shell {
         card = card.child(
             item(
                 "find-torrents",
-                Some(Icon::Cloud),
+                Some(Icon::Magnet),
                 "Find torrents...".into(),
             )
             .on_click(cx.listener(move |this, _, window, cx| {

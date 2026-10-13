@@ -312,7 +312,7 @@ impl Shell {
         } else if !w.finished() {
             // TOR-*: the next episode is not on disk yet.
             actions.child(
-                hero_button("Find torrents", Some(Icon::Cloud), true)
+                hero_button("Find torrents", Some(Icon::Magnet), true)
                     .id("home-find-torrents")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_find_torrents(id, window, cx);

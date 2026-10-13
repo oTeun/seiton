@@ -72,7 +72,7 @@ pub fn pages() -> Vec<(Page, &'static str, Icon)> {
         (Page::History, "History", Icon::History),
         (Page::Statistics, "Statistics", Icon::Star),
         (Page::Library, "Library", Icon::Folder),
-        (Page::Torrents, "Torrents", Icon::Cloud),
+        (Page::Torrents, "Torrents", Icon::Magnet),
         (Page::Settings, "Settings", Icon::Settings),
     ]);
     out

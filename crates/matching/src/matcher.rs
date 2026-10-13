@@ -49,6 +49,8 @@ const THRESHOLD_TOKEN_MEDIUM: f64 = 0.7;
 const THRESHOLD_FUZZY_HIGH: f64 = 0.90;
 const THRESHOLD_FUZZY_MEDIUM: f64 = 0.80;
 const THRESHOLD_BASE_TITLE_FUZZY: f64 = 0.85;
+/// Full-title similarity from which a contradicting year tag is distrusted (#73).
+const THRESHOLD_TITLE_NEAR_EXACT: f64 = 0.90;
 const THRESHOLD_NORMAL_TITLE_LENGTH: usize = 4;
 /// Candidates whose best title score is below this are skipped.
 const MIN_TITLE_SCORE: f64 = 2.0;
@@ -324,7 +326,7 @@ impl<'a> Matcher<'a> {
         // Deterministic tie-break: equal scores go to the media listed first in the container.
         candidates.sort_unstable();
 
-        let mut scored = Vec::with_capacity(candidates.len());
+        let mut parts = Vec::with_capacity(candidates.len());
         for idx in candidates {
             let media = &self.container.media[idx];
             let titles = &self.container.titles[idx];
@@ -346,16 +348,33 @@ impl<'a> Matcher<'a> {
                 m_part,
                 m_part_explicit,
             );
-            let mut score = title_score + season_part;
-            score += year_score(file_year, media, title_score);
-            let base = base_title_score(&file_titles, titles);
-            if base > 0.0 && season_part >= 0.0 {
-                score += base;
-            }
-            score += format_score(file_format, media.format);
-            scored.push((idx, score));
+            parts.push(ScoreParts {
+                idx,
+                title: title_score,
+                season_part,
+                base: base_title_score(&file_titles, titles),
+                format: format_score(file_format, media.format),
+            });
         }
-        Ok(scored)
+
+        // The year is scored once every candidate is known: a tag that contradicts every
+        // near-exact full-title match is ignored (#73).
+        if year_tag_contradicted(file_year, &parts, &self.container.media) {
+            file_year = -1;
+        }
+        Ok(parts
+            .iter()
+            .map(|p| {
+                let media = &self.container.media[p.idx];
+                let mut score = p.title + p.season_part;
+                score += year_score(file_year, media, p.title);
+                if p.base > 0.0 && p.season_part >= 0.0 {
+                    score += p.base;
+                }
+                score += p.format;
+                (p.idx, score)
+            })
+            .collect())
     }
 
     /// Score one file against every candidate and return the best match.
@@ -629,6 +648,47 @@ fn season_part_score(
     s
 }
 
+/// Score components of one candidate (container index), summed once the year is settled.
+struct ScoreParts {
+    idx: usize,
+    title: f64,
+    season_part: f64,
+    base: f64,
+    format: f64,
+}
+
+impl ScoreParts {
+    /// Full title equal or nearly equal to a file title, without a season/part conflict.
+    fn near_exact(&self) -> bool {
+        self.season_part >= 0.0 && self.base >= SCORE_TITLE_BASE_MATCH * THRESHOLD_TITLE_NEAR_EXACT
+    }
+}
+
+/// The file's year disagrees with every candidate whose full title is a near-exact match.
+///
+/// [`SCORE_YEAR_MISMATCH`] outweighs any title score, so a wrong tag (release groups sometimes
+/// tag a film with the franchise's original year) would hand the file to a weaker title match
+/// that happens to share the year (#73). Remakes and sequels sharing a title still separate by
+/// year: one of them is then a near-exact match that agrees, and weak title matches never
+/// override the tag.
+fn year_tag_contradicted(file_year: i32, parts: &[ScoreParts], media: &[MatchMedia]) -> bool {
+    if file_year <= 0 {
+        return false;
+    }
+    let mut contradicted = false;
+    for p in parts.iter().filter(|p| p.near_exact()) {
+        let year = i32::from(media[p.idx].start_year);
+        if year == 0 {
+            continue;
+        }
+        if (file_year - year).abs() <= 1 {
+            return false;
+        }
+        contradicted = true;
+    }
+    contradicted
+}
+
 fn year_score(file_year: i32, media: &MatchMedia, title_score: f64) -> f64 {
     if file_year <= 0 || media.start_year == 0 {
         return 0.0;
@@ -764,6 +824,64 @@ mod tests {
 
         let f = LocalFile::new("E:/A/[Group] 鬼滅の刃 - 01.mkv", &["E:/A"]);
         assert_eq!(m.match_file(&f).media_id, None);
+    }
+
+    fn dated(id: u32, romaji: &str, format: MediaFormat, start_year: u16) -> MatchMedia {
+        MatchMedia {
+            format: Some(format),
+            start_year,
+            ..media(id, romaji)
+        }
+    }
+
+    // #73: the file is tagged with the TV series' year, its folder and title say the film.
+    #[test]
+    fn wrong_year_tag_does_not_veto_a_near_exact_title() {
+        let series = MatchMedia {
+            english: "Neon Genesis Evangelion".into(),
+            native: "新世紀エヴァンゲリオン".into(),
+            user_preferred: "Shin Seiki Evangelion".into(),
+            ..dated(30, "Shin Seiki Evangelion", MediaFormat::Tv, 1995)
+        };
+        let movie = MatchMedia {
+            english: "Neon Genesis Evangelion: The End of Evangelion".into(),
+            native: "新世紀エヴァンゲリオン劇場版 Air/まごころを、君に".into(),
+            user_preferred: "Shin Seiki Evangelion Movie: Air / Magokoro wo, Kimi ni".into(),
+            ..dated(
+                32,
+                "Shin Seiki Evangelion Movie: Air / Magokoro wo, Kimi ni",
+                MediaFormat::Movie,
+                1997,
+            )
+        };
+        let c = MediaContainer::new([series, movie]);
+        let m = Matcher::new(&c);
+        let root = "D:/Documents/media/anime";
+        let dir = "Neon Genesis Evangelion - The End of Evangelion (1997)";
+        for year in ["(1995)", "(1997)", ""] {
+            let path = format!(
+                "{root}/{dir}/Neon Genesis Evangelion - The End of Evangelion {year} \
+                 [1080p x265 HEVC 10bit BluRay Dual Audio AAC 5.1] [Prof].mkv"
+            );
+            let f = LocalFile::new(&path, &[root]);
+            let o = m.match_file(&f);
+            assert_eq!(o.media_id, Some(AnimeId(32)), "{year}: {o:?}");
+            assert_eq!(m.candidates(&f, 1)[0].0, AnimeId(32), "{year}");
+        }
+    }
+
+    // #73: remakes sharing a title are still told apart by the year.
+    #[test]
+    fn year_tag_still_separates_remakes() {
+        let c = MediaContainer::new([
+            dated(1, "Long Remade Classic Title", MediaFormat::Tv, 1998),
+            dated(2, "Long Remade Classic Title", MediaFormat::Tv, 2018),
+        ]);
+        let m = Matcher::new(&c);
+        let f = LocalFile::new("E:/A/Long Remade Classic Title (2018) - 01.mkv", &["E:/A"]);
+        assert_eq!(m.match_file(&f).media_id, Some(AnimeId(2)));
+        let f = LocalFile::new("E:/A/Long Remade Classic Title (1998) - 01.mkv", &["E:/A"]);
+        assert_eq!(m.match_file(&f).media_id, Some(AnimeId(1)));
     }
 
     #[test]

@@ -493,6 +493,10 @@ fn compare_titles(file: &NormalizedTitle, media: &NormalizedTitle) -> f64 {
         }
         return s + main;
     }
+    // Non-Latin titles normalize to "", and "" would otherwise equal every other empty title.
+    if file.normalized.is_empty() || media.normalized.is_empty() {
+        return 0.0;
+    }
     if file.normalized == media.normalized {
         let mut s = SCORE_TITLE_NORMALIZED_EQ;
         if file.normalized.len() < THRESHOLD_NORMAL_TITLE_LENGTH {
@@ -738,6 +742,28 @@ mod tests {
         let o = Matcher::new(&c).match_file(&f);
         assert_eq!(o.media_id, None);
         assert_eq!(o.reason, MatchReason::ScoreTooLow);
+    }
+
+    fn native(id: u32, romaji: &str, native: &str) -> MatchMedia {
+        MatchMedia {
+            native: native.into(),
+            ..media(id, romaji)
+        }
+    }
+
+    #[test]
+    fn japanese_only_titles_do_not_match_the_first_media() {
+        let c = MediaContainer::new([
+            native(1, "Shingeki no Kyojin", "進撃の巨人"),
+            native(2, "Jujutsu Kaisen", "呪術廻戦"),
+        ]);
+        let m = Matcher::new(&c);
+
+        let f = LocalFile::new("E:/A/[Group] 呪術廻戦 - 01.mkv", &["E:/A"]);
+        assert_eq!(m.match_file(&f).media_id, Some(AnimeId(2)));
+
+        let f = LocalFile::new("E:/A/[Group] 鬼滅の刃 - 01.mkv", &["E:/A"]);
+        assert_eq!(m.match_file(&f).media_id, None);
     }
 
     #[test]

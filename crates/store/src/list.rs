@@ -112,6 +112,9 @@ pub struct ServerMergeStats {
     /// Kept local because a queue item is pending for the anime.
     pub kept_local: usize,
     pub pruned: usize,
+    /// Stuck queue items (changes AniList rejected for good, #55) dropped in favour of the
+    /// server's entry.
+    pub reverted: usize,
 }
 
 impl Store {
@@ -157,11 +160,17 @@ impl Store {
     }
 
     /// Replace the local list with the server's (SYNC-04). Anime with a pending queue item
-    /// keep their local values; entries the server lacks are pruned unless queued.
+    /// keep their local values; entries the server lacks are pruned unless queued. Stuck
+    /// items (rejected by AniList for good, #55) are dropped first: AniList wins, so those
+    /// entries get the server's version, or are removed when the server lacks them.
     pub fn replace_list_from_server(&self, server: &[ListEntry]) -> Result<ServerMergeStats> {
         self.write(|tx| {
+            let reverted = queue::remove_stuck(tx)?;
             let queued = queue::queued_ids(tx)?;
-            let mut stats = ServerMergeStats::default();
+            let mut stats = ServerMergeStats {
+                reverted,
+                ..Default::default()
+            };
             let mut seen = std::collections::HashSet::new();
             for s in server {
                 seen.insert(s.anime_id.0);

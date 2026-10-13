@@ -359,7 +359,8 @@ fn server_merge_keeps_queued_and_prunes_missing() {
         ServerMergeStats {
             upserted: 2,
             kept_local: 1,
-            pruned: 1
+            pruned: 1,
+            reverted: 0,
         }
     );
     let p = |id: u32| s.get_entry(AnimeId(id)).unwrap().map(|e| e.progress);
@@ -865,13 +866,124 @@ fn migration_3_keeps_queued_rows() {
     )
     .unwrap();
     assert_eq!(
-        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap(),
+        migrations::run(&mut conn, &migrations::MIGRATIONS[..3]).unwrap(),
         3
     );
     let base: Option<u32> = conn
         .query_row("SELECT base_progress FROM update_queue", [], |r| r.get(0))
         .unwrap();
     assert_eq!(base, None);
+}
+
+#[test]
+fn migration_4_keeps_queued_rows_retryable() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrations::run(&mut conn, &migrations::MIGRATIONS[..3]).unwrap();
+    conn.execute(
+        "INSERT INTO update_queue(anime_id, action, patch, created_at, updated_at, last_error)
+         VALUES (1, 'update', '{\"progress\":4}', 1, 1, 'boom')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        migrations::run(&mut conn, &migrations::MIGRATIONS[..4]).unwrap(),
+        4
+    );
+    let stuck: i64 = conn
+        .query_row("SELECT failed_permanently FROM update_queue", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stuck, 0);
+}
+
+#[test]
+fn stuck_item_is_not_due_and_does_not_hold_the_pull() {
+    let s = synced(1);
+    s.apply_edit(A, &watching(A, 2), 100).unwrap();
+    let id = s.queue_item(A).unwrap().unwrap().id;
+    s.queue_mark_in_flight(id).unwrap();
+    s.queue_fail_permanently(id, "bad score").unwrap();
+    let q = s.queue_item(A).unwrap().unwrap();
+    assert_eq!(
+        (
+            q.attempts,
+            q.last_error.as_deref(),
+            q.in_flight,
+            q.failed_permanently
+        ),
+        (1, Some("bad score"), false, true)
+    );
+    assert!(
+        s.queue_next_due(i64::MAX).unwrap().is_none(),
+        "never retried"
+    );
+    assert_eq!(s.queue_len().unwrap(), 1, "still listed");
+    assert_eq!(s.queue_len_unsent().unwrap(), 0);
+    assert!(s.queue_fail_permanently(9999, "x").is_err());
+
+    // "Retry now" clears the flag and sends it once more.
+    assert!(s.queue_retry_now(A, 500).unwrap());
+    let q = s.queue_next_due(500).unwrap().unwrap();
+    assert!(!q.failed_permanently);
+    assert_eq!(s.queue_len_unsent().unwrap(), 1);
+
+    // So does a new edit.
+    s.queue_mark_in_flight(id).unwrap();
+    s.queue_fail_permanently(id, "bad score").unwrap();
+    s.apply_edit(A, &watching(A, 3), 600).unwrap();
+    assert!(!s.queue_item(A).unwrap().unwrap().failed_permanently);
+}
+
+#[test]
+fn server_merge_reverts_stuck_items() {
+    let s = store();
+    let mk = |id: u32, p: u32| {
+        let mut e = watching(AnimeId(id), p);
+        e.remote_id = Some(seiton_core::EntryId(id as u64));
+        e
+    };
+    s.replace_list_from_server(&[mk(1, 1), mk(2, 1), mk(3, 1), mk(4, 1)])
+        .unwrap();
+    // 1 and 2 were rejected for good (2 since removed from AniList), 3 is a removal AniList
+    // rejected, 4 is still waiting to be sent.
+    for id in 1..=4 {
+        s.apply_edit(AnimeId(id), &watching(AnimeId(id), 9), 100)
+            .unwrap();
+    }
+    let mut del = watching(AnimeId(3), 9);
+    del.pending_delete = true;
+    s.apply_edit(AnimeId(3), &del, 100).unwrap();
+    for id in 1..=3 {
+        let q = s.queue_item(AnimeId(id)).unwrap().unwrap();
+        s.queue_mark_in_flight(q.id).unwrap();
+        s.queue_fail_permanently(q.id, "rejected").unwrap();
+    }
+    let stats = s
+        .replace_list_from_server(&[mk(1, 5), mk(3, 5), mk(4, 5)])
+        .unwrap();
+    assert_eq!(
+        stats,
+        ServerMergeStats {
+            upserted: 2,
+            kept_local: 1,
+            pruned: 1,
+            reverted: 3,
+        }
+    );
+    let p = |id: u32| s.get_entry(AnimeId(id)).unwrap().map(|e| e.progress);
+    assert_eq!(p(1), Some(5), "AniList wins");
+    assert_eq!(p(2), None, "gone from AniList: gone locally");
+    let e3 = s.get_entry(AnimeId(3)).unwrap().unwrap();
+    assert_eq!((e3.progress, e3.pending_delete), (5, false));
+    assert_eq!(p(4), Some(9), "pending edit kept");
+    let queued: Vec<u32> = s
+        .queue_list()
+        .unwrap()
+        .iter()
+        .map(|q| q.anime_id.0)
+        .collect();
+    assert_eq!(queued, [4]);
 }
 
 #[test]

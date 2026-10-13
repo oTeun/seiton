@@ -1040,7 +1040,12 @@ impl Shell {
             Some(q) if q.in_flight => (chip(theme.text_muted, Icon::Sync, "Sending..."), None),
             Some(q) if q.last_error.is_some() => {
                 let error = q.last_error.clone().unwrap_or_default();
-                let when = format_relative_time(q.next_attempt_at, now, "");
+                // #55: a stuck change is not retried; the next sync restores AniList's version.
+                let next = if q.failed_permanently {
+                    "AniList's version replaces it on the next sync".to_string()
+                } else {
+                    format!("retry {}", format_relative_time(q.next_attempt_at, now, ""))
+                };
                 let warning = div()
                     .flex()
                     .flex_row()
@@ -1058,9 +1063,12 @@ impl Shell {
                             .mt(px(2.0))
                             .text_color(theme.warning),
                     )
-                    .child(div().flex_1().min_w_0().child(format!(
-                        "AniList refused the last change: {error} (retry {when})"
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(format!("AniList refused the last change: {error} ({next})")),
+                    )
                     .child(
                         btn_ghost(theme, "Retry")
                             .id("anime-retry")

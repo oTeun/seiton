@@ -632,6 +632,7 @@ mod tests {
             in_flight: false,
             in_flight_action: None,
             base_progress: Some(base),
+            failed_permanently: false,
         }
     }
 

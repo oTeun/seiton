@@ -39,8 +39,9 @@ crates/
   sync/       seiton-sync      sync engine: queue drain, pull/merge, staleness, connectivity (SYNC-03/04/06/09, DATA-09/10)
   library/    seiton-library   folder discovery, local-file index, play next/random (LIBR-*)
   player/     seiton-player    mpv IPC client + launcher, now-playing session state machine (DET-*, NP-*)
+  import/     seiton-import    Taiga v1/v2 data import: parse, merge plan, apply via the store (SHELL-14)
   platform/   seiton-platform  tray, notifications, single instance, keyring, autostart, open path (SHELL-*)
-  torrent/    seiton-torrent   LATER: feeds, filters, auto-downloader (docs/specs/TORRENTS.md)
+  torrent/    seiton-torrent   feeds, filters, auto-downloader, torrent clients (docs/specs/TORRENTS.md)
   ui/         seiton-ui        theme tokens, motion, fonts/icons, component recipes (UI-*)
 app/          seiton           binary: AppState, pages, dialogs, wiring of services to UI
 ```
@@ -84,7 +85,8 @@ Dependency direction: `core` <- `parse` <- `matching`; `core` <- `store`, `anili
   field mask, merged values, attempts, last_error), `history`, `search_cache` (query key ->
   ids, `fetched_at`), `airing` (schedule rows), `mapping` (AniZip JSON by AniList id),
   `image_meta` (url, etag/last-modified, path, size), `local_file` (path, parsed data, media id,
-  episode, locked/ignored), later `torrent_*`.
+  episode, locked/ignored). The torrent tables (`torrent_*`, `autodl_*`) have their own
+  migrations in `seiton-torrent` (`crates/torrent/src/sql/`).
 - Queue semantics follow Taiga: per-anime dirty-field bitmask, edits merged, 10 s settle before
   sending, oldest first, 5 min retry after failure, pushed before any list pull, an in-flight
   request never overwrites newer local edits. The queue survives restarts and is only cleared

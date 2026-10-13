@@ -295,27 +295,28 @@ impl Launcher for SystemLauncher {
     }
 
     fn spawn(&self, program: &str, args: &[String], hidden: bool) -> std::io::Result<()> {
-        let lower = program.to_ascii_lowercase();
-        let mut cmd = if cfg!(windows) && (lower.ends_with(".bat") || lower.ends_with(".cmd")) {
-            let mut c = std::process::Command::new("cmd");
-            c.arg("/C").arg(program);
-            c
-        } else {
-            std::process::Command::new(program)
-        };
-        cmd.args(args);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            if hidden {
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-        }
-        #[cfg(not(windows))]
-        let _ = hidden;
-        cmd.spawn().map(|_| ())
+        spawn_command(program, args, hidden).spawn().map(|_| ())
     }
+}
+
+/// The process behind [`SystemLauncher::spawn`]. `.bat`/`.cmd` clients go through
+/// `Command::new` too, never a hand-made `cmd /C`: std runs them via cmd.exe and escapes every
+/// argument for it (magnet links from feeds contain `&`, `%`, `^`, `"`), and `spawn` fails
+/// instead of running anything when an argument can't be escaped safely (#53).
+fn spawn_command(program: &str, args: &[String], hidden: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if hidden {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = hidden;
+    cmd
 }
 
 #[cfg(test)]
@@ -444,5 +445,36 @@ mod tests {
             progress_text("h", 50, Some(100)),
             "Checking new torrents via h... (50%)"
         );
+    }
+
+    /// #53: a `.cmd` custom client receives feed magnets whole. `&`, `%`, `^` and `"` neither
+    /// split the argument nor run another command.
+    #[cfg(windows)]
+    #[test]
+    fn batch_client_args_are_escaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("client.cmd");
+        std::fs::write(&script, "@echo off\r\n>\"%~dp0args.txt\" echo %*\r\n").unwrap();
+        let program = script.to_str().unwrap();
+        let marker = dir.path().join("injected");
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\
+                      &dn=%5BGroup%5D%20Show%20-%2001^x\"y\"&tr=udp%3A%2F%2Ftracker";
+        // A hostile feed item: without escaping cmd would run `md,<marker>`.
+        let evil = format!("magnet:?xt=urn:btih:0123&md,{}&", marker.display());
+        let args = vec![magnet.to_string(), evil.clone()];
+        let status = spawn_command(program, &args, true).status().unwrap();
+        assert!(status.success());
+        // `%*` is the raw command line: every argument quoted, inner `"` doubled.
+        let quoted = |a: &str| format!("\"{}\"", a.replace('"', "\"\""));
+        let got = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert_eq!(
+            got.trim_end(),
+            format!("{} {}", quoted(magnet), quoted(&evil))
+        );
+        assert!(!marker.exists());
+        // An argument std can't escape for cmd is a launch error and nothing runs.
+        let bad = vec![format!("a\nb&md,{}", marker.display())];
+        assert!(SystemLauncher.spawn(program, &bad, true).is_err());
+        assert!(!marker.exists());
     }
 }

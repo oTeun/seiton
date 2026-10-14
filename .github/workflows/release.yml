@@ -68,6 +68,26 @@ jobs:
           cargo test --workspace
           if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
+      # Code signing (#17, CONTRIBUTING.md "Releases" > "Code signing"). Azure Artifact Signing
+      # when its secrets and variables are set, else a certificate (PFX secret or a thumbprint
+      # in the runner's certificate store), else the release goes out unsigned with a warning.
+      - name: Signing mode tests
+        shell: pwsh
+        run: ./scripts/sign_windows.tests.ps1
+
+      - name: Signing mode
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_THUMBPRINT: ${{ vars.WINDOWS_CERT_THUMBPRINT }}
+        run: ./scripts/sign_windows.ps1 -Mode detect
+
       # gpui compiles its HLSL shaders with fxc.exe from the Windows SDK in release builds.
       # The AniList client secret enables the authorization code login; builds without it
       # fall back to the implicit grant.
@@ -85,6 +105,41 @@ jobs:
           $size = (Get-Item "$dir/seiton.exe").Length / 1MB
           "seiton.exe: {0:N1} MB" -f $size
           if ($size -gt 30) { throw "release binary is over the 30 MB budget" }
+
+      # Sign seiton.exe before it goes into the portable zip and the installer.
+      - name: Sign seiton.exe (Azure Artifact Signing)
+        if: env.SIGN_MODE == 'azure'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\seiton\seiton.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Seiton
+          description-url: https://github.com/oTeun/seiton
+
+      - name: Sign seiton.exe (certificate)
+        if: env.SIGN_MODE == 'certificate'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_CERT_THUMBPRINT: ${{ vars.WINDOWS_CERT_THUMBPRINT }}
+          SIGN_TIMESTAMP_URL: ${{ vars.SIGN_TIMESTAMP_URL }}
+        run: ./scripts/sign_windows.ps1 -Mode certificate -Files "${{ github.workspace }}\dist\seiton\seiton.exe"
+
+      - name: Verify seiton.exe signature
+        if: env.SIGN_MODE != 'none'
+        shell: pwsh
+        env:
+          SIGN_EXPECTED_SIGNER: ${{ vars.SIGN_EXPECTED_SIGNER }}
+        run: ./scripts/sign_windows.ps1 -Mode verify -Files "${{ github.workspace }}\dist\seiton\seiton.exe"
 
       - name: Portable zip
         shell: pwsh
@@ -108,6 +163,40 @@ jobs:
           & $iscc /Q "/DAppVersion=$env:VERSION" "/DNumericVersion=$numeric" "/DSourceDir=$PWD\dist\seiton" "/DOutputDir=$PWD\dist" installer\seiton.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
           Get-ChildItem dist/*.exe, dist/*.zip | ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - name: Sign installer (Azure Artifact Signing)
+        if: env.SIGN_MODE == 'azure'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\seiton-${{ env.VERSION }}-windows-x64-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Seiton
+          description-url: https://github.com/oTeun/seiton
+
+      - name: Sign installer (certificate)
+        if: env.SIGN_MODE == 'certificate'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_CERT_THUMBPRINT: ${{ vars.WINDOWS_CERT_THUMBPRINT }}
+          SIGN_TIMESTAMP_URL: ${{ vars.SIGN_TIMESTAMP_URL }}
+        run: ./scripts/sign_windows.ps1 -Mode certificate -Files "${{ github.workspace }}\dist\seiton-${{ env.VERSION }}-windows-x64-setup.exe"
+
+      - name: Verify installer signature
+        if: env.SIGN_MODE != 'none'
+        shell: pwsh
+        env:
+          SIGN_EXPECTED_SIGNER: ${{ vars.SIGN_EXPECTED_SIGNER }}
+        run: ./scripts/sign_windows.ps1 -Mode verify -Files "${{ github.workspace }}\dist\seiton-${{ env.VERSION }}-windows-x64-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:

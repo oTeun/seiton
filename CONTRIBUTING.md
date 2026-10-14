@@ -37,6 +37,85 @@ used for releases.
 Between releases nothing compiles the app automatically, so a broken `main` shows up at the
 next release (or the next manual CI run), not at merge time.
 
+### Code signing
+
+Unsigned installers make Windows SmartScreen warn ("Windows protected your PC"). The release
+workflow signs `seiton.exe` (before it goes into the portable zip and the installer) and then
+the setup exe, verifies both with `signtool verify /pa` and checks they carry an RFC 3161
+timestamp, so they stay valid after the certificate expires. It picks the first method that
+is configured:
+
+1. **Azure Artifact Signing** (formerly Trusted Signing), when all six settings below exist.
+2. **A certificate**, when `WINDOWS_CERT_PFX` or `WINDOWS_CERT_THUMBPRINT` exists.
+3. **Nothing**: the release still succeeds, unsigned, with an "Unsigned release" warning on
+   the run summary.
+
+A half-configured Artifact Signing setup (some of the six settings missing) fails the release
+instead of quietly shipping unsigned, and so does setting both `WINDOWS_CERT_PFX` and
+`WINDOWS_CERT_THUMBPRINT`. Signing logic lives in `scripts/sign_windows.ps1`; the release runs
+`scripts/sign_windows.tests.ps1` (plain `pwsh`, no Pester) first, which checks the choice of
+method for every combination of settings. `signtool.exe` comes from the Windows SDK the runner
+already has. Only timestamp server failures are retried (3 tries); any other signtool error
+fails at once, so a hardware token is never hit with repeated attempts. The uninstaller Inno Setup
+writes at install time (`unins000.exe`) is not signed; it is never downloaded, so SmartScreen
+does not check it.
+
+Settings are under **Settings > Secrets and variables > Actions** (or `gh secret set` /
+`gh variable set`):
+
+| Method | Name | Kind | Value |
+| --- | --- | --- | --- |
+| Artifact Signing | `AZURE_TENANT_ID` | secret | Directory (tenant) id of the app registration |
+| Artifact Signing | `AZURE_CLIENT_ID` | secret | Application (client) id of the app registration |
+| Artifact Signing | `AZURE_CLIENT_SECRET` | secret | A client secret of the app registration |
+| Artifact Signing | `ARTIFACT_SIGNING_ENDPOINT` | variable | Region endpoint of the account, e.g. `https://weu.codesigning.azure.net/` |
+| Artifact Signing | `ARTIFACT_SIGNING_ACCOUNT` | variable | Artifact Signing account name |
+| Artifact Signing | `ARTIFACT_SIGNING_PROFILE` | variable | Certificate profile name |
+| Certificate | `WINDOWS_CERT_PFX` | secret | The `.pfx` file, base64 (`[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`) |
+| Certificate | `WINDOWS_CERT_PASSWORD` | secret | Its password |
+| Certificate | `WINDOWS_CERT_THUMBPRINT` | variable | Instead of a PFX: SHA-1 thumbprint of a certificate in the runner's Windows certificate store (e.g. on a USB token plugged into the runner machine) |
+| Certificate | `SIGN_TIMESTAMP_URL` | variable | Optional RFC 3161 server, default `http://timestamp.digicert.com` |
+| Both | `SIGN_EXPECTED_SIGNER` | variable | Optional. The common name (CN) the signing certificate must have, e.g. the validated name. Without it, verification accepts any publicly trusted signer |
+
+**Setting up Azure Artifact Signing** (Microsoft's managed signing; the certificate lives in
+Microsoft's HSM and is renewed automatically):
+
+1. In an Azure subscription, register the `Microsoft.CodeSigning` resource provider and create
+   an **Artifact Signing account** (Basic SKU) in a supported region. The account's URI is
+   `ARTIFACT_SIGNING_ENDPOINT`.
+2. Give your own user the **Artifact Signing Identity Verifier** role on the account, then
+   under **Identity validation** request a **Public** validation (organization or individual).
+   Microsoft checks the identity; this can take from hours to a few days.
+3. Create a **certificate profile** of type **Public Trust** on the validated identity. Its name
+   is `ARTIFACT_SIGNING_PROFILE`.
+4. In Microsoft Entra ID, create an **app registration** with a client secret, and give it the
+   **Artifact Signing Certificate Profile Signer** role on the account (or the profile). Its
+   tenant id, client id and secret are the three `AZURE_*` secrets.
+5. Run a release and check the "Verify ... signature" steps; the setup exe's properties
+   (Digital Signatures tab) should show the validated name.
+
+Costs and eligibility (check Microsoft's current pages, this changes): the Basic SKU is about
+USD 10 a month with a monthly signature quota far above what Seiton uses (two signatures per
+release); Premium is not needed. Public identity validation has been limited to organizations
+with a few years of verifiable history and individual developers in certain countries (at the
+time of writing individuals only in the USA and Canada). If you are not eligible, use a
+certificate instead.
+
+**Using a certificate**: since 2023, publicly trusted code signing certificates (OV and EV)
+must keep their private key on hardware, so CAs no longer hand out a `.pfx`. On this
+self-hosted runner that is fine: plug the token into the runner machine, make the certificate
+visible in the runner service account's certificate store, make sure signing needs no
+interactive PIN prompt (the runner is a service; e.g. SafeNet's "single logon" setting) and
+set `WINDOWS_CERT_THUMBPRINT`.
+`WINDOWS_CERT_PFX` is for certificates that do come as a file (older ones, or a
+self-signed one for testing; a self-signed one fails the `/pa` verification step by design).
+The script imports it from memory into the runner user's certificate store for the signing
+and removes it, with its private key, afterwards; the PFX and its password never touch the
+disk or signtool's command line.
+Cheap options for open-source projects exist (for example Certum's open source code signing
+certificate). Note that SmartScreen reputation builds up per certificate/identity over
+downloads, so the first signed releases may still show a warning for a while.
+
 ## Building and checking locally
 
 The Rust version is pinned in `rust-toolchain.toml`; rustup installs it on the first `cargo`

@@ -316,7 +316,7 @@ impl Render for Shell {
                 this.state.read(cx).services.sync.synchronize();
             }))
             .on_action(cx.listener(|this, _: &PlayNext, _, cx| {
-                if let Some(id) = this.selected {
+                if let Some(id) = this.page_selected(cx) {
                     this.state.update(cx, |s, cx| s.play_next(id, cx));
                 }
             }))
@@ -363,12 +363,14 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &IncrementEpisode, _, cx| this.step_selected(1, cx)))
             .on_action(cx.listener(|this, _: &DecrementEpisode, _, cx| this.step_selected(-1, cx)))
             .on_action(cx.listener(|this, _: &OpenDetails, _, cx| {
-                if let Some(id) = this.selected {
+                if let Some(id) = this.page_selected(cx) {
                     this.open_details(id, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &RemoveSelected, _, cx| {
-                let Some(id) = this.selected else { return };
+                let Some(id) = this.page_selected(cx) else {
+                    return;
+                };
                 let title = this.state.read(cx).row(id).map(|r| r.title.clone());
                 if let Some(title) = title {
                     this.confirm = Some(Confirm::Remove { anime: id, title });

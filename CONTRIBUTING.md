@@ -51,8 +51,12 @@ is configured:
    the run summary.
 
 A half-configured Artifact Signing setup (some of the six settings missing) fails the release
-instead of quietly shipping unsigned. Signing logic lives in `scripts/sign_windows.ps1`;
-`signtool.exe` comes from the Windows SDK the runner already has. The uninstaller Inno Setup
+instead of quietly shipping unsigned, and so does setting both `WINDOWS_CERT_PFX` and
+`WINDOWS_CERT_THUMBPRINT`. Signing logic lives in `scripts/sign_windows.ps1`; the release runs
+`scripts/sign_windows.tests.ps1` (plain `pwsh`, no Pester) first, which checks the choice of
+method for every combination of settings. `signtool.exe` comes from the Windows SDK the runner
+already has. Only timestamp server failures are retried (3 tries); any other signtool error
+fails at once, so a hardware token is never hit with repeated attempts. The uninstaller Inno Setup
 writes at install time (`unins000.exe`) is not signed; it is never downloaded, so SmartScreen
 does not check it.
 
@@ -71,6 +75,7 @@ Settings are under **Settings > Secrets and variables > Actions** (or `gh secret
 | Certificate | `WINDOWS_CERT_PASSWORD` | secret | Its password |
 | Certificate | `WINDOWS_CERT_THUMBPRINT` | variable | Instead of a PFX: SHA-1 thumbprint of a certificate in the runner's Windows certificate store (e.g. on a USB token plugged into the runner machine) |
 | Certificate | `SIGN_TIMESTAMP_URL` | variable | Optional RFC 3161 server, default `http://timestamp.digicert.com` |
+| Both | `SIGN_EXPECTED_SIGNER` | variable | Optional. The common name (CN) the signing certificate must have, e.g. the validated name. Without it, verification accepts any publicly trusted signer |
 
 **Setting up Azure Artifact Signing** (Microsoft's managed signing; the certificate lives in
 Microsoft's HSM and is renewed automatically):
@@ -104,6 +109,9 @@ interactive PIN prompt (the runner is a service; e.g. SafeNet's "single logon" s
 set `WINDOWS_CERT_THUMBPRINT`.
 `WINDOWS_CERT_PFX` is for certificates that do come as a file (older ones, or a
 self-signed one for testing; a self-signed one fails the `/pa` verification step by design).
+The script imports it from memory into the runner user's certificate store for the signing
+and removes it, with its private key, afterwards; the PFX and its password never touch the
+disk or signtool's command line.
 Cheap options for open-source projects exist (for example Certum's open source code signing
 certificate). Note that SmartScreen reputation builds up per certificate/identity over
 downloads, so the first signed releases may still show a warning for a while.

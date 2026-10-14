@@ -29,10 +29,29 @@ Nothing is released automatically. To release, run **Actions > Release > Run wor
 branch `main` with a version, for example `0.2.0`.
 
 The workflow refuses a version that is not `major.minor.patch` or that is already released. It
-runs fmt, clippy and the tests on the Windows runner, builds the installer and the portable
-zip, and publishes release `v<version>` marked latest (Seiton's update check reads it). The
-version is stamped into the binary at build time; the workspace `Cargo.toml` version is not
-used for releases.
+runs fmt, clippy and the tests on the Windows runner and builds the installer and the portable
+zip there. On GitHub-hosted runners it builds the Linux packages (`ubuntu-22.04`: AppImage,
+`.deb` and tarball, x86_64) and the macOS `.dmg` (`macos-14`, Apple silicon); untick
+**linux** or **macos** when starting the run to skip them (they use Actions minutes, macOS at
+10x). Once every enabled build succeeded it publishes release `v<version>` with all packages,
+marked latest (Seiton's update check reads it). The version is stamped into the binary at
+build time; the workspace `Cargo.toml` version is not used for releases.
+
+Packaging scripts, runnable locally on the matching OS after `cargo build --release -p seiton`:
+
+- `scripts/package_linux.sh target/release/seiton <version> dist`: tarball and `.deb` (needs
+  `dpkg-deb`), plus an AppImage when `appimagetool` is on `PATH` or in `$APPIMAGETOOL`. The
+  desktop entry is `packaging/linux/seiton.desktop`; the icons come from `assets/icon/` (the
+  desktop entry, icon and window app id are all `seiton`).
+- `scripts/package_macos.sh target/release/seiton <version> dist`: `Seiton.app`
+  (`packaging/macos/Info.plist`) in a `.dmg`.
+
+macOS signing and notarization are optional and switch on when these repository secrets exist:
+`APPLE_CERTIFICATE_P12` (base64 Developer ID Application certificate),
+`APPLE_CERTIFICATE_PASSWORD`, `MACOS_SIGNING_IDENTITY` (for example
+`Developer ID Application: Name (TEAMID)`), and for notarization `APPLE_ID`, `APPLE_TEAM_ID`
+and `APPLE_APP_PASSWORD` (an app-specific password). Without them the app is ad-hoc signed and
+macOS asks for confirmation (right click > Open) the first time.
 
 Between releases nothing compiles the app automatically, so a broken `main` shows up at the
 next release (or the next manual CI run), not at merge time.

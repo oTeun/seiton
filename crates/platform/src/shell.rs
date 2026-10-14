@@ -132,7 +132,13 @@ mod imp {
 mod imp {
     pub fn notify(title: &str, body: &str, action: Option<(&str, &str)>) -> Result<(), String> {
         let mut n = notify_rust::Notification::new();
-        n.appname("Seiton").summary(title).body(body);
+        // `seiton` is the packaged desktop entry and icon name (packaging/linux), which also
+        // matches the window's app id; servers use it for the icon and notification grouping.
+        n.appname("Seiton")
+            .summary(title)
+            .body(body)
+            .icon("seiton")
+            .hint(notify_rust::Hint::DesktopEntry("seiton".into()));
         if let Some((button, id)) = action {
             n.action("default", button);
             n.action(id, button);

@@ -6,6 +6,7 @@ use crate::model::{AnimeLookup, AnimeView, ExaminedItem, FilterTrace, ItemState,
 use crate::util::{atoi, cmp_ignore_case_n, find_ci, parse_size, resolution_height};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -564,9 +565,109 @@ fn trace_note(f: &Filter, item: &ExaminedItem, ctx: &EvalCtx<'_>) -> String {
     c.map(|c| condition_text(c, ctx.lookup)).unwrap_or_default()
 }
 
+/// Which identity checks of the weak-prefer sibling scan (8.7) a filter's own conditions
+/// already constrain. A constrained check is skipped by the scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SiblingMask {
+    meta_id: bool,
+    title: bool,
+    number: bool,
+    group: bool,
+}
+
+impl SiblingMask {
+    fn of(f: &Filter) -> Self {
+        let has = |e: Element| f.conditions.iter().any(|c| c.element == e);
+        SiblingMask {
+            meta_id: has(Element::MetaId),
+            title: has(Element::EpisodeTitle),
+            number: has(Element::EpisodeNumber),
+            group: has(Element::EpisodeGroup),
+        }
+    }
+}
+
+fn valid_media(m: Option<MediaId>) -> bool {
+    m.is_some_and(|m| m.0 > 0)
+}
+
+/// The identity part of `ApplyPreferenceFilter` (8.7): is `b` the same anime, episode and group
+/// as `a`, ignoring the checks in `mask`?
+fn same_release(mask: SiblingMask, a: &ExaminedItem, b: &ExaminedItem) -> bool {
+    if !valid_media(a.media_id) && !valid_media(b.media_id) {
+        if !mask.title && !a.parsed.title.eq_ignore_ascii_case(&b.parsed.title) {
+            return false;
+        }
+    } else if !mask.meta_id && a.media_id != b.media_id {
+        return false;
+    }
+    if !mask.number && a.parsed.episode_range() != b.parsed.episode_range() {
+        return false;
+    }
+    mask.group
+        || a.parsed
+            .release_group
+            .eq_ignore_ascii_case(&b.parsed.release_group)
+}
+
+/// Identity component of a sibling bucket key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum BucketIdent {
+    /// Not part of the key: the filter constrains the meta id, so identified items match any
+    /// item and only unidentified pairs compare titles (left to [`same_release`]).
+    Any,
+    Media(MediaId),
+    /// Unidentified item, ASCII-lowercased parsed title.
+    Title(String),
+    /// Unidentified item when titles are not compared.
+    Unidentified,
+}
+
+type BucketKey = (BucketIdent, Option<(u32, u32)>, Option<String>);
+
+/// Weak-prefer sibling index (21.5): items bucketed by the identity fields the filter does not
+/// constrain. Two items in different buckets never pass [`same_release`], so scanning one bucket
+/// (and still running [`same_release`] on it) gives exactly the result of the full scan.
+struct SiblingIndex {
+    buckets: HashMap<BucketKey, Vec<usize>>,
+}
+
+impl SiblingIndex {
+    fn key(mask: SiblingMask, it: &ExaminedItem) -> BucketKey {
+        let ident = match (mask.meta_id, mask.title, it.media_id) {
+            (true, _, _) => BucketIdent::Any,
+            (false, _, Some(m)) if m.0 > 0 => BucketIdent::Media(m),
+            (false, false, _) => BucketIdent::Title(it.parsed.title.to_ascii_lowercase()),
+            (false, true, _) => BucketIdent::Unidentified,
+        };
+        let range = (!mask.number).then(|| it.parsed.episode_range());
+        let group = (!mask.group).then(|| it.parsed.release_group.to_ascii_lowercase());
+        (ident, range, group)
+    }
+
+    fn build(mask: SiblingMask, feed: &[ExaminedItem]) -> Self {
+        let mut buckets: HashMap<BucketKey, Vec<usize>> = HashMap::new();
+        for (j, it) in feed.iter().enumerate() {
+            buckets.entry(Self::key(mask, it)).or_default().push(j);
+        }
+        SiblingIndex { buckets }
+    }
+
+    /// Candidate siblings of `it`, in feed order.
+    fn candidates(&self, mask: SiblingMask, it: &ExaminedItem) -> Vec<usize> {
+        self.buckets
+            .get(&Self::key(mask, it))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 struct Run<'a, 'b> {
     ctx: &'a EvalCtx<'b>,
     trace: bool,
+    /// Sibling indices per mask; `None` = plain O(n^2) scan (reference path for tests).
+    /// The identity fields never change during a filter pass, so they are built once.
+    siblings: Option<HashMap<SiblingMask, SiblingIndex>>,
 }
 
 impl Run<'_, '_> {
@@ -634,39 +735,16 @@ impl Run<'_, '_> {
     }
 
     fn apply_preference_filter(&self, f: &Filter, feed: &mut [ExaminedItem], i: usize) -> bool {
-        let has = |e: Element| f.conditions.iter().any(|c| c.element == e);
-        let (f_id, f_title, f_num, f_group) = (
-            has(Element::MetaId),
-            has(Element::EpisodeTitle),
-            has(Element::EpisodeNumber),
-            has(Element::EpisodeGroup),
-        );
-        let valid = |m: Option<MediaId>| m.is_some_and(|m| m.0 > 0);
+        let mask = SiblingMask::of(f);
+        let candidates: Vec<usize> = match self.siblings.as_ref().and_then(|s| s.get(&mask)) {
+            Some(index) => index.candidates(mask, &feed[i]),
+            None => (0..feed.len()).collect(),
+        };
         let mut applied = false;
-        for j in 0..feed.len() {
-            if feed[j].state.is_discarded() || feed[j].item.same_item(&feed[i].item) {
-                continue;
-            }
-            if !valid(feed[j].media_id) && !valid(feed[i].media_id) {
-                if !f_title
-                    && !feed[j]
-                        .parsed
-                        .title
-                        .eq_ignore_ascii_case(&feed[i].parsed.title)
-                {
-                    continue;
-                }
-            } else if !f_id && feed[j].media_id != feed[i].media_id {
-                continue;
-            }
-            if !f_num && feed[j].parsed.episode_range() != feed[i].parsed.episode_range() {
-                continue;
-            }
-            if !f_group
-                && !feed[j]
-                    .parsed
-                    .release_group
-                    .eq_ignore_ascii_case(&feed[i].parsed.release_group)
+        for j in candidates {
+            if feed[j].state.is_discarded()
+                || feed[j].item.same_item(&feed[i].item)
+                || !same_release(mask, &feed[i], &feed[j])
             {
                 continue;
             }
@@ -685,7 +763,24 @@ pub fn run_filters(
     ctx: &EvalCtx<'_>,
     trace: bool,
 ) {
-    let run = Run { ctx, trace };
+    let siblings = preferences.then(|| {
+        let mut m = HashMap::new();
+        for f in filters.iter().filter(|f| f.action == FilterAction::Prefer) {
+            let mask = SiblingMask::of(f);
+            m.entry(mask)
+                .or_insert_with(|| SiblingIndex::build(mask, feed));
+        }
+        m
+    });
+    let run = Run {
+        ctx,
+        trace,
+        siblings,
+    };
+    run_pass(feed, filters, preferences, &run);
+}
+
+fn run_pass(feed: &mut [ExaminedItem], filters: &[Filter], preferences: bool, run: &Run<'_, '_>) {
     for i in 0..feed.len() {
         for f in filters {
             if preferences != (f.action == FilterAction::Prefer) {
@@ -984,4 +1079,181 @@ pub fn add_discard_filter(
     }
     filters.push(f);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ParsedRelease, SnapshotLookup, TorrentItem};
+
+    /// Deterministic xorshift so the generated feeds are stable across runs.
+    struct Rng(u64);
+    impl Rng {
+        fn pick<T: Clone>(&mut self, v: &[T]) -> T {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            v[(self.0 % v.len() as u64) as usize].clone()
+        }
+    }
+
+    fn random_feed(rng: &mut Rng, n: usize) -> Vec<ExaminedItem> {
+        (0..n)
+            .map(|k| {
+                // Some titles repeat to produce `same_item` duplicates (21.1).
+                let title = format!("item {}", rng.pick(&[k, k, k, 0, 1]));
+                let media_id = rng
+                    .pick(&[None, Some(0), Some(1), Some(2), Some(3)])
+                    .map(MediaId);
+                let parsed = ParsedRelease {
+                    title: rng.pick(&["Show A", "show a", "Show B", ""]).into(),
+                    release_group: rng
+                        .pick(&["SubsPlease", "subsplease", "Erai-raws", ""])
+                        .into(),
+                    video_resolution: rng.pick(&["1080p", "720p", "480p", ""]).into(),
+                    episode_numbers: rng.pick(&[vec![], vec![1], vec![2], vec![1, 12]]),
+                    release_version: rng.pick(&[1, 1, 2]),
+                    ..Default::default()
+                };
+                ExaminedItem {
+                    item: TorrentItem {
+                        key: format!("k{k}"),
+                        title: title.clone(),
+                        link: if rng.pick(&[true, false]) {
+                            format!("https://x/{title}")
+                        } else {
+                            String::new()
+                        },
+                        ..Default::default()
+                    },
+                    parsed,
+                    media_id,
+                    episode: None,
+                    category: crate::model::TorrentCategory::Anime,
+                    new_episode: false,
+                    state: ItemState::Blank,
+                    trace: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    fn prefer(conditions: Vec<Condition>, mode: MatchMode, scope: Vec<MediaId>) -> Filter {
+        Filter {
+            name: "prefer".into(),
+            action: FilterAction::Prefer,
+            match_mode: mode,
+            anime_ids: scope,
+            conditions,
+            ..Filter::default()
+        }
+    }
+
+    /// Every combination of constrained identity elements, plus a scoped (strong) prefer and
+    /// a discard filter so pass 2 starts from a partly discarded feed.
+    fn filter_sets() -> Vec<Vec<Filter>> {
+        let res = || Condition::new(Element::EpisodeVideoResolution, Operator::Equals, "1080p");
+        let ident = [
+            Condition::new(Element::MetaId, Operator::Equals, "1"),
+            Condition::new(Element::EpisodeTitle, Operator::Contains, "show"),
+            Condition::new(Element::EpisodeNumber, Operator::Equals, "1"),
+            Condition::new(Element::EpisodeGroup, Operator::Equals, "SubsPlease"),
+        ];
+        let mut sets = Vec::new();
+        for bits in 0..16usize {
+            let mut cs = vec![res()];
+            cs.extend(
+                (0..4)
+                    .filter(|b| bits & (1 << b) != 0)
+                    .map(|b| ident[b].clone()),
+            );
+            for mode in [MatchMode::All, MatchMode::Any] {
+                sets.push(vec![
+                    Filter {
+                        conditions: vec![Condition::new(
+                            Element::EpisodeVideoResolution,
+                            Operator::Equals,
+                            "480p",
+                        )],
+                        option: DiscardOption::Deactivate,
+                        ..Filter::default()
+                    },
+                    prefer(cs.clone(), mode, vec![]),
+                    prefer(
+                        vec![Condition::new(
+                            Element::EpisodeVersion,
+                            Operator::IsGreaterThan,
+                            "1",
+                        )],
+                        MatchMode::All,
+                        vec![],
+                    ),
+                    prefer(cs.clone(), mode, vec![MediaId(2)]),
+                ]);
+            }
+        }
+        sets
+    }
+
+    /// Both passes with the plain O(n^2) sibling scan (the reference behaviour).
+    fn run_linear(feed: &mut [ExaminedItem], filters: &[Filter], ctx: &EvalCtx<'_>) {
+        for preferences in [false, true] {
+            let run = Run {
+                ctx,
+                trace: true,
+                siblings: None,
+            };
+            run_pass(feed, filters, preferences, &run);
+        }
+    }
+
+    #[test]
+    fn bucketed_prefer_scan_matches_linear_scan() {
+        let lookup = SnapshotLookup::default();
+        let ctx = EvalCtx {
+            lookup: &lookup,
+            user: "",
+        };
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut discarded = 0;
+        for filters in filter_sets() {
+            for n in [0, 1, 2, 5, 20, 80] {
+                let feed = random_feed(&mut rng, n);
+                let mut a = feed.clone();
+                let mut b = feed;
+                run_filters(&mut a, &filters, false, &ctx, true);
+                run_filters(&mut a, &filters, true, &ctx, true);
+                run_linear(&mut b, &filters, &ctx);
+                assert_eq!(a, b, "filters {filters:?}");
+                discarded += a.iter().filter(|i| i.state.is_discarded()).count();
+            }
+        }
+        // The generated feeds really exercise the prefer scan.
+        assert!(discarded > 1000, "{discarded}");
+    }
+
+    #[test]
+    fn bucket_keys_never_split_siblings() {
+        let mut rng = Rng(42);
+        let feed = random_feed(&mut rng, 120);
+        for bits in 0..16u32 {
+            let mask = SiblingMask {
+                meta_id: bits & 1 != 0,
+                title: bits & 2 != 0,
+                number: bits & 4 != 0,
+                group: bits & 8 != 0,
+            };
+            for a in &feed {
+                for b in &feed {
+                    if same_release(mask, a, b) {
+                        assert_eq!(
+                            SiblingIndex::key(mask, a),
+                            SiblingIndex::key(mask, b),
+                            "{mask:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

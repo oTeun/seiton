@@ -3,6 +3,7 @@
 use super::*;
 use crate::model::ItemState;
 use crate::net::fake::{FakeHttp, FakeLauncher, resp};
+use crate::net::{HttpError, HttpResponse};
 use seiton_core::{Anime, AnimeId, ListEntry, ListStatus, MediaFormat, Titles};
 
 const NYAA: &str = include_str!("../tests/fixtures/nyaa.xml");
@@ -87,6 +88,12 @@ async fn check_notify_download() {
     let it = &feed.items[0];
     assert_eq!(it.media_id, Some(AnimeId(154587)));
     assert_eq!(it.state, ItemState::Selected);
+    // 7.6: the identified episode raises the released-episode hint.
+    assert_eq!(svc.released_episode(AnimeId(154587)), Some(12));
+    assert_eq!(
+        svc.released_episode_hints(),
+        HashMap::from([(AnimeId(154587), 12)])
+    );
     let events = drain(&rx);
     assert!(
         events.iter().any(
@@ -235,4 +242,141 @@ async fn run_loop_shuts_down() {
             .iter()
             .any(|e| matches!(e, TorrentEvent::CheckFinished { ok: true, .. }))
     );
+}
+
+/// Feed transport that hangs (10 virtual minutes) while `slow` is set.
+struct SlowHttp {
+    inner: Arc<FakeHttp>,
+    slow: std::sync::atomic::AtomicBool,
+}
+
+impl Http for SlowHttp {
+    fn send(&self, req: HttpRequest) -> crate::net::BoxFuture<'_, Result<HttpResponse, HttpError>> {
+        let slow = self.slow.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if slow {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+            }
+            self.inner.send(req).await
+        })
+    }
+}
+
+fn slow_service(
+    dir: &std::path::Path,
+) -> (
+    TorrentService,
+    async_channel::Receiver<TorrentEvent>,
+    Arc<SlowHttp>,
+) {
+    let http = Arc::new(SlowHttp {
+        inner: http(),
+        slow: std::sync::atomic::AtomicBool::new(true),
+    });
+    let (svc, rx) = TorrentService::new(
+        store(),
+        http.clone(),
+        Arc::new(FakeHttp::default()),
+        Arc::new(FakeLauncher::default()),
+        Arc::new(TokioClock::new(1_711_800_000)),
+        ServiceConfig {
+            data_dir: dir.to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut s = svc.settings();
+    s.download.client = crate::settings::ClientKind::External;
+    s.autodl.enabled = true;
+    svc.set_settings(s);
+    (svc, rx, http)
+}
+
+/// 2.3: a manual check interrupts a running auto-downloader run instead of waiting for it;
+/// the run starts over afterwards.
+#[tokio::test(start_paused = true)]
+async fn manual_check_preempts_autodl_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx, http) = slow_service(dir.path());
+    svc.save_rule(AutoDlRule {
+        enabled: true,
+        media_id: AnimeId(154587),
+        destination: dir.path().join("Frieren"),
+        comparison_title: "Sousou no Frieren".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    drain(&rx);
+    svc.run_autodl_now();
+    let started = tokio::time::Instant::now();
+    let runner = svc.clone();
+    let pass = tokio::spawn(async move { runner.tick().await });
+    // The run is now waiting on its (hanging) fetch.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    http.slow.store(false, std::sync::atomic::Ordering::SeqCst);
+    svc.check_now();
+    pass.await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let events = drain(&rx);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            TorrentEvent::AutoDlRunFinished(s) if s.message == AUTODL_INTERRUPTED
+        )),
+        "{events:?}"
+    );
+    assert!(svc.autodl_items().is_empty());
+    assert!(svc.state().pending.manual_check);
+
+    // Next pass: the manual check first, then the run again.
+    svc.tick().await;
+    let events = drain(&rx);
+    let check = events
+        .iter()
+        .position(|e| matches!(e, TorrentEvent::CheckFinished { ok: true, .. }))
+        .expect("manual check ran");
+    let run = events
+        .iter()
+        .position(|e| matches!(e, TorrentEvent::AutoDlRunFinished(s) if s.downloaded == 1))
+        .expect("auto-downloader ran again");
+    assert!(check < run, "{events:?}");
+    assert_eq!(svc.autodl_items().len(), 1);
+}
+
+/// 2.3: an automatic check is interrupted by a manual one; manual presses while a manual
+/// check runs are coalesced.
+#[tokio::test(start_paused = true)]
+async fn manual_check_preempts_auto_check_and_coalesces() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx, http) = slow_service(dir.path());
+    let mut s = svc.settings();
+    s.autodl.enabled = false;
+    svc.set_settings(s);
+    svc.state().next_feed_check = Some(svc.now());
+    drain(&rx);
+    let started = tokio::time::Instant::now();
+    let runner = svc.clone();
+    let pass = tokio::spawn(async move { runner.tick().await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    svc.check_now();
+    pass.await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(drain(&rx).iter().any(|e| matches!(
+        e,
+        TorrentEvent::CheckFinished { ok: true, message } if message.contains("interrupted")
+    )));
+    // The manual check replaces the automatic one: the next automatic check is an interval away.
+    assert!(svc.state().next_feed_check.unwrap() > svc.now() + 60);
+
+    // The manual check itself hangs; a second press while it runs is coalesced.
+    let runner = svc.clone();
+    let pass = tokio::spawn(async move { runner.tick().await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(svc.state().manual_running);
+    svc.check_now();
+    assert!(!svc.state().pending.manual_check);
+    http.slow.store(false, std::sync::atomic::Ordering::SeqCst);
+    pass.await.unwrap();
+    assert!(!svc.state().manual_running);
+    assert_eq!(svc.feed().items.len(), 1);
 }

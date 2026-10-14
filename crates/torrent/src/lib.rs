@@ -42,7 +42,9 @@
 //!   ([`search::TorrentPreview`]), `download_results`, plus [`search::download_info`] /
 //!   [`search::should_look_for_batches`] / [`search::provider_settings`];
 //!   `torrent_files(link)` lists a `.torrent`'s files for "Select files...".
-//! * Released-episode hint (7.6): `released_episode(id)` (kv `torrent.released_episodes`).
+//! * Released-episode hint (7.6): `released_episode(id)` / `released_episode_hints()` (kv
+//!   `torrent.released_episodes`); the app raises the list's airing estimate with it
+//!   (`seiton_core::Anime::last_aired_episode_hinted`).
 //! * Auto-downloader (13): `rules`/`save_rule`/`delete_rule`/`remove_finished_rules`,
 //!   `profiles`/`save_profile`/`delete_profile`, `autodl_items`/`download_autodl_item`/
 //!   `remove_autodl_item`, `run_autodl_now`, `simulate(rule_id)`.
@@ -72,10 +74,14 @@
 //! * A small lenient XML reader replaces `quick-xml`.
 //! * Search "best releases" (Nyaa trusted) are not forced to be batches (Seanime's SeaDex
 //!   assumption does not hold for Nyaa).
-//! * Smart select uses file-name episode numbers (with the mapping offset) instead of the
-//!   full matcher/hydrator analyzer.
-//! * Long jobs run one at a time on the service loop (a manual check waits for a running
-//!   auto-downloader run instead of cancelling it).
+//! * Smart select runs Seanime's analyzer (force-match + hydrator with the cached AniZip
+//!   mapping of the target only, no relation trees) and also skips files habari types as
+//!   OP/ED/PV..., which Seanime's NC patterns miss ("ED1").
+//! * Long jobs run one at a time on the service loop. A manual check or a feed search
+//!   preempts a running automatic check or auto-downloader run (2.3; the run starts over
+//!   afterwards); app shutdown preempts them too. Download jobs are never interrupted.
+//! * The weak-prefer sibling scan (8.7) is bucketed by the identity fields the filter does not
+//!   constrain (21.5), with identical results to the plain scan.
 //! * Categorization also treats Seanime NC patterns and non-video trailing extensions
 //!   (`.flac`) as Other, because habari does not report them.
 //! * Transmission JSON-RPC 2.0 (U-4) is switched on per client instance when its

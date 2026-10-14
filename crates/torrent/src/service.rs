@@ -20,7 +20,7 @@ use crate::download::{
 use crate::examine::{ExamineContext, ReleaseIdentifier, apply_marks, examine, refilter};
 use crate::feed::{FeedError, extract_all, parse_rss};
 use crate::filter::{self, Filter};
-use crate::lookup::{StoreSnapshot, mapping_offset, smart_select};
+use crate::lookup::{StoreSnapshot, analyzer_media, mapping_offset, smart_select};
 use crate::magnet::{build_magnet, extract_info_hash};
 use crate::model::{
     AnimeLookup, ArchiveSet, ExaminedFeed, FeedSource, MediaId, SnapshotLookup, TorrentItem,
@@ -229,6 +229,8 @@ struct State {
     next_feed_check: Option<i64>,
     next_autodl: Option<i64>,
     pending: Pending,
+    /// A manual check is running: further manual checks coalesce into it (2.3).
+    manual_running: bool,
     /// Memory-only archive when `archive_limit == 0`.
     memory_archive: ArchiveSet,
     client_offline_notified: bool,
@@ -243,6 +245,8 @@ struct Inner {
     clock: Arc<dyn Clock>,
     events: async_channel::Sender<TorrentEvent>,
     wake: Notify,
+    /// Interrupts preemptable automatic work (2.3): a manual check, a feed search or shutdown.
+    preempt: Notify,
     state: Mutex<State>,
 }
 
@@ -262,6 +266,9 @@ pub enum TransferAction {
     Resume,
     Remove,
 }
+
+/// Status of an auto-downloader run interrupted by a manual check or search (2.3).
+pub const AUTODL_INTERRUPTED: &str = "Auto-downloader run interrupted; it runs again shortly.";
 
 /// Seconds after startup before the first overdue feed check (D-26) / auto-downloader run.
 const STARTUP_FEED_DELAY: i64 = 15;
@@ -289,6 +296,7 @@ impl TorrentService {
                 clock,
                 events: tx,
                 wake: Notify::new(),
+                preempt: Notify::new(),
                 state: Mutex::new(State {
                     settings,
                     secrets: ClientSecrets::default(),
@@ -304,6 +312,7 @@ impl TorrentService {
                     next_feed_check: None,
                     next_autodl: None,
                     pending: Pending::default(),
+                    manual_running: false,
                     memory_archive: ArchiveSet::default(),
                     client_offline_notified: false,
                     search_cache: HashMap::new(),
@@ -324,6 +333,37 @@ impl TorrentService {
     }
     fn wake(&self) {
         self.inner.wake.notify_one();
+    }
+
+    /// Wake the loop and interrupt a running automatic feed check or auto-downloader run.
+    fn wake_preempting(&self) {
+        self.inner.preempt.notify_waiters();
+        self.wake();
+    }
+
+    /// User work is waiting, or the service is shutting down (see [`Self::preemptable`]).
+    fn should_preempt(&self) -> bool {
+        let st = self.state();
+        st.shutdown || st.pending.manual_check || st.pending.search.is_some()
+    }
+
+    /// Run automatic work until it finishes (`Some`) or user work preempts it (`None`, 2.3). The
+    /// future is dropped at an await point; the wrapped jobs only write after their network
+    /// awaits, so an interrupted job leaves nothing half-written.
+    async fn preemptable<T>(&self, job: impl std::future::Future<Output = T>) -> Option<T> {
+        let mut job = std::pin::pin!(job);
+        loop {
+            let mut notified = std::pin::pin!(self.inner.preempt.notified());
+            // Register before checking, so a preemption between the two is not lost.
+            notified.as_mut().enable();
+            if self.should_preempt() {
+                return None;
+            }
+            tokio::select! {
+                out = &mut job => return Some(out),
+                _ = notified => {}
+            }
+        }
     }
     pub fn db(&self) -> &TorrentDb {
         &self.inner.db
@@ -438,7 +478,7 @@ impl TorrentService {
 
     pub fn shutdown(&self) {
         self.state().shutdown = true;
-        self.wake();
+        self.wake_preempting();
     }
 
     /// When the next automatic feed check runs (toolbar countdown).
@@ -459,12 +499,17 @@ impl TorrentService {
     }
 
     /// "Check new torrents" (manual; clears a search view).
+    /// Preempts a running automatic check or auto-downloader run; a press while a manual check
+    /// runs is coalesced into it (2.3).
     pub fn check_now(&self) {
         let mut st = self.state();
         st.search = None;
+        if st.manual_running {
+            return;
+        }
         st.pending.manual_check = true;
         drop(st);
-        self.wake();
+        self.wake_preempting();
     }
 
     /// Ctrl+click: show the cached latest feed without network.
@@ -487,7 +532,7 @@ impl TorrentService {
             "Searching torrents for \"{title}\"..."
         )));
         self.state().pending.search = Some(title);
-        self.wake();
+        self.wake_preempting();
     }
 
     /// Feed search with the anime's search title (6.3, MEDIA-13).
@@ -1224,6 +1269,14 @@ impl TorrentService {
     /// Highest episode of `id` seen released in a torrent feed (7.6, P2 hint).
     pub fn released_episode(&self, id: MediaId) -> Option<u32> {
         self.released_episodes().get(&id.0).copied()
+    }
+
+    /// Every released-episode hint (7.6); the app caches it for the airing estimates.
+    pub fn released_episode_hints(&self) -> HashMap<MediaId, u32> {
+        self.released_episodes()
+            .into_iter()
+            .map(|(id, ep)| (MediaId(id), ep))
+            .collect()
     }
 
     fn show(&self, feed: ExaminedFeed) {
@@ -2364,8 +2417,8 @@ impl TorrentService {
         let unwanted = match sel {
             FileSelection::Deselect(i) => Ok(i.clone()),
             FileSelection::Episodes(eps) => {
-                let offset = media.map_or(0, |m| mapping_offset(self.inner.db.store(), m));
-                smart_select(&files, eps, offset)
+                let (media, data) = analyzer_media(self.inner.db.store(), media);
+                smart_select(&files, eps, &media, &data)
             }
         };
         let unwanted = match unwanted {
@@ -2544,7 +2597,9 @@ impl TorrentService {
             self.run_search(q).await;
         }
         if manual {
+            self.state().manual_running = true;
             self.check_feed(true).await;
+            self.state().manual_running = false;
         }
         let now = self.now();
         let s = self.settings_snapshot();
@@ -2553,18 +2608,39 @@ impl TorrentService {
             (st.next_feed_check.is_some_and(|t| t <= now), st.online)
         };
         if feed_due && s.discovery.auto_check {
-            if online {
-                self.check_feed(false).await;
+            let done = !online || self.preemptable(self.check_feed(false)).await.is_some();
+            if !done {
+                self.emit(TorrentEvent::CheckFinished {
+                    ok: true,
+                    message: "Automatic check interrupted.".into(),
+                });
             }
-            self.state().next_feed_check =
-                Some(self.now() + i64::from(s.discovery.check_interval_min) * 60);
+            // A pending manual check replaces the interrupted one; after a search the automatic
+            // check stays due and runs on the next pass.
+            if done || self.state().pending.manual_check {
+                self.state().next_feed_check =
+                    Some(self.now() + i64::from(s.discovery.check_interval_min) * 60);
+            }
         }
         let autodl_due = self.state().next_autodl.is_some_and(|t| t <= now);
         if s.autodl.enabled && (autodl_due || autodl_now) {
             self.emit(TorrentEvent::AutoDlRunStarted);
-            let (summary, _) = self.autodl_run(false, None).await;
-            self.emit(TorrentEvent::AutoDlRunFinished(summary));
-            self.state().next_autodl = Some(self.now() + i64::from(s.autodl.interval_min) * 60);
+            match self.preemptable(self.autodl_run(false, None)).await {
+                Some((summary, _)) => {
+                    self.emit(TorrentEvent::AutoDlRunFinished(summary));
+                    self.state().next_autodl =
+                        Some(self.now() + i64::from(s.autodl.interval_min) * 60);
+                }
+                None => {
+                    // Interrupted while fetching (nothing written yet): run again after the
+                    // user's check or search.
+                    self.emit(TorrentEvent::AutoDlRunFinished(RunSummary {
+                        message: AUTODL_INTERRUPTED.into(),
+                        ..Default::default()
+                    }));
+                    self.state().next_autodl = Some(self.now());
+                }
+            }
         } else if crate::autodl::next_delay_due(&self.autodl_items()).is_some_and(|d| d < now) {
             // D-34: delayed items wake at their due time (no fetch).
             let items = self.autodl_items();

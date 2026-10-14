@@ -114,6 +114,9 @@ pub struct TorrentRuntime {
     pub client_probe_running: bool,
     /// Client transfers (15.4), polled while the Downloads tab is visible.
     pub transfers: Option<Result<Vec<seiton_torrent::clients::ClientTorrent>, String>>,
+    /// Released-episode hints (TORRENTS 7.6): highest episode seen in a feed per anime,
+    /// raising the list's airing estimate (LIST-11). Re-read whenever the feed changes.
+    pub released: HashMap<AnimeId, u32>,
     /// Bumped whenever a cache changes.
     pub version: u64,
     lookup: Option<Arc<SnapshotLookup>>,
@@ -213,6 +216,8 @@ impl AppState {
             })
             .collect();
         self.torrent.feed = feed;
+        // Examining the feed may have raised the hints.
+        self.torrent.released = self.services.torrents.released_episode_hints();
     }
 
     /// Re-read every cache from the service.
@@ -356,6 +361,7 @@ pub fn start(
     state.update(cx, |s, _| {
         s.torrent.settings = svc.settings();
         s.torrent.downloads = svc.downloads();
+        s.torrent.released = svc.released_episode_hints();
     });
 
     let weak = state.downgrade();

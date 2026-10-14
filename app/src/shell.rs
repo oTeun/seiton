@@ -97,6 +97,10 @@ impl Shell {
             crate::appearance::window_activation_changed(active, cx);
         })
         .detach();
+        // UI-11: redraw the Linux caption buttons when the desktop's button layout
+        // changes (gpui follows the XDG settings portal in the background).
+        cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+            .detach();
         // Shortcut recording (UI-21) and palette navigation (UI-20) see keys before
         // bindings and the focused input do.
         let weak = cx.weak_entity();

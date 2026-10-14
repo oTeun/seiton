@@ -3,11 +3,12 @@
 
 use gpui::{
     AnyElement, Decorations, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea,
-    div, prelude::FluentBuilder as _, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, WindowButton,
+    WindowButtonLayout, WindowControlArea, div, prelude::FluentBuilder as _, px,
 };
-use seiton_ui::button::icon_button;
+use seiton_ui::button::icon_button_faded;
 use seiton_ui::dialog::text_tooltip;
+use seiton_ui::hover::{blend, fade_wash, hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout};
 
@@ -79,34 +80,52 @@ impl Shell {
                         .flex_none(),
                 )
             })
+            .children(self.render_caption_side(CaptionSide::Left, frame, window, &theme, cx))
             .child(
-                icon_button(&theme, Icon::SidebarLeft, true)
-                    .id("titlebar-sidebar-toggle")
-                    .tooltip(text_tooltip("Toggle sidebar"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
-                    })),
+                titlebar_button(
+                    &theme,
+                    Icon::SidebarLeft,
+                    true,
+                    "titlebar-sidebar-toggle",
+                    window,
+                    cx,
+                )
+                .tooltip(text_tooltip("Toggle sidebar"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
+                })),
             )
             .child(
-                icon_button(&theme, Icon::ArrowLeft, can_back)
-                    .id("titlebar-back")
-                    .when(can_back, |el| {
-                        el.tooltip(text_tooltip("Back"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.go_back(cx));
-                            }))
-                    }),
+                titlebar_button(
+                    &theme,
+                    Icon::ArrowLeft,
+                    can_back,
+                    "titlebar-back",
+                    window,
+                    cx,
+                )
+                .when(can_back, |el| {
+                    el.tooltip(text_tooltip("Back"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |s, cx| s.go_back(cx));
+                        }))
+                }),
             )
             .child(
-                icon_button(&theme, Icon::ArrowRight, can_forward)
-                    .id("titlebar-forward")
-                    .when(can_forward, |el| {
-                        el.tooltip(text_tooltip("Forward")).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.go_forward(cx));
-                            },
-                        ))
-                    }),
+                titlebar_button(
+                    &theme,
+                    Icon::ArrowRight,
+                    can_forward,
+                    "titlebar-forward",
+                    window,
+                    cx,
+                )
+                .when(can_forward, |el| {
+                    el.tooltip(text_tooltip("Forward"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |s, cx| s.go_forward(cx));
+                        }))
+                }),
             )
             // NAV-05: the global search box (filters the list, Enter searches AniList). On the
             // Search page it is wider and says which key searches where (SRCH-05).
@@ -172,89 +191,118 @@ impl Shell {
                     .flex_row()
                     .h_full()
                     // NAV-11: AniList profile / stats links.
-                    .child(self.render_profile_button(&theme, cx))
+                    .child(self.render_profile_button(&theme, window, cx))
                     // NAV-04: the main menu.
-                    .child(self.render_main_menu(&theme, cx))
-                    .child(self.render_caption_buttons(frame, window, &theme)),
+                    .child(self.render_main_menu(&theme, window, cx))
+                    .children(self.render_caption_side(
+                        CaptionSide::Right,
+                        frame,
+                        window,
+                        &theme,
+                        cx,
+                    )),
             )
             .into_any_element()
     }
 
-    /// Windows: native-hit-tested 36 px buttons. Linux CSD: self-drawn 24 px
-    /// buttons with explicit handlers (gpui's control-area hit test is inert on
-    /// Linux). macOS: the native traffic lights, nothing to draw.
-    fn render_caption_buttons(&self, frame: Frame, window: &Window, theme: &Theme) -> AnyElement {
-        let maximized = window.is_maximized();
-        let max_icon = if maximized {
+    /// One side of the caption buttons. Windows: native-hit-tested 36 px buttons on
+    /// the right. Linux CSD: self-drawn 24 px buttons with explicit handlers (gpui's
+    /// control-area hit test is inert on Linux), placed and ordered by the desktop's
+    /// `button-layout` (UI-11). macOS: the native traffic lights, nothing to draw.
+    fn render_caption_side(
+        &self,
+        side: CaptionSide,
+        frame: Frame,
+        window: &Window,
+        theme: &Theme,
+        cx: &gpui::App,
+    ) -> Option<AnyElement> {
+        let max_icon = if window.is_maximized() {
             Icon::WindowRestore
         } else {
             Icon::WindowMaximize
         };
         if cfg!(target_os = "windows") {
-            div()
-                .flex()
-                .flex_row()
-                .h_full()
-                .child(windows_button(
-                    "win-min",
-                    Icon::WindowMinimize,
-                    WindowControlArea::Min,
-                    false,
-                    theme,
-                ))
-                .child(windows_button(
-                    "win-max",
-                    max_icon,
-                    WindowControlArea::Max,
-                    false,
-                    theme,
-                ))
-                .child(windows_button(
-                    "win-close",
-                    Icon::Close,
-                    WindowControlArea::Close,
-                    true,
-                    theme,
-                ))
-                .into_any_element()
-        } else if frame.client_decorated {
-            let controls = window.window_controls();
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.0))
-                .pt(px(layout::TITLEBAR_TOP_PAD))
-                .pr(px(10.0))
-                .when(controls.minimize, |el| {
-                    el.child(linux_button(
-                        "linux-min",
+            if side == CaptionSide::Left {
+                return None;
+            }
+            let button = |id, glyph, area, close| {
+                windows_button(id, glyph, area, close, theme, hover_amount(id, window, cx))
+            };
+            return Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .h_full()
+                    .child(button(
+                        "win-min",
                         Icon::WindowMinimize,
+                        WindowControlArea::Min,
                         false,
-                        theme,
-                        |window| window.minimize_window(),
                     ))
-                })
-                .when(controls.maximize, |el| {
-                    el.child(linux_button(
-                        "linux-max",
-                        max_icon,
-                        false,
-                        theme,
-                        |window| window.zoom_window(),
+                    .child(button("win-max", max_icon, WindowControlArea::Max, false))
+                    .child(button(
+                        "win-close",
+                        Icon::Close,
+                        WindowControlArea::Close,
+                        true,
                     ))
-                })
-                .child(linux_button(
-                    "linux-close",
-                    Icon::Close,
-                    true,
-                    theme,
-                    |window| window.remove_window(),
-                ))
-                .into_any_element()
-        } else {
-            div().into_any_element()
+                    .into_any_element(),
+            );
         }
+        if !frame.client_decorated {
+            return None;
+        }
+        let controls = window.window_controls();
+        let (left, right) = caption_sides(cx.button_layout(), controls.minimize, controls.maximize);
+        let buttons = if side == CaptionSide::Left {
+            left
+        } else {
+            right
+        };
+        if buttons.is_empty() {
+            return None;
+        }
+        let row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .pt(px(layout::TITLEBAR_TOP_PAD));
+        // The left group sits inside the nav cluster (which already pads the window
+        // edge), so it only needs a gap before the sidebar toggle.
+        let row = match side {
+            CaptionSide::Left => row.mr(px(8.0)),
+            CaptionSide::Right => row.pr(px(10.0)),
+        };
+        Some(
+            row.children(buttons.into_iter().map(|button| {
+                let id = match button {
+                    WindowButton::Minimize => "linux-min",
+                    WindowButton::Maximize => "linux-max",
+                    WindowButton::Close => "linux-close",
+                };
+                let hover = hover_amount(id, window, cx);
+                match button {
+                    WindowButton::Minimize => {
+                        linux_button(id, Icon::WindowMinimize, false, theme, hover, |window| {
+                            window.minimize_window()
+                        })
+                    }
+                    WindowButton::Maximize => {
+                        linux_button(id, max_icon, false, theme, hover, |window| {
+                            window.zoom_window()
+                        })
+                    }
+                    WindowButton::Close => {
+                        linux_button(id, Icon::Close, true, theme, hover, |window| {
+                            window.remove_window()
+                        })
+                    }
+                }
+            }))
+            .into_any_element(),
+        )
     }
 
     /// Invisible edge strips that turn presses into compositor resizes, the CSD
@@ -358,6 +406,56 @@ impl Shell {
     }
 }
 
+/// Which side of the titlebar a caption-button group is drawn on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptionSide {
+    Left,
+    Right,
+}
+
+/// The Linux caption buttons per side, in order. `layout` is the desktop's
+/// `button-layout` (GNOME `org.gnome.desktop.wm.preferences`), which gpui reads
+/// from the XDG settings portal off the UI thread and keeps current; without one
+/// we fall back to minimize, maximize, close on the right. Buttons the compositor
+/// cannot honour are dropped. Close is never forced back: a layout without it
+/// (`"appmenu:"`) is the user's choice, as in GTK apps.
+fn caption_sides(
+    layout: Option<WindowButtonLayout>,
+    minimize: bool,
+    maximize: bool,
+) -> (Vec<WindowButton>, Vec<WindowButton>) {
+    use WindowButton::{Close, Maximize, Minimize};
+    let (left, right) = match layout {
+        Some(layout) => (layout.left, layout.right),
+        None => ([None; 3], [Some(Minimize), Some(Maximize), Some(Close)]),
+    };
+    let keep = |side: [Option<WindowButton>; 3]| -> Vec<WindowButton> {
+        side.into_iter()
+            .flatten()
+            .filter(|b| match b {
+                Minimize => minimize,
+                Maximize => maximize,
+                Close => true,
+            })
+            .collect()
+    };
+    (keep(left), keep(right))
+}
+
+/// A titlebar icon button whose wash fades with Zeron's hover fade.
+pub(crate) fn titlebar_button(
+    theme: &Theme,
+    glyph: Icon,
+    enabled: bool,
+    id: &'static str,
+    window: &Window,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
+    icon_button_faded(theme, glyph, enabled, hover_amount(id, window, cx))
+        .id(id)
+        .on_hover(hover_listener(id))
+}
+
 /// A Windows caption target. `WindowControlArea` maps to HTMINBUTTON etc., so
 /// Windows owns behaviour, including Snap Layouts.
 fn windows_button(
@@ -366,31 +464,35 @@ fn windows_button(
     area: WindowControlArea,
     close: bool,
     theme: &Theme,
+    hover: f32,
 ) -> impl gpui::IntoElement {
-    let red: gpui::Hsla = gpui::rgb(0xe81123).into();
-    let (hover_bg, hover_fg) = if close {
-        (red, gpui::white())
-    } else {
-        (theme.element_hover, theme.text)
-    };
+    let (hover_bg, hover_fg) = caption_hover_colors(close, theme);
     div()
         .id(id)
-        .group("caption")
         .w(px(WINDOWS_CAPTION_WIDTH))
         .h_full()
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .hover(move |s| s.bg(hover_bg))
+        .bg(fade_wash(hover_bg, hover))
+        .on_hover(hover_listener(id))
         .occlude()
         .window_control_area(area)
         .child(
             icon(glyph)
                 .size(px(14.0))
-                .text_color(theme.text_muted)
-                .group_hover("caption", move |s| s.text_color(hover_fg)),
+                .text_color(blend(theme.text_muted, hover_fg, hover)),
         )
+}
+
+/// Wash and glyph color of a hovered caption button: red for close.
+fn caption_hover_colors(close: bool, theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
+    if close {
+        (gpui::rgb(0xe81123).into(), gpui::white())
+    } else {
+        (theme.element_hover, theme.text)
+    }
 }
 
 /// A Linux caption button: 24 px, radius 6, explicit click handler.
@@ -399,17 +501,12 @@ fn linux_button(
     glyph: Icon,
     close: bool,
     theme: &Theme,
+    hover: f32,
     action: impl Fn(&mut Window) + 'static,
-) -> impl gpui::IntoElement {
-    let red: gpui::Hsla = gpui::rgb(0xe81123).into();
-    let (hover_bg, hover_fg) = if close {
-        (red, gpui::white())
-    } else {
-        (theme.element_hover, theme.text)
-    };
+) -> gpui::AnyElement {
+    let (hover_bg, hover_fg) = caption_hover_colors(close, theme);
     div()
         .id(id)
-        .group("caption")
         .size(px(24.0))
         .flex_none()
         .flex()
@@ -417,7 +514,8 @@ fn linux_button(
         .justify_center()
         .rounded(px(layout::CONTROL_RADIUS))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
+        .bg(fade_wash(hover_bg, hover))
+        .on_hover(hover_listener(id))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
@@ -427,9 +525,9 @@ fn linux_button(
         .child(
             icon(glyph)
                 .size(px(14.0))
-                .text_color(theme.text_muted)
-                .group_hover("caption", move |s| s.text_color(hover_fg)),
+                .text_color(blend(theme.text_muted, hover_fg, hover)),
         )
+        .into_any_element()
 }
 
 // ---- NAV-04: main menu ---------------------------------------------------------------------
@@ -453,7 +551,12 @@ fn shortcut_hint(action: &str, cx: &gpui::App) -> Option<String> {
 impl Shell {
     /// The titlebar main menu (NAV-04): Synchronize, the detection and sync switches,
     /// updates, settings, help, about and exit.
-    fn render_main_menu(&mut self, theme: &Theme, cx: &mut gpui::Context<Self>) -> AnyElement {
+    fn render_main_menu(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
         use gpui::SharedString;
         use seiton_ui::menu::{float, menu_row, menu_separator, popover_card};
         use seiton_ui::toggle::toggle_switch;
@@ -588,9 +691,7 @@ impl Shell {
             .pt(px(layout::TITLEBAR_TOP_PAD))
             .pr(px(6.0))
             .child(
-                icon_button(theme, Icon::More, true)
-                    .id("titlebar-main-menu")
-                    .occlude()
+                titlebar_button(theme, Icon::More, true, "titlebar-main-menu", window, cx)
                     .when(open, |el| el.bg(theme.selected_bg()))
                     .tooltip(text_tooltip("Menu"))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -711,5 +812,82 @@ impl Shell {
         el.on_action(cx.listener(|_, _: &crate::actions::OpenHelp, _, cx| {
             cx.open_url(HELP_URL);
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use WindowButton::{Close, Maximize, Minimize};
+
+    fn layout(
+        left: [Option<WindowButton>; 3],
+        right: [Option<WindowButton>; 3],
+    ) -> Option<WindowButtonLayout> {
+        Some(WindowButtonLayout { left, right })
+    }
+
+    #[test]
+    fn no_desktop_layout_keeps_the_classic_right_side() {
+        assert_eq!(
+            caption_sides(None, true, true),
+            (vec![], vec![Minimize, Maximize, Close])
+        );
+    }
+
+    #[test]
+    fn gnome_layouts_place_and_order_the_buttons() {
+        // "appmenu:minimize,maximize,close"
+        let right = layout([None; 3], [Some(Minimize), Some(Maximize), Some(Close)]);
+        assert_eq!(
+            caption_sides(right, true, true),
+            (vec![], vec![Minimize, Maximize, Close])
+        );
+        // "close,minimize,maximize:" (elementary / macOS style)
+        let left = layout([Some(Close), Some(Minimize), Some(Maximize)], [None; 3]);
+        assert_eq!(
+            caption_sides(left, true, true),
+            (vec![Close, Minimize, Maximize], vec![])
+        );
+        // GNOME's default "appmenu:close"
+        let close_only = layout([None; 3], [Some(Close), None, None]);
+        assert_eq!(caption_sides(close_only, true, true), (vec![], vec![Close]));
+        // "appmenu:" hides them all.
+        assert_eq!(
+            caption_sides(layout([None; 3], [None; 3]), true, true),
+            (vec![], vec![])
+        );
+    }
+
+    #[test]
+    fn unsupported_controls_are_dropped() {
+        let full = layout(
+            [Some(Close), None, None],
+            [Some(Minimize), Some(Maximize), None],
+        );
+        assert_eq!(
+            caption_sides(full, false, true),
+            (vec![Close], vec![Maximize])
+        );
+        assert_eq!(caption_sides(None, false, false), (vec![], vec![Close]));
+    }
+
+    /// gpui's parser (used for the portal value) on the strings from the issue.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gnome_strings_parse_as_expected() {
+        let parse = |s| WindowButtonLayout::parse(s).ok();
+        assert_eq!(
+            caption_sides(parse("appmenu:minimize,maximize,close"), true, true),
+            (vec![], vec![Minimize, Maximize, Close])
+        );
+        assert_eq!(
+            caption_sides(parse("close,minimize,maximize:"), true, true),
+            (vec![Close, Minimize, Maximize], vec![])
+        );
+        assert_eq!(
+            caption_sides(parse("close:maximize"), true, true),
+            (vec![Close], vec![Maximize])
+        );
     }
 }

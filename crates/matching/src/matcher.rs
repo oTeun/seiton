@@ -326,11 +326,13 @@ impl<'a> Matcher<'a> {
         // Deterministic tie-break: equal scores go to the media listed first in the container.
         candidates.sort_unstable();
 
+        // Excluded media are scored too (and dropped at the end) so the year verdict below does
+        // not change when a retry excludes the media that agreed with the tag.
         let mut parts = Vec::with_capacity(candidates.len());
         for idx in candidates {
             let media = &self.container.media[idx];
             let titles = &self.container.titles[idx];
-            if titles.is_empty() || exclude.contains(&media.id) {
+            if titles.is_empty() {
                 continue;
             }
             let title_score = title_score(&file_titles, titles);
@@ -354,6 +356,7 @@ impl<'a> Matcher<'a> {
                 season_part,
                 base: base_title_score(&file_titles, titles),
                 format: format_score(file_format, media.format),
+                excluded: exclude.contains(&media.id),
             });
         }
 
@@ -364,6 +367,7 @@ impl<'a> Matcher<'a> {
         }
         Ok(parts
             .iter()
+            .filter(|p| !p.excluded)
             .map(|p| {
                 let media = &self.container.media[p.idx];
                 let mut score = p.title + p.season_part;
@@ -655,6 +659,8 @@ struct ScoreParts {
     season_part: f64,
     base: f64,
     format: f64,
+    /// In the caller's exclude list: counts for the year verdict, never returned.
+    excluded: bool,
 }
 
 impl ScoreParts {
@@ -881,6 +887,67 @@ mod tests {
         let f = LocalFile::new("E:/A/Long Remade Classic Title (2018) - 01.mkv", &["E:/A"]);
         assert_eq!(m.match_file(&f).media_id, Some(AnimeId(2)));
         let f = LocalFile::new("E:/A/Long Remade Classic Title (1998) - 01.mkv", &["E:/A"]);
+        assert_eq!(m.match_file(&f).media_id, Some(AnimeId(1)));
+    }
+
+    // #73: excluding the remake that agrees with the tag (torrent examine retries) must not
+    // make the tag look wrong and hand the file to the other remake.
+    #[test]
+    fn excluded_media_still_count_for_the_year_verdict() {
+        let c = MediaContainer::new([
+            dated(1, "Long Remade Classic Title", MediaFormat::Tv, 1995),
+            dated(2, "Long Remade Classic Title", MediaFormat::Tv, 1997),
+        ]);
+        let m = Matcher::new(&c);
+        let f = LocalFile::new("E:/A/Long Remade Classic Title (1997) - 01.mkv", &["E:/A"]);
+        let o = m.match_file_excluding(&f, &[AnimeId(2)]);
+        assert_eq!(o.media_id, None, "{o:?}");
+        assert_eq!(o.best, Some(AnimeId(1)));
+        assert_eq!(o.reason, MatchReason::ScoreTooLow);
+    }
+
+    #[test]
+    fn unknown_years_neither_contradict_nor_confirm_the_tag() {
+        let media = [
+            dated(1, "Unknown", MediaFormat::Tv, 0),
+            dated(2, "Older", MediaFormat::Tv, 2010),
+            dated(3, "Agrees", MediaFormat::Tv, 2015),
+        ];
+        let near_exact = |idx| ScoreParts {
+            idx,
+            title: 15.0,
+            season_part: 0.0,
+            base: SCORE_TITLE_BASE_MATCH,
+            format: 0.0,
+            excluded: false,
+        };
+        assert!(!year_tag_contradicted(2015, &[near_exact(0)], &media));
+        assert!(year_tag_contradicted(
+            2015,
+            &[near_exact(0), near_exact(1)],
+            &media
+        ));
+        assert!(!year_tag_contradicted(
+            2015,
+            &[near_exact(0), near_exact(1), near_exact(2)],
+            &media
+        ));
+        assert!(!year_tag_contradicted(-1, &[near_exact(1)], &media));
+    }
+
+    // #73 limitation: the parser keeps a year written right after the title in the title
+    // ("Flying Witch (2014)"), which leaves a short title too far from "Flying Witch" to count
+    // as a near-exact match, so the tag still decides. With the year elsewhere it works.
+    #[test]
+    fn short_titles_with_the_year_right_after_still_follow_the_tag() {
+        let c = MediaContainer::new([
+            dated(1, "Flying Witch", MediaFormat::Tv, 2016),
+            dated(2, "Flying Witch Petit", MediaFormat::Ona, 2014),
+        ]);
+        let m = Matcher::new(&c);
+        let f = LocalFile::new("E:/A/Flying Witch (2014) - 01.mkv", &["E:/A"]);
+        assert_eq!(m.match_file(&f).media_id, Some(AnimeId(2)));
+        let f = LocalFile::new("E:/A/Flying Witch - 01 (2014).mkv", &["E:/A"]);
         assert_eq!(m.match_file(&f).media_id, Some(AnimeId(1)));
     }
 

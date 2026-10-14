@@ -3,16 +3,19 @@
 //! archive (16) and the auto-downloader tab (13.9, `autodl.rs`). Also hosts the shared
 //! widgets of the torrent pages and every torrent overlay (menus and dialogs).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, ElementId, Entity,
-    FocusHandle, InteractiveElement as _, IntoElement as _, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
+    AnyElement, AppContext as _, Bounds, ClickEvent, Context, Div, DragMoveEvent, ElementId,
+    Entity, FocusHandle, InteractiveElement as _, IntoElement as _, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
+use seiton_core::selection::{SelectionMove, move_selection};
 use seiton_store::settings::ColumnState;
 use seiton_torrent::download::DownloadState;
 use seiton_torrent::model::{FilterTrace, SeriesStatus};
@@ -416,8 +419,14 @@ pub struct TorrentsUi {
     menu: Option<(String, Point<Pixels>)>,
     /// Header context menu (column show/hide).
     col_menu: Option<Point<Pixels>>,
-    /// Keyboard focus of the feed table (Enter, Shift+F10).
+    /// Keyboard focus of the feed table (Enter, Shift+F10, arrow keys; #7).
     focus: FocusHandle,
+    /// Focus the feed table the next time it is drawn (page or Feed tab opened, #7).
+    focus_on_show: bool,
+    /// Scroll the selected row into view on the next draw (keyboard navigation, #7).
+    reveal: bool,
+    /// Height of the last drawn selected row, for the PageUp/PageDown step (#7).
+    row_h: Rc<Cell<f32>>,
     transfers_polling: bool,
     explain: Option<(String, Vec<FilterTrace>)>,
     pub confirm: Option<TorConfirm>,
@@ -443,6 +452,9 @@ impl TorrentsUi {
             menu: None,
             col_menu: None,
             focus: cx.focus_handle(),
+            focus_on_show: false,
+            reveal: false,
+            row_h: Rc::default(),
             transfers_polling: false,
             explain: None,
             confirm: None,
@@ -544,6 +556,52 @@ fn sort_rows(rows: &mut [&FeedRow], col: Col, desc: bool) {
     });
 }
 
+/// The selection move for a key in the feed table: plain arrows, Home/End, PageUp/PageDown
+/// (#7). Key names as gpui reports them on Windows and Linux.
+fn selection_move(k: &gpui::Keystroke) -> Option<SelectionMove> {
+    let m = &k.modifiers;
+    if m.control || m.alt || m.shift || m.platform || m.function {
+        return None;
+    }
+    Some(match k.key.as_str() {
+        "up" => SelectionMove::Prev,
+        "down" => SelectionMove::Next,
+        "pageup" => SelectionMove::PageUp,
+        "pagedown" => SelectionMove::PageDown,
+        "home" => SelectionMove::First,
+        "end" => SelectionMove::Last,
+        _ => return None,
+    })
+}
+
+/// Rows one PageUp/PageDown moves: a page scroll's worth minus one row of overlap, or 10
+/// before a row was measured.
+fn rows_per_page(viewport_h: f32, row_h: f32) -> usize {
+    if row_h <= 0.0 || viewport_h <= 0.0 {
+        return 10;
+    }
+    ((viewport_h / row_h).floor() as usize)
+        .saturating_sub(1)
+        .max(1)
+}
+
+/// Scroll the page so `row` (window coordinates, as prepainted) is fully visible (#7). The new
+/// offset shows on the next frame.
+fn reveal_in_scroll(scroll: &ScrollHandle, row: Bounds<Pixels>, window: &mut Window) {
+    let view = scroll.bounds();
+    let mut offset = scroll.offset();
+    let delta = if row.top() < view.top() {
+        view.top() - row.top()
+    } else if row.bottom() > view.bottom() {
+        view.bottom() - row.bottom()
+    } else {
+        return;
+    };
+    offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.0));
+    scroll.set_offset(offset);
+    window.request_animation_frame();
+}
+
 fn airing_dot(theme: &Theme, s: SeriesStatus) -> Div {
     let color = match s {
         SeriesStatus::Airing => theme.success,
@@ -566,7 +624,18 @@ impl Shell {
     pub(crate) fn torrents_page_opened(&mut self, cx: &mut Context<Self>) {
         self.pages.torrents.menu = None;
         self.pages.torrents.col_menu = None;
+        // Enter, Shift+F10 and the arrow keys work without clicking a row first (#7).
+        self.pages.torrents.focus_on_show = self.pages.torrents.tab == TorTab::Feed;
         self.state.update(cx, |s, _| s.refresh_torrents());
+    }
+
+    /// The feed table is going away (another page or tab): hand keyboard focus back to the
+    /// shell so its shortcuts keep working (#7).
+    pub(crate) fn release_feed_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pages.torrents.focus_on_show = false;
+        if self.pages.torrents.focus.is_focused(window) {
+            self.focus(window, cx);
+        }
     }
 
     fn tor_svc(&self, cx: &gpui::App) -> seiton_torrent::TorrentService {
@@ -606,6 +675,7 @@ impl Shell {
                     .id("tor-tab-feed")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.torrents.tab = TorTab::Feed;
+                        this.pages.torrents.focus_on_show = true;
                         cx.notify();
                     })),
             )
@@ -620,8 +690,9 @@ impl Shell {
                     current == TorTab::Downloads,
                 )
                 .id("tor-tab-downloads")
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.pages.torrents.tab = TorTab::Downloads;
+                    this.release_feed_focus(window, cx);
                     cx.notify();
                 })),
             )
@@ -636,21 +707,23 @@ impl Shell {
                     current == TorTab::AutoDownloader,
                 )
                 .id("tor-tab-autodl")
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.pages.torrents.tab = TorTab::AutoDownloader;
+                    this.release_feed_focus(window, cx);
                     cx.notify();
                 })),
             )
             .child(
                 tab(theme, "Archive", current == TorTab::Archive)
                     .id("tor-tab-archive")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.pages.torrents.tab = TorTab::Archive;
+                        this.release_feed_focus(window, cx);
                         cx.notify();
                     })),
             );
         let body: AnyElement = match current {
-            TorTab::Feed => self.feed_tab(theme, cx).into_any_element(),
+            TorTab::Feed => self.feed_tab(theme, window, cx).into_any_element(),
             TorTab::Downloads => self.downloads_tab(theme, cx).into_any_element(),
             TorTab::AutoDownloader => self.autodl_tab(theme, window, cx).into_any_element(),
             TorTab::Archive => self.archive_tab(theme, cx).into_any_element(),
@@ -787,7 +860,7 @@ impl Shell {
 
     // ---- feed ----------------------------------------------------------------------------
 
-    fn feed_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn feed_tab(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (feed, rows, status, checking, new_results, show_hidden) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
@@ -866,6 +939,17 @@ impl Shell {
             chips = chips.child(notice_chip(theme, true, e.clone()));
         }
 
+        // Focus the table when the page or the Feed tab opens (#7), unless the Find drawer
+        // is open (it owns its own fields).
+        let focus_on_show = std::mem::take(&mut self.pages.torrents.focus_on_show);
+        if rows.is_empty() {
+            // No table to hold the focus: give it back to the shell.
+            if self.pages.torrents.focus.is_focused(window) {
+                self.focus(window, cx);
+            }
+        } else if focus_on_show && self.pages.torrents.find.is_none() {
+            window.focus(&self.pages.torrents.focus, cx);
+        }
         let table = if rows.is_empty() {
             empty_state(
                 theme,
@@ -1117,6 +1201,8 @@ impl Shell {
         let collapsed = ui.collapsed;
         let focus = ui.focus.clone();
         let columns = feed_columns(self.state.read(cx));
+        // Rows in the order they are drawn (collapsed groups skipped), for the arrow keys (#7).
+        let mut visible: Vec<String> = Vec::new();
 
         let header_cell = |col: Col, cx: &mut Context<Self>| {
             let caret = match sort {
@@ -1236,21 +1322,6 @@ impl Shell {
                     cx.notify();
                 }
             }))
-            // Shift+F10 / the Menu key open the context menu of the selected row (9.5).
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let k = &ev.keystroke;
-                let menu_key = (k.key == "f10" && k.modifiers.shift)
-                    || k.key == "menu"
-                    || k.key == "contextmenu";
-                if !menu_key {
-                    return;
-                }
-                if let Some(key) = this.pages.torrents.selected.clone() {
-                    this.pages.torrents.menu = Some((key, window.mouse_position()));
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .child(header);
 
         for cat in [
@@ -1314,12 +1385,44 @@ impl Shell {
                 continue;
             }
             let keys: Vec<String> = group.iter().map(|r| r.key.clone()).collect();
+            visible.extend_from_slice(&keys);
             for r in group {
                 table =
                     table.child(self.feed_row(theme, r, &keys, &columns, selected.as_deref(), cx));
             }
         }
-        table
+        table.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+            let k = &ev.keystroke;
+            // Arrow keys, Home/End and PageUp/PageDown move the selection (#7).
+            if let Some(mv) = selection_move(k) {
+                let ui = &mut this.pages.torrents;
+                let current = ui
+                    .selected
+                    .as_ref()
+                    .and_then(|s| visible.iter().position(|v| v == s));
+                let page =
+                    rows_per_page(f32::from(this.scroll.bounds().size.height), ui.row_h.get());
+                if let Some(i) = move_selection(current, visible.len(), mv, page) {
+                    ui.selected = Some(visible[i].clone());
+                    ui.reveal = true;
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            // Shift+F10 / the Menu key open the context menu of the selected row (9.5).
+            // gpui names the Menu key (VK_APPS on Windows, the XKB `Menu` keysym on Linux)
+            // "menu" (gpui_windows/src/events.rs, gpui_linux/src/linux/platform.rs).
+            let menu_key = (k.key == "f10" && k.modifiers.shift) || k.key == "menu";
+            if !menu_key {
+                return;
+            }
+            if let Some(key) = this.pages.torrents.selected.clone() {
+                this.pages.torrents.menu = Some((key, window.mouse_position()));
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
     }
 
     fn feed_row(
@@ -1459,6 +1562,26 @@ impl Shell {
                     cell(r.date.clone(), w).text_size(ui_size(layout::TEXT_SMALL))
                 }
             });
+        }
+        // The selected row reports its height (PageUp/PageDown step) and, after a keyboard
+        // move, scrolls itself into view (#7).
+        if is_selected {
+            let reveal = std::mem::take(&mut self.pages.torrents.reveal);
+            let row_h = self.pages.torrents.row_h.clone();
+            let scroll = self.scroll.clone();
+            row = row.relative().child(
+                canvas(
+                    move |bounds, window, _| {
+                        row_h.set(f32::from(bounds.size.height));
+                        if reveal {
+                            reveal_in_scroll(&scroll, bounds, window);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
         }
         row.child(actions)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -2556,4 +2679,38 @@ impl Shell {
 /// A text input with a label (dialog forms).
 pub(crate) fn input_field(theme: &Theme, label: &str, e: &Entity<InputState>) -> Div {
     labeled(theme, label, text_input(theme, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mv(key: &str) -> Option<SelectionMove> {
+        selection_move(&gpui::Keystroke::parse(key).unwrap())
+    }
+
+    #[test]
+    fn navigation_keys_map_to_moves() {
+        assert_eq!(mv("up"), Some(SelectionMove::Prev));
+        assert_eq!(mv("down"), Some(SelectionMove::Next));
+        assert_eq!(mv("pageup"), Some(SelectionMove::PageUp));
+        assert_eq!(mv("pagedown"), Some(SelectionMove::PageDown));
+        assert_eq!(mv("home"), Some(SelectionMove::First));
+        assert_eq!(mv("end"), Some(SelectionMove::Last));
+        // Modified arrows and other keys are left to other bindings.
+        assert_eq!(mv("shift-down"), None);
+        assert_eq!(mv("ctrl-home"), None);
+        assert_eq!(mv("alt-up"), None);
+        assert_eq!(mv("enter"), None);
+        assert_eq!(mv("menu"), None);
+    }
+
+    #[test]
+    fn page_step_follows_the_viewport() {
+        assert_eq!(rows_per_page(600.0, 40.0), 14);
+        assert_eq!(rows_per_page(50.0, 40.0), 1);
+        // Not measured yet.
+        assert_eq!(rows_per_page(600.0, 0.0), 10);
+        assert_eq!(rows_per_page(0.0, 40.0), 10);
+    }
 }

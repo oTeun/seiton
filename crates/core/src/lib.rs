@@ -19,6 +19,7 @@ pub mod ids;
 pub mod links;
 pub mod score;
 pub mod season;
+pub mod selection;
 pub mod stats;
 
 pub use anime::{Anime, AnimeUserSettings, NextAiring, Relation, Tag, Titles, Trailer};

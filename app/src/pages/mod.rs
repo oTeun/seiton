@@ -320,6 +320,9 @@ impl Shell {
         if page != Page::Settings {
             self.leave_settings_fields(window, cx);
         }
+        if page != Page::Torrents {
+            self.release_feed_focus(window, cx);
+        }
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),

@@ -23,7 +23,17 @@ pub enum FeedError {
     HtmlResponse,
 }
 
-/// Preset table (U-1: URLs not verifiable offline; maintained in one place).
+/// AnimeTosho's RSS 2.0 feed. `feed.animetosho.org` no longer exists (its authoritative DNS
+/// answers NXDOMAIN since AnimeTosho shut its storage/feed server in October 2026); the main
+/// host still serves the same feed (#5).
+pub const ANIMETOSHO_FEED: &str = "https://animetosho.org/feed/rss2";
+
+/// Presets that ship disabled: not offered as a Discovery feed until the user enables them,
+/// but still searchable from Find torrents. Checked live on 2026-10-14 (#5): AnimeTosho froze
+/// on 2026-05-09 (no new releases, archive search only) and AniDex answers 502.
+pub const DISABLED_PRESETS: &[&str] = &["animetosho", "anidex"];
+
+/// Preset table (U-1, maintained in one place). Checked live by `tests/feeds_alive.rs`.
 pub fn builtin_sources() -> Vec<FeedSource> {
     let s = |id: &str, name: &str, kind, latest: &str, search: Option<&str>, pos| FeedSource {
         id: id.into(),
@@ -31,7 +41,7 @@ pub fn builtin_sources() -> Vec<FeedSource> {
         kind: Some(kind),
         latest_url: latest.into(),
         search_url: search.map(Into::into),
-        enabled: true,
+        enabled: !DISABLED_PRESETS.contains(&id),
         builtin: true,
         position: pos,
     };
@@ -46,10 +56,10 @@ pub fn builtin_sources() -> Vec<FeedSource> {
         ),
         s(
             "animetosho",
-            "AnimeTosho",
+            "AnimeTosho (archive)",
             SourceKind::AnimeTosho,
-            "https://feed.animetosho.org/rss2?only_tor=1",
-            Some("https://feed.animetosho.org/rss2?only_tor=1&q=%title%"),
+            "https://animetosho.org/feed/rss2?only_tor=1",
+            Some("https://animetosho.org/feed/rss2?only_tor=1&q=%title%"),
             1,
         ),
         s(
@@ -79,6 +89,15 @@ pub fn builtin_sources() -> Vec<FeedSource> {
             4,
         ),
     ]
+}
+
+/// Rewrite feed URLs on hosts that moved, so sources saved before the move keep working.
+pub fn upgrade_feed_url(url: &str) -> String {
+    const OLD_ANIMETOSHO: &str = "://feed.animetosho.org/rss2";
+    match url.find(OLD_ANIMETOSHO) {
+        Some(i) => format!("{ANIMETOSHO_FEED}{}", &url[i + OLD_ANIMETOSHO.len()..]),
+        None => url.to_string(),
+    }
 }
 
 /// Extra SubsPlease resolution presets for the Discovery combo (11.1).
@@ -193,6 +212,14 @@ fn ns_u32(item: &RawItem, key: &str) -> Option<u32> {
     item.ns.get(key).and_then(|v| v.trim().parse().ok())
 }
 
+/// Size after `label` in a description, up to the next tag, `|` or line break, or the end
+/// (AnimeTosho's `only_tor=1` description ends right after the size, #5).
+fn size_after(description: &str, label: &str) -> u64 {
+    let after = between(description, label, "");
+    let end = after.find(['|', '<', '\n']).unwrap_or(after.len());
+    parse_size(&after[..end])
+}
+
 /// Extract a [`TorrentItem`] from a raw item (5.4), tidy the description (5.5), derive hash,
 /// magnet, date and key (5.7). `trackers` feed generated magnets (empty = defaults).
 pub fn extract(
@@ -240,15 +267,21 @@ pub fn extract(
                 t.link = e.url.clone();
             }
             t.info_link = Some(guid_value.clone()).filter(|s| !s.is_empty());
-            t.size = parse_size(between(
-                &raw.description,
-                "<strong>Total Size</strong>: ",
-                "<",
-            ));
+            t.size = size_after(&raw.description, "<strong>Total Size</strong>: ");
             t.magnet = parse_magnet_link(raw);
         }
         SourceKind::SubsPlease => {
             t.size = raw.ns.get("subsplease:size").map_or(0, |s| parse_size(s));
+            // The guid is the info hash (base32 in the `?t` torrent-link feed, #5), so the
+            // torrent-link variant gets a hash and a magnet just like the magnet variant.
+            if raw.guid.as_ref().is_some_and(|g| !g.is_permalink) {
+                t.info_hash = normalize_hash(&guid_value);
+            }
+            if !t.link.starts_with("magnet:")
+                && let Some(h) = &t.info_hash
+            {
+                t.magnet = Some(build_magnet(h, &t.title, trackers));
+            }
             t.feed_category = raw
                 .category
                 .as_ref()
@@ -260,6 +293,11 @@ pub fn extract(
             t.magnet = parse_magnet_link(raw);
             t.description = between(&raw.description, "Comment: ", "").to_string();
             t.info_link = Some(guid_value.clone()).filter(|s| !s.is_empty());
+            t.feed_category = raw
+                .category
+                .as_ref()
+                .map(|c| c.value.clone())
+                .unwrap_or_default();
         }
         SourceKind::AniDex => {
             t.size = parse_size(between(&raw.description, "Size: ", " |"));
@@ -274,6 +312,11 @@ pub fn extract(
         SourceKind::Generic => {
             if let Some(e) = &raw.enclosure {
                 t.size = e.length.trim().parse().unwrap_or(0);
+            }
+            if t.size == 0 {
+                // Trackers such as AniRena send `length="0"` and put "Size: 706.8 MB | ..." in
+                // the description instead (#5).
+                t.size = size_after(&raw.description, "Size: ");
             }
             t.magnet = parse_magnet_link(raw);
             if raw.guid.as_ref().is_some_and(|g| g.is_permalink)
@@ -481,6 +524,168 @@ mod tests {
         let t = one(include_str!("../tests/fixtures/generic.xml"));
         assert_eq!(t.size, 734003200);
         assert_eq!(t.seeders, None);
+    }
+
+    /// Every item of a feed, with the source detected from the channel link.
+    fn all(xml: &str) -> Vec<TorrentItem> {
+        extract_all(&parse_rss(xml).unwrap(), &src("s"), "", &[])
+    }
+
+    // Captured from the live presets on 2026-10-14 (#5), trimmed to two items each.
+
+    #[test]
+    fn live_nyaa() {
+        let items = all(include_str!("../tests/fixtures/live/nyaa.xml"));
+        assert_eq!(items.len(), 2);
+        let t = &items[0];
+        assert_eq!(t.link, "https://nyaa.si/download/2173780.torrent");
+        assert_eq!(t.info_link.as_deref(), Some("https://nyaa.si/view/2173780"));
+        assert_eq!(t.size, 2254857830);
+        assert_eq!(
+            (t.seeders, t.leechers, t.downloads),
+            (Some(5), Some(7), Some(7))
+        );
+        let h = "f2de262be50159ace8c890f72344589739be4438";
+        assert_eq!(t.info_hash.as_deref(), Some(h));
+        assert!(
+            t.magnet
+                .as_deref()
+                .unwrap()
+                .starts_with(&format!("magnet:?xt=urn:btih:{h}&dn=Fate"))
+        );
+        assert_eq!(t.feed_category, "Anime - English-translated");
+        assert_eq!(t.extra.get("nyaa:trusted").map(String::as_str), Some("No"));
+        assert_eq!(t.pub_date, Some(1791964400));
+        assert_eq!(t.key, h);
+    }
+
+    /// The `only_tor=1` feed: no magnet or hash, the enclosure is the Nyaa `.torrent`.
+    #[test]
+    fn live_animetosho() {
+        let items = all(include_str!("../tests/fixtures/live/animetosho.xml"));
+        assert_eq!(items.len(), 2);
+        let t = &items[0];
+        assert!(
+            t.title
+                .starts_with("Lupin III - The Legend of the Gold of Babylon")
+        );
+        assert_eq!(t.link, "http://nyaa.si/download/2107640.torrent");
+        assert_eq!(
+            t.info_link.as_deref(),
+            Some("https://animetosho.org/view/a764689")
+        );
+        assert_eq!(t.size, 7153000000);
+        assert_eq!((t.magnet.as_deref(), t.info_hash.as_deref()), (None, None));
+        assert_eq!(t.pub_date, Some(1778284861));
+        assert_eq!(items[1].size, 1044000000);
+    }
+
+    /// The `?t` feed links to the `.torrent`; the base32 guid gives hash and magnet.
+    #[test]
+    fn live_subsplease() {
+        let items = all(include_str!("../tests/fixtures/live/subsplease.xml"));
+        assert_eq!(items.len(), 2);
+        let t = &items[0];
+        assert_eq!(t.link, "https://nyaa.si/view/2173708/torrent");
+        assert_eq!(t.size, 31471372861);
+        let h = "a8e863c7ef94b40756cb0ab5690949b9262fcd79";
+        assert_eq!(t.info_hash.as_deref(), Some(h));
+        assert!(
+            t.magnet
+                .as_deref()
+                .unwrap()
+                .starts_with(&format!("magnet:?xt=urn:btih:{h}&dn="))
+        );
+        assert_eq!(t.feed_category, "Mairimashita! Iruma-kun S3 - 1080");
+        assert_eq!(t.info_link, None);
+        assert_eq!(t.pub_date, Some(1791900729));
+        assert_eq!(t.key, h);
+        assert_eq!(
+            items[1].info_hash.as_deref(),
+            Some("7776e86fe85f6a9a9901cd2d1156ee5d70eb0c7b")
+        );
+    }
+
+    #[test]
+    fn live_tokyotosho() {
+        let items = all(include_str!("../tests/fixtures/live/tokyotosho.xml"));
+        assert_eq!(items.len(), 2);
+        let t = &items[0];
+        assert_eq!(t.link, "https://nyaa.si/download/2173716.torrent");
+        assert_eq!(
+            t.info_link.as_deref(),
+            Some("https://www.tokyotosho.info/details.php?id=2124893")
+        );
+        assert_eq!(t.size, 644560000);
+        assert!(
+            t.magnet
+                .as_deref()
+                .unwrap()
+                .starts_with("magnet:?xt=urn:btih:5JE36VOB")
+        );
+        assert_eq!(
+            t.info_hash.as_deref(),
+            Some("ea49bf55c1c8b0c3f7f44be034b949d36840499b")
+        );
+        assert_eq!(t.description, "Erai release missed by TT");
+        assert_eq!(t.feed_category, "Anime");
+        assert_eq!(t.pub_date, Some(1791951320));
+    }
+
+    /// A generic RSS feed (AniRena): size only in the description, `length="0"`.
+    #[test]
+    fn live_generic() {
+        let f = parse_rss(include_str!("../tests/fixtures/live/anirena.xml")).unwrap();
+        assert_eq!(detect_source(&f.link), SourceKind::Generic);
+        let items = extract_all(&f, &src("s"), "", &[]);
+        assert_eq!(items.len(), 2);
+        let t = &items[0];
+        let page = "https://www.anirena.com/torrents/01a13976-13e1-7255-a06b-487cfcc9c588";
+        assert_eq!(t.link, page);
+        assert_eq!(t.info_link.as_deref(), Some(page));
+        assert_eq!(t.size, 706800000);
+        assert_eq!(t.pub_date, Some(1791965400));
+        assert_eq!(items[1].size, 478900000);
+        // An explicit enclosure length still wins over the description.
+        assert_eq!(
+            one(include_str!("../tests/fixtures/generic.xml")).size,
+            734003200
+        );
+    }
+
+    #[test]
+    fn presets() {
+        let p = builtin_sources();
+        let enabled: Vec<_> = p
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(enabled, ["nyaa", "subsplease", "tokyotosho"]);
+        let at = p.iter().find(|s| s.id == "animetosho").unwrap();
+        assert!(at.latest_url.starts_with(ANIMETOSHO_FEED));
+        assert_eq!(
+            crate::search::search_url(at.search_url.as_deref().unwrap(), "a b"),
+            crate::search::animetosho_url("a b")
+        );
+        assert!(
+            p.iter()
+                .all(|s| !s.latest_url.contains("feed.animetosho.org"))
+        );
+    }
+
+    #[test]
+    fn moved_hosts() {
+        assert_eq!(
+            upgrade_feed_url("https://feed.animetosho.org/rss2?only_tor=1&q=%title%"),
+            "https://animetosho.org/feed/rss2?only_tor=1&q=%title%"
+        );
+        assert_eq!(
+            upgrade_feed_url("http://feed.animetosho.org/rss2"),
+            "https://animetosho.org/feed/rss2"
+        );
+        let nyaa = "https://nyaa.si/?page=rss&c=1_2&f=0";
+        assert_eq!(upgrade_feed_url(nyaa), nyaa);
     }
 
     #[test]

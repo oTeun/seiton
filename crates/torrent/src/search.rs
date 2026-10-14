@@ -346,7 +346,8 @@ pub fn nyaa_url(query: &str, best: bool) -> String {
 
 pub fn animetosho_url(query: &str) -> String {
     format!(
-        "https://feed.animetosho.org/rss2?only_tor=1&q={}",
+        "{}?only_tor=1&q={}",
+        crate::feed::ANIMETOSHO_FEED,
         url_encode(query)
     )
 }

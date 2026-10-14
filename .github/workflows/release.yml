@@ -71,6 +71,10 @@ jobs:
       # Code signing (#17, CONTRIBUTING.md "Releases" > "Code signing"). Azure Artifact Signing
       # when its secrets and variables are set, else a certificate (PFX secret or a thumbprint
       # in the runner's certificate store), else the release goes out unsigned with a warning.
+      - name: Signing mode tests
+        shell: pwsh
+        run: ./scripts/sign_windows.tests.ps1
+
       - name: Signing mode
         shell: pwsh
         env:
@@ -82,23 +86,7 @@ jobs:
           ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_THUMBPRINT: ${{ vars.WINDOWS_CERT_THUMBPRINT }}
-        run: |
-          $azure = @('AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET',
-            'ARTIFACT_SIGNING_ENDPOINT', 'ARTIFACT_SIGNING_ACCOUNT', 'ARTIFACT_SIGNING_PROFILE')
-          $missing = @($azure | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
-          if ($missing.Count -eq 0) {
-            $mode = 'azure'
-          } elseif ($missing.Count -lt $azure.Count) {
-            # Half a setup is a mistake, not a choice: do not quietly ship unsigned.
-            throw "Azure Artifact Signing is partly configured, missing: $($missing -join ', ')"
-          } elseif ($env:WINDOWS_CERT_PFX -or $env:WINDOWS_CERT_THUMBPRINT) {
-            $mode = 'certificate'
-          } else {
-            $mode = 'none'
-            "::warning title=Unsigned release::No code signing secrets are configured, so seiton.exe and the installer are NOT signed and Windows SmartScreen will warn on install. See CONTRIBUTING.md, Releases > Code signing."
-          }
-          "SIGN_MODE=$mode" >> $env:GITHUB_ENV
-          "Signing mode: $mode"
+        run: ./scripts/sign_windows.ps1 -Mode detect
 
       # gpui compiles its HLSL shaders with fxc.exe from the Windows SDK in release builds.
       # The AniList client secret enables the authorization code login; builds without it
@@ -149,6 +137,8 @@ jobs:
       - name: Verify seiton.exe signature
         if: env.SIGN_MODE != 'none'
         shell: pwsh
+        env:
+          SIGN_EXPECTED_SIGNER: ${{ vars.SIGN_EXPECTED_SIGNER }}
         run: ./scripts/sign_windows.ps1 -Mode verify -Files "${{ github.workspace }}\dist\seiton\seiton.exe"
 
       - name: Portable zip
@@ -204,6 +194,8 @@ jobs:
       - name: Verify installer signature
         if: env.SIGN_MODE != 'none'
         shell: pwsh
+        env:
+          SIGN_EXPECTED_SIGNER: ${{ vars.SIGN_EXPECTED_SIGNER }}
         run: ./scripts/sign_windows.ps1 -Mode verify -Files "${{ github.workspace }}\dist\seiton-${{ env.VERSION }}-windows-x64-setup.exe"
 
       - uses: actions/upload-artifact@v4

@@ -177,6 +177,8 @@ pub struct FindDrawer {
     /// The query the last search actually sent (the built smart query), for the empty state.
     searched: String,
     stale: bool,
+    /// The smart query found nothing; these are the plain title search's results (#50).
+    broadened: bool,
     selected: Vec<usize>,
     loading: bool,
     error: Option<String>,
@@ -312,6 +314,7 @@ impl Shell {
             results: Vec::new(),
             searched: String::new(),
             stale: false,
+            broadened: false,
             selected: Vec::new(),
             loading: false,
             error: None,
@@ -454,7 +457,6 @@ impl Shell {
                 query: custom_query(d, cx),
                 batch: d.batch,
                 episode_number: d.episode.read(cx).value().trim().parse().unwrap_or(0),
-                ..SmartSearchOptions::default()
             },
             fresh,
         };
@@ -482,9 +484,11 @@ impl Shell {
                     Ok(resp) => {
                         d.stale = resp.stale;
                         d.searched = resp.query;
+                        d.broadened = resp.broadened;
                         d.results = resp.torrents;
                     }
                     Err(e) => {
+                        d.broadened = false;
                         d.results.clear();
                         d.error = Some(e);
                     }
@@ -893,6 +897,16 @@ impl Shell {
         } else if d.stale {
             // Offline is a normal state: grey, not the red chip (redesign).
             quiet_label(&theme, Icon::Cloud, "Offline · cached results").into_any_element()
+        } else if d.broadened {
+            // The smart query matched nothing, so the service ran the plain title search.
+            caption(
+                &theme,
+                format!(
+                    "No exact matches, showing broader results · {} torrents · {provider_name}",
+                    d.results.len()
+                ),
+            )
+            .into_any_element()
         } else {
             caption(
                 &theme,
@@ -934,7 +948,9 @@ impl Shell {
             };
             // "All providers" is only offered with more than one search provider (review).
             let all = all || sources.len() < 2;
-            let hint = match (d.smart, d.batch, all) {
+            // A broadened search already ran the plain search: turning Smart search off won't help.
+            let smart = d.smart && !d.broadened;
+            let hint = match (smart, d.batch, all) {
                 (true, true, false) => {
                     "Try turning Batch or Smart search off, or pick \u{201c}All providers\u{201d}."
                 }

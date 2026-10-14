@@ -3,7 +3,7 @@
 //! for". Pure; the service runs the fetches.
 
 use crate::model::{AnimeView, ParsedRelease, TorrentItem};
-use crate::util::{format_rfc3339, format_size, levenshtein_ci, ordinal, url_encode};
+use crate::util::{format_rfc3339, format_size, levenshtein_ci, url_encode};
 use seiton_core::{AiringStatus, FuzzyDate, ListStatus, MediaFormat};
 use seiton_matching::{extract_part_number, extract_season_number, normalize_title};
 use serde::{Deserialize, Serialize};
@@ -20,9 +20,7 @@ pub fn search_url(template: &str, query: &str) -> String {
 pub enum SmartFilter {
     Batch,
     EpisodeNumber,
-    Resolution,
     Query,
-    BestReleases,
 }
 
 /// Provider capabilities (12.2).
@@ -37,14 +35,9 @@ pub struct ProviderSettings {
 pub fn provider_settings(source_id: &str, has_search_url: bool) -> ProviderSettings {
     use SmartFilter::*;
     match source_id {
-        "nyaa" => ProviderSettings {
+        "nyaa" | "animetosho" => ProviderSettings {
             can_smart_search: true,
-            smart_filters: vec![Query, EpisodeNumber, Resolution, Batch, BestReleases],
-            can_search: true,
-        },
-        "animetosho" => ProviderSettings {
-            can_smart_search: true,
-            smart_filters: vec![Query, EpisodeNumber, Resolution, Batch],
+            smart_filters: vec![Query, EpisodeNumber, Batch],
             can_search: true,
         },
         // SubsPlease has no search URL: "search" filters the latest feed client-side.
@@ -88,15 +81,14 @@ pub fn base_title(title: &str) -> String {
     }
 }
 
+/// Season title group for Nyaa: `(b S03 | b S3 | b Season 3)`. No ordinal `3rd Season`
+/// variant: an OR group with one makes Nyaa return nothing for the whole query (issue #50).
 pub fn build_season_query(title: &str, season: u32) -> String {
     let b = sanitize_for_search(&base_title(title));
     if season <= 1 {
         return b;
     }
-    format!(
-        "({b} S{season:02} | {b} S{season} | {b} Season {season} | {b} {} Season)",
-        ordinal(season)
-    )
+    format!("({b} S{season:02} | {b} S{season} | {b} Season {season})")
 }
 
 fn roman(n: u32) -> &'static str {
@@ -106,6 +98,8 @@ fn roman(n: u32) -> &'static str {
         .unwrap_or("")
 }
 
+/// Part title group for Nyaa: `(b Part 2 | b Part II)`. No ordinal `2nd Cour` variant, for
+/// the same reason as [`build_season_query`].
 pub fn build_part_query(title: &str, part: u32) -> String {
     let b = sanitize_for_search(&base_title(title));
     if part <= 1 {
@@ -113,12 +107,9 @@ pub fn build_part_query(title: &str, part: u32) -> String {
     }
     let r = roman(part);
     if r.is_empty() {
-        format!("({b} Part {part} | {b} {} Cour)", ordinal(part))
+        format!("({b} Part {part})")
     } else {
-        format!(
-            "({b} Part {part} | {b} Part {r} | {b} {} Cour)",
-            ordinal(part)
-        )
+        format!("({b} Part {part} | {b} Part {r})")
     }
 }
 
@@ -243,20 +234,91 @@ pub struct SmartSearchOptions {
     pub batch: bool,
     /// 0 = any.
     pub episode_number: u32,
-    /// `"1080"`, `"720"`, `"540"`, `"480"` or empty.
-    pub resolution: String,
-    pub best_releases: bool,
 }
 
-/// The smart query for Nyaa/AnimeTosho (12.4, Seiton design U-3). Second element: the
-/// absolute-number fallback query, if any.
-pub fn smart_query(media: &SearchMedia, o: &SmartSearchOptions) -> (String, Option<String>) {
+/// The search syntax a smart-search provider understands (issue #50). Both return an empty
+/// feed (HTTP 200, no items) for a query they cannot match, so the builders below only emit
+/// forms checked against the live sites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuerySyntax {
+    /// Nyaa: `"phrases"` and `(a|b)` OR groups. A quoted hyphenated phrase (`"Blu-ray"`,
+    /// `"01-28"`) or an ordinal term (`3rd Season`, `2nd Cour`) inside an OR group empties
+    /// or guts the whole result, so none are emitted.
+    Nyaa,
+    /// AnimeTosho: every term is required and there is no OR operator. `(a|b)` is read as
+    /// "a and b", so `(04|05)` and `("title a"|"title b")` match nothing. Queries are plain
+    /// term lists: one title, then the episode number or `batch`.
+    AnimeTosho,
+}
+
+impl QuerySyntax {
+    pub fn for_provider(source_id: &str) -> Self {
+        if source_id == "animetosho" {
+            QuerySyntax::AnimeTosho
+        } else {
+            QuerySyntax::Nyaa
+        }
+    }
+}
+
+/// Episode number as release names write it: `05`, `13`, `100`.
+fn pad_episode(n: u32) -> String {
+    if n < 100 {
+        format!("{n:02}")
+    } else {
+        n.to_string()
+    }
+}
+
+/// The smart query for Nyaa/AnimeTosho (12.4, Seiton design U-3), in the provider's syntax.
+/// Second element: the absolute-number fallback query, if any.
+pub fn smart_query(
+    media: &SearchMedia,
+    o: &SmartSearchOptions,
+    syntax: QuerySyntax,
+) -> (String, Option<String>) {
     let mut titles = vec![media.romaji_title.clone()];
     titles.extend(media.english_title.clone());
     titles.extend(media.synonyms.iter().cloned());
     let st = build_smart_search_titles(&titles);
-    let title_expr = if !o.query.trim().is_empty() {
-        sanitize_for_search(&o.query)
+    let n = o.episode_number;
+    let join = |parts: &[&str]| {
+        parts
+            .iter()
+            .filter(|p| !p.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let typed = sanitize_for_search(&o.query);
+    let base = sanitize_for_search(&base_title(&media.romaji_title));
+    let absolute_n = (media.absolute_season_offset > 0 && n > 0 && !o.batch)
+        .then(|| n + media.absolute_season_offset);
+
+    if syntax == QuerySyntax::AnimeTosho {
+        // One title as plain words (all required), so no OR group is needed. The base title
+        // also drops season words, which AnimeTosho would otherwise require literally.
+        let title = if !typed.is_empty() {
+            typed
+        } else if !base.is_empty() {
+            base.clone()
+        } else {
+            st.titles.first().cloned().unwrap_or_default()
+        };
+        let filter = if o.batch {
+            "batch".to_string()
+        } else if n > 0 {
+            pad_episode(n)
+        } else {
+            String::new()
+        };
+        let main = join(&[&title, &filter]);
+        let absolute = absolute_n.map(|abs| join(&[&base, &pad_episode(abs)]));
+        return (main, absolute);
+    }
+
+    let title_expr = if !typed.is_empty() {
+        typed
     } else if st.season > 1 {
         let mut seen = HashSet::new();
         let parts: Vec<String> = titles
@@ -269,77 +331,34 @@ pub fn smart_query(media: &SearchMedia, o: &SmartSearchOptions) -> (String, Opti
     } else if st.part > 1 {
         build_part_query(&titles[0], st.part)
     } else {
-        let firsts: Vec<&String> = st.titles.iter().take(3).collect();
+        let firsts: Vec<&str> = st.titles.iter().take(3).map(String::as_str).collect();
         if firsts.is_empty() {
             String::new()
         } else {
-            format!(
-                "(\"{}\")",
-                firsts
-                    .iter()
-                    .map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\"|\"")
-            )
+            format!("(\"{}\")", firsts.join("\"|\""))
         }
     };
-    let n = o.episode_number;
-    let pad = |n: u32| {
-        if n < 100 {
-            format!("{n:02}")
-        } else {
-            n.to_string()
-        }
-    };
-    let episode_expr = if !o.batch && n > 0 {
-        let mut e = format!("({}|E{}", pad(n), pad(n));
+    let filter = if o.batch {
+        "(batch|complete|BD|BluRay|BDRip)".to_string()
+    } else if n > 0 {
+        let mut e = format!("({}|E{}", pad_episode(n), pad_episode(n));
         if st.season > 1 {
-            e.push_str(&format!("|S{:02}E{}", st.season, pad(n)));
+            e.push_str(&format!("|S{:02}E{}", st.season, pad_episode(n)));
         }
         e.push(')');
         e
     } else {
         String::new()
     };
-    let res_expr = if o.resolution.is_empty() {
-        String::new()
-    } else {
-        format!("(\"{r}p\"|{r})", r = o.resolution)
-    };
-    let batch_expr = {
-        let mut b = String::from("(batch|complete|BD|BluRay|\"Blu-ray\"|BDRip");
-        if media.episode_count > 0 {
-            b.push_str(&format!("|\"01-{:02}\"", media.episode_count));
-        }
-        b.push(')');
-        b
-    };
-    let join = |parts: &[&str]| {
-        parts
-            .iter()
-            .filter(|p| !p.is_empty())
-            .copied()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let main = join(&[
-        &title_expr,
-        if o.batch { &batch_expr } else { &episode_expr },
-        &res_expr,
-    ]);
-    let absolute = (media.absolute_season_offset > 0 && n > 0 && !o.batch).then(|| {
-        let abs = n + media.absolute_season_offset;
-        let base = sanitize_for_search(&base_title(&media.romaji_title));
-        join(&[&base, &format!("({abs}|{})", pad(abs)), &res_expr])
-    });
+    let main = join(&[&title_expr, &filter]);
+    let absolute = absolute_n.map(|abs| join(&[&base, &format!("({abs}|{})", pad_episode(abs))]));
     (main, absolute)
 }
 
-/// Nyaa smart search URL (`f=2` = trusted only for best releases).
-pub fn nyaa_url(query: &str, best: bool) -> String {
+/// Nyaa search URL (category Anime - English-translated, no filter).
+pub fn nyaa_url(query: &str) -> String {
     format!(
-        "https://nyaa.si/?page=rss&c=1_2&f={}&q={}",
-        if best { 2 } else { 0 },
+        "https://nyaa.si/?page=rss&c=1_2&f=0&q={}",
         url_encode(query)
     )
 }
@@ -539,10 +558,7 @@ pub fn search_cache_ttl(empty: bool, smart_wanted_previews_but_none: bool, relea
 
 /// Cache keys (12.3).
 pub fn smart_cache_key(media_id: u32, o: &SmartSearchOptions) -> String {
-    format!(
-        "m{media_id}-{}-{}-{}-{}-{}",
-        o.query, o.episode_number, o.resolution, o.best_releases, o.batch
-    )
+    format!("m{media_id}-{}-{}-{}", o.query, o.episode_number, o.batch)
 }
 pub fn simple_cache_key(media_id: u32, query: &str) -> String {
     format!("s{media_id}-{query}")
@@ -643,11 +659,15 @@ mod tests {
     fn query_builders() {
         assert_eq!(
             build_season_query("Mushoku Tensei II Part 2", 2),
-            "(mushoku tensei S02 | mushoku tensei S2 | mushoku tensei Season 2 | mushoku tensei 2nd Season)"
+            "(mushoku tensei S02 | mushoku tensei S2 | mushoku tensei Season 2)"
         );
         assert_eq!(
             build_part_query("Mushoku Tensei II Part 2", 2),
-            "(mushoku tensei Part 2 | mushoku tensei Part II | mushoku tensei 2nd Cour)"
+            "(mushoku tensei Part 2 | mushoku tensei Part II)"
+        );
+        assert_eq!(
+            build_part_query("Mushoku Tensei II Part 2", 12),
+            "(mushoku tensei Part 12)"
         );
         assert_eq!(sanitize_for_search("Re:Zero (2nd) [x]"), "Re:Zero 2nd x");
         assert_eq!(
@@ -679,38 +699,113 @@ mod tests {
         }
     }
 
+    fn ep(n: u32) -> SmartSearchOptions {
+        SmartSearchOptions {
+            episode_number: n,
+            ..Default::default()
+        }
+    }
+
+    fn batch() -> SmartSearchOptions {
+        SmartSearchOptions {
+            batch: true,
+            ..Default::default()
+        }
+    }
+
+    fn mushoku_s3() -> SearchMedia {
+        SearchMedia {
+            romaji_title: "Mushoku Tensei III: Isekai Ittara Honki Dasu".into(),
+            english_title: Some("Mushoku Tensei: Jobless Reincarnation Season 3".into()),
+            episode_count: 13,
+            current_episode_count: 13,
+            ..media()
+        }
+    }
+
+    /// The exact strings sent to Nyaa. Every form here was checked against nyaa.si (issue #50):
+    /// no quoted hyphenated phrase, no ordinal season/cour term.
     #[test]
-    fn smart_queries() {
-        let (q, abs) = smart_query(
-            &media(),
-            &SmartSearchOptions {
-                episode_number: 5,
-                resolution: "1080".into(),
-                ..Default::default()
-            },
+    fn smart_queries_nyaa() {
+        let nyaa = QuerySyntax::Nyaa;
+        assert_eq!(
+            smart_query(&media(), &ep(5), nyaa),
+            (
+                "(\"sousou frieren\"|\"sousou no frieren\") (05|E05)".to_string(),
+                None
+            )
         );
-        assert!(q.starts_with("(\""), "{q}");
-        assert!(q.ends_with("(05|E05) (\"1080p\"|1080)"), "{q}");
-        assert!(abs.is_none());
+        assert_eq!(
+            smart_query(&media(), &batch(), nyaa).0,
+            "(\"sousou frieren\"|\"sousou no frieren\") (batch|complete|BD|BluRay|BDRip)"
+        );
+        assert_eq!(
+            smart_query(&mushoku_s3(), &ep(13), nyaa).0,
+            "((mushoku tensei isekai ittara honki dasu S03 | \
+             mushoku tensei isekai ittara honki dasu S3 | \
+             mushoku tensei isekai ittara honki dasu Season 3) | \
+             (mushoku tensei jobless reincarnation S03 | mushoku tensei jobless reincarnation S3 | \
+             mushoku tensei jobless reincarnation Season 3)) (13|E13|S03E13)"
+        );
+        // A typed query replaces the title expression.
+        let typed = SmartSearchOptions {
+            query: "Frieren (TV)".into(),
+            ..ep(5)
+        };
+        assert_eq!(smart_query(&media(), &typed, nyaa).0, "Frieren TV (05|E05)");
         let mut m = media();
         m.absolute_season_offset = 12;
-        let (q, abs) = smart_query(
-            &m,
-            &SmartSearchOptions {
-                batch: true,
-                ..Default::default()
-            },
+        assert_eq!(smart_query(&m, &batch(), nyaa).1, None);
+        assert_eq!(
+            smart_query(&m, &ep(1), nyaa).1.as_deref(),
+            Some("sousou frieren (13|13)")
         );
-        assert!(q.contains("(batch|complete|BD|BluRay|\"Blu-ray\"|BDRip|\"01-28\")"));
-        assert!(abs.is_none());
-        let (_, abs) = smart_query(
-            &m,
-            &SmartSearchOptions {
-                episode_number: 1,
-                ..Default::default()
-            },
+        for o in [ep(5), batch()] {
+            for m in [media(), mushoku_s3()] {
+                let q = smart_query(&m, &o, nyaa).0;
+                assert!(!q.contains("Blu-ray") && !q.contains("\"01-"), "{q}");
+                assert!(!q.contains("rd Season") && !q.contains("Cour"), "{q}");
+            }
+        }
+    }
+
+    /// The exact strings sent to AnimeTosho: no OR groups at all, since it reads `(a|b)` as
+    /// "a and b" (issue #50).
+    #[test]
+    fn smart_queries_animetosho() {
+        let at = QuerySyntax::AnimeTosho;
+        assert_eq!(
+            smart_query(&media(), &ep(5), at),
+            ("sousou frieren 05".to_string(), None)
         );
-        assert!(abs.unwrap().ends_with("(13|13)"));
+        assert_eq!(
+            smart_query(&media(), &batch(), at).0,
+            "sousou frieren batch"
+        );
+        assert_eq!(smart_query(&media(), &ep(0), at).0, "sousou frieren");
+        assert_eq!(
+            smart_query(&mushoku_s3(), &ep(13), at).0,
+            "mushoku tensei isekai ittara honki dasu 13"
+        );
+        let typed = SmartSearchOptions {
+            query: "\"Frieren\"".into(),
+            ..batch()
+        };
+        assert_eq!(smart_query(&media(), &typed, at).0, "Frieren batch");
+        let mut m = media();
+        m.absolute_season_offset = 12;
+        assert_eq!(
+            smart_query(&m, &ep(1), at).1.as_deref(),
+            Some("sousou frieren 13")
+        );
+        for o in [ep(5), batch()] {
+            for m in [media(), mushoku_s3()] {
+                let q = smart_query(&m, &o, at).0;
+                assert!(!q.contains(['(', '|', '"']), "{q}");
+            }
+        }
+        assert_eq!(QuerySyntax::for_provider("animetosho"), at);
+        assert_eq!(QuerySyntax::for_provider("nyaa"), QuerySyntax::Nyaa);
     }
 
     fn pt(name: &str, hash: &str, seeders: i64, best: bool) -> ProviderTorrent {

@@ -44,3 +44,71 @@ async fn feeds_alive() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Live check of the smart queries (issue #50): both providers answer a query they cannot
+/// match with an empty feed, so only a real request shows whether the syntax still works.
+/// `cargo test -p seiton-torrent --test feeds_alive smart -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "hits the real search providers"]
+async fn smart_search_alive() {
+    use seiton_core::{AiringStatus, MediaFormat};
+    use seiton_torrent::search::{
+        QuerySyntax, SearchMedia, SmartSearchOptions, animetosho_url, nyaa_url, smart_query,
+    };
+    let http = ReqwestHttp(
+        reqwest::Client::builder()
+            .user_agent(concat!("Seiton/", env!("CARGO_PKG_VERSION")))
+            .gzip(true)
+            .build()
+            .unwrap(),
+    );
+    let sources = builtin_sources();
+    let frieren = SearchMedia {
+        status: Some(AiringStatus::Finished),
+        format: Some(MediaFormat::Tv),
+        romaji_title: "Sousou no Frieren".into(),
+        english_title: Some("Frieren: Beyond Journey's End".into()),
+        episode_count: 28,
+        current_episode_count: 28,
+        ..Default::default()
+    };
+    let episode = SmartSearchOptions {
+        episode_number: 5,
+        ..Default::default()
+    };
+    let batch = SmartSearchOptions {
+        batch: true,
+        ..Default::default()
+    };
+    let mut failures = Vec::new();
+    for id in ["nyaa", "animetosho"] {
+        let source = sources.iter().find(|s| s.id == id).unwrap();
+        let syntax = QuerySyntax::for_provider(id);
+        for o in [&episode, &batch] {
+            let (q, _) = smart_query(&frieren, o, syntax);
+            let url = match syntax {
+                QuerySyntax::Nyaa => nyaa_url(&q),
+                QuerySyntax::AnimeTosho => animetosho_url(&q),
+            };
+            let count = match fetch_feed(&http as &dyn Http, &url, None, None).await {
+                Ok(FeedFetch::Body { body, .. }) => match parse_rss(&body) {
+                    Ok(f) => extract_all(&f, source, &url, &[]).len(),
+                    Err(e) => {
+                        failures.push(format!("{url}: {e}"));
+                        continue;
+                    }
+                },
+                Ok(FeedFetch::NotModified) => 0,
+                Err(e) => {
+                    failures.push(format!("{url}: {e}"));
+                    continue;
+                }
+            };
+            println!("{count:>4} items  [{id}] {q}");
+            if count == 0 {
+                failures.push(format!("[{id}] {q}: no items"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

@@ -29,7 +29,7 @@ use crate::net::{FeedFetch, Http, HttpRequest, Launcher, fetch_feed};
 use crate::notify::{self, Notification};
 use crate::repo::{AnimePrefs, ArchiveEntry, Snapshot, TorrentDb};
 use crate::search::{
-    ProviderTorrent, SearchMedia, SmartSearchOptions, TorrentPreview, animetosho_url,
+    ProviderTorrent, QuerySyntax, SearchMedia, SmartSearchOptions, TorrentPreview, animetosho_url,
     merge_results, nyaa_url, preview, provider_settings, search_cache_ttl, search_url,
     simple_cache_key, smart_cache_key, smart_query,
 };
@@ -178,13 +178,17 @@ pub struct SearchResponse {
     /// ran), for the drawer's empty state (#103).
     #[serde(default)]
     pub query: String,
+    /// The smart query found nothing, so these are the plain title search's results
+    /// (issue #50): a provider syntax change must not silently empty the drawer.
+    #[serde(default)]
+    pub broadened: bool,
 }
 
 /// The query provider `p` is searched with; [`TorrentService::provider_search`] builds its
 /// URLs from the same text. A smart search's absolute-number fallback is not included.
 fn provider_query(p: &FeedSource, media: &SearchMedia, req: &SearchRequest) -> String {
     if req.smart && provider_settings(&p.id, p.search_url.is_some()).can_smart_search {
-        return smart_query(media, &req.options).0;
+        return smart_query(media, &req.options, QuerySyntax::for_provider(&p.id)).0;
     }
     if !req.options.query.trim().is_empty() {
         return req.options.query.clone();
@@ -1630,25 +1634,39 @@ impl TorrentService {
         {
             return Ok(r);
         }
-        let query = provider_query(&providers[0], &media, &req);
         let mut lists = Vec::new();
         let mut main_error = None;
         let mut raw_items: Vec<TorrentItem> = Vec::new();
-        for (i, p) in providers.iter().enumerate() {
-            match self.provider_search(p, &media, &req).await {
-                Ok(items) => {
-                    raw_items.extend(items.iter().cloned());
-                    lists.push(
-                        items
-                            .iter()
-                            .map(ProviderTorrent::from_item)
-                            .collect::<Vec<_>>(),
-                    );
+        // The request actually run: a smart search that finds nothing is retried once as the
+        // plain title search (issue #50).
+        let mut run = req.clone();
+        let mut broadened = false;
+        loop {
+            for (i, p) in providers.iter().enumerate() {
+                match self.provider_search(p, &media, &run).await {
+                    Ok(items) => {
+                        raw_items.extend(items.iter().cloned());
+                        lists.push(
+                            items
+                                .iter()
+                                .map(ProviderTorrent::from_item)
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                    Err(e) if i == 0 => main_error = Some(e),
+                    Err(_) => {}
                 }
-                Err(e) if i == 0 => main_error = Some(e),
-                Err(_) => {}
             }
+            if run.smart && main_error.is_none() && lists.iter().all(Vec::is_empty) {
+                run.smart = false;
+                broadened = true;
+                lists.clear();
+                continue;
+            }
+            break;
         }
+        // After a fallback the drawer shows the plain query that actually ran.
+        let query = provider_query(&providers[0], &media, &run);
         let query_key = format!("s:{}", sha1_hex(key.as_bytes()));
         if let Some(e) = main_error {
             // Offline / failure: cached result regardless of TTL (D-29).
@@ -1669,19 +1687,22 @@ impl TorrentService {
                     stale: true,
                     fetched_at: snap.fetched_at,
                     query,
+                    broadened: false,
                 });
             }
             return Err(e);
         }
         let merged = merge_results(lists, &media);
-        let torrents = self.previews(merged, &media, &anime, &req);
+        let torrents = self.previews(merged, &media, &anime, &run);
         let response = SearchResponse {
             torrents,
             stale: false,
             fetched_at: now,
             query,
+            broadened,
         };
         let releasing = media.status == Some(AiringStatus::Releasing);
+        // Keyed off the request, so a broadened result keeps the 1-minute TTL (12.3).
         let no_previews = req.smart && response.torrents.iter().all(|t| t.episode.is_none());
         let ttl = search_cache_ttl(response.torrents.is_empty(), no_previews, releasing);
         self.state()
@@ -1746,10 +1767,10 @@ impl TorrentService {
         let settings = provider_settings(&p.id, p.search_url.is_some());
         let mut urls = Vec::new();
         if req.smart && settings.can_smart_search {
-            let (q, abs) = smart_query(media, &req.options);
+            let (q, abs) = smart_query(media, &req.options, QuerySyntax::for_provider(&p.id));
             let mk = |q: &str| {
                 if p.id == "nyaa" {
-                    nyaa_url(q, req.options.best_releases)
+                    nyaa_url(q)
                 } else {
                     animetosho_url(q)
                 }

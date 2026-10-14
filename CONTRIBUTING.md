@@ -72,6 +72,19 @@ cargo build --release -p seiton
 iscc /DAppVersion=0.1.0 /DSourceDir=<folder with seiton.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md> /DOutputDir=dist installer\seiton.iss
 ```
 
+## App icon
+
+`assets/icon/seiton.svg` is the source of truth. The PNGs (`assets/icon/png/`), the multi-size
+`seiton.ico` (exe via `app/build.rs`, installer, window) and the raw 32x32 `seiton-32.rgba`
+(tray) are generated from it and committed. After editing the SVG, regenerate them with
+resvg-py and Pillow from a virtual environment outside the repository:
+
+```sh
+uv venv ~/.cache/seiton-icon-venv
+uv pip install --python ~/.cache/seiton-icon-venv resvg-py pillow
+~/.cache/seiton-icon-venv/bin/python -I scripts/app_icon.py
+```
+
 ## CI runner
 
 The Windows CI job and the release build run on a self-hosted runner (labels `self-hosted`,

@@ -39,6 +39,9 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile={#SourceDir}\LICENSE
+; Relative to this script; the exe embeds the same icon (app/build.rs), which the Start menu
+; and desktop shortcuts and Apps & features pick up.
+SetupIconFile=..\assets\icon\seiton.ico
 UninstallDisplayIcon={app}\seiton.exe
 UninstallDisplayName=Seiton
 ; Seiton keeps running in the tray; close it before replacing the exe.

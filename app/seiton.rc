@@ -1,0 +1,4 @@
+// Windows resources for seiton.exe, compiled by build.rs (Windows targets only).
+// Icon id 1: Explorer and shortcuts use the first icon group, and gpui loads id 1 for the
+// window class (title bar, taskbar, Alt+Tab). Paths are relative to app/.
+1 ICON "../assets/icon/seiton.ico"

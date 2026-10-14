@@ -23,39 +23,32 @@ pub enum TrayBadge {
     Unrecognized,
 }
 
-/// 32x32 RGBA icon: an indigo disc with a white ring, plus an optional status dot.
+/// The app icon at 32x32 as raw RGBA, generated from `assets/icon/seiton.svg` by
+/// `scripts/app_icon.py` (no image decoder needed at runtime).
+const APP_ICON_32: &[u8; 32 * 32 * 4] = include_bytes!("../../../assets/icon/seiton-32.rgba");
+
+/// 32x32 RGBA tray icon: the app icon, plus an optional status dot in the corner.
 pub fn icon_rgba(badge: TrayBadge) -> Vec<u8> {
     const N: i32 = 32;
-    let mut px = vec![0u8; (N * N * 4) as usize];
+    let mut px = APP_ICON_32.to_vec();
     let dot = match badge {
-        TrayBadge::None => None,
-        TrayBadge::Recognized => Some([0x22, 0xc5, 0x5e]),
-        TrayBadge::Unrecognized => Some([0xef, 0x44, 0x44]),
+        TrayBadge::None => return px,
+        TrayBadge::Recognized => [0x22, 0xc5, 0x5e],
+        TrayBadge::Unrecognized => [0xef, 0x44, 0x44],
     };
     for y in 0..N {
         for x in 0..N {
-            let (fx, fy) = (x as f32 + 0.5 - 16.0, y as f32 + 0.5 - 16.0);
-            let r = (fx * fx + fy * fy).sqrt();
-            let mut c = [0u8, 0, 0, 0];
-            if r <= 15.0 {
-                c = [0x63, 0x66, 0xf1, 0xff];
-                if (7.0..=10.0).contains(&r) {
-                    c = [0xff, 0xff, 0xff, 0xff];
-                }
+            let (dx, dy) = (x as f32 + 0.5 - 25.0, y as f32 + 0.5 - 25.0);
+            let dr = (dx * dx + dy * dy).sqrt();
+            if dr <= 7.0 {
+                let c = if dr <= 5.5 {
+                    [dot[0], dot[1], dot[2], 0xff]
+                } else {
+                    [0x10, 0x10, 0x14, 0xff]
+                };
+                let i = ((y * N + x) * 4) as usize;
+                px[i..i + 4].copy_from_slice(&c);
             }
-            if let Some(d) = dot {
-                let (dx, dy) = (x as f32 + 0.5 - 25.0, y as f32 + 0.5 - 25.0);
-                let dr = (dx * dx + dy * dy).sqrt();
-                if dr <= 7.0 {
-                    c = if dr <= 5.5 {
-                        [d[0], d[1], d[2], 0xff]
-                    } else {
-                        [0x10, 0x10, 0x14, 0xff]
-                    };
-                }
-            }
-            let i = ((y * N + x) * 4) as usize;
-            px[i..i + 4].copy_from_slice(&c);
         }
     }
     px
@@ -160,12 +153,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icons_have_a_disc_and_a_badge() {
+    fn icons_are_the_app_icon_with_a_badge() {
         let plain = icon_rgba(TrayBadge::None);
         assert_eq!(plain.len(), 32 * 32 * 4);
+        assert_eq!(plain, APP_ICON_32.to_vec());
         let px = |v: &[u8], x: usize, y: usize| v[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4].to_vec();
-        assert_eq!(px(&plain, 0, 0)[3], 0, "transparent corner");
-        assert_eq!(px(&plain, 16, 2), [0x63, 0x66, 0xf1, 0xff]);
+        assert_eq!(px(&plain, 0, 0)[3], 0, "transparent rounded corner");
+        let edge = px(&plain, 16, 2);
+        assert!(
+            edge[3] == 0xff && edge[2] > edge[0],
+            "opaque indigo background"
+        );
+        assert_eq!(
+            px(&plain, 16, 16),
+            [0xff, 0xff, 0xff, 0xff],
+            "white middle bar"
+        );
         let ok = icon_rgba(TrayBadge::Recognized);
         assert_eq!(px(&ok, 25, 25), [0x22, 0xc5, 0x5e, 0xff]);
         let bad = icon_rgba(TrayBadge::Unrecognized);

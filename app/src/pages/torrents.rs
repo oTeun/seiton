@@ -15,7 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
-use seiton_core::selection::{SelectionMove, move_selection};
+use seiton_core::selection::{SelectionMove, move_selection, reveal_offset};
 use seiton_store::settings::ColumnState;
 use seiton_torrent::download::DownloadState;
 use seiton_torrent::model::{FilterTrace, SeriesStatus};
@@ -467,6 +467,16 @@ impl TorrentsUi {
             settings: super::settings::TorSettingsForm::new(window, cx),
         }
     }
+
+    /// A menu, dialog or the Find drawer is open over the feed. The table then ignores the
+    /// keyboard, so Enter or an arrow cannot act on the row behind it (#7).
+    fn overlay_open(&self) -> bool {
+        self.menu.is_some()
+            || self.col_menu.is_some()
+            || self.explain.is_some()
+            || self.confirm.is_some()
+            || self.find.is_some()
+    }
 }
 
 fn group_index(c: TorrentCategory) -> usize {
@@ -590,14 +600,15 @@ fn rows_per_page(viewport_h: f32, row_h: f32) -> usize {
 fn reveal_in_scroll(scroll: &ScrollHandle, row: Bounds<Pixels>, window: &mut Window) {
     let view = scroll.bounds();
     let mut offset = scroll.offset();
-    let delta = if row.top() < view.top() {
-        view.top() - row.top()
-    } else if row.bottom() > view.bottom() {
-        view.bottom() - row.bottom()
-    } else {
+    let Some(y) = reveal_offset(
+        (f32::from(view.top()), f32::from(view.bottom())),
+        (f32::from(row.top()), f32::from(row.bottom())),
+        f32::from(offset.y),
+        f32::from(scroll.max_offset().y),
+    ) else {
         return;
     };
-    offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.0));
+    offset.y = px(y);
     scroll.set_offset(offset);
     window.request_animation_frame();
 }
@@ -941,13 +952,15 @@ impl Shell {
 
         // Focus the table when the page or the Feed tab opens (#7), unless the Find drawer
         // is open (it owns its own fields).
-        let focus_on_show = std::mem::take(&mut self.pages.torrents.focus_on_show);
         if rows.is_empty() {
-            // No table to hold the focus: give it back to the shell.
+            // No table to hold the focus: give it back to the shell. The request stays, so
+            // the table takes the focus once a feed check fills it.
             if self.pages.torrents.focus.is_focused(window) {
                 self.focus(window, cx);
             }
-        } else if focus_on_show && self.pages.torrents.find.is_none() {
+        } else if std::mem::take(&mut self.pages.torrents.focus_on_show)
+            && self.pages.torrents.find.is_none()
+        {
             window.focus(&self.pages.torrents.focus, cx);
         }
         let table = if rows.is_empty() {
@@ -1315,8 +1328,13 @@ impl Shell {
             .on_drop(cx.listener(|this, _: &FeedResize, _, cx| {
                 this.state.read(cx).save_session();
             }))
-            // Enter downloads the selected row whatever its check state (9.4).
+            // Enter downloads the selected row whatever its check state (9.4). With an overlay
+            // open it does nothing; the handler still stops the action, so the shell's
+            // library-level OpenDetails does not fire either.
             .on_action(cx.listener(|this, _: &crate::actions::OpenDetails, _, cx| {
+                if this.pages.torrents.overlay_open() {
+                    return;
+                }
                 if let Some(k) = this.pages.torrents.selected.clone() {
                     this.tor_svc(cx).download(std::slice::from_ref(&k));
                     cx.notify();
@@ -1339,6 +1357,7 @@ impl Shell {
             }
             let is_collapsed = collapsed[gi];
             let group_keys: Vec<String> = group.iter().map(|r| r.key.clone()).collect();
+            let collapse_keys = group_keys.clone();
             let all_marked = group.iter().all(|r| r.state == ItemState::Selected);
             let group_check = checkbox(theme, all_marked)
                 .id(ElementId::from(SharedString::from(format!("tor-gc-{gi}"))))
@@ -1377,7 +1396,19 @@ impl Shell {
                         group.len()
                     )))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.torrents.collapsed[gi] = !this.pages.torrents.collapsed[gi];
+                        let ui = &mut this.pages.torrents;
+                        ui.collapsed[gi] = !ui.collapsed[gi];
+                        // Collapsing hides the selected row: drop the selection, so Enter
+                        // cannot download a row out of sight and the arrows start again
+                        // from the visible rows (#7).
+                        if ui.collapsed[gi]
+                            && ui
+                                .selected
+                                .as_ref()
+                                .is_some_and(|s| collapse_keys.contains(s))
+                        {
+                            ui.selected = None;
+                        }
                         cx.notify();
                     })),
             );
@@ -1392,6 +1423,9 @@ impl Shell {
             }
         }
         table.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+            if this.pages.torrents.overlay_open() {
+                return;
+            }
             let k = &ev.keystroke;
             // Arrow keys, Home/End and PageUp/PageDown move the selection (#7).
             if let Some(mv) = selection_move(k) {

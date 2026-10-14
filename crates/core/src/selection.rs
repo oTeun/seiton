@@ -51,6 +51,32 @@ pub fn move_selection(
     })
 }
 
+/// The scroll offset that shows a row in full after a keyboard move, or `None` when the row
+/// is already fully visible.
+///
+/// `view` and `row` are `(top, bottom)` in the same vertical coordinates (window pixels, as
+/// laid out with the current `offset`). The offset follows gpui: 0 is scrolled to the top
+/// and `-max_offset` to the end, so scrolling down makes it more negative. A row above the
+/// view is aligned to its top edge, a row below to its bottom edge. A row taller than the
+/// view shows its top. The result stays within `-max_offset..=0`.
+pub fn reveal_offset(
+    view: (f32, f32),
+    row: (f32, f32),
+    offset: f32,
+    max_offset: f32,
+) -> Option<f32> {
+    let (view_top, view_bottom) = view;
+    let (row_top, row_bottom) = row;
+    let delta = if row_top < view_top {
+        view_top - row_top
+    } else if row_bottom > view_bottom {
+        view_bottom - row_bottom
+    } else {
+        return None;
+    };
+    Some((offset + delta).clamp(-max_offset.max(0.0), 0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::SelectionMove::*;
@@ -111,5 +137,59 @@ mod tests {
         for mv in [Prev, Next, PageUp, PageDown, First, Last] {
             assert_eq!(move_selection(Some(0), 1, mv, 10), Some(0));
         }
+    }
+
+    // A 400 px view at window y 100..500, scrolled 200 px into 1000 px of overflow.
+    const VIEW: (f32, f32) = (100.0, 500.0);
+
+    #[test]
+    fn visible_row_does_not_scroll() {
+        assert_eq!(reveal_offset(VIEW, (200.0, 240.0), -200.0, 1000.0), None);
+        // Touching an edge still counts as visible.
+        assert_eq!(reveal_offset(VIEW, (100.0, 140.0), -200.0, 1000.0), None);
+        assert_eq!(reveal_offset(VIEW, (460.0, 500.0), -200.0, 1000.0), None);
+    }
+
+    #[test]
+    fn row_above_aligns_to_the_top() {
+        // 40 px above the view: scroll up (offset toward 0) by 40.
+        assert_eq!(
+            reveal_offset(VIEW, (60.0, 100.0), -200.0, 1000.0),
+            Some(-160.0)
+        );
+        // Partly cut off at the top.
+        assert_eq!(
+            reveal_offset(VIEW, (90.0, 130.0), -200.0, 1000.0),
+            Some(-190.0)
+        );
+    }
+
+    #[test]
+    fn row_below_aligns_to_the_bottom() {
+        assert_eq!(
+            reveal_offset(VIEW, (500.0, 540.0), -200.0, 1000.0),
+            Some(-240.0)
+        );
+        assert_eq!(
+            reveal_offset(VIEW, (480.0, 520.0), -200.0, 1000.0),
+            Some(-220.0)
+        );
+    }
+
+    #[test]
+    fn offset_is_clamped_to_the_scroll_range() {
+        assert_eq!(reveal_offset(VIEW, (60.0, 100.0), -10.0, 1000.0), Some(0.0));
+        assert_eq!(
+            reveal_offset(VIEW, (520.0, 560.0), -990.0, 1000.0),
+            Some(-1000.0)
+        );
+    }
+
+    #[test]
+    fn row_taller_than_the_view_shows_its_top() {
+        assert_eq!(
+            reveal_offset(VIEW, (50.0, 600.0), -200.0, 1000.0),
+            Some(-150.0)
+        );
     }
 }

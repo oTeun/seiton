@@ -10,7 +10,7 @@ use crate::autodl::{
     plan_delayed, plan_run, release_group_to_resolutions, validate_profile, validate_rule,
 };
 use crate::clients::{
-    AddOutcome, AddRequest, ClientBackend, ClientError, ClientTorrent, QBittorrent, Transmission,
+    AddOutcome, AddRequest, ClientBackend, ClientCache, ClientError, ClientTorrent,
 };
 use crate::download::{
     DownloadOrigin, DownloadRequest, DownloadState, FileSelection, JobError, download_path,
@@ -268,6 +268,7 @@ struct Inner {
     /// Interrupts preemptable automatic work (2.3): a manual check, a feed search or shutdown.
     preempt: Notify,
     state: Mutex<State>,
+    clients: ClientCache,
 }
 
 /// The torrent service. Cheap to clone.
@@ -337,6 +338,7 @@ impl TorrentService {
                     client_offline_notified: false,
                     search_cache: HashMap::new(),
                 }),
+                clients: ClientCache::default(),
             }),
         };
         Ok((svc, rx))
@@ -1156,21 +1158,15 @@ impl TorrentService {
         r.map_err(|e| e.to_string())
     }
 
+    /// The API client for `kind`, cached per settings (#6).
     fn client_for(&self, kind: ClientKind) -> Option<Arc<dyn ClientBackend>> {
-        let st = self.state();
-        match kind {
-            ClientKind::External => None,
-            ClientKind::QBittorrent => Some(Arc::new(QBittorrent::new(
-                self.inner.local_http.clone(),
-                st.settings.clients.qbittorrent.clone(),
-                st.secrets.qbittorrent_password.clone(),
-            ))),
-            ClientKind::Transmission => Some(Arc::new(Transmission::new(
-                self.inner.local_http.clone(),
-                st.settings.clients.transmission.clone(),
-                st.secrets.transmission_password.clone(),
-            ))),
-        }
+        let (clients, secrets) = {
+            let st = self.state();
+            (st.settings.clients.clone(), st.secrets.clone())
+        };
+        self.inner
+            .clients
+            .get(&self.inner.local_http, kind, &clients, &secrets)
     }
 
     // ---- lookup / examine ------------------------------------------------------------------

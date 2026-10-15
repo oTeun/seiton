@@ -2583,9 +2583,13 @@ impl TorrentService {
     pub async fn tick(&self) {
         let (search, manual, reexamine, autodl_now) = {
             let mut st = self.state();
+            let manual = std::mem::take(&mut st.pending.manual_check);
+            // Marked together with the take, so a press while a feed search runs first
+            // coalesces into this check too (2.3).
+            st.manual_running |= manual;
             (
                 st.pending.search.take(),
-                std::mem::take(&mut st.pending.manual_check),
+                manual,
                 std::mem::take(&mut st.pending.reexamine),
                 std::mem::take(&mut st.pending.autodl),
             )
@@ -2597,7 +2601,6 @@ impl TorrentService {
             self.run_search(q).await;
         }
         if manual {
-            self.state().manual_running = true;
             self.check_feed(true).await;
             self.state().manual_running = false;
         }

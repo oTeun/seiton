@@ -380,3 +380,75 @@ async fn manual_check_preempts_auto_check_and_coalesces() {
     assert!(!svc.state().manual_running);
     assert_eq!(svc.feed().items.len(), 1);
 }
+
+/// 9.6 and 2.3: a feed search interrupts an automatic check, and the search stays pending for
+/// the next pass.
+#[tokio::test(start_paused = true)]
+async fn search_preempts_auto_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx, _http) = slow_service(dir.path());
+    let mut s = svc.settings();
+    s.autodl.enabled = false;
+    svc.set_settings(s);
+    svc.state().next_feed_check = Some(svc.now());
+    drain(&rx);
+    let started = tokio::time::Instant::now();
+    let runner = svc.clone();
+    let pass = tokio::spawn(async move { runner.tick().await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    svc.search("Sousou no Frieren");
+    pass.await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(drain(&rx).iter().any(|e| matches!(
+        e,
+        TorrentEvent::CheckFinished { ok: true, message } if message.contains("interrupted")
+    )));
+    assert!(svc.state().pending.search.is_some());
+}
+
+/// 2.3: shutdown interrupts an automatic check instead of waiting for the feed.
+#[tokio::test(start_paused = true)]
+async fn shutdown_preempts_auto_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx, _http) = slow_service(dir.path());
+    let mut s = svc.settings();
+    s.autodl.enabled = false;
+    svc.set_settings(s);
+    svc.state().next_feed_check = Some(svc.now());
+    drain(&rx);
+    let started = tokio::time::Instant::now();
+    let runner = svc.clone();
+    let pass = tokio::spawn(async move { runner.tick().await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    svc.shutdown();
+    pass.await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(drain(&rx).iter().any(|e| matches!(
+        e,
+        TorrentEvent::CheckFinished { ok: true, message } if message.contains("interrupted")
+    )));
+}
+
+/// 2.3: a check press while a feed search runs before the check is coalesced into that check.
+#[tokio::test(start_paused = true)]
+async fn check_press_during_search_coalesces() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx, http) = slow_service(dir.path());
+    let mut s = svc.settings();
+    s.autodl.enabled = false;
+    svc.set_settings(s);
+    drain(&rx);
+    svc.check_now();
+    svc.search("Sousou no Frieren");
+    let runner = svc.clone();
+    let pass = tokio::spawn(async move { runner.tick().await });
+    // The search hangs on its fetch; the manual check it precedes is already marked running.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(svc.state().manual_running);
+    svc.check_now();
+    assert!(!svc.state().pending.manual_check);
+    http.slow.store(false, std::sync::atomic::Ordering::SeqCst);
+    pass.await.unwrap();
+    assert!(!svc.state().manual_running);
+    assert!(!svc.state().pending.manual_check);
+}

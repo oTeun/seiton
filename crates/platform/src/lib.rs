@@ -7,10 +7,13 @@
 //! * [`shell`]: desktop notifications and "open folder".
 //! * [`autostart`]: start at login (Run key / XDG autostart / LaunchAgent).
 //! * [`window`]: native hide/show for close/minimize-to-tray.
+//! * [`network`]: OS network-change hint for offline detection (DATA-09; Windows connectivity
+//!   hint, NetworkManager on Linux).
 
 pub mod accessibility;
 pub mod autostart;
 pub mod instance;
+pub mod network;
 pub mod secrets;
 pub mod shell;
 pub mod tray;

@@ -5,6 +5,7 @@
 //! decorates with ids and listeners. Frost and edge-fade need the zeronsh/zui
 //! gpui fork.
 
+pub mod anime;
 pub mod badge;
 pub mod button;
 pub mod calendar;

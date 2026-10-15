@@ -13,14 +13,16 @@ use seiton_core::format::format_episode_range;
 use seiton_core::{AnimeId, ListGroup};
 use seiton_library::LibraryIndex;
 use seiton_store::FileAction;
+use seiton_ui::anime::{AnimeRowModel, ROW_H, RowSlots, anime_row};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_row, menu_separator, popover_card};
-use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
+use super::anime_item::{Collection, ItemScope};
 use super::library_browser::{LibraryMenu, LibraryView, ParsedName, btn_outline};
+use super::list_library::is_playing;
 use super::settings::SettingsPage;
 use crate::shell::Shell;
 
@@ -1028,6 +1030,7 @@ impl Shell {
             .border_color(theme.border)
             .bg(theme.surface_card)
             .overflow_hidden();
+        let mut order = Vec::with_capacity(lines.len());
         for (i, l) in lines.into_iter().enumerate() {
             let source = l.anime.as_ref().and_then(|a| self.poster_of(a, cx));
             let id = l.id;
@@ -1079,118 +1082,126 @@ impl Shell {
                         }
                     }))
             });
-            let mut row = div()
-                .id(("library-anime", i))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(20.0))
-                .pl(px(14.0))
-                .pr(px(16.0))
-                .py(px(10.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(wash(0.04)))
-                .when(i > 0, |el| el.border_t_1().border_color(hairline(0.05)))
-                .child(poster(theme, ("library-anime-poster", i), source, 34.0))
-                .child(
-                    div()
-                        .flex_grow(1.0)
-                        .flex_basis(px(220.0))
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(ui_size(layout::TEXT_BODY))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(l.title),
-                        )
-                        .child(
-                            status
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_faint),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_grow(1.0)
-                        .flex_basis(px(160.0))
-                        .min_w(px(160.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .children(strip)
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_faint)
-                                .child(episode_summary(&l.eps, l.total)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(72.0))
-                        .flex_none()
-                        .flex()
-                        .justify_end()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_muted)
-                        .child(if on_list {
-                            match l.total {
-                                Some(t) => format!("{} / {t}", l.progress),
-                                None => l.progress.to_string(),
-                            }
-                        } else {
-                            "\u{2013}".to_string()
-                        }),
-                );
+            // #109: the shared row (checkbox, cover, title, status line) with the library's
+            // episode strip and progress as cells; #104 click rules, Library selection.
+            let scope = ItemScope::In(Collection::Library);
+            let model = AnimeRowModel {
+                id,
+                key: "library-anime",
+                title: l.title.into(),
+                poster: source,
+                playing: is_playing(self.state.read(cx), id),
+                state: self.item_state(id, scope),
+                pad_left: 0.0,
+                pad_right: 16.0,
+                height: ROW_H,
+            };
+            let mut cells: Vec<AnyElement> = vec![
+                div()
+                    .flex_grow(1.0)
+                    .flex_basis(px(160.0))
+                    .min_w(px(160.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .children(strip)
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .child(episode_summary(&l.eps, l.total)),
+                    )
+                    .into_any_element(),
+                div()
+                    .w(px(72.0))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(if on_list {
+                        match l.total {
+                            Some(t) => format!("{} / {t}", l.progress),
+                            None => l.progress.to_string(),
+                        }
+                    } else {
+                        "\u{2013}".to_string()
+                    })
+                    .into_any_element(),
+            ];
             let play_slot = div().w(px(28.0)).flex_none();
-            row = row.child(if next_here {
+            cells.push(if next_here {
                 let filled = l.group == Some(ListGroup::Watching);
                 let (solid, on_solid, muted) = (theme.solid, theme.on_solid, theme.text_muted);
-                play_slot.child(
-                    div()
-                        .id(("library-anime-play", i))
-                        .group("library-play")
-                        .size(px(28.0))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_1()
-                        .cursor_pointer()
-                        .when(filled, |el| {
-                            el.bg(solid).border_color(solid).text_color(on_solid)
-                        })
-                        .when(!filled, |el| {
-                            el.border_color(theme.border_strong)
-                                .text_color(muted)
-                                .hover(move |s| {
-                                    s.bg(solid).border_color(solid).text_color(on_solid)
-                                })
-                        })
-                        .tooltip(seiton_ui::dialog::text_tooltip("Play the next episode"))
-                        .child(
-                            icon(Icon::Play)
-                                .size(px(11.0))
-                                .text_color(if filled { on_solid } else { muted })
-                                .group_hover("library-play", move |s| s.text_color(on_solid)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.state.update(cx, |s, cx| s.play_episode(id, next, cx));
-                        })),
-                )
-            } else {
                 play_slot
+                    .child(
+                        div()
+                            .id(("library-anime-play", i))
+                            .group("library-play")
+                            .size(px(28.0))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_1()
+                            .cursor_pointer()
+                            .when(filled, |el| {
+                                el.bg(solid).border_color(solid).text_color(on_solid)
+                            })
+                            .when(!filled, |el| {
+                                el.border_color(theme.border_strong)
+                                    .text_color(muted)
+                                    .hover(move |s| {
+                                        s.bg(solid).border_color(solid).text_color(on_solid)
+                                    })
+                            })
+                            .tooltip(seiton_ui::dialog::text_tooltip("Play the next episode"))
+                            .child(
+                                icon(Icon::Play)
+                                    .size(px(11.0))
+                                    .text_color(if filled { on_solid } else { muted })
+                                    .group_hover("library-play", move |s| s.text_color(on_solid)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.state.update(cx, |s, cx| s.play_episode(id, next, cx));
+                            })),
+                    )
+                    .into_any_element()
+            } else {
+                play_slot.into_any_element()
             });
-            list = list.child(row.on_click(cx.listener(move |this, _, _, cx| {
-                this.open_details(id, cx);
-            })));
+            let checked = model.state.checked;
+            let slots = RowSlots {
+                check: Some(Self::check_slot(
+                    theme,
+                    id,
+                    Collection::Library,
+                    checked,
+                    false,
+                    cx,
+                )),
+                subline: Some(
+                    status
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .into_any_element(),
+                ),
+                trailing: None,
+                cells,
+                preview: Some(self.preview_fn(id, cx)),
+                title_tip: None,
+            };
+            order.push(id);
+            list = list.child(Self::item_events(
+                anime_row(theme, &model, slots),
+                id,
+                scope,
+                cx,
+            ));
         }
+        self.pages.items.set_order(Collection::Library, order, 1);
         div()
             .flex()
             .flex_col()

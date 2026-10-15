@@ -3,6 +3,7 @@
 
 use crate::cache::CacheTtls;
 use crate::error::{Result, StoreError};
+use seiton_core::query::{AnimeQuery, GroupBy};
 use seiton_core::{AiringStatus, MediaFormat, SeasonName, TitleLanguage};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Write;
@@ -320,51 +321,12 @@ impl Default for Settings {
     }
 }
 
-/// What a double or middle click on a list entry does (LIST-15, SET-APP-03).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ListAction {
-    Nothing,
-    /// Open the details dialog at the entry's list fields.
-    EditDetails,
-    OpenFolder,
-    PlayNext,
-    /// Open the details dialog (anime information).
-    #[default]
-    Info,
-    /// Open the anime's AniList page in the browser.
-    AnimePage,
-}
-
-impl ListAction {
-    pub const ALL: [ListAction; 6] = [
-        ListAction::Nothing,
-        ListAction::EditDetails,
-        ListAction::OpenFolder,
-        ListAction::PlayNext,
-        ListAction::Info,
-        ListAction::AnimePage,
-    ];
-
-    /// Taiga's labels.
-    pub fn label(self) -> &'static str {
-        match self {
-            ListAction::Nothing => "Do nothing",
-            ListAction::EditDetails => "Edit details",
-            ListAction::OpenFolder => "Open folder",
-            ListAction::PlayNext => "Play next episode",
-            ListAction::Info => "View anime info",
-            ListAction::AnimePage => "View anime page",
-        }
-    }
-}
-
-/// Anime list behaviour (SET-APP-03) and the external links menu (SET-APP-06).
+/// The external links menu of the anime list (SET-APP-06). The old click actions
+/// (`double_click`, `middle_click`, SET-APP-03) are gone: clicks follow one rule everywhere
+/// (FEATURES.md Decisions 14), and their keys in old files are ignored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ListSettings {
-    pub double_click: ListAction,
-    pub middle_click: ListAction,
     /// `Name|URL` lines, `-` for a separator.
     pub external_links: String,
 }
@@ -372,8 +334,6 @@ pub struct ListSettings {
 impl Default for ListSettings {
     fn default() -> Self {
         Self {
-            double_click: ListAction::Info,
-            middle_click: ListAction::PlayNext,
             external_links: seiton_core::links::DEFAULT_EXTERNAL_LINKS.to_owned(),
         }
     }
@@ -540,6 +500,8 @@ pub enum ViewMode {
     #[default]
     Table,
     Cards,
+    /// The wide tile with the synopsis (Seasons only, FEATURES.md Decisions 15).
+    Details,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -570,6 +532,10 @@ pub struct ListViewState {
     pub columns: Vec<ColumnState>,
     /// Last selected status tab (AniList status string).
     pub tab: String,
+    /// The collection query (#111): filters and sort. `None` in files written before it;
+    /// the app then builds it from `sort_column` / `sort_ascending`.
+    pub query: Option<AnimeQuery>,
+    pub group_by: Option<GroupBy>,
 }
 
 impl Default for ListViewState {
@@ -580,6 +546,8 @@ impl Default for ListViewState {
             view_mode: ViewMode::Table,
             columns: Vec::new(),
             tab: "CURRENT".into(),
+            query: None,
+            group_by: None,
         }
     }
 }
@@ -605,6 +573,12 @@ pub struct SearchViewState {
     pub min_score: Option<u8>,
     /// Include adult titles.
     pub adult: bool,
+    /// The collection query (#112). `None` in files written before it; the app then builds it
+    /// from the fields above.
+    pub query: Option<AnimeQuery>,
+    pub group_by: Option<GroupBy>,
+    /// Table columns (order, width, visibility), like the list's.
+    pub columns: Vec<ColumnState>,
 }
 
 impl Default for SearchViewState {
@@ -622,6 +596,9 @@ impl Default for SearchViewState {
             tags: Vec::new(),
             min_score: None,
             adult: false,
+            query: None,
+            group_by: None,
+            columns: Vec::new(),
         }
     }
 }
@@ -647,8 +624,13 @@ pub struct SeasonsViewState {
     pub group_by: String,
     /// `airing_date`, `episodes`, `popularity`, `score` or `title`.
     pub sort_by: String,
-    /// `images` or `details`.
+    /// `images` or `details` (Cards or Details on the collection view).
     pub view: String,
+    /// Filters and sort of the season collection (#113). `None` in files written before it;
+    /// the app then builds it from `sort_by`.
+    pub query: Option<AnimeQuery>,
+    /// Table columns (order, width, visibility).
+    pub columns: Vec<ColumnState>,
 }
 
 impl Default for SeasonsViewState {
@@ -658,6 +640,8 @@ impl Default for SeasonsViewState {
             group_by: "type".into(),
             sort_by: "popularity".into(),
             view: "images".into(),
+            query: None,
+            columns: Vec::new(),
         }
     }
 }

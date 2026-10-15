@@ -3,8 +3,7 @@
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render, ScrollHandle,
-    SharedString, Styled as _, UniformListScrollHandle, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
@@ -16,6 +15,7 @@ use seiton_ui::typography::ui_size;
 use crate::actions::*;
 use crate::chrome::Frame;
 use crate::nav::Page;
+use crate::pages::Step;
 use crate::sidebar::LIST_CHILDREN_HEIGHT;
 use crate::state::AppState;
 
@@ -35,7 +35,6 @@ pub struct Shell {
     pub(crate) dates: crate::date_picker::DatePickers,
     /// Lowercased text of the global search box (LIST-08 filter / search query).
     pub(crate) filter: SharedString,
-    pub(crate) list_scroll: UniformListScrollHandle,
     pub(crate) selected: Option<AnimeId>,
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) confirm: Option<Confirm>,
@@ -119,6 +118,12 @@ impl Shell {
             |this, input, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => {
                     this.filter = input.read(cx).value().to_lowercase().into();
+                    // The text filters the list and Seasons live: their selection goes (#104).
+                    if let Some(c) = this.current_collection(cx)
+                        && c != crate::pages::Collection::Search
+                    {
+                        this.pages.items.selection_mut(c).clear();
+                    }
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary, .. } => this.on_search_enter(*secondary, cx),
@@ -147,7 +152,6 @@ impl Shell {
             select_open: None,
             dates: Default::default(),
             filter: SharedString::default(),
-            list_scroll: UniformListScrollHandle::new(),
             selected: None,
             menu: None,
             confirm: None,
@@ -353,6 +357,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
             .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
                 if this.menu.take().is_some()
+                    || this.pages.anime.episode_menu.take().is_some()
+                    || this.pages.browser.file_menu.take().is_some()
                     || std::mem::take(&mut this.about_open)
                     || this.dates.close()
                     || this.close_overlay_on_escape()
@@ -369,9 +375,13 @@ impl Render for Shell {
                     return;
                 }
                 if let Some(key) = this.select_open.take() {
-                    // SRCH-02: Esc on an open search filter clears it.
-                    this.clear_search_filter(key, cx);
+                    // SRCH-02: Esc on an open filter menu clears that filter.
+                    this.clear_filter_menu(key, cx);
                     cx.notify();
+                    return;
+                }
+                // #104: Esc clears the selection before the search box.
+                if this.clear_selection(cx) {
                     return;
                 }
                 // Esc leaves the anime page for where it was opened from (issue #2).
@@ -427,6 +437,30 @@ impl Render for Shell {
             }))
             .on_action(|_: &FocusNext, window, cx| seiton_ui::focus::tab(true, window, cx))
             .on_action(|_: &FocusPrev, window, cx| seiton_ui::focus::tab(false, window, cx))
+            .on_action(cx.listener(|this, _: &FocusUp, _, cx| this.step_focus(Step::Up, false, cx)))
+            .on_action(
+                cx.listener(|this, _: &FocusDown, _, cx| this.step_focus(Step::Down, false, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusLeft, _, cx| this.step_focus(Step::Left, false, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusRight, _, cx| this.step_focus(Step::Right, false, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.step_focus(Step::Up, true, cx)))
+            .on_action(
+                cx.listener(|this, _: &ExtendDown, _, cx| this.step_focus(Step::Down, true, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendLeft, _, cx| this.step_focus(Step::Left, true, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendRight, _, cx| this.step_focus(Step::Right, true, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleSelected, _, cx| this.toggle_focus(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenItemMenu, window, cx| this.focus_menu(window, cx)),
+            )
             // Mouse back/forward buttons (XBUTTON1/2).
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),

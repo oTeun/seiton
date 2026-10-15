@@ -2,8 +2,10 @@
 
 mod anime;
 mod anime_episodes;
+mod anime_item;
 mod autodl;
-mod columns;
+mod cards;
+mod collection;
 mod history;
 mod home;
 mod library;
@@ -22,6 +24,8 @@ mod statistics;
 mod torrent_find;
 mod torrents;
 mod torrents_filters;
+
+pub(crate) use anime_item::{Collection, Step};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
@@ -69,13 +73,19 @@ pub struct PageState {
     pub torrents: torrents::TorrentsUi,
     /// The anime page (issue #2).
     pub anime: anime::AnimePage,
+    /// Selection, displayed order and keyboard focus of every collection (#104).
+    pub items: anime_item::Collections,
+    /// Query, view and scroll state of the collection pages (#111).
+    pub views: collection::Views,
+    /// The Tags filter's field (#111).
+    pub tag_input: Entity<InputState>,
 }
 
 impl PageState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
             settings: settings::SettingsForm::new(window, cx),
-            search: search::SearchState::new(window, cx),
+            search: search::SearchState::default(),
             seasons: seasons::SeasonsState::default(),
             stats: statistics::StatsState::default(),
             score_open: None,
@@ -89,6 +99,9 @@ impl PageState {
             history_remove: None,
             torrents: torrents::TorrentsUi::new(window, cx),
             anime: anime::AnimePage::new(window, cx),
+            items: Default::default(),
+            views: Default::default(),
+            tag_input: collection::tag_field(window, cx),
         }
     }
 }
@@ -212,13 +225,12 @@ impl Shell {
         if page == Page::Home {
             return self.home_page(cx);
         }
-        // The Anime List draws its own header with the group tabs (list.rs).
-        if let Page::AnimeList(group) = page {
-            return self.list_page(group, window, cx);
-        }
-        // Search draws its own header: the query or filters in words (redesign).
-        if page == Page::Search {
-            return self.search_page(cx);
+        // The collection pages (#111): the Anime List, Search and Seasons draw their own
+        // headers above the shared filter bar and items.
+        if let Some(c) = anime_item::Collection::of(page)
+            && c != anime_item::Collection::Library
+        {
+            return self.collection_page(c, window, cx);
         }
         // The schedule's title is the week it shows (AIR-01).
         if page == Page::Schedule {
@@ -233,11 +245,6 @@ impl Shell {
             return self.library_page(window, cx);
         }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
-            Page::Seasons => (
-                "Anime by airing season".into(),
-                self.seasons_body(&theme, cx).into_any_element(),
-                true,
-            ),
             Page::Statistics => (
                 "Your list in numbers".into(),
                 self.statistics_body(&theme, cx).into_any_element(),
@@ -259,6 +266,7 @@ impl Shell {
             | Page::NowPlaying
             | Page::Schedule
             | Page::Search
+            | Page::Seasons
             | Page::Settings
             | Page::AnimeList(_) => {
                 unreachable!("drawn above")
@@ -323,7 +331,8 @@ impl Shell {
         self.pages.fonts.open = false;
         self.pages.list.batch = None;
         self.pages.torrents.close_overlays();
-        self.pages.list.selection.clear();
+        // Selection lives per collection and goes with the page (#104).
+        self.pages.items.clear_all();
         if page != Page::Settings {
             self.leave_settings_fields(window, cx);
         }
@@ -398,7 +407,7 @@ impl Shell {
     pub(crate) fn page_selected(&self, cx: &Context<Self>) -> Option<AnimeId> {
         let page = self.state.read(cx).page();
         selection::page_selection(page, self.selected, |id| match page {
-            Page::AnimeList(_) => self.current_list_ids(cx).contains(&id),
+            Page::AnimeList(_) => self.pages.items.order(Collection::List).contains(&id),
             Page::Search => self.pages.search.shows(id),
             Page::Seasons => self.pages.seasons.anime(id).is_some(),
             _ => false,
@@ -473,12 +482,7 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let row = state.row(menu.anime).cloned();
-        let anime = row
-            .as_ref()
-            .map(|r| r.anime.clone())
-            .or_else(|| self.pages.search.anime(menu.anime))
-            .or_else(|| self.pages.seasons.anime(menu.anime))
-            .or_else(|| self.pages.anime.anime(menu.anime));
+        let anime = self.find_anime(menu.anime, cx);
         let in_list = row.is_some();
         let id = menu.anime;
 
@@ -608,7 +612,7 @@ impl Shell {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.menu = None;
-                this.open_find_torrents(id, window, cx);
+                this.open_find_torrents(id, None, window, cx);
             })),
         );
         card = self.menu_extra_rows(card, &theme, id, cx);

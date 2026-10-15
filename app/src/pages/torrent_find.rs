@@ -40,6 +40,35 @@ use crate::state::AppState;
 /// Provider select value that searches every provider (replaces "Search across providers").
 const ALL_PROVIDERS: &str = "*all";
 
+/// Shown instead of results when no source can search.
+const NO_PROVIDERS: &str =
+    "No search providers. Add a source with a search URL in Settings > Torrents.";
+
+/// Ids of the sources the drawer can search, in source order.
+fn searchable_ids(sources: &[seiton_torrent::FeedSource]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|s| provider_settings(&s.id, s.search_url.is_some()).can_search)
+        .map(|s| s.id.clone())
+        .collect()
+}
+
+/// The provider the drawer opens with, given the saved `search_source_id` and the searchable
+/// ids. Empty when nothing can search; the drawer then shows "No search providers".
+fn initial_provider(saved: &str, searchable: &[String]) -> String {
+    let keep = if saved == ALL_PROVIDERS {
+        // "All providers" is only offered when there is more than one to search.
+        searchable.len() > 1
+    } else {
+        searchable.iter().any(|id| id == saved)
+    };
+    if keep {
+        saved.to_string()
+    } else {
+        searchable.first().cloned().unwrap_or_default()
+    }
+}
+
 /// Height of the search row, destination and footer buttons (design: 36 px).
 const CONTROL_H: f32 = 36.0;
 /// Horizontal padding of the dialog's sections.
@@ -206,10 +235,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (view, provider, available) = self.state.update(cx, |s, _| {
+            // The source cache is otherwise only filled by the Torrents page and Settings, so
+            // opening this from an anime page first left the provider menu empty (#103).
+            s.refresh_torrent_settings();
             let lookup = s.torrent_lookup();
+            let searchable = searchable_ids(&s.torrent.sources);
             (
                 lookup.anime(id).cloned(),
-                s.torrent.settings.discovery.search_source_id.clone(),
+                initial_provider(&s.torrent.settings.discovery.search_source_id, &searchable),
                 s.available_episodes(id),
             )
         });
@@ -390,6 +423,15 @@ impl Shell {
         let Some(d) = self.pages.torrents.find.as_mut() else {
             return;
         };
+        if d.provider.is_empty() {
+            // No source can search: say so instead of silently searching a fallback.
+            d.generation += 1;
+            d.loading = false;
+            d.results.clear();
+            d.error = Some(NO_PROVIDERS.into());
+            cx.notify();
+            return;
+        }
         let providers = if d.provider == ALL_PROVIDERS {
             // The service checks smart support on the first provider only, so a
             // smart-capable one leads; the others fall back to a plain search.
@@ -544,29 +586,45 @@ impl Shell {
             .filter(|(_, _, s)| *s)
             .map(|(id, _, _)| id.clone())
             .collect();
-        let provider_sel = select_box_with(
-            &theme,
-            open.as_deref(),
-            "find-provider",
-            150.0,
-            &d.provider,
-            provider_options,
-            move |this, v, _, cx| {
-                let smart = if v == ALL_PROVIDERS {
-                    !smart_ids.is_empty()
-                } else {
-                    smart_ids.contains(&v)
-                };
-                if let Some(d) = this.pages.torrents.find.as_mut() {
-                    d.provider = v;
-                    d.smart = smart;
-                }
-                this.run_find(false, cx);
-            },
-            provider_segment,
-            CONTROL_H,
-            cx,
-        );
+        let provider_sel = if sources.is_empty() {
+            // An empty menu reads as broken; name the state instead (#103 item 1).
+            div()
+                .w(px(150.0))
+                .h_full()
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .border_l_1()
+                .border_color(theme.border_strong)
+                .text_size(ui_size(layout::TEXT_BODY))
+                .text_color(theme.text_muted)
+                .child(div().min_w_0().truncate().child("No search providers"))
+                .into_any_element()
+        } else {
+            select_box_with(
+                &theme,
+                open.as_deref(),
+                "find-provider",
+                150.0,
+                &d.provider,
+                provider_options,
+                move |this, v, _, cx| {
+                    let smart = if v == ALL_PROVIDERS {
+                        !smart_ids.is_empty()
+                    } else {
+                        smart_ids.contains(&v)
+                    };
+                    if let Some(d) = this.pages.torrents.find.as_mut() {
+                        d.provider = v;
+                        d.smart = smart;
+                    }
+                    this.run_find(false, cx);
+                },
+                provider_segment,
+                CONTROL_H,
+                cx,
+            )
+        };
         let switch = |key: &'static str,
                       label: &str,
                       on: bool,
@@ -1217,5 +1275,50 @@ impl Shell {
                 cx.notify();
             }),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn initial_provider_keeps_a_searchable_saved_provider() {
+        assert_eq!(
+            initial_provider("animetosho", &ids(&["nyaa", "animetosho"])),
+            "animetosho"
+        );
+        assert_eq!(
+            initial_provider(ALL_PROVIDERS, &ids(&["nyaa", "animetosho"])),
+            ALL_PROVIDERS
+        );
+    }
+
+    #[test]
+    fn initial_provider_falls_back_to_the_first_searchable() {
+        assert_eq!(
+            initial_provider("gone", &ids(&["nyaa", "animetosho"])),
+            "nyaa"
+        );
+        assert_eq!(initial_provider("", &ids(&["nyaa"])), "nyaa");
+        // "All providers" is not offered with a single provider.
+        assert_eq!(initial_provider(ALL_PROVIDERS, &ids(&["nyaa"])), "nyaa");
+    }
+
+    #[test]
+    fn initial_provider_is_empty_without_providers() {
+        assert_eq!(initial_provider("nyaa", &[]), "");
+        assert_eq!(initial_provider(ALL_PROVIDERS, &[]), "");
+    }
+
+    #[test]
+    fn builtin_sources_are_searchable() {
+        let ids = searchable_ids(&seiton_torrent::feed::builtin_sources());
+        assert!(ids.contains(&"nyaa".to_string()));
+        assert!(ids.contains(&"animetosho".to_string()));
     }
 }

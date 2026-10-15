@@ -17,7 +17,7 @@ raw-window-handle = "0.6"
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 tray-icon = "0.21"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_LibraryLoader"] }
 tauri-winrt-notification = "0.8"
 
 [target.'cfg(not(windows))'.dependencies]
@@ -31,3 +31,6 @@ tray-icon = "0.21"
 # Linux is not an MVP target, so re-login after a reboot is accepted for now. No tray yet.
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["linux-native"] }
+# DATA-09 network hint from NetworkManager. Already in the tree through notify-rust (same
+# async-io backend); blocking-api adds no crates.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

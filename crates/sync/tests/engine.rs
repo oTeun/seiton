@@ -10,8 +10,8 @@ use seiton_core::{
 use seiton_mapping::{BoxFuture, FetchedMapping, MappingError, MappingProvider};
 use seiton_store::Store;
 use seiton_sync::{
-    AniListApi, AuthState, Connectivity, SearchSource, SyncConfig, SyncEvent, SyncService,
-    TokioClock,
+    AniListApi, AuthState, Connectivity, NetworkHint, SearchSource, SyncConfig, SyncEvent,
+    SyncService, TokioClock,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -427,6 +427,44 @@ async fn offline_queue_survives_and_drains_after_probe() {
     assert_eq!(h.svc.connectivity(), Connectivity::Online);
     assert_eq!(saves(&h), ["save:1", "save:1", "save:2"]);
     assert_eq!(h.store.queue_len().unwrap(), 0);
+    let ev = h.drain_events();
+    assert!(ev.contains(&SyncEvent::Connectivity(Connectivity::Offline)));
+    assert!(ev.contains(&SyncEvent::Connectivity(Connectivity::Online)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn os_network_hint_probes_at_once() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.start();
+    advance(1).await;
+    let probes = |h: &Harness| h.api.calls().iter().filter(|c| *c == "probe").count();
+
+    // DATA-09: the OS reports the network gone; a probe confirms it without waiting for a
+    // request to fail.
+    h.api.with(|s| s.online = false);
+    h.svc.network_hint(NetworkHint::Down);
+    advance(1).await;
+    assert_eq!(h.svc.connectivity(), Connectivity::Offline);
+    assert_eq!(probes(&h), 1);
+
+    // Back up: probe at once instead of waiting out the 15 s backoff, then push the queue.
+    h.edit(1, |e| e.progress = 1);
+    h.api.with(|s| s.online = true);
+    h.svc.network_hint(NetworkHint::Up);
+    advance(1).await;
+    assert_eq!(h.svc.connectivity(), Connectivity::Online);
+    assert_eq!(probes(&h), 2);
+    advance(15).await;
+    assert_eq!(saves(&h), ["save:1"]);
+
+    // Only a hint: when the probe still gets through, nothing changes.
+    h.svc.network_hint(NetworkHint::Down);
+    advance(1).await;
+    assert_eq!(probes(&h), 3);
+    assert_eq!(h.svc.connectivity(), Connectivity::Online);
     let ev = h.drain_events();
     assert!(ev.contains(&SyncEvent::Connectivity(Connectivity::Offline)));
     assert!(ev.contains(&SyncEvent::Connectivity(Connectivity::Online)));

@@ -1,7 +1,9 @@
 //! "Find torrents" drawer (spec 9.7, 12, 14.6): provider, smart search with episode and
 //! batch options, results with episode previews and multi-select download. Laid out top to
 //! bottom in the order it is used (issue #50); the per-anime search title (MEDIA-13) is
-//! no longer edited here.
+//! no longer edited here. Styled after the Seiton design system's FindTorrentsDialog
+//! (issue #103): sections split by hairlines, the provider fused into the query field and
+//! 36 px controls.
 
 use std::path::PathBuf;
 
@@ -10,7 +12,7 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::{InputEvent, InputState};
+use gpui_base::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use seiton_core::AnimeId;
 use seiton_torrent::AnimeLookup as _;
 use seiton_torrent::download::FileSelection;
@@ -21,16 +23,15 @@ use seiton_torrent::search::{
 };
 use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
-use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::button::{btn_ghost, btn_primary, btn_primary_enabled, icon_button};
 use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable, text_tooltip};
-use seiton_ui::icons::Icon;
-use seiton_ui::input::text_input;
-use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::toggle::toggle_switch;
-use seiton_ui::typography::ui_size;
+use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use super::quiet_label;
-use super::torrents::{caption, checkbox, read_input, select_box, set_input};
+use super::torrents::{MenuAnchor, caption, checkbox, read_input, select_box_with, set_input};
 use super::torrents_filters::new_input;
 use crate::nav::Page;
 use crate::shell::Shell;
@@ -39,17 +40,142 @@ use crate::state::AppState;
 /// Provider select value that searches every provider (replaces "Search across providers").
 const ALL_PROVIDERS: &str = "*all";
 
+/// Shown instead of results when no source can search.
+const NO_PROVIDERS: &str =
+    "No search providers. Add a source with a search URL in Settings > Torrents.";
+
+/// Ids of the sources the drawer can search, in source order.
+fn searchable_ids(sources: &[seiton_torrent::FeedSource]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|s| provider_settings(&s.id, s.search_url.is_some()).can_search)
+        .map(|s| s.id.clone())
+        .collect()
+}
+
+/// The provider the drawer opens with, given the saved `search_source_id` and the searchable
+/// ids. Empty when nothing can search; the drawer then shows "No search providers".
+fn initial_provider(saved: &str, searchable: &[String]) -> String {
+    let keep = if saved == ALL_PROVIDERS {
+        // "All providers" is only offered when there is more than one to search.
+        searchable.len() > 1
+    } else {
+        searchable.iter().any(|id| id == saved)
+    };
+    if keep {
+        saved.to_string()
+    } else {
+        searchable.first().cloned().unwrap_or_default()
+    }
+}
+
+/// Height of the search row, destination and footer buttons (design: 36 px).
+const CONTROL_H: f32 = 36.0;
+/// Horizontal padding of the dialog's sections.
+const SECTION_PX: f32 = 20.0;
+
+/// A field frame for one or more fused controls: 36 px, strong outline, input fill.
+fn field_frame(theme: &Theme) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(CONTROL_H))
+        .flex()
+        .flex_row()
+        .rounded(px(layout::CONTROL_RADIUS))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(theme.input_bg)
+        .overflow_hidden()
+}
+
+/// A bare [`Input`] filling the rest of a [`field_frame`].
+fn field_input(theme: &Theme, state: &Entity<InputState>, size: f32) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .text_size(ui_size(size))
+        .text_color(theme.text)
+        .child(Input::new(state))
+}
+
+/// Shapes a button recipe into the dialog's 36 px button.
+fn sized(button: gpui::Div) -> gpui::Div {
+    button
+        .h(px(CONTROL_H))
+        .px(px(16.0))
+        .py_0()
+        .rounded(px(layout::CONTROL_RADIUS))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+}
+
+/// The provider select's trigger, fused into the right end of the query field. The field
+/// clips its children, so the focus ring is drawn inset (an outer ring would be cut off).
+fn provider_segment(theme: &Theme, label: SharedString, open: bool) -> gpui::Div {
+    let hover = theme.surface_raised_hover;
+    let ring = seiton_ui::focus::ring(theme, true);
+    seiton_ui::focus::control(div(), theme)
+        .focus_visible(move |s| s.shadow(ring))
+        .size_full()
+        .rounded_r(px(layout::CONTROL_RADIUS - 1.0))
+        // Open, the menu hangs off this corner (MenuAnchor::Attached).
+        .when(open, |el| el.rounded_br(px(0.0)))
+        .px(px(12.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .border_l_1()
+        .border_color(theme.border_strong)
+        .bg(if open {
+            theme.surface_raised_hover
+        } else {
+            theme.surface_raised
+        })
+        .hover(move |s| s.bg(hover))
+        .text_size(ui_size(layout::TEXT_BODY))
+        .text_color(theme.text)
+        .cursor_pointer()
+        .child(div().min_w_0().truncate().child(label))
+        .child(
+            icon(Icon::ChevronDown)
+                .size(px(14.0))
+                .text_color(theme.text_muted),
+        )
+}
+
+/// A dialog section below the header: hairline on top.
+fn section(theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .px(px(SECTION_PX))
+        .border_t_1()
+        .border_color(theme.border)
+}
+
 pub struct FindDrawer {
     media_id: AnimeId,
     title: SharedString,
     provider: String,
     smart: bool,
     query: Entity<InputState>,
+    /// The query field's starting text (the anime's title). Searched as "no custom query"
+    /// so smart search keeps building its own season-aware title.
+    default_query: String,
     episode: Entity<InputState>,
+    /// Highest episode the stepper goes to; `None` when the count is unknown.
+    episode_max: Option<u32>,
     batch: bool,
     info: DownloadInfo,
     is_movie: bool,
     results: Vec<TorrentPreview>,
+    /// The query the last search actually sent (the built smart query), for the empty state.
+    searched: String,
     stale: bool,
     selected: Vec<usize>,
     loading: bool,
@@ -74,6 +200,16 @@ struct FilesView {
     files: Result<Vec<TorrentFileEntry>, String>,
     /// Unchecked file indices (sent as `Deselect`).
     unchecked: Vec<u32>,
+}
+
+/// The typed query, or empty while it is still the prefilled title.
+fn custom_query(d: &FindDrawer, cx: &gpui::App) -> String {
+    let typed = d.query.read(cx).value().trim().to_string();
+    if typed == d.default_query.trim() {
+        String::new()
+    } else {
+        typed
+    }
 }
 
 fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
@@ -101,10 +237,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (view, provider, available) = self.state.update(cx, |s, _| {
+            // The source cache is otherwise only filled by the Torrents page and Settings, so
+            // opening this from an anime page first left the provider menu empty (#103).
+            s.refresh_torrent_settings();
             let lookup = s.torrent_lookup();
+            let searchable = searchable_ids(&s.torrent.sources);
             (
                 lookup.anime(id).cloned(),
-                s.torrent.settings.discovery.search_source_id.clone(),
+                initial_provider(&s.torrent.settings.discovery.search_source_id, &searchable),
                 s.available_episodes(id),
             )
         });
@@ -121,7 +261,8 @@ impl Shell {
             .first()
             .copied()
             .unwrap_or(view.last_watched + 1);
-        let batch = should_look_for_batches(&info, view.date_end, AppState::today());
+        let batch =
+            should_look_for_batches(&info, available.len(), view.date_end, AppState::today());
         let has_search = self
             .state
             .read(cx)
@@ -140,12 +281,13 @@ impl Shell {
             )
         };
         let title: SharedString = view.preferred_title.clone().into();
-        let query = {
-            use gpui::AppContext as _;
-            let t = title.clone();
-            cx.new(|cx| InputState::new(window, cx).placeholder(t))
-        };
+        // The title is real text, not a placeholder, so it can be edited instead of retyped.
+        let query = new_input(window, cx, &title);
+        let default_query = title.to_string();
         let episode_input = new_input(window, cx, &episode.to_string());
+        // Centre the number between the stepper's arrows; the row's justify_center only
+        // centres the input box, not the text drawn inside it.
+        episode_input.update(cx, |i, cx| i.set_text_align(gpui::TextAlign::Center, cx));
         // Query and episode searches are debounced by 500 ms (9.7).
         for input in [&query, &episode_input] {
             cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
@@ -161,11 +303,14 @@ impl Shell {
             provider,
             smart,
             query,
+            default_query,
             episode: episode_input,
+            episode_max: view.episode_count.filter(|n| *n > 0),
             batch,
             is_movie: view.is_movie_or_single_episode(),
             info,
             results: Vec::new(),
+            searched: String::new(),
             stale: false,
             selected: Vec::new(),
             loading: false,
@@ -205,6 +350,24 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Episode stepper (buttons, Up/Down): move by `delta`, clamped to 1..=episodes (open
+    /// ended when the count is unknown), and search like typing does.
+    fn step_episode(&mut self, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.pages.torrents.find.as_ref() else {
+            return;
+        };
+        let current: i64 = d.episode.read(cx).value().trim().parse().unwrap_or(0);
+        let max = d.episode_max.map_or(i64::MAX, i64::from);
+        let next = (current + delta).clamp(1, max.max(1));
+        if next == current {
+            return;
+        }
+        let e = d.episode.clone();
+        set_input(&e, next.to_string(), window, cx);
+        self.debounce_find(cx);
+        cx.notify();
     }
 
     /// "Select files...": read the file list of the selected result's `.torrent`.
@@ -265,6 +428,15 @@ impl Shell {
         let Some(d) = self.pages.torrents.find.as_mut() else {
             return;
         };
+        if d.provider.is_empty() {
+            // No source can search: say so instead of silently searching a fallback.
+            d.generation += 1;
+            d.loading = false;
+            d.results.clear();
+            d.error = Some(NO_PROVIDERS.into());
+            cx.notify();
+            return;
+        }
         let providers = if d.provider == ALL_PROVIDERS {
             // The service checks smart support on the first provider only, so a
             // smart-capable one leads; the others fall back to a plain search.
@@ -279,7 +451,7 @@ impl Shell {
             providers,
             smart: d.smart,
             options: SmartSearchOptions {
-                query: d.query.read(cx).value().trim().to_string(),
+                query: custom_query(d, cx),
                 batch: d.batch,
                 episode_number: d.episode.read(cx).value().trim().parse().unwrap_or(0),
                 ..SmartSearchOptions::default()
@@ -309,6 +481,7 @@ impl Shell {
                 match r {
                     Ok(resp) => {
                         d.stale = resp.stale;
+                        d.searched = resp.query;
                         d.results = resp.torrents;
                     }
                     Err(e) => {
@@ -418,27 +591,46 @@ impl Shell {
             .filter(|(_, _, s)| *s)
             .map(|(id, _, _)| id.clone())
             .collect();
-        let provider_sel = select_box(
-            &theme,
-            open.as_deref(),
-            "find-provider",
-            150.0,
-            &d.provider,
-            provider_options,
-            move |this, v, _, cx| {
-                let smart = if v == ALL_PROVIDERS {
-                    !smart_ids.is_empty()
-                } else {
-                    smart_ids.contains(&v)
-                };
-                if let Some(d) = this.pages.torrents.find.as_mut() {
-                    d.provider = v;
-                    d.smart = smart;
-                }
-                this.run_find(false, cx);
-            },
-            cx,
-        );
+        let provider_open = !sources.is_empty() && open.as_deref() == Some("find-provider");
+        let provider_sel = if sources.is_empty() {
+            // An empty menu reads as broken; name the state instead (#103 item 1).
+            div()
+                .w(px(150.0))
+                .h_full()
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .border_l_1()
+                .border_color(theme.border_strong)
+                .text_size(ui_size(layout::TEXT_BODY))
+                .text_color(theme.text_muted)
+                .child(div().min_w_0().truncate().child("No search providers"))
+                .into_any_element()
+        } else {
+            select_box_with(
+                &theme,
+                open.as_deref(),
+                "find-provider",
+                150.0,
+                &d.provider,
+                provider_options,
+                move |this, v, _, cx| {
+                    let smart = if v == ALL_PROVIDERS {
+                        !smart_ids.is_empty()
+                    } else {
+                        smart_ids.contains(&v)
+                    };
+                    if let Some(d) = this.pages.torrents.find.as_mut() {
+                        d.provider = v;
+                        d.smart = smart;
+                    }
+                    this.run_find(false, cx);
+                },
+                provider_segment,
+                MenuAnchor::Attached,
+                cx,
+            )
+        };
         let switch = |key: &'static str,
                       label: &str,
                       on: bool,
@@ -449,7 +641,7 @@ impl Shell {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .when(!enabled, |el| el.opacity(0.4))
                 .child(
                     toggle_switch(&theme, key, on)
@@ -464,7 +656,12 @@ impl Shell {
                             this.run_find(false, cx);
                         })),
                 )
-                .child(caption(&theme, label.to_string()))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text)
+                        .child(label.to_string()),
+                )
         };
         let smart_el = switch(
             "find-smart",
@@ -484,59 +681,126 @@ impl Shell {
                 .into_any_element()
         };
 
-        // Header: title and close.
+        // Header: title (the anime muted) and close.
         let header = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(12.0))
+            .px(px(SECTION_PX))
+            .py(px(layout::SPACE_LG))
             .child(
-                dialog_title(&theme, format!("Find torrents · {}", d.title))
+                div()
                     .flex_1()
                     .min_w_0()
-                    .truncate(),
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(dialog_title(&theme, "Find torrents").flex_none())
+                    .child(
+                        dialog_title(&theme, format!("· {}", d.title))
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_muted),
+                    ),
             )
             .child(
                 icon_button(&theme, Icon::Close, true)
+                    .size(px(28.0))
+                    .border_1()
+                    .border_color(theme.border)
                     .id("find-close")
-                    .tooltip(text_tooltip("Close (Esc)"))
+                    .tooltip(text_tooltip("Close (Esc or click outside)"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.torrents.find = None;
                         cx.notify();
                     })),
             );
 
-        // Search row: query, provider, Search.
+        // Search row: the query with the provider fused on its right, then Search.
         let query_row = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(text_input(&theme, &d.query)))
-            .child(provider_sel)
+            .gap(px(layout::SPACE_SM))
             .child(
-                btn_primary(&theme, "Search")
+                field_frame(&theme)
+                    .when(provider_open, |el| el.rounded_br(px(0.0)))
+                    .child(field_input(&theme, &d.query, layout::TEXT_FIELD))
+                    .child(provider_sel),
+            )
+            .child(
+                sized(btn_primary(&theme, "Search"))
                     .id("find-search")
                     .on_click(cx.listener(|this, _, _, cx| this.run_find(false, cx))),
             );
 
+        // Episode stepper: ‹ n ›, Up/Down while the field has focus. The capture handlers
+        // run before the input's own (single-line, no-op) MoveUp/MoveDown.
+        let ep: u32 = d.episode.read(cx).value().trim().parse().unwrap_or(0);
+        let can_down = ep > 1;
+        let can_up = d.episode_max.is_none_or(|m| ep < m);
+        let step_btn =
+            |id: &'static str, glyph: Icon, enabled: bool, delta: i64| {
+                icon_button(&theme, glyph, enabled)
+                    .size(px(26.0))
+                    .id(id)
+                    .when(enabled, |el| {
+                        el.on_click(cx.listener(move |this, _, window, cx| {
+                            this.step_episode(delta, window, cx)
+                        }))
+                    })
+            };
+        let stepper = field_frame(&theme)
+            .flex_none()
+            .w(px(96.0))
+            .h(px(28.0))
+            .items_center()
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                cx.stop_propagation();
+                this.step_episode(1, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                cx.stop_propagation();
+                this.step_episode(-1, window, cx);
+            }))
+            .child(step_btn("find-ep-down", Icon::ChevronLeft, can_down, -1))
+            .child(
+                field_input(&theme, &d.episode, layout::TEXT_BODY)
+                    .px_0()
+                    .justify_center()
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
+            )
+            .child(step_btn("find-ep-up", Icon::ChevronRight, can_up, 1));
+
         // Filter row: smart search, then its episode and batch options.
         let filters = div()
+            .mt(px(layout::SPACE_MD))
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(16.0))
             .child(smart_el)
             .when(d.smart, |el| {
                 el.child(
                     div()
+                        .flex_none()
+                        .w(px(1.0))
+                        .h(px(18.0))
+                        .mx(px(layout::SPACE_MD))
+                        .bg(theme.border_strong),
+                )
+                .child(
+                    div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(caption(&theme, SharedString::new_static("Episode")))
-                        .child(div().w(px(64.0)).child(text_input(&theme, &d.episode))),
+                        .gap(px(layout::SPACE_SM))
+                        .mr(px(layout::SPACE_MD))
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .child("Episode")
+                        .child(stepper),
                 )
                 .child(switch(
                     "find-batch",
@@ -577,10 +841,10 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(10.0))
-                    .px(px(10.0))
+                    .px(px(12.0))
                     .py(px(9.0))
                     .border_b_1()
-                    .border_color(hairline(0.05))
+                    .border_color(theme.border)
                     .cursor_pointer()
                     .when(on, |el| el.bg(theme.selected_bg()))
                     .when(!on, |el| el.hover(|s| s.bg(wash(0.03))))
@@ -641,10 +905,11 @@ impl Shell {
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(4.0))
+            .pl(px(12.0))
+            .pr(px(8.0))
+            .py(px(6.0))
             .border_b_1()
-            .border_color(hairline(0.08))
+            .border_color(theme.border)
             .child(div().flex_1().min_w_0().child(status))
             .child(
                 icon_button(&theme, Icon::Sync, true)
@@ -654,9 +919,9 @@ impl Shell {
             );
         // The empty state says what was searched and what to try next (issue #50).
         let empty = (!d.loading && d.error.is_none() && d.results.is_empty()).then(|| {
-            let typed = d.query.read(cx).value().trim().to_string();
+            let typed = custom_query(d, cx);
             let what = if !typed.is_empty() {
-                format!("No torrents found for \u{201c}{typed}\u{201d}")
+                "No torrents found for this query".to_string()
             } else if d.smart && d.batch {
                 "No batch torrents found for this anime".to_string()
             } else if d.smart {
@@ -667,28 +932,50 @@ impl Shell {
             } else {
                 "No torrents found for this anime's title".to_string()
             };
+            // "All providers" is only offered with more than one search provider (review).
+            let all = all || sources.len() < 2;
             let hint = match (d.smart, d.batch, all) {
                 (true, true, false) => {
-                    "Try turning Batch or Smart search off, or search All providers."
+                    "Try turning Batch or Smart search off, or pick \u{201c}All providers\u{201d}."
                 }
                 (true, true, true) => "Try turning Batch or Smart search off.",
-                (true, false, false) => "Try turning Smart search off, or search All providers.",
+                (true, false, false) => {
+                    "Try turning Smart search off, or pick \u{201c}All providers\u{201d}."
+                }
                 (true, false, true) => "Try turning Smart search off.",
-                (false, _, false) => "Try another query, or search All providers.",
+                (false, _, false) => "Try another query, or pick \u{201c}All providers\u{201d}.",
                 (false, _, true) => "Try another query.",
             };
+            // What was searched, in mono: the query the provider got, else what was typed.
+            let searched = if !d.searched.is_empty() {
+                d.searched.clone()
+            } else if typed.is_empty() {
+                d.title.to_string()
+            } else {
+                typed
+            };
             div()
+                .size_full()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(4.0))
-                .py(px(48.0))
-                .px(px(16.0))
+                .justify_center()
+                .gap(px(6.0))
+                .py(px(32.0))
+                .px(px(layout::SPACE_LG))
+                .text_center()
                 .child(
                     div()
                         .text_size(ui_size(layout::TEXT_BODY))
                         .text_color(theme.text)
                         .child(SharedString::from(what)),
+                )
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(searched)),
                 )
                 .child(caption(&theme, SharedString::new_static(hint)))
         });
@@ -797,9 +1084,9 @@ impl Shell {
                     .flex_col()
                     .gap(px(4.0))
                     .p(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .border_1()
-                    .border_color(hairline(0.08))
+                    .border_color(theme.border)
                     .child(body)
             });
         // Destination with a folder picker.
@@ -807,22 +1094,25 @@ impl Shell {
         let destination = div()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(layout::SPACE_XS))
             .child(caption(&theme, SharedString::new_static("Save to")))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(text_input(&theme, &d.destination)),
-                    )
+                    .gap(px(layout::SPACE_SM))
+                    .child(field_frame(&theme).child(field_input(
+                        &theme,
+                        &d.destination,
+                        layout::TEXT_BODY,
+                    )))
                     .child(
                         icon_button(&theme, Icon::Folder, true)
+                            .size(px(CONTROL_H))
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .bg(theme.surface_raised)
                             .id("find-browse")
                             .tooltip(text_tooltip("Choose folder"))
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -849,10 +1139,7 @@ impl Shell {
         let footer = div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .pt(px(12.0))
-            .border_t_1()
-            .border_color(hairline(0.08))
+            .gap(px(layout::SPACE_SM))
             .child(destination)
             .when(can_smart_select, |el| {
                 el.child(switch(
@@ -900,12 +1187,16 @@ impl Shell {
         // Actions: the one link that leaves the drawer, and the primary download.
         let media = d.media_id;
         let actions = div()
+            .mt(px(layout::SPACE_MD))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(layout::SPACE_SM))
             .child(
-                btn_ghost(&theme, "Search the feed for this anime")
+                sized(btn_ghost(&theme, "Search the feed for this anime"))
+                    .px(px(8.0))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .child(icon(Icon::ArrowRight).size(px(14.0)))
                     .id("find-feed")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pages.torrents.find = None;
@@ -919,29 +1210,31 @@ impl Shell {
             )
             .child(div().flex_1())
             .child(
-                btn_primary(
+                sized(btn_primary_enabled(
                     &theme,
                     if n == 1 {
                         "Download 1 torrent".to_string()
                     } else {
                         format!("Download {n} torrents")
                     },
-                )
+                    n > 0,
+                ))
                 .id("find-download")
-                .when(n == 0, |el| el.opacity(0.4))
                 .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
             );
 
         // Results well: status and refresh on top, the list fills the remaining height.
         let well = div()
+            .mt(px(layout::SPACE_MD))
             .flex_1()
-            .min_h(px(200.0))
+            // Small enough that the footer still fits at the 900x600 minimum window.
+            .min_h(px(120.0))
             .flex()
             .flex_col()
             .rounded(px(layout::CARD_RADIUS))
             .border_1()
-            .border_color(hairline(0.08))
-            .bg(wash(0.02))
+            .border_color(theme.border)
+            .bg(theme.input_bg)
             .overflow_hidden()
             .child(well_header)
             .child(
@@ -955,17 +1248,31 @@ impl Shell {
             );
 
         let viewport = window.viewport_size();
+        // Sections split by hairlines (design: header, search, footer), not boxes in boxes.
         let card = dialog_card(&theme)
             .w(px(720.0))
             .h(viewport.height - px(96.0))
             .max_h(px(760.0))
+            .p_0()
+            .gap_0()
             .id("find-card")
             .child(header)
-            .child(query_row)
-            .child(filters)
-            .child(well)
-            .child(footer)
-            .child(actions);
+            .child(
+                section(&theme)
+                    .flex_1()
+                    .min_h_0()
+                    .py(px(layout::SPACE_LG))
+                    .child(query_row)
+                    .child(filters)
+                    .child(well),
+            )
+            .child(
+                section(&theme)
+                    .pt(px(layout::SPACE_MD))
+                    .pb(px(layout::SPACE_LG))
+                    .child(footer)
+                    .child(actions),
+            );
         Some(modal_dismissable(
             "find-modal",
             viewport,
@@ -975,5 +1282,50 @@ impl Shell {
                 cx.notify();
             }),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn initial_provider_keeps_a_searchable_saved_provider() {
+        assert_eq!(
+            initial_provider("animetosho", &ids(&["nyaa", "animetosho"])),
+            "animetosho"
+        );
+        assert_eq!(
+            initial_provider(ALL_PROVIDERS, &ids(&["nyaa", "animetosho"])),
+            ALL_PROVIDERS
+        );
+    }
+
+    #[test]
+    fn initial_provider_falls_back_to_the_first_searchable() {
+        assert_eq!(
+            initial_provider("gone", &ids(&["nyaa", "animetosho"])),
+            "nyaa"
+        );
+        assert_eq!(initial_provider("", &ids(&["nyaa"])), "nyaa");
+        // "All providers" is not offered with a single provider.
+        assert_eq!(initial_provider(ALL_PROVIDERS, &ids(&["nyaa"])), "nyaa");
+    }
+
+    #[test]
+    fn initial_provider_is_empty_without_providers() {
+        assert_eq!(initial_provider("nyaa", &[]), "");
+        assert_eq!(initial_provider(ALL_PROVIDERS, &[]), "");
+    }
+
+    #[test]
+    fn builtin_sources_are_searchable() {
+        let ids = searchable_ids(&seiton_torrent::feed::builtin_sources());
+        assert!(ids.contains(&"nyaa".to_string()));
+        assert!(ids.contains(&"animetosho".to_string()));
     }
 }

@@ -73,8 +73,8 @@ in `crates/ui/assets/fonts/Libron-OFL.txt`.
 Most icons in `crates/ui/assets/icons/` are from **Solar Icons** (Linear weight) by **480 Design /
 R4IN80W** (<https://www.figma.com/community/file/1166831539721848736>), licensed under Creative
 Commons Attribution 4.0 International: <https://creativecommons.org/licenses/by/4.0/>. They were
-copied via Zeron's `crates/ui/assets/icons`; a few glyphs (`plus`, `minus`, `spinner`) are
-hand-drawn in the same style and released under Seiton's licence.
+copied via Zeron's `crates/ui/assets/icons`; a few glyphs (`plus`, `minus`, `spinner`,
+`download`, `magnet`) are hand-drawn in the same style and released under Seiton's licence.
 
 ## Rust crates
 

@@ -2,8 +2,9 @@
 //!
 //! Most glyphs are **Solar Icons** (Linear weight) by 480 Design (R4IN80W),
 //! licensed CC BY 4.0 (<https://creativecommons.org/licenses/by/4.0/>); see
-//! `THIRD_PARTY_NOTICES.md`. `plus`, `minus` and `spinner` are hand-drawn in the
-//! same linear style. gpui tints SVGs with the element text colour.
+//! `THIRD_PARTY_NOTICES.md`. `plus`, `minus`, `spinner`, `download` and `magnet`
+//! are hand-drawn in the same linear style. gpui tints SVGs with the element text
+//! colour.
 
 use std::borrow::Cow;
 
@@ -71,6 +72,8 @@ icons! {
     Bell => "bell",
     Trash => "trash-bin-minimalistic",
     Cloud => "cloud",
+    Download => "download",
+    Magnet => "magnet",
     User => "user-circle",
     SidebarLeft => "sidebar-minimalistic-left",
     Spinner => "spinner",

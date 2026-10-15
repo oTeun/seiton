@@ -966,7 +966,7 @@ impl Shell {
         let table = if rows.is_empty() {
             empty_state(
                 theme,
-                Icon::Cloud,
+                Icon::Magnet,
                 if checking {
                     "Checking new torrents..."
                 } else {
@@ -1522,7 +1522,7 @@ impl Shell {
             .opacity(if is_selected { 1.0 } else { 0.0 })
             .group_hover("tor-row", |s| s.opacity(1.0))
             .child(
-                icon_button(theme, Icon::ArrowRight, true)
+                icon_button(theme, Icon::Download, true)
                     .id(ElementId::from(SharedString::from(format!("tor-dl-{key}"))))
                     .tooltip(text_tooltip("Download torrent (Enter)"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1732,7 +1732,7 @@ impl Shell {
         let close = |this: &mut Shell| this.pages.torrents.menu = None;
         let k = key.clone();
         let mut card = popover_card(&theme).w(px(280.0)).child(
-            item("download", Some(Icon::ArrowRight), "Download torrent", true)
+            item("download", Some(Icon::Download), "Download torrent", true)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     close(this);
@@ -2050,7 +2050,7 @@ impl Shell {
                 .gap(px(24.0))
                 .child(empty_state(
                     theme,
-                    Icon::Cloud,
+                    Icon::Download,
                     "No downloads",
                     "Torrents you download from the feed, a search or a rule are queued here.",
                 ))

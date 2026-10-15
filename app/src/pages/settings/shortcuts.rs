@@ -1,7 +1,8 @@
 //! Settings > Shortcuts (UI-21): every action with its keys; click "Change" and press
 //! a combo to rebind (Esc cancels, conflicts are refused), clear or reset per row, or
 //! restore all defaults. Overrides persist in `settings.json` (`shortcuts`) and are
-//! applied to gpui's keymap immediately.
+//! applied to gpui's keymap immediately. The fixed keys of menus and controls are
+//! listed below them (#14).
 
 use gpui::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -17,6 +18,13 @@ use seiton_ui::typography::ui_size;
 use super::kit::{ROW_SEPARATOR_OVERLAP, Section, card_actions};
 use crate::keymap::{self, Keymap, RecordOutcome};
 use crate::shell::Shell;
+
+/// Keys that are not actions, so they cannot be changed (#14): label and key strings.
+const FIXED_KEYS: [(&str, &[&str]); 3] = [
+    ("Press the focused button or switch", &["enter", "space"]),
+    ("Move between menu items", &["up", "down"]),
+    ("First or last menu item", &["home", "end"]),
+];
 
 /// Which action is being recorded and the last refusal message.
 #[derive(Default)]
@@ -183,6 +191,34 @@ impl Shell {
             .into_any_element()
     }
 
+    /// One row of the fixed keys: label and key caps, nothing to change.
+    fn fixed_key_row(theme: &Theme, label: &'static str, keys: &[&str]) -> AnyElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(16.0))
+            .py(px(7.0))
+            .border_b_1()
+            .border_color(theme.hairline(0.06))
+            .mb(px(-ROW_SEPARATOR_OVERLAP))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .child(label),
+            )
+            .child(
+                div().flex().flex_row().gap(px(8.0)).children(
+                    keys.iter()
+                        .map(|k| key_combo(theme, &keymap::display_parts(k))),
+                ),
+            )
+            .into_any_element()
+    }
+
     /// Settings > Shortcuts: one section per action group.
     pub(super) fn settings_shortcuts(
         &mut self,
@@ -245,6 +281,14 @@ impl Shell {
                 ),
             );
         }
+        let fixed = FIXED_KEYS.iter().fold(
+            Section::new("Menus and controls").keywords("shortcut key keyboard focus tab"),
+            |section, &(label, keys)| {
+                let text = format!("{label} {}", keys.join(" "));
+                section.row_el(text, Self::fixed_key_row(theme, label, keys))
+            },
+        );
+        sections.push(fixed);
         sections
     }
 }

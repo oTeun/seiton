@@ -20,7 +20,8 @@ const ROW_GAP: f32 = 2.0;
 pub const LIST_CHILDREN_HEIGHT: f32 = ListGroup::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
 
 /// A sidebar row: icon, label, optional trailing element. Active rows carry the
-/// selected wash; others wash on hover.
+/// selected wash; others wash on hover. Rows are keyboard controls with an accessible
+/// name (#14).
 fn nav_row(
     theme: &Theme,
     id: impl Into<ElementId>,
@@ -29,8 +30,11 @@ fn nav_row(
     active: bool,
 ) -> Stateful<Div> {
     let text = theme.text;
-    div()
-        .id(id)
+    let label: SharedString = label.into();
+    seiton_ui::focus::control(div().id(id), theme)
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .aria_selected(active)
         .h(px(ROW_HEIGHT))
         .flex_none()
         .flex()
@@ -56,7 +60,7 @@ fn nav_row(
             // Children align their labels with the parent's label column.
             None => div().w(px(16.0)).flex_none().into_any_element(),
         })
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
 impl Shell {

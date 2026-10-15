@@ -126,6 +126,15 @@ impl Shell {
             },
         )
         .detach();
+        // The focused control left the frame (its menu or dialog closed, its page changed):
+        // hand focus back to the menu's opener, else to the shell, so the shortcuts and
+        // Tab keep working (#14).
+        cx.on_focus_lost(window, |this, window, cx| {
+            if !seiton_ui::focus::restore(&this.focus, window, cx) {
+                this.focus(window, cx);
+            }
+        })
+        .detach();
         Self {
             state,
             focus: cx.focus_handle(),
@@ -257,13 +266,21 @@ impl Render for Shell {
             self.on_page_changed(page, window, cx);
         }
 
+        // Tab order (#14): titlebar, then sidebar, then the page; menus and dialogs keep
+        // Tab inside themselves.
         let sidebar = div()
+            .tab_index(1)
+            .tab_stop(false)
+            .tab_group()
             .h_full()
             .flex_none()
             .overflow_hidden()
             .w(px(sidebar_w))
             .pt(px(layout::TITLEBAR_HEIGHT))
-            .child(self.render_sidebar_body(list_h, cx));
+            // Not drawn while fully collapsed, so Tab skips its hidden rows (#14).
+            .when(sidebar_w > 0.0, |el| {
+                el.child(self.render_sidebar_body(list_h, cx))
+            });
 
         // The content card is inset from the window edge and floats over glass.
         let card = div()
@@ -277,6 +294,9 @@ impl Render for Shell {
             .child(self.render_page(window, cx));
 
         let main = div()
+            .tab_index(2)
+            .tab_stop(false)
+            .tab_group()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -335,6 +355,7 @@ impl Render for Shell {
                 if this.menu.take().is_some()
                     || std::mem::take(&mut this.about_open)
                     || this.dates.close()
+                    || this.close_overlay_on_escape()
                 {
                     cx.notify();
                     return;
@@ -402,6 +423,8 @@ impl Render for Shell {
                 this.state
                     .update(cx, |s, cx| s.navigate(Page::Settings, cx));
             }))
+            .on_action(|_: &FocusNext, window, cx| seiton_ui::focus::tab(true, window, cx))
+            .on_action(|_: &FocusPrev, window, cx| seiton_ui::focus::tab(false, window, cx))
             // Mouse back/forward buttons (XBUTTON1/2).
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),

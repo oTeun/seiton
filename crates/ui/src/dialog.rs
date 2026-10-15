@@ -9,6 +9,7 @@ use gpui::{
 
 use gpui::prelude::FluentBuilder as _;
 
+use crate::focus;
 use crate::frost::frosted;
 use crate::motion::dialog_in;
 use crate::theme::{Theme, hairline, layout, scrim};
@@ -51,6 +52,10 @@ pub fn dialog_body(theme: &Theme, copy: impl Into<SharedString>) -> Div {
 /// frosted `card` with the dialog entrance. `viewport` is the window size (an
 /// anchored layer sizes to its children). Dismiss handling is the caller's:
 /// wrap the card in its own `.on_mouse_down_out`/key handlers.
+///
+/// The card is a keyboard dialog scope (issue #14): when it opens, focus moves to its
+/// first control (unless the caller already focused one of its fields), Tab and
+/// Shift+Tab stay inside, and focus returns to the opener when it closes.
 pub fn modal(id: impl Into<ElementId>, viewport: Size<Pixels>, card: Div) -> AnyElement {
     modal_inner(id.into(), viewport, card, None)
 }
@@ -78,6 +83,8 @@ fn modal_inner(
     let card = frosted(layout::DIALOG_RADIUS, card);
     // A press inside the card must not reach the scrim's dismiss handler.
     let card = div()
+        .key_context(focus::DIALOG)
+        .child(focus::scope_marker(focus::DIALOG))
         .when(dismissable, |el| {
             el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         })

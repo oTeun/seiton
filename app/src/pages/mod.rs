@@ -315,7 +315,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Overlays belong to the page they opened on. Otherwise Esc closes one that is no
+        // longer drawn instead of clearing the new page's search.
         self.pages.score_open = None;
+        self.pages.column_menu = None;
+        self.pages.browser.menu = None;
+        self.pages.fonts.open = false;
+        self.pages.list.batch = None;
+        self.pages.torrents.close_overlays();
         self.pages.list.selection.clear();
         if page != Page::Settings {
             self.leave_settings_fields(window, cx);
@@ -403,6 +410,24 @@ impl Shell {
                 s.set_score(id, v, cx);
             }
         });
+    }
+
+    /// Esc closes the topmost menu or dialog that `ClearSearch` does not close itself
+    /// (#14): page popovers first, then dialogs. True when something closed. The batch
+    /// Notes editor keeps its text on Esc (Cancel closes it), like the other editors.
+    pub(crate) fn close_overlay_on_escape(&mut self) -> bool {
+        let pages = &mut self.pages;
+        pages.score_open.take().is_some()
+            || pages.column_menu.take().is_some()
+            || pages.browser.menu.take().is_some()
+            || std::mem::take(&mut pages.fonts.open)
+            || pages.torrents.close_on_escape()
+            || pages
+                .list
+                .batch
+                .take_if(|(kind, _)| *kind != list_actions::BatchInput::Notes)
+                .is_some()
+            || self.confirm.take().is_some()
     }
 
     /// Select an anime row and remember it for keyboard actions.

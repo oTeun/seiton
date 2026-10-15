@@ -11,7 +11,8 @@ const THUMB: f32 = 16.0;
 const INSET: f32 = 2.0;
 
 /// A pill switch whose thumb glides over 180 ms when `on` flips. The caller owns
-/// the click handler and the state; `id` must be unique per switch.
+/// the click handler and the state; `id` must be unique per switch. Given an
+/// `.id(..)` too it is a keyboard control: Space or Enter flips it.
 pub fn toggle_switch(theme: &Theme, id: impl Into<ElementId>, on: bool) -> Div {
     let id: ElementId = id.into();
     let travel = WIDTH - THUMB - 2.0 * INSET;
@@ -31,7 +32,7 @@ pub fn toggle_switch(theme: &Theme, id: impl Into<ElementId>, on: bool) -> Div {
                 el.left(px(INSET + lerp(0.0, travel, t)))
             },
         );
-    div()
+    crate::focus::control(div(), theme)
         .relative()
         .flex_none()
         .w(px(WIDTH))

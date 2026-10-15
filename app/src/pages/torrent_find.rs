@@ -23,7 +23,7 @@ use seiton_torrent::search::{
 };
 use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
-use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::button::{btn_ghost, btn_primary, btn_primary_enabled, icon_button};
 use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable, text_tooltip};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
@@ -1139,18 +1139,16 @@ impl Shell {
             )
             .child(div().flex_1())
             .child(
-                sized(btn_primary(
+                sized(btn_primary_enabled(
                     &theme,
                     if n == 1 {
                         "Download 1 torrent".to_string()
                     } else {
                         format!("Download {n} torrents")
                     },
+                    n > 0,
                 ))
                 .id("find-download")
-                .when(n == 0, |el| {
-                    el.opacity(0.45).cursor_default().hover(|s| s.opacity(0.45))
-                })
                 .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
             );
 

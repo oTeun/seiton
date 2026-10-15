@@ -38,11 +38,19 @@ pub fn btn_ghost(theme: &Theme, label: impl Into<SharedString>) -> Div {
 
 /// Primary call to action: light plate, near-black text.
 pub fn btn_primary(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    btn_primary_enabled(theme, label, true)
+}
+
+/// [`btn_primary`] that can be disabled: `enabled = false` dims it to 45% with no hover
+/// and the default cursor. gpui allows one hover style per element, so a caller cannot
+/// override the recipe's hover afterwards.
+pub fn btn_primary_enabled(theme: &Theme, label: impl Into<SharedString>, enabled: bool) -> Div {
     base_button(theme)
         .bg(theme.solid)
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.on_solid)
-        .hover(|s| s.opacity(0.9))
+        .when(enabled, |el| el.hover(|s| s.opacity(0.9)))
+        .when(!enabled, |el| el.opacity(0.45).cursor_default())
         .child(label.into())
 }
 

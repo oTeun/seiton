@@ -196,7 +196,7 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
         current,
         options,
         on_pick,
-        |theme, label, open| select_trigger(theme, label, open),
+        select_trigger,
         34.0,
         cx,
     )

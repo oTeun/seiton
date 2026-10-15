@@ -40,7 +40,8 @@ crates/
   library/    seiton-library   folder discovery, local-file index, play next/random (LIBR-*)
   player/     seiton-player    mpv IPC client + launcher, now-playing session state machine (DET-*, NP-*)
   import/     seiton-import    Taiga v1/v2 data import: parse, merge plan, apply via the store (SHELL-14)
-  platform/   seiton-platform  tray, notifications, single instance, keyring, autostart, open path (SHELL-*)
+  platform/   seiton-platform  tray, notifications, single instance, keyring, autostart, open path,
+                               network-change hint (SHELL-*, DATA-09)
   torrent/    seiton-torrent   feeds, filters, auto-downloader, torrent clients (docs/specs/TORRENTS.md)
   ui/         seiton-ui        theme tokens, motion, fonts/icons, component recipes (UI-*)
 app/          seiton           binary: AppState, pages, dialogs, wiring of services to UI
@@ -94,6 +95,9 @@ Dependency direction: `core` <- `parse` <- `matching`; `core` <- `store`, `anili
 - Connectivity: a `Connectivity` state (Online / Offline / Degraded) fed by request outcomes;
   while offline, services back off and a cheap probe (HEAD to graphql.anilist.co) runs with
   exponential backoff (15 s -> 5 min). On recovery the queue drains, then stale caches refresh.
+  The OS network-change hint (`seiton_platform::network`: Windows connectivity hint,
+  NetworkManager over D-Bus on Linux, nothing elsewhere) runs that probe at once when the network
+  comes back or goes away. It stays a hint: the probe's answer decides the state.
 - TTLs (stale-while-revalidate, never evict to satisfy offline use): metadata 1 h airing /
   7 d finished; list pull on startup + manual; schedule 1 h; search 1 d; mapping 7 d;
   images revalidated with If-Modified-Since after 7 d.

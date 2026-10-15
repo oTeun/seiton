@@ -3,7 +3,7 @@
 
 use crate::api::AniListApi;
 use crate::clock::Clock;
-use crate::connectivity::{Connectivity, ConnectivityTracker};
+use crate::connectivity::{Connectivity, ConnectivityTracker, NetworkHint};
 use crate::events::{Activity, AuthState, Result, SyncError, SyncEvent};
 use seiton_anilist::{AccessToken, Error as ApiError, UserRef, Viewer};
 use seiton_core::AnimeId;
@@ -288,11 +288,14 @@ impl SyncService {
         found
     }
 
-    /// The OS reports a network change: probe now instead of waiting for the backoff.
-    pub fn network_changed(&self) {
+    /// DATA-09: the OS reports the network went up or down (`seiton_platform::network`). Only
+    /// a hint: it schedules a probe now, and the probe's answer decides the state.
+    pub fn network_hint(&self, hint: NetworkHint) {
         let now = self.now();
-        self.state().conn.probe_now(now);
-        self.wake();
+        let due = self.state().conn.on_network_hint(hint, now);
+        if due {
+            self.wake();
+        }
     }
 
     pub fn set_config(&self, config: SyncConfig) {
@@ -324,6 +327,15 @@ impl SyncService {
 
     pub(crate) fn note_success(&self) {
         let recovered = self.state().conn.on_success();
+        if recovered {
+            self.state().refresh_stale = true;
+            self.emit(SyncEvent::Connectivity(Connectivity::Online));
+        }
+    }
+
+    /// A probe answered: recovery while offline, otherwise just the end of a hint check.
+    fn note_probe_ok(&self) {
+        let recovered = self.state().conn.on_probe_ok();
         if recovered {
             self.state().refresh_stale = true;
             self.emit(SyncEvent::Connectivity(Connectivity::Online));
@@ -428,7 +440,7 @@ impl SyncService {
             .is_some_and(|at| at <= now);
         if probe_due {
             if self.inner.api.probe().await {
-                self.note_success();
+                self.note_probe_ok();
             } else {
                 self.note_offline();
             }

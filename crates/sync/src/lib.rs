@@ -6,8 +6,10 @@
 //! background (10 s settle, oldest first, 5 min retry, push before pull) and pulls the list on
 //! startup and on request. Connectivity is tracked from request outcomes; while offline a cheap
 //! probe backs off from 15 s to 5 min and, on recovery, the queue drains and stale metadata
-//! refreshes. Caches (search, schedule, mappings, images) are stale-while-revalidate and never
-//! evicted while offline.
+//! refreshes. The OS network-change hint ([`SyncService::network_hint`]) probes at once when
+//! the network comes back or goes away; the probe, not the hint, decides the state. Caches
+//! (search, schedule, mappings, images) are stale-while-revalidate and never evicted while
+//! offline.
 //!
 //! Network access goes through object-safe traits ([`AniListApi`], `MappingProvider`,
 //! [`ImageTransport`]) and time through [`Clock`], so the whole engine runs in tests against
@@ -32,7 +34,9 @@ pub use caches::{
     search_key, sort_local,
 };
 pub use clock::{Clock, SystemClock, TokioClock};
-pub use connectivity::{Connectivity, ConnectivityTracker, PROBE_MAX_SECS, PROBE_MIN_SECS};
+pub use connectivity::{
+    Connectivity, ConnectivityTracker, NetworkHint, PROBE_MAX_SECS, PROBE_MIN_SECS,
+};
 pub use engine::{SyncConfig, SyncService, VIEWER_KEY};
 pub use events::{Activity, AuthState, Result, SyncError, SyncEvent};
 pub use images::{

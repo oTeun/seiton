@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 use seiton_anilist::{AccessToken, Client, ClientConfig, HttpConfig, ProxyConfig, ProxyKind};
 use seiton_mapping::AniZipProvider;
+use seiton_platform::network::NetworkStatus;
 use seiton_store::settings::{ProxyKind as StoreProxyKind, ProxySettings};
 use seiton_store::{DataDirs, Settings, Store};
-use seiton_sync::{HttpImages, ImageCache, SyncConfig, SyncEvent, SyncService, SystemClock};
+use seiton_sync::{
+    HttpImages, ImageCache, NetworkHint, SyncConfig, SyncEvent, SyncService, SystemClock,
+};
 
 /// Long-lived service handles (cheap to clone).
 #[derive(Clone)]
@@ -202,10 +205,21 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
     })
 }
 
-/// Start the sync engine's background loop.
+/// Start the sync engine's background loop, fed by the OS network-change hint (DATA-09).
 pub fn spawn_sync(services: &Services, runtime: &tokio::runtime::Handle) {
     let runner = services.sync.clone();
     runtime.spawn(async move { runner.run().await });
+    // Event driven: the task sleeps on the channel. It ends when the hint is unavailable.
+    let hints = seiton_platform::network::watch();
+    let sync = services.sync.clone();
+    runtime.spawn(async move {
+        while let Ok(status) = hints.recv().await {
+            sync.network_hint(match status {
+                NetworkStatus::Connected => NetworkHint::Up,
+                NetworkStatus::Disconnected => NetworkHint::Down,
+            });
+        }
+    });
 }
 
 #[cfg(test)]

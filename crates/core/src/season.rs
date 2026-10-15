@@ -1,4 +1,4 @@
-//! Seasons with shifted months (Taiga/AniList style: Winter = Dec-Feb, December belongs to the
+//! Seasons (SEAS-01) with shifted months (Taiga/AniList: Winter = Dec-Feb, December belongs to the
 //! next year's Winter).
 
 use crate::date::{FuzzyDate, days_in_month};

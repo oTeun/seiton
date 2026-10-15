@@ -1,7 +1,7 @@
 // Port of habari v0.1.12 (https://github.com/5rahim/habari), Copyright (c) 5rahim, GPL-3.0.
 // This file is a derivative work and is licensed under the GNU GPL v3 or later.
 
-//! seiton-parse: anime filename parser.
+//! seiton-parse: anime filename parser (MATCH-01).
 //!
 //! This crate is a Rust port of [habari](https://github.com/5rahim/habari) v0.1.12
 //! (GPL-3.0, Copyright (c) 5rahim), the filename parser used by Seanime. It is a faithful

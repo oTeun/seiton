@@ -1,4 +1,4 @@
-//! Frosted glass and scroll edge fades, both built on primitives that only the
+//! Frosted glass and scroll edge fades (UI-02, UI-08), both built on primitives that only the
 //! zeronsh/zui gpui fork provides (`paint_backdrop_blur`, `with_edge_fade`).
 
 use gpui::{

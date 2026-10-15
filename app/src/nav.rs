@@ -19,7 +19,7 @@ pub enum Page {
     /// TOR-05: torrent feeds, downloads and the auto-downloader.
     Torrents,
     Settings,
-    /// One anime: information, list entry and episodes (issue #2).
+    /// One anime: information, list entry and episodes (issue #2, MEDIA-12).
     Anime(AnimeId),
 }
 

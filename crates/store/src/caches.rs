@@ -1,4 +1,4 @@
-//! Persistent caches: search results, airing schedule, mapping data, image metadata and the
+//! Persistent caches (DATA-11): search results, airing schedule, mappings, image metadata and the
 //! local-file table.
 
 use crate::db::{Store, opt};

@@ -1,4 +1,4 @@
-//! Badges and inline notice chips.
+//! Badges and inline notice chips (UI-10).
 
 use crate::typography::ui_size;
 use gpui::{Div, ParentElement as _, SharedString, Styled as _, div, px};

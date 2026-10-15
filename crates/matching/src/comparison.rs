@@ -1,7 +1,7 @@
 // Port of Seanime (https://github.com/5rahim/seanime), Copyright (c) 5rahim, GPL-3.0.
 // This file is a derivative work and is licensed under the GNU GPL v3 or later.
 
-//! Season/special/NC keyword predicates (port of `internal/util/comparison/filtering.go`).
+//! Season/special/NC predicates (MATCH-08; port of `internal/util/comparison/filtering.go`).
 
 use crate::text::{atoi, go_lower, go_regex};
 use regex::Regex;

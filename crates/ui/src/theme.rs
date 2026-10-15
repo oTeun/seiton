@@ -1,4 +1,4 @@
-//! Zeron design tokens (dark and light) as a gpui [`Global`].
+//! Zeron design tokens (dark and light) as a gpui [`Global`] (UI-03).
 //!
 //! Numbers drive layout, colours are paint: sizes live in [`layout`], colours on
 //! [`Theme`]. Alphas quoted at call sites (`ink(0.06)`, `hairline(0.08)`) are the

@@ -1,4 +1,4 @@
-//! Poster image element: 2:3 cover crop with rounded mask, a spinner while
+//! Poster image element (UI-13): 2:3 cover crop with rounded mask, a spinner while
 //! loading and a quiet placeholder when there is no image or it fails.
 
 use gpui::{

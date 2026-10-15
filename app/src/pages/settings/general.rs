@@ -37,6 +37,7 @@ impl Shell {
             },
             cx,
         );
+        // SET-APP-01: title language.
         let display = Section::new("Display").row(
             theme,
             "Title language",
@@ -54,6 +55,7 @@ impl Shell {
                 });
             }))
             .into_any_element();
+        // SET-APP-05: start minimized, close and minimize to tray.
         let startup = Section::new("Startup and tray")
             .row(
                 theme,

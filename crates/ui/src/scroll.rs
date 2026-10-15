@@ -1,4 +1,4 @@
-//! Thin auto-fading scrollbars (gpui-base) and scroll containers.
+//! Thin auto-fading scrollbars (gpui-base) and scroll containers (UI-08).
 
 use gpui::{
     Div, InteractiveElement as _, ParentElement as _, ScrollHandle,

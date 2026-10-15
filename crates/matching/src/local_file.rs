@@ -266,7 +266,7 @@ impl LocalFile {
         }
     }
 
-    /// Seanime `GetTitleVariations`: the strings the matcher scores against media titles.
+    /// MATCH-04, Seanime `GetTitleVariations`: the strings the matcher scores against media titles.
     pub fn title_variations(&self) -> Vec<String> {
         let first_folder_int = |f: fn(&ParsedData) -> &str| {
             self.parsed_folders
@@ -382,7 +382,7 @@ impl LocalFile {
         value_contains_special(&self.regex_comp_filename())
     }
 
-    /// Format hinted by the file name, or an Extras/Specials folder (Seanime
+    /// MATCH-09: format hinted by the file name, or an Extras/Specials folder (Seanime
     /// `getFileFormatType`). Folder names are not used otherwise: batch folders such as
     /// "Seasons 1-2 + OVAs" would mislead.
     pub fn format_hint(&self) -> FormatHint {

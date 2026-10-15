@@ -1,4 +1,4 @@
-//! Bundled Geist and Geist Mono (SIL OFL 1.1, see `assets/fonts/Geist-OFL.txt`), the
+//! Bundled Geist and Geist Mono (UI-04; SIL OFL 1.1, see `assets/fonts/Geist-OFL.txt`), the
 //! optional bundled Libron (SIL OFL 1.1, see `assets/fonts/Libron-OFL.txt`), the user's UI
 //! font choice and base size (UI-18).
 //!

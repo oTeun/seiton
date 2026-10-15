@@ -193,7 +193,7 @@ impl Shell {
                 cx,
             ))
             .child(
-                simple("nav-torrents", Icon::Cloud, "Torrents", Page::Torrents, cx)
+                simple("nav-torrents", Icon::Magnet, "Torrents", Page::Torrents, cx)
                     .when(torrent_badge > 0, |el| {
                         el.child(badge_accent(&theme, torrent_badge.to_string()))
                     }),

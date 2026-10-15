@@ -138,7 +138,7 @@ impl SettingsPage {
             SettingsPage::List => Icon::List,
             SettingsPage::Library => Icon::Folder,
             SettingsPage::Playback => Icon::Play,
-            SettingsPage::Torrents => Icon::Cloud,
+            SettingsPage::Torrents => Icon::Magnet,
             SettingsPage::Network => Icon::Sync,
             SettingsPage::Import => Icon::ArrowLeft,
             SettingsPage::Shortcuts => Icon::Grid,

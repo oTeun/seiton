@@ -889,7 +889,7 @@ impl Shell {
         if rules.is_empty() {
             return out.child(empty_state(
                 theme,
-                Icon::Cloud,
+                Icon::Download,
                 "No rules",
                 "Create a rule to download new episodes of an anime automatically.",
             ));
@@ -1242,7 +1242,7 @@ impl Shell {
                 "The queue shows items waiting to be downloaded or scanned.",
             ))
             .child(if items.is_empty() {
-                empty_state(theme, Icon::Cloud, "Queue is empty", "")
+                empty_state(theme, Icon::Download, "Queue is empty", "")
             } else {
                 list
             })

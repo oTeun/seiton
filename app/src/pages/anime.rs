@@ -470,7 +470,7 @@ impl Shell {
             );
         }
         actions = actions.child(
-            action_button(theme, Icon::Cloud, "Find torrents", true)
+            action_button(theme, Icon::Magnet, "Find torrents", true)
                 .id("anime-torrents")
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.open_find_torrents(id, window, cx)),

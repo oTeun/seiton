@@ -143,6 +143,8 @@ pub struct FindDrawer {
     info: DownloadInfo,
     is_movie: bool,
     results: Vec<TorrentPreview>,
+    /// The query the last search actually sent (the built smart query), for the empty state.
+    searched: String,
     stale: bool,
     selected: Vec<usize>,
     loading: bool,
@@ -270,6 +272,7 @@ impl Shell {
             is_movie: view.is_movie_or_single_episode(),
             info,
             results: Vec::new(),
+            searched: String::new(),
             stale: false,
             selected: Vec::new(),
             loading: false,
@@ -431,6 +434,7 @@ impl Shell {
                 match r {
                     Ok(resp) => {
                         d.stale = resp.stale;
+                        d.searched = resp.query;
                         d.results = resp.torrents;
                     }
                     Err(e) => {
@@ -877,8 +881,10 @@ impl Shell {
                 (false, _, false) => "Try another query, or pick \u{201c}All providers\u{201d}.",
                 (false, _, true) => "Try another query.",
             };
-            // What was searched, in mono: the typed query, else the anime's title.
-            let searched = if typed.is_empty() {
+            // What was searched, in mono: the query the provider got, else what was typed.
+            let searched = if !d.searched.is_empty() {
+                d.searched.clone()
+            } else if typed.is_empty() {
                 d.title.to_string()
             } else {
                 typed

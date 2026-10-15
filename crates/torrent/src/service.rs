@@ -174,6 +174,26 @@ pub struct SearchResponse {
     /// Offline: cached results regardless of TTL (D-29).
     pub stale: bool,
     pub fetched_at: i64,
+    /// The query the main provider was searched with (the smart query when smart search
+    /// ran), for the drawer's empty state (#103).
+    #[serde(default)]
+    pub query: String,
+}
+
+/// The query provider `p` is searched with; [`TorrentService::provider_search`] builds its
+/// URLs from the same text. A smart search's absolute-number fallback is not included.
+fn provider_query(p: &FeedSource, media: &SearchMedia, req: &SearchRequest) -> String {
+    if req.smart && provider_settings(&p.id, p.search_url.is_some()).can_smart_search {
+        return smart_query(media, &req.options).0;
+    }
+    if !req.options.query.trim().is_empty() {
+        return req.options.query.clone();
+    }
+    if p.search_url.as_ref().is_some_and(|t| t.contains("%title%")) {
+        crate::search::clean_media_title(&media.romaji_title)
+    } else {
+        media.romaji_title.clone()
+    }
 }
 
 /// "Test" result for a feed URL (11.1).
@@ -1614,6 +1634,7 @@ impl TorrentService {
         {
             return Ok(r);
         }
+        let query = provider_query(&providers[0], &media, &req);
         let mut lists = Vec::new();
         let mut main_error = None;
         let mut raw_items: Vec<TorrentItem> = Vec::new();
@@ -1651,6 +1672,7 @@ impl TorrentService {
                     torrents,
                     stale: true,
                     fetched_at: snap.fetched_at,
+                    query,
                 });
             }
             return Err(e);
@@ -1661,6 +1683,7 @@ impl TorrentService {
             torrents,
             stale: false,
             fetched_at: now,
+            query,
         };
         let releasing = media.status == Some(AiringStatus::Releasing);
         let no_previews = req.smart && response.torrents.iter().all(|t| t.episode.is_none());
@@ -1740,19 +1763,10 @@ impl TorrentService {
                 urls.push(mk(&a));
             }
         } else if let Some(t) = p.search_url.as_ref().filter(|t| t.contains("%title%")) {
-            let q = if req.options.query.trim().is_empty() {
-                crate::search::clean_media_title(&media.romaji_title)
-            } else {
-                req.options.query.clone()
-            };
-            urls.push(search_url(t, &q));
+            urls.push(search_url(t, &provider_query(p, media, req)));
         } else {
             let latest = self.fetch_latest_items(p).await?;
-            let q = if req.options.query.trim().is_empty() {
-                media.romaji_title.clone()
-            } else {
-                req.options.query.clone()
-            };
+            let q = provider_query(p, media, req);
             return Ok(crate::search::filter_latest(&latest, &q));
         }
         let mut out = Vec::new();

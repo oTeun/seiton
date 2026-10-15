@@ -81,7 +81,8 @@ pub(crate) fn progress_segments(state: &AppState, row: &Row) -> Option<BarSegmen
     let aired =
         if lib.progress_aired && row.anime.status != Some(seiton_core::AiringStatus::Finished) {
             let jst = seiton_core::date::jst_today(AppState::now());
-            row.anime.last_aired_episode(&jst)
+            let released = state.torrent.released.get(&row.anime.id).copied();
+            row.anime.last_aired_episode_hinted(&jst, released)
         } else {
             0
         };

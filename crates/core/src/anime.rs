@@ -349,6 +349,23 @@ impl Anime {
         }
     }
 
+    /// [`Self::last_aired_episode`] with a released-episode hint (TORRENTS 7.6, Taiga
+    /// `SetLastAiredEpisodeNumber`): the highest episode seen released in a torrent feed raises
+    /// the date-based estimate. AniList's next airing stays authoritative; the hint never goes
+    /// past the known episode count.
+    pub fn last_aired_episode_hinted(&self, today_jst: &FuzzyDate, released: Option<u32>) -> u32 {
+        let aired = self.last_aired_episode(today_jst);
+        if self.next_airing.is_some_and(|n| n.episode > 0) {
+            return aired;
+        }
+        let released = released.unwrap_or(0);
+        let released = match self.total_episodes() {
+            Some(total) if released > total => 0,
+            _ => released,
+        };
+        aired.max(released)
+    }
+
     // ---- airing status --------------------------------------------------------------------
 
     /// Taiga `airingStatus`. The service is trusted when it reports something in the past
@@ -659,6 +676,26 @@ mod tests {
             airing_at: 1,
         });
         assert_eq!(a.last_aired_episode(&FuzzyDate::new(2024, 1, 7)), 7);
+    }
+
+    #[test]
+    fn released_hint_raises_the_estimate_only() {
+        let day = FuzzyDate::new(2024, 1, 14); // estimate: episode 2
+        let mut a = tv(Some(12), FuzzyDate::new(2024, 1, 6));
+        assert_eq!(a.last_aired_episode_hinted(&day, None), 2);
+        assert_eq!(a.last_aired_episode_hinted(&day, Some(1)), 2);
+        assert_eq!(a.last_aired_episode_hinted(&day, Some(4)), 4);
+        // past the episode count: a bad identification, ignored
+        assert_eq!(a.last_aired_episode_hinted(&day, Some(13)), 2);
+        // unknown count: trusted
+        a.episodes = None;
+        assert_eq!(a.last_aired_episode_hinted(&day, Some(20)), 20);
+        // AniList's next airing wins
+        a.next_airing = Some(NextAiring {
+            episode: 3,
+            airing_at: 1,
+        });
+        assert_eq!(a.last_aired_episode_hinted(&day, Some(9)), 2);
     }
 
     #[test]

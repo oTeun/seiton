@@ -1,7 +1,9 @@
 //! "Find torrents" drawer (spec 9.7, 12, 14.6): provider, smart search with episode and
 //! batch options, results with episode previews and multi-select download. Laid out top to
 //! bottom in the order it is used (issue #50); the per-anime search title (MEDIA-13) is
-//! no longer edited here.
+//! no longer edited here. Styled after the Seiton design system's FindTorrentsDialog
+//! (issue #103): sections split by hairlines, the provider fused into the query field and
+//! 36 px controls.
 
 use std::path::PathBuf;
 
@@ -10,7 +12,7 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::{InputEvent, InputState};
+use gpui_base::input::{Input, InputEvent, InputState};
 use seiton_core::AnimeId;
 use seiton_torrent::AnimeLookup as _;
 use seiton_torrent::download::FileSelection;
@@ -23,14 +25,13 @@ use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable, text_tooltip};
-use seiton_ui::icons::Icon;
-use seiton_ui::input::text_input;
-use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::toggle::toggle_switch;
-use seiton_ui::typography::ui_size;
+use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use super::quiet_label;
-use super::torrents::{caption, checkbox, read_input, select_box, set_input};
+use super::torrents::{caption, checkbox, read_input, select_box_with, set_input};
 use super::torrents_filters::new_input;
 use crate::nav::Page;
 use crate::shell::Shell;
@@ -38,6 +39,89 @@ use crate::state::AppState;
 
 /// Provider select value that searches every provider (replaces "Search across providers").
 const ALL_PROVIDERS: &str = "*all";
+
+/// Height of the search row, destination and footer buttons (design: 36 px).
+const CONTROL_H: f32 = 36.0;
+/// Horizontal padding of the dialog's sections.
+const SECTION_PX: f32 = 20.0;
+
+/// A field frame for one or more fused controls: 36 px, strong outline, input fill.
+fn field_frame(theme: &Theme) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(CONTROL_H))
+        .flex()
+        .flex_row()
+        .rounded(px(layout::CONTROL_RADIUS))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(theme.input_bg)
+        .overflow_hidden()
+}
+
+/// A bare [`Input`] filling the rest of a [`field_frame`].
+fn field_input(theme: &Theme, state: &Entity<InputState>, size: f32) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .text_size(ui_size(size))
+        .text_color(theme.text)
+        .child(Input::new(state))
+}
+
+/// Shapes a button recipe into the dialog's 36 px button.
+fn sized(button: gpui::Div) -> gpui::Div {
+    button
+        .h(px(CONTROL_H))
+        .px(px(16.0))
+        .py_0()
+        .rounded(px(layout::CONTROL_RADIUS))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+}
+
+/// The provider select's trigger, fused into the right end of the query field.
+fn provider_segment(theme: &Theme, label: SharedString, open: bool) -> gpui::Div {
+    let hover = theme.surface_raised_hover;
+    seiton_ui::focus::control(div(), theme)
+        .size_full()
+        .px(px(12.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .border_l_1()
+        .border_color(theme.border_strong)
+        .bg(if open {
+            theme.surface_raised_hover
+        } else {
+            theme.surface_raised
+        })
+        .hover(move |s| s.bg(hover))
+        .text_size(ui_size(layout::TEXT_BODY))
+        .text_color(theme.text)
+        .cursor_pointer()
+        .child(div().min_w_0().truncate().child(label))
+        .child(
+            icon(Icon::ChevronDown)
+                .size(px(14.0))
+                .text_color(theme.text_muted),
+        )
+}
+
+/// A dialog section below the header: hairline on top.
+fn section(theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .px(px(SECTION_PX))
+        .border_t_1()
+        .border_color(theme.border)
+}
 
 pub struct FindDrawer {
     media_id: AnimeId,
@@ -418,7 +502,7 @@ impl Shell {
             .filter(|(_, _, s)| *s)
             .map(|(id, _, _)| id.clone())
             .collect();
-        let provider_sel = select_box(
+        let provider_sel = select_box_with(
             &theme,
             open.as_deref(),
             "find-provider",
@@ -437,6 +521,8 @@ impl Shell {
                 }
                 this.run_find(false, cx);
             },
+            provider_segment,
+            CONTROL_H,
             cx,
         );
         let switch = |key: &'static str,
@@ -449,7 +535,7 @@ impl Shell {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .when(!enabled, |el| el.opacity(0.4))
                 .child(
                     toggle_switch(&theme, key, on)
@@ -464,7 +550,12 @@ impl Shell {
                             this.run_find(false, cx);
                         })),
                 )
-                .child(caption(&theme, label.to_string()))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text)
+                        .child(label.to_string()),
+                )
         };
         let smart_el = switch(
             "find-smart",
@@ -484,59 +575,92 @@ impl Shell {
                 .into_any_element()
         };
 
-        // Header: title and close.
+        // Header: title (the anime muted) and close.
         let header = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(12.0))
+            .px(px(SECTION_PX))
+            .py(px(layout::SPACE_LG))
             .child(
-                dialog_title(&theme, format!("Find torrents · {}", d.title))
+                div()
                     .flex_1()
                     .min_w_0()
-                    .truncate(),
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(dialog_title(&theme, "Find torrents").flex_none())
+                    .child(
+                        dialog_title(&theme, format!("· {}", d.title))
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_muted),
+                    ),
             )
             .child(
                 icon_button(&theme, Icon::Close, true)
+                    .size(px(28.0))
+                    .border_1()
+                    .border_color(theme.border)
                     .id("find-close")
-                    .tooltip(text_tooltip("Close (Esc)"))
+                    .tooltip(text_tooltip("Close (Esc or click outside)"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.torrents.find = None;
                         cx.notify();
                     })),
             );
 
-        // Search row: query, provider, Search.
+        // Search row: the query with the provider fused on its right, then Search.
         let query_row = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(text_input(&theme, &d.query)))
-            .child(provider_sel)
+            .gap(px(layout::SPACE_SM))
             .child(
-                btn_primary(&theme, "Search")
+                field_frame(&theme)
+                    .child(field_input(&theme, &d.query, layout::TEXT_FIELD))
+                    .child(provider_sel),
+            )
+            .child(
+                sized(btn_primary(&theme, "Search"))
                     .id("find-search")
                     .on_click(cx.listener(|this, _, _, cx| this.run_find(false, cx))),
             );
 
         // Filter row: smart search, then its episode and batch options.
         let filters = div()
+            .mt(px(layout::SPACE_MD))
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(16.0))
             .child(smart_el)
             .when(d.smart, |el| {
                 el.child(
                     div()
+                        .w(px(1.0))
+                        .h(px(18.0))
+                        .mx(px(layout::SPACE_SM))
+                        .bg(theme.border),
+                )
+                .child(
+                    div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(caption(&theme, SharedString::new_static("Episode")))
-                        .child(div().w(px(64.0)).child(text_input(&theme, &d.episode))),
+                        .gap(px(layout::SPACE_SM))
+                        .mr(px(layout::SPACE_MD))
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .child("Episode")
+                        .child(
+                            field_frame(&theme)
+                                .flex_none()
+                                .w(px(64.0))
+                                .h(px(28.0))
+                                .child(field_input(&theme, &d.episode, layout::TEXT_BODY)),
+                        ),
                 )
                 .child(switch(
                     "find-batch",
@@ -577,10 +701,10 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(10.0))
-                    .px(px(10.0))
+                    .px(px(12.0))
                     .py(px(9.0))
                     .border_b_1()
-                    .border_color(hairline(0.05))
+                    .border_color(theme.border)
                     .cursor_pointer()
                     .when(on, |el| el.bg(theme.selected_bg()))
                     .when(!on, |el| el.hover(|s| s.bg(wash(0.03))))
@@ -641,10 +765,11 @@ impl Shell {
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(4.0))
+            .pl(px(12.0))
+            .pr(px(8.0))
+            .py(px(6.0))
             .border_b_1()
-            .border_color(hairline(0.08))
+            .border_color(theme.border)
             .child(div().flex_1().min_w_0().child(status))
             .child(
                 icon_button(&theme, Icon::Sync, true)
@@ -656,7 +781,7 @@ impl Shell {
         let empty = (!d.loading && d.error.is_none() && d.results.is_empty()).then(|| {
             let typed = d.query.read(cx).value().trim().to_string();
             let what = if !typed.is_empty() {
-                format!("No torrents found for \u{201c}{typed}\u{201d}")
+                "No torrents found for this query".to_string()
             } else if d.smart && d.batch {
                 "No batch torrents found for this anime".to_string()
             } else if d.smart {
@@ -669,26 +794,44 @@ impl Shell {
             };
             let hint = match (d.smart, d.batch, all) {
                 (true, true, false) => {
-                    "Try turning Batch or Smart search off, or search All providers."
+                    "Try turning Batch or Smart search off, or pick \u{201c}All providers\u{201d}."
                 }
                 (true, true, true) => "Try turning Batch or Smart search off.",
-                (true, false, false) => "Try turning Smart search off, or search All providers.",
+                (true, false, false) => {
+                    "Try turning Smart search off, or pick \u{201c}All providers\u{201d}."
+                }
                 (true, false, true) => "Try turning Smart search off.",
-                (false, _, false) => "Try another query, or search All providers.",
+                (false, _, false) => "Try another query, or pick \u{201c}All providers\u{201d}.",
                 (false, _, true) => "Try another query.",
             };
+            // What was searched, in mono: the typed query, else the anime's title.
+            let searched = if typed.is_empty() {
+                d.title.to_string()
+            } else {
+                typed
+            };
             div()
+                .size_full()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(4.0))
-                .py(px(48.0))
-                .px(px(16.0))
+                .justify_center()
+                .gap(px(6.0))
+                .py(px(32.0))
+                .px(px(layout::SPACE_LG))
+                .text_center()
                 .child(
                     div()
                         .text_size(ui_size(layout::TEXT_BODY))
                         .text_color(theme.text)
                         .child(SharedString::from(what)),
+                )
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(searched)),
                 )
                 .child(caption(&theme, SharedString::new_static(hint)))
         });
@@ -797,9 +940,9 @@ impl Shell {
                     .flex_col()
                     .gap(px(4.0))
                     .p(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .border_1()
-                    .border_color(hairline(0.08))
+                    .border_color(theme.border)
                     .child(body)
             });
         // Destination with a folder picker.
@@ -807,22 +950,25 @@ impl Shell {
         let destination = div()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(layout::SPACE_XS))
             .child(caption(&theme, SharedString::new_static("Save to")))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(text_input(&theme, &d.destination)),
-                    )
+                    .gap(px(layout::SPACE_SM))
+                    .child(field_frame(&theme).child(field_input(
+                        &theme,
+                        &d.destination,
+                        layout::TEXT_BODY,
+                    )))
                     .child(
                         icon_button(&theme, Icon::Folder, true)
+                            .size(px(CONTROL_H))
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .bg(theme.surface_raised)
                             .id("find-browse")
                             .tooltip(text_tooltip("Choose folder"))
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -849,10 +995,7 @@ impl Shell {
         let footer = div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .pt(px(12.0))
-            .border_t_1()
-            .border_color(hairline(0.08))
+            .gap(px(layout::SPACE_SM))
             .child(destination)
             .when(can_smart_select, |el| {
                 el.child(switch(
@@ -900,12 +1043,16 @@ impl Shell {
         // Actions: the one link that leaves the drawer, and the primary download.
         let media = d.media_id;
         let actions = div()
+            .mt(px(layout::SPACE_MD))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(layout::SPACE_SM))
             .child(
-                btn_ghost(&theme, "Search the feed for this anime")
+                sized(btn_ghost(&theme, "Search the feed for this anime"))
+                    .px(px(8.0))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .child(icon(Icon::ArrowRight).size(px(14.0)))
                     .id("find-feed")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pages.torrents.find = None;
@@ -919,29 +1066,32 @@ impl Shell {
             )
             .child(div().flex_1())
             .child(
-                btn_primary(
+                sized(btn_primary(
                     &theme,
                     if n == 1 {
                         "Download 1 torrent".to_string()
                     } else {
                         format!("Download {n} torrents")
                     },
-                )
+                ))
                 .id("find-download")
-                .when(n == 0, |el| el.opacity(0.4))
+                .when(n == 0, |el| {
+                    el.opacity(0.45).cursor_default().hover(|s| s.opacity(0.45))
+                })
                 .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
             );
 
         // Results well: status and refresh on top, the list fills the remaining height.
         let well = div()
+            .mt(px(layout::SPACE_MD))
             .flex_1()
             .min_h(px(200.0))
             .flex()
             .flex_col()
             .rounded(px(layout::CARD_RADIUS))
             .border_1()
-            .border_color(hairline(0.08))
-            .bg(wash(0.02))
+            .border_color(theme.border)
+            .bg(theme.input_bg)
             .overflow_hidden()
             .child(well_header)
             .child(
@@ -955,17 +1105,32 @@ impl Shell {
             );
 
         let viewport = window.viewport_size();
+        // Sections split by hairlines (design: header, search, footer), not boxes in boxes.
         let card = dialog_card(&theme)
             .w(px(720.0))
             .h(viewport.height - px(96.0))
             .max_h(px(760.0))
+            .p_0()
+            .gap_0()
+            .overflow_hidden()
             .id("find-card")
             .child(header)
-            .child(query_row)
-            .child(filters)
-            .child(well)
-            .child(footer)
-            .child(actions);
+            .child(
+                section(&theme)
+                    .flex_1()
+                    .min_h_0()
+                    .py(px(layout::SPACE_LG))
+                    .child(query_row)
+                    .child(filters)
+                    .child(well),
+            )
+            .child(
+                section(&theme)
+                    .pt(px(layout::SPACE_MD))
+                    .pb(px(layout::SPACE_LG))
+                    .child(footer)
+                    .child(actions),
+            );
         Some(modal_dismissable(
             "find-modal",
             viewport,

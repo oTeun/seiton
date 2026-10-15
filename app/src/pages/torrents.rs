@@ -188,6 +188,35 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
     on_pick: impl Fn(&mut Shell, T, &mut Window, &mut Context<Shell>) + 'static,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    select_box_with(
+        theme,
+        open_key,
+        key,
+        width,
+        current,
+        options,
+        on_pick,
+        |theme, label, open| select_trigger(theme, label, open),
+        34.0,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+/// [`select_box`] with its own trigger (`trigger(theme, label, open)`); the popover
+/// opens `offset_y` px below the trigger's top.
+pub(crate) fn select_box_with<T: Clone + PartialEq + 'static>(
+    theme: &Theme,
+    open_key: Option<&str>,
+    key: impl Into<SharedString>,
+    width: f32,
+    current: &T,
+    options: Vec<(T, SharedString)>,
+    on_pick: impl Fn(&mut Shell, T, &mut Window, &mut Context<Shell>) + 'static,
+    trigger: impl FnOnce(&Theme, SharedString, bool) -> Div,
+    offset_y: f32,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let key: SharedString = key.into();
     let open = open_key == Some(key.as_ref());
     let label = options
@@ -198,7 +227,7 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
     let on_pick: PickFn<T> = std::rc::Rc::new(on_pick);
     let k2 = key.clone();
     let mut el = div().relative().w(px(width)).child(
-        select_trigger(theme, label, open)
+        trigger(theme, label, open)
             .id(ElementId::from(SharedString::from(format!("sel-{key}"))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let t = &mut this.pages.torrents;
@@ -232,7 +261,7 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
         el = el.child(float_top(
             SharedString::from(format!("self-{key}")),
             div().child(card),
-            34.0,
+            offset_y,
             cx,
         ));
     }

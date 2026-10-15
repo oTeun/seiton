@@ -1171,6 +1171,36 @@ fn query_item<'a>(state: &'a AppState, p: &'a Prepared) -> QueryItem<'a> {
     }
 }
 
+/// Keep the `items` that pass the LIST-13 terms of `query` no pill holds (#112). Search's
+/// results come from AniList filtered by the pills and the free text already.
+pub(crate) fn filter_terms(state: &AppState, query: &AnimeQuery, items: Vec<Item>) -> Vec<Item> {
+    let matcher = query.matcher();
+    if !matcher.has_terms() {
+        return items;
+    }
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let row = match &item {
+                Item::Listed(r) => Some(r.clone()),
+                Item::Remote(a) => state.row(a.id).cloned(),
+            };
+            let title = row
+                .as_ref()
+                .map_or_else(|| state.title_of(item.anime()), |r| r.title.clone());
+            let p = Prepared {
+                item,
+                row,
+                title,
+                next_on_disk: false,
+            };
+            matcher
+                .matches_terms(&query_item(state, &p))
+                .then_some(p.item)
+        })
+        .collect()
+}
+
 /// Filter and sort `items` by `query` locally (#107): the Anime List and Seasons.
 pub(crate) fn evaluate(
     state: &AppState,

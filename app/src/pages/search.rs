@@ -333,10 +333,11 @@ impl Shell {
 
     /// The results with their list state; the list scope filters them here (SRCH-01).
     pub(crate) fn search_items(&mut self, cx: &mut Context<Self>) -> Shown {
-        let scope = self.collection_query(Collection::Search, cx).list;
+        let query = self.collection_query(Collection::Search, cx);
+        let scope = query.list;
         let state = self.state.read(cx);
         let all = &self.pages.search.results;
-        let items = all
+        let items: Vec<Item> = all
             .iter()
             .filter(|a| {
                 scope.is_none_or(|s| s.matches(state.row(a.id).map(|r| r.entry.status.group())))
@@ -346,6 +347,8 @@ impl Shell {
                 None => Item::Remote(a.clone()),
             })
             .collect();
+        // Field terms without a pill (`score:>=8`, `eps:>12`) apply to the results here.
+        let items = super::collection::filter_terms(state, &query, items);
         Shown {
             items,
             total: all.len(),

@@ -1,4 +1,4 @@
-//! Spinner and skeleton placeholders.
+//! Spinner and skeleton placeholders (UI-09).
 
 use std::time::Duration;
 

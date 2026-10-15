@@ -1,7 +1,7 @@
 // Port of habari v0.1.12 (https://github.com/5rahim/habari), Copyright (c) 5rahim, GPL-3.0.
 // This file is a derivative work and is licensed under the GNU GPL v3 or later.
 
-//! Runs habari's golden test data (`test/data.json`, 218 cases) against the Rust port.
+//! Runs habari's golden test data (MATCH-02; `test/data.json`, 218 cases) against the Rust port.
 //!
 //! Every field of every case is compared; a failure prints a readable diff of all differing
 //! fields for all failing cases.

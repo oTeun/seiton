@@ -1,4 +1,4 @@
-//! Download pipeline, pure part (section 14): queue rows, ordering, destinations,
+//! Download pipeline, pure part (TOR-07/08, section 14): queue rows, ordering, destinations,
 //! `.torrent` validation, retry schedule and external client command lines.
 
 use crate::format::{FieldMap, replace};

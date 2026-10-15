@@ -1,4 +1,4 @@
-//! Motion: an exact CSS `cubic-bezier()` evaluator, Zeron's preset table, and
+//! Motion (UI-06): an exact CSS `cubic-bezier()` evaluator, Zeron's preset table, and
 //! element helpers over gpui's [`Animation`].
 //!
 //! gpui has no div scale transform at the pinned rev, so entrances approximate

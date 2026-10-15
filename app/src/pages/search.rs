@@ -1578,7 +1578,7 @@ impl Shell {
         body.child(foot)
     }
 
-    /// Cards view (redesign): cover with the average score and, when listed, the list status
+    /// Cards view (redesign, SRCH-03): cover with the average score and, when listed, the status
     /// and progress; format, episodes and studio under the title; ⋯ opens the context menu.
     fn search_card(
         &mut self,

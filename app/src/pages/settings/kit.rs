@@ -1,4 +1,4 @@
-//! The settings toolkit (#36): rows, cards and the [`Section`] builder every settings page is
+//! The settings toolkit (SET-GEN-01, #36): rows, cards and the [`Section`] builder each page is
 //! made of, plus the toggle, select and segmented controls bound to a `Settings` field. Other
 //! pages reuse [`setting_row`] and [`settings_card`] for their own key/value cards.
 

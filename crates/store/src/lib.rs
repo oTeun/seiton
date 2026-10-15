@@ -1,4 +1,4 @@
-//! seiton-store: SQLite source of truth (offline-first), the persistent sync queue, caches,
+//! seiton-store (DATA-01): SQLite source of truth (offline-first), the persistent queue, caches,
 //! and the settings/session JSON files. No network, no UI; all calls are synchronous.
 //!
 //! Time is always passed in as unix seconds (`now`) so behaviour is deterministic.

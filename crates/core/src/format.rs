@@ -1,4 +1,4 @@
-//! UI formatting rules (Taiga `gui/utils/format.cpp`). All pure; times are passed in.
+//! UI formatting rules (UI-14, Taiga `gui/utils/format.cpp`). All pure; times are passed in.
 
 use crate::date::{FuzzyDate, utc_today};
 use crate::enums::{AiringStatus, ListStatus, MediaFormat};

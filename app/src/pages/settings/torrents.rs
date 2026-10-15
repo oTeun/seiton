@@ -779,7 +779,7 @@ impl Shell {
                 .into_any_element(),
         );
 
-        // ---- downloads (11.2) ----
+        // ---- downloads (11.2, SET-TOR-02) ----
         let client = s.download.client;
         let client_sel = select_box(
             theme,

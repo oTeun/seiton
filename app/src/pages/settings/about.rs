@@ -1,4 +1,4 @@
-//! Settings > About: version, licence, data folder and the third-party notices (UI-15).
+//! Settings > About (SHELL-11): version, licence, data folder and the third-party notices (UI-15).
 //! The notices are embedded in the binary so they are available offline and in a bare exe.
 
 use gpui::{

@@ -1,4 +1,4 @@
-//! Popover cards, menu rows and the select/dropdown recipes.
+//! Popover cards, menu rows and the select/dropdown recipes (UI-07).
 
 use crate::typography::ui_size;
 use gpui::{

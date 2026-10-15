@@ -1,4 +1,4 @@
-//! seiton-core: pure data model and logic for Seiton (no IO, no async, no UI).
+//! seiton-core: pure data model (DATA-02) and logic for Seiton (no IO, no async, no UI).
 //!
 //! All "now"/"today" inputs are passed in explicitly (unix seconds, or a [`FuzzyDate`] in
 //! Japan time via [`jst_today`]) so every function here is deterministic and unit-testable.

@@ -1,4 +1,4 @@
-//! The examine pipeline (section 7): parse, identify, categorize, mark new episodes, run the
+//! The examine pipeline (TOR-02, section 7): parse, identify, categorize, mark new episodes, run
 //! two filter passes, apply the archive and sort by state. Pure and re-runnable on cached
 //! items.
 

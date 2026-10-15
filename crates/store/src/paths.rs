@@ -24,7 +24,7 @@ impl DataDirs {
         DataDirs { root: root.into() }
     }
 
-    /// Portable hook: if a `portable` marker file sits next to the executable, data lives in
+    /// DATA-06: if a `portable` marker file sits next to the executable, data lives in
     /// `<exe dir>/data`.
     pub fn portable_override(exe_dir: &Path) -> Option<PathBuf> {
         exe_dir

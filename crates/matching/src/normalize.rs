@@ -1,7 +1,7 @@
 // Port of Seanime (https://github.com/5rahim/seanime), Copyright (c) 5rahim, GPL-3.0.
 // This file is a derivative work and is licensed under the GNU GPL v3 or later.
 
-//! Title normalization and token helpers (port of `scanner/title_normalization.go`).
+//! Title normalization and token helpers (MATCH-06; port of `scanner/title_normalization.go`).
 
 use crate::comparison::{extract_season_number, ordinal_word_to_num};
 use crate::text::{atoi, go_lower, go_regex};

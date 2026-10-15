@@ -1,7 +1,7 @@
 // Port of Seanime (https://github.com/5rahim/seanime), Copyright (c) 5rahim, GPL-3.0.
 // This file is a derivative work and is licensed under the GNU GPL v3 or later.
 
-//! Episode assignment for matched files (port of `scanner/hydrator.go`).
+//! Episode assignment for matched files (MATCH-10; port of `scanner/hydrator.go`).
 //!
 //! Seanime fetches metadata and media trees from inside the hydrator. Here the data comes from
 //! an [`EpisodeData`] implementation, which the library layer backs with the offline caches

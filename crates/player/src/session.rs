@@ -69,7 +69,7 @@ impl PlayingEpisode {
     }
 }
 
-/// Taiga `decideUpdate` plus the ahead policy and confirmation option.
+/// NP-03, MATCH-13: Taiga `decideUpdate` plus the ahead policy and confirmation option.
 pub fn decide(
     ep: &PlayingEpisode,
     entry: Option<&ListEntry>,
@@ -115,7 +115,7 @@ pub fn decide(
     }
 }
 
-/// Session settings (SET-REC-03).
+/// Session settings (SET-REC-03): the NP-04 triggers (delay, player close, percent).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionConfig {
     /// Countdown before updating; `None` = no countdown (only the percent triggers),

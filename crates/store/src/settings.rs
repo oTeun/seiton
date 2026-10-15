@@ -1,4 +1,4 @@
-//! `settings.json` and `session.json`: serde structs whose every field has a default, so old
+//! `settings.json` and `session.json` (DATA-05): serde structs whose fields all default, so old
 //! or partial files load fine. Written atomically (temp file + rename).
 
 use crate::cache::CacheTtls;
@@ -14,6 +14,7 @@ pub struct AccountSettings {
     pub username: String,
     /// SET-ACC-02: automatic synchronization.
     pub sync_enabled: bool,
+    /// SYNC-09: synchronize once at startup.
     pub sync_at_startup: bool,
 }
 

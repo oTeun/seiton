@@ -418,7 +418,8 @@ enum CaptionSide {
 /// from the XDG settings portal off the UI thread and keeps current; without one
 /// we fall back to minimize, maximize, close on the right. Buttons the compositor
 /// cannot honour are dropped. Close is never forced back: a layout without it
-/// (`"appmenu:"`) is the user's choice, as in GTK apps.
+/// (`"appmenu:minimize"`) is the user's choice, as in GTK apps. A string with no
+/// valid buttons at all (`"appmenu:"`) does not parse, so it gets the default.
 fn caption_sides(
     layout: Option<WindowButtonLayout>,
     minimize: bool,
@@ -852,7 +853,7 @@ mod tests {
         // GNOME's default "appmenu:close"
         let close_only = layout([None; 3], [Some(Close), None, None]);
         assert_eq!(caption_sides(close_only, true, true), (vec![], vec![Close]));
-        // "appmenu:" hides them all.
+        // A layout with no buttons at all (set directly, not via the parser).
         assert_eq!(
             caption_sides(layout([None; 3], [None; 3]), true, true),
             (vec![], vec![])
@@ -876,6 +877,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn gnome_strings_parse_as_expected() {
+        // No valid buttons: gpui rejects the string, so the caller uses the default layout
+        // and the caption buttons still show. Pinned here so the "no buttons" claim stays honest.
+        assert!(WindowButtonLayout::parse("appmenu:").is_err());
         let parse = |s| WindowButtonLayout::parse(s).ok();
         assert_eq!(
             caption_sides(parse("appmenu:minimize,maximize,close"), true, true),

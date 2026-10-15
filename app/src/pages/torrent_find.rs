@@ -31,7 +31,7 @@ use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use super::quiet_label;
-use super::torrents::{caption, checkbox, read_input, select_box_with, set_input};
+use super::torrents::{MenuAnchor, caption, checkbox, read_input, select_box_with, set_input};
 use super::torrents_filters::new_input;
 use crate::nav::Page;
 use crate::shell::Shell;
@@ -121,6 +121,8 @@ fn provider_segment(theme: &Theme, label: SharedString, open: bool) -> gpui::Div
         .focus_visible(move |s| s.shadow(ring))
         .size_full()
         .rounded_r(px(layout::CONTROL_RADIUS - 1.0))
+        // Open, the menu hangs off this corner (MenuAnchor::Attached).
+        .when(open, |el| el.rounded_br(px(0.0)))
         .px(px(12.0))
         .flex()
         .flex_row()
@@ -586,6 +588,7 @@ impl Shell {
             .filter(|(_, _, s)| *s)
             .map(|(id, _, _)| id.clone())
             .collect();
+        let provider_open = !sources.is_empty() && open.as_deref() == Some("find-provider");
         let provider_sel = if sources.is_empty() {
             // An empty menu reads as broken; name the state instead (#103 item 1).
             div()
@@ -621,7 +624,7 @@ impl Shell {
                     this.run_find(false, cx);
                 },
                 provider_segment,
-                CONTROL_H,
+                MenuAnchor::Attached,
                 cx,
             )
         };
@@ -720,6 +723,7 @@ impl Shell {
             .gap(px(layout::SPACE_SM))
             .child(
                 field_frame(&theme)
+                    .when(provider_open, |el| el.rounded_br(px(0.0)))
                     .child(field_input(&theme, &d.query, layout::TEXT_FIELD))
                     .child(provider_sel),
             )

@@ -7,14 +7,22 @@ use gpui::{
     Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
+use crate::focus;
 use crate::frost::frosted;
 use crate::icons::{Icon, icon};
 use crate::theme::{Theme, hairline, layout, wash};
 
 /// The floating-menu surface: 1 px border, radius 12, inset 4, frosted.
 /// Pass the result through [`float`] (or [`crate::frost::frosted`]) when mounting.
+///
+/// The card is a keyboard menu scope (issue #14): when it opens, focus moves to its
+/// first row; Up/Down, Home and End move between rows, Tab stays inside, and focus
+/// returns to the opener when it closes (the app wires Esc to closing it).
 pub fn popover_card(theme: &Theme) -> Div {
     div()
+        .key_context(focus::MENU)
+        .on_key_down(focus::menu_keys)
+        .child(focus::scope_marker(focus::MENU))
         .border_1()
         .border_color(theme.border)
         .rounded(px(layout::CARD_RADIUS))
@@ -98,10 +106,11 @@ pub fn menu_list(id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 /// One menu row (gap 10, px 8, py 6, radius 7, 13 px). `active` paints the
-/// selected wash; otherwise hover does. The caller adds `.id(..)` and click.
+/// selected wash; otherwise hover does. The caller adds `.id(..)` and click, which
+/// makes the row a keyboard control ([`focus::menu_item`]).
 pub fn menu_row(theme: &Theme, active: bool) -> Div {
     let text = theme.text;
-    div()
+    focus::menu_item(div(), theme)
         .flex()
         .flex_row()
         .items_center()
@@ -164,7 +173,7 @@ pub fn date_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -
 }
 
 fn field_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool, glyph: Icon) -> Div {
-    div()
+    focus::control(div(), theme)
         .h(px(30.0))
         .px(px(10.0))
         .flex()

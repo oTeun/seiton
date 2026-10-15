@@ -468,6 +468,18 @@ impl TorrentsUi {
         }
     }
 
+    /// Esc on the Torrents page (#14): the open select or menu first, then the explain,
+    /// confirm and simulation dialogs. The filter, rule and profile editors keep their
+    /// Cancel button so Esc cannot drop typed edits; `ClearSearch` closes the Find drawer.
+    pub(crate) fn close_on_escape(&mut self) -> bool {
+        self.open.take().is_some()
+            || self.menu.take().is_some()
+            || self.col_menu.take().is_some()
+            || self.explain.take().is_some()
+            || self.confirm.take().is_some()
+            || self.autodl.close_simulation()
+    }
+
     /// A menu, dialog or the Find drawer is open over the feed. The table then ignores the
     /// keyboard, so Enter or an arrow cannot act on the row behind it (#7).
     fn overlay_open(&self) -> bool {

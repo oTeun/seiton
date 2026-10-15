@@ -405,6 +405,19 @@ impl Shell {
         });
     }
 
+    /// Esc closes the topmost menu or dialog that `ClearSearch` does not close itself
+    /// (#14): page popovers first, then dialogs. True when something closed.
+    pub(crate) fn close_overlay_on_escape(&mut self) -> bool {
+        let pages = &mut self.pages;
+        pages.score_open.take().is_some()
+            || pages.column_menu.take().is_some()
+            || pages.browser.menu.take().is_some()
+            || std::mem::take(&mut pages.fonts.open)
+            || pages.torrents.close_on_escape()
+            || pages.list.batch.take().is_some()
+            || self.confirm.take().is_some()
+    }
+
     /// Select an anime row and remember it for keyboard actions.
     pub(crate) fn select(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         if self.selected != Some(id) {

@@ -9,6 +9,7 @@ pub mod badge;
 pub mod button;
 pub mod calendar;
 pub mod dialog;
+pub mod focus;
 pub mod frost;
 pub mod fuzzy;
 pub mod icons;
@@ -37,5 +38,6 @@ pub fn init(cx: &mut App) {
     gpui_base::init(cx);
     typography::register_fonts(cx);
     input::init(cx);
+    focus::init(cx);
     Theme::dark().install(cx);
 }

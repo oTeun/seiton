@@ -1,5 +1,6 @@
 //! Buttons. Recipes return a plain [`Div`]; the caller adds `.id(..)` and
-//! `.on_click(..)`.
+//! `.on_click(..)`. With the id they are keyboard controls ([`crate::focus::control`]):
+//! Tab reaches them and Enter or Space clicks them.
 
 use crate::typography::ui_size;
 use gpui::{
@@ -10,8 +11,8 @@ use gpui::{
 use crate::icons::{Icon, icon};
 use crate::theme::{Theme, layout, wash};
 
-fn base_button() -> Div {
-    div()
+fn base_button(theme: &Theme) -> Div {
+    crate::focus::control(div(), theme)
         // Buttons keep their label on one line; rows shrink their text, not the button.
         .flex_none()
         .flex()
@@ -29,7 +30,7 @@ fn base_button() -> Div {
 /// Quiet text button: muted to bright text, hover wash.
 pub fn btn_ghost(theme: &Theme, label: impl Into<SharedString>) -> Div {
     let (muted, text) = (theme.text_muted, theme.text);
-    base_button()
+    base_button(theme)
         .text_color(muted)
         .hover(move |s| s.text_color(text).bg(crate::theme::ink(0.06)))
         .child(label.into())
@@ -37,7 +38,7 @@ pub fn btn_ghost(theme: &Theme, label: impl Into<SharedString>) -> Div {
 
 /// Primary call to action: light plate, near-black text.
 pub fn btn_primary(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    base_button()
+    base_button(theme)
         .bg(theme.solid)
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.on_solid)
@@ -47,7 +48,7 @@ pub fn btn_primary(theme: &Theme, label: impl Into<SharedString>) -> Div {
 
 /// Destructive action: muted red plate.
 pub fn btn_danger(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    base_button()
+    base_button(theme)
         .bg(theme.danger_strong)
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(gpui::white())
@@ -70,7 +71,8 @@ pub fn icon_button(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
         .occlude()
         .child(icon(glyph).text_color(muted))
         .when(enabled, |el| {
-            el.cursor_pointer()
+            crate::focus::control(el, theme)
+                .cursor_pointer()
                 .hover(move |s| s.bg(wash(0.11)).text_color(text))
         })
         .when(!enabled, |el| el.opacity(0.35))

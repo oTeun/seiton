@@ -82,7 +82,11 @@ pub fn pages() -> Vec<(Page, &'static str, Icon)> {
 /// are digit shortcuts better done by key).
 fn hidden_action(name: &str) -> bool {
     let short = name.strip_prefix(keymap::NAMESPACE).unwrap_or(name);
-    short == "ToggleCommandPalette" || short == "ClearSearch" || short.starts_with("Score")
+    short == "ToggleCommandPalette"
+        || short == "ClearSearch"
+        || short == "FocusNext"
+        || short == "FocusPrev"
+        || short.starts_with("Score")
 }
 
 fn action_glyph(name: &str) -> Icon {
@@ -350,6 +354,8 @@ impl Shell {
                 self.close_palette(window, cx);
                 true
             }
+            // The palette is modal: Tab must not move focus to the page behind it (#14).
+            "tab" => true,
             "enter" if plain => {
                 let items = self.palette_items(cx);
                 let active = self.palette.as_ref().map_or(0, |p| p.active);

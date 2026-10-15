@@ -429,6 +429,12 @@ impl Theme {
         }
     }
 
+    /// Keyboard focus ring (issue #14): the accent, which keeps 3:1 against the
+    /// panel in every appearance (see the `accent` contrast test).
+    pub fn focus_ring(&self) -> Hsla {
+        self.accent
+    }
+
     /// Soft translucent fill; see [`ink`].
     pub fn ink(&self, alpha: f32) -> Hsla {
         ink_for(self.appearance, alpha)
@@ -681,6 +687,20 @@ mod tests {
                     contrast(t.accent, t.bg) >= 3.0,
                     "{appearance:?} {accent:?} accent {}",
                     contrast(t.accent, t.bg)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn focus_ring_meets_non_text_contrast() {
+        // WCAG 1.4.11: a focus indicator needs 3:1 against what it sits on.
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            for accent in AccentColor::ALL {
+                let t = Theme::new(appearance, accent, Surface::Opaque);
+                assert!(
+                    contrast(t.focus_ring(), t.bg) >= 3.0,
+                    "{appearance:?} {accent:?}"
                 );
             }
         }

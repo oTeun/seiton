@@ -14,10 +14,10 @@ pub fn tab_bar() -> Div {
 }
 
 /// One tab: active tabs carry the selected wash and bright text. The caller adds
-/// `.id(..)` and click.
+/// `.id(..)` and click, which makes it a keyboard control ([`crate::focus::control`]).
 pub fn tab(theme: &Theme, label: impl Into<SharedString>, active: bool) -> Div {
     let text = theme.text;
-    div()
+    crate::focus::control(div(), theme)
         .px(px(10.0))
         .py(px(5.0))
         .rounded(px(layout::CONTROL_RADIUS + 2.0))

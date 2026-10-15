@@ -181,6 +181,11 @@ impl AutoDlUi {
             message: None,
         }
     }
+
+    /// Close the simulation results dialog (Esc, #14); true when it was open.
+    pub(crate) fn close_simulation(&mut self) -> bool {
+        self.simulation.take().is_some()
+    }
 }
 
 fn join(v: &[String], sep: &str) -> String {

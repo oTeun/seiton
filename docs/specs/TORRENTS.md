@@ -1901,7 +1901,7 @@ Used when `client == external`. Inputs: `file` = magnet URI or saved `.torrent` 
 | `utorrent` | `/directory`, `<path>`, `<file>` | normal |
 | other | log `Unknown BitTorrent client: {app_path}`; argv `[file]` | normal |
 
-`extra_args` (P2) are split shell-style and inserted before the final `<file>`. Hidden window = `CREATE_NO_WINDOW` on Windows, ignored elsewhere. Spawn errors -> `Torrent download error: {os error}`. On Windows a custom path pointing to a `.bat/.cmd` is run via `cmd /C`. No default custom path is preconfigured (D-3). The note in the settings page (11.2) lists the supported clients.
+`extra_args` (P2) are split shell-style and inserted before the final `<file>`. Hidden window = `CREATE_NO_WINDOW` on Windows, ignored elsewhere. Spawn errors -> `Torrent download error: {os error}`. On Windows a custom path pointing to a `.bat/.cmd` is spawned directly as well: std runs it through cmd.exe with every argument escaped (magnets contain `&`, `%`), and an argument it cannot escape is a spawn error (#53). No default custom path is preconfigured (D-3). The note in the settings page (11.2) lists the supported clients.
 
 ### 15.4 Client transfers panel and active count (P2, Seanime `torrent-list`)
 

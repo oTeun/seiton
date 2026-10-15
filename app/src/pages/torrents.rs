@@ -188,6 +188,44 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
     on_pick: impl Fn(&mut Shell, T, &mut Window, &mut Context<Shell>) + 'static,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    select_box_with(
+        theme,
+        open_key,
+        key,
+        width,
+        current,
+        options,
+        on_pick,
+        select_trigger,
+        MenuAnchor::Below(34.0),
+        cx,
+    )
+}
+
+/// Where a [`select_box_with`] menu opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MenuAnchor {
+    /// A free-standing card `offset_y` px below the trigger's top.
+    Below(f32),
+    /// Hung off the bottom edge of the field the trigger is fused into, sharing its outline:
+    /// no top border, square top corners, as wide as the trigger plus the field's right border.
+    Attached,
+}
+
+#[allow(clippy::too_many_arguments)]
+/// [`select_box`] with its own trigger (`trigger(theme, label, open)`), opening at `anchor`.
+pub(crate) fn select_box_with<T: Clone + PartialEq + 'static>(
+    theme: &Theme,
+    open_key: Option<&str>,
+    key: impl Into<SharedString>,
+    width: f32,
+    current: &T,
+    options: Vec<(T, SharedString)>,
+    on_pick: impl Fn(&mut Shell, T, &mut Window, &mut Context<Shell>) + 'static,
+    trigger: impl FnOnce(&Theme, SharedString, bool) -> Div,
+    anchor: MenuAnchor,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let key: SharedString = key.into();
     let open = open_key == Some(key.as_ref());
     let label = options
@@ -198,7 +236,7 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
     let on_pick: PickFn<T> = std::rc::Rc::new(on_pick);
     let k2 = key.clone();
     let mut el = div().relative().w(px(width)).child(
-        select_trigger(theme, label, open)
+        trigger(theme, label, open)
             .id(ElementId::from(SharedString::from(format!("sel-{key}"))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let t = &mut this.pages.torrents;
@@ -211,15 +249,30 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
             })),
     );
     if open {
-        let card = popover_card(theme)
+        let card = match anchor {
+            MenuAnchor::Below(_) => popover_card(theme).w(px(width.max(160.0))),
+            MenuAnchor::Attached => popover_card(theme)
+                .w(px(width + 1.0))
+                .border_t_0()
+                .border_color(theme.border_strong)
+                // The trigger's fill, so field and menu read as one control (frost keeps its glass).
+                .when(!theme.is_frost(), |el| el.bg(theme.surface_raised))
+                .rounded_none()
+                .rounded_b(px(layout::CONTROL_RADIUS)),
+        };
+        let card = card
             .id(ElementId::from(SharedString::from(format!("selm-{key}"))))
-            .w(px(width.max(160.0)))
             .max_h(px(320.0))
             .overflow_y_scroll()
             .children(options.into_iter().enumerate().map(|(i, (v, l))| {
                 let f = on_pick.clone();
                 let selected = &v == current;
                 select_row(theme, l, selected)
+                    // MENU_ITEM_RADIUS fits the 12 px card; the attached menu has the 6 px
+                    // control radius, so its rows are tighter too.
+                    .when(anchor == MenuAnchor::Attached, |el| {
+                        el.rounded(px(layout::CONTROL_RADIUS - 2.0))
+                    })
                     .id(ElementId::from(SharedString::from(format!(
                         "selo-{key}-{i}"
                     ))))
@@ -229,10 +282,17 @@ pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
                         cx.notify();
                     }))
             }));
+        // The float is laid out after the trigger, so its origin is the trigger's
+        // bottom-left corner and the offset is the gap below it.
+        let offset_y = match anchor {
+            MenuAnchor::Below(y) => y,
+            // Just under the field's bottom border, which serves as the card's top edge.
+            MenuAnchor::Attached => 1.0,
+        };
         el = el.child(float_top(
             SharedString::from(format!("self-{key}")),
             div().child(card),
-            34.0,
+            offset_y,
             cx,
         ));
     }

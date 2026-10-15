@@ -222,7 +222,12 @@ impl Shell {
     }
 
     /// Titlebar profile button with the "Go to my profile / stats" AniList links (NAV-11).
-    pub(crate) fn render_profile_button(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_profile_button(
+        &mut self,
+        theme: &Theme,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         const KEY: &str = "profile";
         let open = self.select_open == Some(KEY);
         let name = {
@@ -285,18 +290,23 @@ impl Shell {
             .pt(px(layout::TITLEBAR_TOP_PAD))
             .pr(px(6.0))
             .child(
-                seiton_ui::button::icon_button(theme, Icon::User, true)
-                    .id("titlebar-profile")
-                    .occlude()
-                    .tooltip(text_tooltip("AniList profile"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_open = if this.select_open == Some(KEY) {
-                            None
-                        } else {
-                            Some(KEY)
-                        };
-                        cx.notify();
-                    })),
+                crate::chrome::titlebar_button(
+                    theme,
+                    Icon::User,
+                    true,
+                    "titlebar-profile",
+                    window,
+                    cx,
+                )
+                .tooltip(text_tooltip("AniList profile"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.select_open = if this.select_open == Some(KEY) {
+                        None
+                    } else {
+                        Some(KEY)
+                    };
+                    cx.notify();
+                })),
             )
             .children(menu)
     }

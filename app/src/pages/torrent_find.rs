@@ -12,7 +12,7 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use seiton_core::AnimeId;
 use seiton_torrent::AnimeLookup as _;
 use seiton_torrent::download::FileSelection;
@@ -83,11 +83,15 @@ fn sized(button: gpui::Div) -> gpui::Div {
         .font_weight(gpui::FontWeight::SEMIBOLD)
 }
 
-/// The provider select's trigger, fused into the right end of the query field.
+/// The provider select's trigger, fused into the right end of the query field. The field
+/// clips its children, so the focus ring is drawn inset (an outer ring would be cut off).
 fn provider_segment(theme: &Theme, label: SharedString, open: bool) -> gpui::Div {
     let hover = theme.surface_raised_hover;
+    let ring = seiton_ui::focus::ring(theme, true);
     seiton_ui::focus::control(div(), theme)
+        .focus_visible(move |s| s.shadow(ring))
         .size_full()
+        .rounded_r(px(layout::CONTROL_RADIUS - 1.0))
         .px(px(12.0))
         .flex()
         .flex_row()
@@ -129,7 +133,12 @@ pub struct FindDrawer {
     provider: String,
     smart: bool,
     query: Entity<InputState>,
+    /// The query field's starting text (the anime's title). Searched as "no custom query"
+    /// so smart search keeps building its own season-aware title.
+    default_query: String,
     episode: Entity<InputState>,
+    /// Highest episode the stepper goes to; `None` when the count is unknown.
+    episode_max: Option<u32>,
     batch: bool,
     info: DownloadInfo,
     is_movie: bool,
@@ -158,6 +167,16 @@ struct FilesView {
     files: Result<Vec<TorrentFileEntry>, String>,
     /// Unchecked file indices (sent as `Deselect`).
     unchecked: Vec<u32>,
+}
+
+/// The typed query, or empty while it is still the prefilled title.
+fn custom_query(d: &FindDrawer, cx: &gpui::App) -> String {
+    let typed = d.query.read(cx).value().trim().to_string();
+    if typed == d.default_query.trim() {
+        String::new()
+    } else {
+        typed
+    }
 }
 
 fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
@@ -205,7 +224,8 @@ impl Shell {
             .first()
             .copied()
             .unwrap_or(view.last_watched + 1);
-        let batch = should_look_for_batches(&info, view.date_end, AppState::today());
+        let batch =
+            should_look_for_batches(&info, available.len(), view.date_end, AppState::today());
         let has_search = self
             .state
             .read(cx)
@@ -224,11 +244,8 @@ impl Shell {
             )
         };
         let title: SharedString = view.preferred_title.clone().into();
-        let query = {
-            use gpui::AppContext as _;
-            let t = title.clone();
-            cx.new(|cx| InputState::new(window, cx).placeholder(t))
-        };
+        // The title is real text, not a placeholder, so it can be edited instead of retyped.
+        let query = new_input(window, cx, &title);
         let episode_input = new_input(window, cx, &episode.to_string());
         // Query and episode searches are debounced by 500 ms (9.7).
         for input in [&query, &episode_input] {
@@ -245,7 +262,9 @@ impl Shell {
             provider,
             smart,
             query,
+            default_query: title.to_string(),
             episode: episode_input,
+            episode_max: view.episode_count.filter(|n| *n > 0),
             batch,
             is_movie: view.is_movie_or_single_episode(),
             info,
@@ -289,6 +308,24 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Episode stepper (buttons, Up/Down): move by `delta`, clamped to 1..=episodes (open
+    /// ended when the count is unknown), and search like typing does.
+    fn step_episode(&mut self, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.pages.torrents.find.as_ref() else {
+            return;
+        };
+        let current: i64 = d.episode.read(cx).value().trim().parse().unwrap_or(0);
+        let max = d.episode_max.map_or(i64::MAX, i64::from);
+        let next = (current + delta).clamp(1, max.max(1));
+        if next == current {
+            return;
+        }
+        let e = d.episode.clone();
+        set_input(&e, next.to_string(), window, cx);
+        self.debounce_find(cx);
+        cx.notify();
     }
 
     /// "Select files...": read the file list of the selected result's `.torrent`.
@@ -363,7 +400,7 @@ impl Shell {
             providers,
             smart: d.smart,
             options: SmartSearchOptions {
-                query: d.query.read(cx).value().trim().to_string(),
+                query: custom_query(d, cx),
                 batch: d.batch,
                 episode_number: d.episode.read(cx).value().trim().parse().unwrap_or(0),
                 ..SmartSearchOptions::default()
@@ -629,6 +666,44 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.run_find(false, cx))),
             );
 
+        // Episode stepper: ‹ n ›, Up/Down while the field has focus. The capture handlers
+        // run before the input's own (single-line, no-op) MoveUp/MoveDown.
+        let ep: u32 = d.episode.read(cx).value().trim().parse().unwrap_or(0);
+        let can_down = ep > 1;
+        let can_up = d.episode_max.is_none_or(|m| ep < m);
+        let step_btn =
+            |id: &'static str, glyph: Icon, enabled: bool, delta: i64| {
+                icon_button(&theme, glyph, enabled)
+                    .size(px(26.0))
+                    .id(id)
+                    .when(enabled, |el| {
+                        el.on_click(cx.listener(move |this, _, window, cx| {
+                            this.step_episode(delta, window, cx)
+                        }))
+                    })
+            };
+        let stepper = field_frame(&theme)
+            .flex_none()
+            .w(px(96.0))
+            .h(px(28.0))
+            .items_center()
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                cx.stop_propagation();
+                this.step_episode(1, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                cx.stop_propagation();
+                this.step_episode(-1, window, cx);
+            }))
+            .child(step_btn("find-ep-down", Icon::ChevronLeft, can_down, -1))
+            .child(
+                field_input(&theme, &d.episode, layout::TEXT_BODY)
+                    .px_0()
+                    .justify_center()
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
+            )
+            .child(step_btn("find-ep-up", Icon::ChevronRight, can_up, 1));
+
         // Filter row: smart search, then its episode and batch options.
         let filters = div()
             .mt(px(layout::SPACE_MD))
@@ -640,10 +715,11 @@ impl Shell {
             .when(d.smart, |el| {
                 el.child(
                     div()
+                        .flex_none()
                         .w(px(1.0))
                         .h(px(18.0))
-                        .mx(px(layout::SPACE_SM))
-                        .bg(theme.border),
+                        .mx(px(layout::SPACE_MD))
+                        .bg(theme.border_strong),
                 )
                 .child(
                     div()
@@ -654,13 +730,7 @@ impl Shell {
                         .mr(px(layout::SPACE_MD))
                         .text_size(ui_size(layout::TEXT_BODY))
                         .child("Episode")
-                        .child(
-                            field_frame(&theme)
-                                .flex_none()
-                                .w(px(64.0))
-                                .h(px(28.0))
-                                .child(field_input(&theme, &d.episode, layout::TEXT_BODY)),
-                        ),
+                        .child(stepper),
                 )
                 .child(switch(
                     "find-batch",
@@ -779,7 +849,7 @@ impl Shell {
             );
         // The empty state says what was searched and what to try next (issue #50).
         let empty = (!d.loading && d.error.is_none() && d.results.is_empty()).then(|| {
-            let typed = d.query.read(cx).value().trim().to_string();
+            let typed = custom_query(d, cx);
             let what = if !typed.is_empty() {
                 "No torrents found for this query".to_string()
             } else if d.smart && d.batch {
@@ -792,6 +862,8 @@ impl Shell {
             } else {
                 "No torrents found for this anime's title".to_string()
             };
+            // "All providers" is only offered with more than one search provider (review).
+            let all = all || sources.len() < 2;
             let hint = match (d.smart, d.batch, all) {
                 (true, true, false) => {
                     "Try turning Batch or Smart search off, or pick \u{201c}All providers\u{201d}."
@@ -1085,7 +1157,8 @@ impl Shell {
         let well = div()
             .mt(px(layout::SPACE_MD))
             .flex_1()
-            .min_h(px(200.0))
+            // Small enough that the footer still fits at the 900x600 minimum window.
+            .min_h(px(120.0))
             .flex()
             .flex_col()
             .rounded(px(layout::CARD_RADIUS))
@@ -1112,7 +1185,6 @@ impl Shell {
             .max_h(px(760.0))
             .p_0()
             .gap_0()
-            .overflow_hidden()
             .id("find-card")
             .child(header)
             .child(

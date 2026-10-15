@@ -607,13 +607,21 @@ pub fn download_info(a: &AnimeView, local_main_episodes: &[u32], offset: u32) ->
     info
 }
 
-/// Default of the drawer's Batch switch (`shouldLookForBatches`).
-pub fn should_look_for_batches(info: &DownloadInfo, end_date: FuzzyDate, today: FuzzyDate) -> bool {
+/// Default of the drawer's Batch switch (`shouldLookForBatches`). Off for shows still
+/// airing (`can_batch` needs FINISHED) and, unlike Seanime, when more than one episode is
+/// already downloaded (`downloaded` = local main episodes): the missing ones are then
+/// usually single episodes, not a whole season (D-43).
+pub fn should_look_for_batches(
+    info: &DownloadInfo,
+    downloaded: usize,
+    end_date: FuzzyDate,
+    today: FuzzyDate,
+) -> bool {
     let recent = match (end_date.to_days(), today.to_days()) {
         (Some(end), Some(now)) => now - 6 < end,
         _ => false,
     };
-    info.can_batch && !info.episodes_to_download.is_empty() && !recent
+    info.can_batch && !info.episodes_to_download.is_empty() && !recent && downloaded <= 1
 }
 
 /// SubsPlease "search": case-insensitive substring filter of the latest feed.
@@ -825,6 +833,31 @@ mod tests {
         assert_eq!(download_info(&a, &[], 0).episodes_to_download, [6, 7]);
         a.list_status = Some(ListStatus::Completed);
         assert_eq!(download_info(&a, &[], 0).episodes_to_download.len(), 7);
+    }
+
+    #[test]
+    fn batch_default() {
+        let mut a = AnimeView {
+            id: AnimeId(1),
+            status: Some(AiringStatus::Finished),
+            episode_count: Some(12),
+            date_end: FuzzyDate::new(2024, 3, 30),
+            ..Default::default()
+        };
+        let today = FuzzyDate::new(2026, 10, 15);
+        let batch = |a: &AnimeView, local: &[u32]| {
+            should_look_for_batches(&download_info(a, local, 0), local.len(), a.date_end, today)
+        };
+        assert!(batch(&a, &[]));
+        assert!(batch(&a, &[1]));
+        // More than one episode on disk: look for single episodes.
+        assert!(!batch(&a, &[1, 2]));
+        // Still airing, or ended less than a week ago.
+        a.status = Some(AiringStatus::Releasing);
+        assert!(!batch(&a, &[]));
+        a.status = Some(AiringStatus::Finished);
+        a.date_end = FuzzyDate::new(2026, 10, 12);
+        assert!(!batch(&a, &[]));
     }
 
     #[test]

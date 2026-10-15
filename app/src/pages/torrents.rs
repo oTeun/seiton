@@ -480,6 +480,17 @@ impl TorrentsUi {
             || self.autodl.close_simulation()
     }
 
+    /// Leaving the page: drop the overlays that `close_on_escape` would close, so Esc on
+    /// the next page does not act on one that is no longer drawn.
+    pub(crate) fn close_overlays(&mut self) {
+        self.open = None;
+        self.menu = None;
+        self.col_menu = None;
+        self.explain = None;
+        self.confirm = None;
+        self.autodl.close_simulation();
+    }
+
     /// A menu, dialog or the Find drawer is open over the feed. The table then ignores the
     /// keyboard, so Enter or an arrow cannot act on the row behind it (#7).
     fn overlay_open(&self) -> bool {

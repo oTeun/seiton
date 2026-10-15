@@ -246,6 +246,7 @@ impl Shell {
         let title: SharedString = view.preferred_title.clone().into();
         // The title is real text, not a placeholder, so it can be edited instead of retyped.
         let query = new_input(window, cx, &title);
+        let default_query = title.to_string();
         let episode_input = new_input(window, cx, &episode.to_string());
         // Query and episode searches are debounced by 500 ms (9.7).
         for input in [&query, &episode_input] {
@@ -262,7 +263,7 @@ impl Shell {
             provider,
             smart,
             query,
-            default_query: title.to_string(),
+            default_query,
             episode: episode_input,
             episode_max: view.episode_count.filter(|n| *n > 0),
             batch,

@@ -3,13 +3,13 @@
 
 use crate::clients::ClientFile;
 use crate::examine::{MatchingIdentifier, is_invalid_anime_type};
-use crate::model::{
-    AnimeView, MediaId, MyStatus, ParsedRelease, SeriesStatus, SeriesType, SnapshotLookup,
-};
+use crate::model::{AnimeView, MediaId, MyStatus, SeriesStatus, SeriesType, SnapshotLookup};
 use crate::repo::AnimePrefs;
 use seiton_core::{AiringStatus, Anime, AnimeUserSettings, FuzzyDate, ListEntry, TitleLanguage};
 use seiton_library::StoreEpisodeData;
-use seiton_matching::EpisodeData;
+use seiton_matching::{
+    EpisodeData, EpisodeMapping, Hydrator, LocalFile, MatchMedia, MediaContainer, TreeMedia,
+};
 use seiton_store::Store;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -146,38 +146,102 @@ impl StoreSnapshot {
     }
 }
 
-/// Mapping offset of a media from the cached AniZip document (0 when unknown).
-pub fn mapping_offset(store: &Store, id: MediaId) -> u32 {
+/// Cached AniZip mapping of a media, if any.
+fn cached_mapping(store: &Store, id: MediaId) -> Option<seiton_mapping::AnimeMapping> {
     store
         .mapping_get(id)
         .ok()
         .flatten()
         .and_then(|c| serde_json::from_value::<seiton_mapping::AnimeMapping>(c.data).ok())
-        .map_or(0, |m| seiton_library::episode_mapping(&m).offset())
 }
 
-/// Smart select (14.8, simplified analyzer): indices of files to deselect so only the main
-/// files of `wanted` episodes download. Episode numbers are read from the file names;
-/// absolute numbers are shifted by `offset`.
-pub fn smart_select(files: &[ClientFile], wanted: &[u32], offset: u32) -> Result<Vec<u32>, String> {
+/// Mapping offset of a media from the cached AniZip document (0 when unknown).
+pub fn mapping_offset(store: &Store, id: MediaId) -> u32 {
+    cached_mapping(store, id).map_or(0, |m| seiton_library::episode_mapping(&m).offset())
+}
+
+/// Episode data for the smart-select analyzer: the target media's mapping only (the forced
+/// hydrator never walks relation trees).
+pub struct AnalyzerData {
+    id: MediaId,
+    mapping: Option<EpisodeMapping>,
+}
+
+impl EpisodeData for AnalyzerData {
+    fn mapping(&self, id: MediaId) -> Option<EpisodeMapping> {
+        self.mapping.clone().filter(|_| id == self.id)
+    }
+    fn media_tree(&self, _: MediaId) -> Option<Vec<TreeMedia>> {
+        None
+    }
+}
+
+/// What the smart-select analyzer (14.8) needs about `id`, from the offline caches. An anime
+/// that is not cached analyzes with an unknown episode count (file numbers kept as-is).
+pub fn analyzer_media(store: &Store, id: Option<MediaId>) -> (MatchMedia, AnalyzerData) {
+    let id = id.unwrap_or_default();
+    let media = store
+        .get_anime(id)
+        .ok()
+        .flatten()
+        .map(|a| MatchMedia::from_anime(&a, None))
+        .unwrap_or_else(|| MatchMedia {
+            id,
+            ..Default::default()
+        });
+    let mapping = cached_mapping(store, id)
+        .filter(|m| !m.is_empty())
+        .map(|m| seiton_library::episode_mapping(&m));
+    (media, AnalyzerData { id, mapping })
+}
+
+/// Smart select (14.8, Seanime `SmartSelect` + `torrents/analyzer`): indices of the files to
+/// deselect so only the main files of `wanted` episodes download. Every video file is
+/// force-matched to `media` and hydrated, so NC/special files drop out and absolute numbers
+/// become season-relative through the mapping in `data`.
+pub fn smart_select(
+    files: &[ClientFile],
+    wanted: &[u32],
+    media: &MatchMedia,
+    data: &dyn EpisodeData,
+) -> Result<Vec<u32>, String> {
+    if media.is_movie() || media.episodes == Some(1) {
+        return Err("smart select is not supported for movies or single-episode series".into());
+    }
     if wanted.is_empty() {
         return Err("no episode numbers provided".into());
     }
+    let container = MediaContainer::new([media.clone()]);
+    let hydrator = Hydrator::new(&container, data).force_media_id(media.id);
     let mut main: Vec<(u32, u32)> = Vec::new();
     for f in files {
-        let name = f.path.rsplit(['/', '\\']).next().unwrap_or(&f.path);
-        if !seiton_matching::is_video_file(name) || seiton_matching::value_contains_nc(name) {
+        // Synthetic local file: the torrent-internal folders are its only folders.
+        let parts: Vec<&str> = f
+            .path
+            .split(['/', '\\'])
+            .filter(|p| !p.is_empty())
+            .collect();
+        let Some((name, dirs)) = parts.split_last() else {
+            continue;
+        };
+        if !seiton_matching::is_video_file(name) {
             continue;
         }
-        let p = ParsedRelease::parse(name);
-        if p.anime_type.iter().any(|t| is_invalid_anime_type(t)) || p.episode_numbers.len() != 1 {
+        // Seanime's NC patterns miss "ED1"/"OP2"; habari's anime type catches them (as in 7.4).
+        if seiton_parse::parse(name)
+            .anime_type
+            .iter()
+            .any(|t| is_invalid_anime_type(t))
+        {
             continue;
         }
-        let mut ep = p.episode_numbers[0];
-        if offset > 0 && ep > offset && !wanted.contains(&ep) {
-            ep -= offset;
+        let mut lf = LocalFile::from_parts(&f.path, name, dirs);
+        lf.media_id = Some(media.id); // ForceMatch
+        hydrator.hydrate_file(&mut lf);
+        // GetCorrespondingMainFiles
+        if lf.is_main() && lf.media_id == Some(media.id) && lf.metadata.episode >= 0 {
+            main.push((f.index, lf.metadata.episode as u32));
         }
-        main.push((f.index, ep));
     }
     let mut counts: HashMap<u32, usize> = HashMap::new();
     for (_, e) in &main {
@@ -196,7 +260,8 @@ pub fn smart_select(files: &[ClientFile], wanted: &[u32], offset: u32) -> Result
         .filter(|(_, e)| wanted.contains(e))
         .map(|(_, e)| *e)
         .collect();
-    if selected.is_empty() || found.len() < wanted.len() {
+    let distinct: HashSet<&u32> = wanted.iter().collect();
+    if selected.is_empty() || found.len() < distinct.len() {
         return Err("failed to select files, could not find the right season files".into());
     }
     Ok(files
@@ -209,22 +274,95 @@ pub fn smart_select(files: &[ClientFile], wanted: &[u32], offset: u32) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seiton_core::MediaFormat;
+    use seiton_matching::{FirstEpisode, NoEpisodeData};
 
-    #[test]
-    fn select_files() {
-        let f = |i: u32, p: &str| ClientFile {
+    fn f(i: u32, p: &str) -> ClientFile {
+        ClientFile {
             index: i,
             path: p.into(),
             size: 1,
-        };
+        }
+    }
+
+    fn tv(episodes: Option<u32>) -> MatchMedia {
+        MatchMedia {
+            id: MediaId(10),
+            romaji: "Example Show".into(),
+            format: Some(MediaFormat::Tv),
+            episodes,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn select_files() {
         let files = [
             f(0, "Show/[Seanime] Example Show - 01.mkv"),
             f(1, "Show/[Seanime] Example Show - NCOP.mkv"),
             f(2, "Show/[Seanime] Example Show - 02.mkv"),
             f(3, "Show/[Seanime] Example Show - 03.mkv"),
+            f(4, "Show/Example Show - 03.ass"),
         ];
-        assert_eq!(smart_select(&files, &[1, 3], 0).unwrap(), [1, 2]);
-        assert!(smart_select(&files, &[9], 0).is_err());
-        assert!(smart_select(&files, &[], 0).is_err());
+        let m = tv(Some(12));
+        assert_eq!(
+            smart_select(&files, &[1, 3], &m, &NoEpisodeData).unwrap(),
+            [1, 2, 4]
+        );
+        assert!(smart_select(&files, &[9], &m, &NoEpisodeData).is_err());
+        assert!(smart_select(&files, &[], &m, &NoEpisodeData).is_err());
+        // Unknown episode count: file numbers as-is.
+        assert_eq!(
+            smart_select(&files, &[2, 2], &tv(None), &NoEpisodeData).unwrap(),
+            [0, 1, 3, 4]
+        );
+    }
+
+    #[test]
+    fn analyzer_drops_specials_and_rejects_movies() {
+        let files = [
+            f(0, "Batch/[G] Example Show - 01 [1080p].mkv"),
+            f(1, "Batch/[G] Example Show - 02 [1080p].mkv"),
+            f(2, "Batch/Extras/[G] Example Show - OVA 01 [1080p].mkv"),
+            f(3, "Batch/[G] Example Show - ED1 [1080p].mkv"),
+        ];
+        // The OVA's "01" is not episode 1.
+        assert_eq!(
+            smart_select(&files, &[1], &tv(Some(12)), &NoEpisodeData).unwrap(),
+            [1, 2, 3]
+        );
+        let movie = MatchMedia {
+            format: Some(MediaFormat::Movie),
+            ..tv(Some(1))
+        };
+        assert!(
+            smart_select(&files, &[1], &movie, &NoEpisodeData)
+                .unwrap_err()
+                .contains("not supported")
+        );
+    }
+
+    #[test]
+    fn absolute_numbers_follow_the_mapping() {
+        // Season 2 (12 episodes) numbered 13-24 in the batch, AniZip: S2E1 = absolute 13.
+        let files: Vec<ClientFile> = (13..=24)
+            .map(|n| f(n - 13, &format!("S2/[G] Example Show - {n} [1080p].mkv")))
+            .collect();
+        let data = AnalyzerData {
+            id: MediaId(10),
+            mapping: Some(EpisodeMapping {
+                main_episode_count: 12,
+                first_episode: Some(FirstEpisode {
+                    episode_number: 1,
+                    absolute_episode_number: 13,
+                    air_date: None,
+                }),
+                specials: vec![],
+            }),
+        };
+        let unwanted = smart_select(&files, &[1, 2], &tv(Some(12)), &data).unwrap();
+        assert_eq!(unwanted, (2..12).collect::<Vec<u32>>());
+        // Without the mapping the absolute numbers cannot be placed.
+        assert!(smart_select(&files, &[1, 2], &tv(Some(12)), &NoEpisodeData).is_err());
     }
 }

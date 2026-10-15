@@ -268,6 +268,11 @@ pub(crate) fn select_box_with<T: Clone + PartialEq + 'static>(
                 let f = on_pick.clone();
                 let selected = &v == current;
                 select_row(theme, l, selected)
+                    // MENU_ITEM_RADIUS fits the 12 px card; the attached menu has the 6 px
+                    // control radius, so its rows are tighter too.
+                    .when(anchor == MenuAnchor::Attached, |el| {
+                        el.rounded(px(layout::CONTROL_RADIUS - 2.0))
+                    })
                     .id(ElementId::from(SharedString::from(format!(
                         "selo-{key}-{i}"
                     ))))

@@ -285,6 +285,9 @@ impl Shell {
         let query = new_input(window, cx, &title);
         let default_query = title.to_string();
         let episode_input = new_input(window, cx, &episode.to_string());
+        // Centre the number between the stepper's arrows; the row's justify_center only
+        // centres the input box, not the text drawn inside it.
+        episode_input.update(cx, |i, cx| i.set_text_align(gpui::TextAlign::Center, cx));
         // Query and episode searches are debounced by 500 ms (9.7).
         for input in [&query, &episode_input] {
             cx.subscribe(input, |this, _, ev: &InputEvent, cx| {

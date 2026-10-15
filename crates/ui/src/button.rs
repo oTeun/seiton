@@ -75,3 +75,24 @@ pub fn icon_button(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
         })
         .when(!enabled, |el| el.opacity(0.35))
 }
+
+/// [`icon_button`] whose wash fades in and out (Zeron's hover fade) instead of
+/// switching instantly. `hover` is the eased amount from
+/// [`crate::hover::hover_amount`]; the caller keys the element and attaches
+/// [`crate::hover::hover_listener`] with the same key.
+pub fn icon_button_faded(theme: &Theme, glyph: Icon, enabled: bool, hover: f32) -> Div {
+    use crate::hover::{blend, fade_wash};
+    let t = if enabled { hover } else { 0.0 };
+    div()
+        .size(px(24.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(layout::CONTROL_RADIUS))
+        .occlude()
+        .bg(fade_wash(wash(0.11), t))
+        .child(icon(glyph).text_color(blend(theme.text_muted, theme.text, t)))
+        .when(enabled, |el| el.cursor_pointer())
+        .when(!enabled, |el| el.opacity(0.35))
+}

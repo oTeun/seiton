@@ -11,6 +11,7 @@ pub mod calendar;
 pub mod dialog;
 pub mod frost;
 pub mod fuzzy;
+pub mod hover;
 pub mod icons;
 pub mod input;
 pub mod loader;

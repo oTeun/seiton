@@ -61,15 +61,18 @@ mod imp {
     pub(super) fn status_from_level(
         level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT,
     ) -> Option<NetworkStatus> {
-        match level {
-            NetworkConnectivityLevelHintInternetAccess
-            | NetworkConnectivityLevelHintConstrainedInternetAccess => {
-                Some(NetworkStatus::Connected)
-            }
-            NetworkConnectivityLevelHintNone | NetworkConnectivityLevelHintLocalAccess => {
-                Some(NetworkStatus::Disconnected)
-            }
-            _ => None,
+        // `==` rather than `match`: matching on the windows-sys constants trips
+        // `non_upper_case_globals` under `clippy -D warnings`.
+        if level == NetworkConnectivityLevelHintInternetAccess
+            || level == NetworkConnectivityLevelHintConstrainedInternetAccess
+        {
+            Some(NetworkStatus::Connected)
+        } else if level == NetworkConnectivityLevelHintNone
+            || level == NetworkConnectivityLevelHintLocalAccess
+        {
+            Some(NetworkStatus::Disconnected)
+        } else {
+            None
         }
     }
 

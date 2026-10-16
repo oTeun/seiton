@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_anilist::SearchParams;
 use seiton_core::format::{airing_status_name, format_name, season_name};
@@ -333,11 +333,10 @@ impl Shell {
 
     /// The results with their list state; the list scope filters them here (SRCH-01).
     pub(crate) fn search_items(&mut self, cx: &mut Context<Self>) -> Shown {
-        let query = self.collection_query(Collection::Search, cx);
-        let scope = query.list;
+        let scope = self.collection_query(Collection::Search, cx).list;
         let state = self.state.read(cx);
         let all = &self.pages.search.results;
-        let items: Vec<Item> = all
+        let items = all
             .iter()
             .filter(|a| {
                 scope.is_none_or(|s| s.matches(state.row(a.id).map(|r| r.entry.status.group())))
@@ -347,8 +346,6 @@ impl Shell {
                 None => Item::Remote(a.clone()),
             })
             .collect();
-        // Field terms without a pill (`score:>=8`, `eps:>12`) apply to the results here.
-        let items = super::collection::filter_terms(state, &query, items);
         Shown {
             items,
             total: all.len(),
@@ -469,7 +466,21 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let e = self.pages.search.error.clone()?;
+        let Some(e) = self.pages.search.error.clone() else {
+            // Field terms no pill holds filter only local collections (LIST-13, #112).
+            let terms = self.collection_query(Collection::Search, cx).field_terms();
+            return (!terms.is_empty()).then(|| {
+                notice_chip(
+                    theme,
+                    true,
+                    format!(
+                        "Search ignores {}. These filter only the Anime List and Seasons.",
+                        terms.join(" ")
+                    ),
+                )
+                .into_any_element()
+            });
+        };
         Some(
             notice_chip(theme, false, e)
                 .child(div().flex_1())
@@ -596,11 +607,15 @@ impl Shell {
                 "Every match on this computer",
             ))
         } else if st.has_next {
-            foot.child(format!("Showing {shown}")).child(
-                btn_ghost(theme, format!("Load {PER_PAGE} more"))
-                    .id("search-load-more")
-                    .on_click(cx.listener(|this, _, _, cx| this.load_more_results(cx))),
-            )
+            // Under an empty state (everything loaded is filtered out) only the button shows.
+            foot.when(shown > 0, |el| el.child(format!("Showing {shown}")))
+                .child(
+                    btn_ghost(theme, format!("Load {PER_PAGE} more"))
+                        .id("search-load-more")
+                        .on_click(cx.listener(|this, _, _, cx| this.load_more_results(cx))),
+                )
+        } else if shown == 0 {
+            foot
         } else {
             foot.child(if shown == 1 {
                 "1 result".to_string()

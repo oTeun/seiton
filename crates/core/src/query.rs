@@ -577,6 +577,16 @@ impl AnimeQuery {
             .to_string()
     }
 
+    /// The field terms no pill holds (`score:>=8`, `eps:>12`), as typed. Search sends only the
+    /// pills and the free text to AniList and names these as ignored (#112).
+    pub fn field_terms(&self) -> Vec<String> {
+        tokenize(&self.resolved().text)
+            .into_iter()
+            .filter(|t| !t.is_empty() && ListFilter::parse_term(t).is_some())
+            .map(|t| requote(&t))
+            .collect()
+    }
+
     /// A pre-parsed matcher for fast local filtering (1000 entries per keystroke).
     pub fn matcher(&self) -> QueryMatcher {
         let query = self.resolved();
@@ -704,18 +714,6 @@ impl QueryMatcher {
             || item
                 .names()
                 .any(|name| fuzzy_match(&self.text, name).is_some())
-    }
-
-    /// Whether the query has LIST-13 terms no pill holds (`score:>=8`, `eps:>12`, `note:`).
-    pub fn has_terms(&self) -> bool {
-        !self.terms.is_empty()
-    }
-
-    /// Only those terms (#112): AniList gets the pills and the free text but cannot apply
-    /// them, so Search filters its results with this instead of dropping the terms.
-    pub fn matches_terms(&self, item: &QueryItem<'_>) -> bool {
-        let fi = item.filter_item();
-        self.terms.iter().all(|t| t.matches(&fi))
     }
 
     /// Free-text relevance for [`SortKey::Relevance`]: higher is better (an exact title beats a
@@ -1041,25 +1039,14 @@ mod tests {
     }
 
     #[test]
-    fn terms_without_a_pill_stay_for_local_filtering() {
-        // Search sends only the pills and the free text to AniList; `score:` (the user's own
-        // score) has no pill, so the matcher keeps it for the results.
-        let query = q("frieren score:>=8 genre:action");
-        let resolved = query.resolved();
-        assert_eq!(resolved.genres, vec!["Action".to_string()]);
+    fn field_terms_are_what_no_pill_holds() {
+        // Search lifts `genre:` into a pill and sends "frieren"; `score:` and `eps:` are left.
+        let query = q("frieren score:>=8 genre:action eps:>12");
+        assert_eq!(query.resolved().genres, vec!["Action".to_string()]);
         assert_eq!(query.free_text(), "frieren");
-        let m = query.matcher();
-        assert!(m.has_terms());
-        let a = aot();
-        let mut scored = entry(16498, ListStatus::Completed);
-        scored.score = 90;
-        let mut low = entry(16498, ListStatus::Completed);
-        low.score = 60;
-        assert!(m.matches_terms(&item(&a, Some(&scored))));
-        assert!(!m.matches_terms(&item(&a, Some(&low))));
-        // Not on the list: no score, so it does not pass `score:>=8`.
-        assert!(!m.matches_terms(&item(&a, None)));
-        assert!(!q("frieren genre:action").matcher().has_terms());
+        assert_eq!(query.field_terms(), vec!["score:>=8", "eps:>12"]);
+        assert!(q("frieren genre:action").field_terms().is_empty());
+        assert!(q("").field_terms().is_empty());
     }
 
     fn q(text: &str) -> AnimeQuery {

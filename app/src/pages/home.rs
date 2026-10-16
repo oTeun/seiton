@@ -4,14 +4,13 @@
 
 use seiton_ui::typography::ui_size;
 use std::cmp::Reverse;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _, px, relative,
+    AnyElement, ClickEvent, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
+    MouseDownEvent, ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, div, img, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px, relative,
 };
 use seiton_core::format::format_relative_time;
 use seiton_core::{Anime, AnimeId, ListGroup, ListStatus};
@@ -19,10 +18,13 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
 
+use super::anime_item::ItemScope;
+use super::cards::{CardSpec, Foot};
 use super::section_title;
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
+use seiton_ui::anime::{RowSlots, anime_row};
 
 /// Continue watching keeps this many shows (NP-11).
 const SHELF_LIMIT: usize = 20;
@@ -31,7 +33,6 @@ const HERO_H: f32 = 268.0;
 const HERO_POSTER_W: f32 = 120.0;
 const DONE_LIMIT: usize = 8;
 const DONE_ROW_W: f32 = 300.0;
-const DONE_THUMB_W: f32 = 34.0;
 
 /// One Continue watching show, read from the store before any element is built.
 struct Watch {
@@ -43,15 +44,12 @@ struct Watch {
     next: u32,
     /// The next episode's file is in the library (LIBR-05).
     next_on_disk: bool,
-    /// A change to this entry waits in the update queue.
-    queued: bool,
     playing: bool,
 }
 
 /// One recently completed show.
 struct Done {
     id: AnimeId,
-    title: SharedString,
     /// "Finished 2 Oct 2026", or "Completed" when the date is unknown.
     when: SharedString,
     score: SharedString,
@@ -112,7 +110,6 @@ impl Shell {
             .filter(|h| h.time >= week_ago && h.episode.is_some())
             .count();
         let queue = state.services.store.queue_list().unwrap_or_default();
-        let queued: HashSet<AnimeId> = queue.iter().map(|q| q.anime_id).collect();
 
         let mut rows: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
         rows.sort_by_key(|r| Reverse(r.entry.updated_at));
@@ -131,7 +128,6 @@ impl Shell {
                     total,
                     next,
                     next_on_disk: !finished && state.available_episodes(id).contains(&next),
-                    queued: queued.contains(&id),
                     playing: super::list_library::is_playing(state, id),
                 }
             })
@@ -159,7 +155,6 @@ impl Shell {
                 let date = r.entry.completed_at.display("");
                 Done {
                     id: r.anime.id,
-                    title: r.title.clone(),
                     when: if date.is_empty() {
                         "Completed".into()
                     } else {
@@ -315,7 +310,7 @@ impl Shell {
                 hero_button("Find torrents", Some(Icon::Magnet), true)
                     .id("home-find-torrents")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_find_torrents(id, window, cx);
+                        this.open_find_torrents(id, None, window, cx);
                     })),
             )
         } else {
@@ -366,7 +361,15 @@ impl Shell {
                     .items_end()
                     .gap(px(28.0))
                     .p(px(32.0))
-                    .child(poster(theme, "home-up-next-poster", cover, HERO_POSTER_W))
+                    // The poster opens the anime page like every other cover (#104).
+                    .child(
+                        div()
+                            .id("home-up-next-cover")
+                            .flex_none()
+                            .cursor_pointer()
+                            .child(poster(theme, "home-up-next-poster", cover, HERO_POSTER_W))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
+                    )
                     .child(text),
             )
             .on_mouse_down(
@@ -451,104 +454,20 @@ impl Shell {
         section.child(shelf)
     }
 
-    /// A shelf poster with progress along its bottom edge and a "New" badge when the next
-    /// episode is on disk. Click opens the anime page; right-click opens the list menu.
+    /// A shelf card (#109): the shared poster card with progress along its foot and the
+    /// "New" badge when the next episode is on disk. The shared click rules apply (#104).
     fn shelf_card(&mut self, theme: &Theme, w: &Watch, cx: &mut Context<Self>) -> AnyElement {
-        let id = w.id;
-        let anime = self.state.read(cx).row(id).map(|r| r.anime.clone());
-        let source = anime.and_then(|a| self.poster_of(&a, cx));
-        let cover = div()
-            .relative()
-            .rounded(px(SHELF_W * 0.06))
-            .overflow_hidden()
-            .child(poster(
-                theme,
-                ElementId::from(SharedString::from(format!("cw-poster-{}", id.0))),
-                source,
-                SHELF_W,
-            ))
-            .when(w.next_on_disk, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(6.0))
-                        .right(px(6.0))
-                        .px(px(7.0))
-                        .rounded_full()
-                        .bg(theme.accent_strong)
-                        .text_color(theme.on_accent)
-                        .text_size(ui_size(layout::TEXT_TINY))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("New"),
-                )
-            })
-            .when(w.playing, |el| {
-                el.child(super::list_library::playing_badge(theme))
-            })
-            .when_some(w.ratio(), |el, ratio| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(px(4.0))
-                        .bg(gpui::black().opacity(0.45))
-                        .child(div().h_full().w(relative(ratio)).bg(theme.accent)),
-                )
-            });
-        let caption = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.text_faint)
-            .child(w.caption())
-            // Offline is normal: an unsent change is a grey cloud, never a warning.
-            .when(w.queued, |el| {
-                el.child(
-                    icon(Icon::Cloud)
-                        .size(px(12.0))
-                        .text_color(theme.text_muted),
-                )
-            });
-        div()
-            .id(ElementId::from(SharedString::from(format!("cw-{}", id.0))))
-            .w(px(SHELF_W))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .child(cover)
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .line_height(ui_size(17.0))
-                    // Two lines, always: captions line up along the shelf.
-                    .h(ui_size(34.0))
-                    .overflow_hidden()
-                    .child(w.title.clone()),
-            )
-            .child(caption)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.select(id, cx);
-                this.open_details(id, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.open_menu(
-                        ContextMenu {
-                            anime: id,
-                            position: ev.position,
-                        },
-                        cx,
-                    )
-                }),
-            )
-            .into_any_element()
+        let Some(anime) = self.state.read(cx).row(w.id).map(|r| r.anime.clone()) else {
+            return div().into_any_element();
+        };
+        let spec = CardSpec {
+            key: "home-shelf",
+            width: SHELF_W,
+            caption: w.caption().into(),
+            foot: Foot::Progress,
+            steps: false,
+        };
+        self.anime_card_item(theme, &anime, &spec, ItemScope::Plain, cx)
     }
 
     /// Recently completed: compact rows in columns, with the score as plain text.
@@ -577,52 +496,24 @@ impl Shell {
             )
     }
 
+    /// A Recently completed row (#109): the shared row with the finish date below the
+    /// title and the score after it.
     fn done_row(&mut self, theme: &Theme, d: &Done, cx: &mut Context<Self>) -> AnyElement {
         let id = d.id;
-        let anime = self.state.read(cx).row(id).map(|r| r.anime.clone());
-        let source = anime.and_then(|a| self.poster_of(&a, cx));
-        div()
-            .id(ElementId::from(SharedString::from(format!(
-                "done-{}",
-                id.0
-            ))))
-            .w(px(DONE_ROW_W))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(14.0))
-            .px(px(6.0))
-            .py(px(8.0))
-            .rounded(px(8.0))
-            .cursor_pointer()
-            .hover(|s| s.bg(ink(0.06)))
-            .child(poster(
-                theme,
-                ElementId::from(SharedString::from(format!("done-poster-{}", id.0))),
-                source,
-                DONE_THUMB_W,
-            ))
-            .child(
+        let Some(anime) = self.state.read(cx).row(id).map(|r| r.anime.clone()) else {
+            return div().into_any_element();
+        };
+        let m = self.row_model(&anime, "home-done", ItemScope::Plain, (6.0, 6.0), cx);
+        let slots = RowSlots {
+            check: None,
+            subline: Some(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .truncate()
-                            .child(d.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(d.when.clone()),
-                    ),
-            )
-            .child(
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(d.when.clone())
+                    .into_any_element(),
+            ),
+            trailing: Some(
                 div()
                     .flex_none()
                     .text_size(ui_size(layout::TEXT_SMALL))
@@ -631,24 +522,19 @@ impl Shell {
                     } else {
                         theme.text_faint
                     })
-                    .child(d.score.clone()),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.select(id, cx);
-                this.open_details(id, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.open_menu(
-                        ContextMenu {
-                            anime: id,
-                            position: ev.position,
-                        },
-                        cx,
-                    )
-                }),
-            )
+                    .child(d.score.clone())
+                    .into_any_element(),
+            ),
+            cells: Vec::new(),
+            preview: Some(self.preview_fn(id, cx)),
+            title_tip: None,
+        };
+        let row = Self::item_events(anime_row(theme, &m, slots), id, ItemScope::Plain, cx);
+        div()
+            .w(px(DONE_ROW_W))
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .child(row)
             .into_any_element()
     }
 

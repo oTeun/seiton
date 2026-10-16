@@ -1,0 +1,1428 @@
+//! The collection view (#111): one page frame for every collection of anime (the Anime List,
+//! Search and Seasons). A filter bar limited by what the source supports, the sort with its
+//! direction, columns in table mode and the view switch; virtualised cards, table rows or
+//! details tiles with an optional group-by (SEAS-03); the selection with its batch bar and
+//! keyboard focus (#104); empty and offline states. Each collection keeps its query, view,
+//! group-by and columns in session.json.
+//!
+//! Pages supply what differs ([`Shell::collection_items`], the header above the toolbar, their
+//! own empty states and the footer); everything else is shared.
+
+mod columns;
+mod filters;
+mod table;
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _, ListAlignment,
+    ListState, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, list, point,
+    prelude::FluentBuilder as _, px,
+};
+use seiton_core::format::format_name;
+use seiton_core::preview::episodes_label;
+use seiton_core::query::{
+    AnimeQuery, Capabilities, GroupBy, ListScope, QueryField, QueryItem, Sort, SortKey, group_items,
+};
+use seiton_core::{Anime, AnimeId, ListGroup, MediaFormat};
+use seiton_store::settings::{ColumnState, Session, ViewMode};
+use seiton_ui::anime::{CARD_W, DETAILS_W, anime_details, card_height};
+use seiton_ui::button::btn_ghost;
+use seiton_ui::icons::{Icon, icon};
+use seiton_ui::theme::{Theme, hairline, layout};
+use seiton_ui::typography::ui_size;
+
+pub(crate) use columns::Column;
+use columns::{ColumnLayout, ColumnSet};
+pub(crate) use filters::{tag_field, tool_button};
+
+use super::anime_item::{Collection, ItemScope};
+use super::cards::{CardSpec, Foot, next_episode_day};
+use super::empty_state;
+use super::list_actions::{BatchInput, MenuSub};
+use crate::nav::Page;
+use crate::shell::{ContextMenu, Shell};
+use crate::state::{AppState, Row};
+
+/// Page margin left and right of the header, toolbar and cards.
+pub(crate) const PAGE_X: f32 = 36.0;
+/// Table rows: the checkbox column sits a little left of the page margin.
+const ROW_PL: f32 = 30.0;
+const CARD_GAP: f32 = 26.0;
+const CARD_ROW_GAP: f32 = 32.0;
+const DETAILS_GAP_X: f32 = 20.0;
+const DETAILS_GAP_Y: f32 = 16.0;
+
+/// The local list without the list scope: the Anime List's tabs choose the status (a preset
+/// with counts, #111).
+const LIST_CAPS: Capabilities = Capabilities {
+    fields: &[
+        QueryField::Text,
+        QueryField::Format,
+        QueryField::Status,
+        QueryField::Season,
+        QueryField::Genre,
+        QueryField::Tag,
+        QueryField::MinScore,
+        QueryField::OnDisk,
+    ],
+    sorts: &SortKey::ALL,
+};
+
+/// A season chart, evaluated locally (#113): the stepper picks the season and AniList's
+/// season lists hold no adult titles, so neither has a pill.
+const SEASONS_CAPS: Capabilities = Capabilities {
+    fields: &[
+        QueryField::Text,
+        QueryField::List,
+        QueryField::Format,
+        QueryField::Status,
+        QueryField::Genre,
+        QueryField::Tag,
+        QueryField::MinScore,
+        QueryField::OnDisk,
+    ],
+    sorts: &[
+        SortKey::Relevance,
+        SortKey::Title,
+        SortKey::Popularity,
+        SortKey::Average,
+        SortKey::Season,
+        SortKey::Episodes,
+        SortKey::Type,
+        SortKey::Duration,
+    ],
+};
+
+/// One anime in a collection: a list row, or an anime the list may not hold.
+#[derive(Clone)]
+pub(crate) enum Item {
+    Listed(Arc<Row>),
+    Remote(Arc<Anime>),
+}
+
+impl Item {
+    pub fn anime(&self) -> &Anime {
+        match self {
+            Item::Listed(r) => &r.anime,
+            Item::Remote(a) => a,
+        }
+    }
+
+    pub fn id(&self) -> AnimeId {
+        self.anime().id
+    }
+}
+
+/// What a page shows: the items after its filters, in order, and how many there were before.
+pub(crate) struct Shown {
+    pub items: Vec<Item>,
+    pub total: usize,
+}
+
+/// What resets the scroll position when it changes.
+#[derive(Clone, PartialEq)]
+struct Shape {
+    page: Page,
+    view: ViewMode,
+    per_line: usize,
+    group_by: Option<GroupBy>,
+    query: AnimeQuery,
+}
+
+/// Query, view and scroll state of one collection (in `PageState`).
+#[derive(Default)]
+pub(crate) struct CollectionView {
+    /// Filters and sort. The text is the global search box's, set when drawn.
+    pub query: AnimeQuery,
+    pub view: ViewMode,
+    pub group_by: Option<GroupBy>,
+    /// The sort picked before text was typed into Search, restored when the text goes.
+    browse_sort: Option<Sort>,
+    loaded: bool,
+    list: Option<ListState>,
+    shape: Option<Shape>,
+    /// The line each shown item sits on, for the keyboard (#104).
+    item_line: Vec<usize>,
+    /// Index of the first item of each card or details line.
+    line_start: Vec<usize>,
+    /// Items shown and before the filters, as last drawn.
+    counts: (usize, usize),
+}
+
+/// Every collection's view, indexed like [`Collection`].
+#[derive(Default)]
+pub(crate) struct Views([CollectionView; 4]);
+
+impl Views {
+    pub fn get(&self, c: Collection) -> &CollectionView {
+        &self.0[c.index()]
+    }
+
+    pub fn get_mut(&mut self, c: Collection) -> &mut CollectionView {
+        &mut self.0[c.index()]
+    }
+}
+
+/// How the items are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout {
+    view: ViewMode,
+    per_line: usize,
+    /// The page header and toolbar scroll with the items (Search, Seasons).
+    top_scrolls: bool,
+}
+
+/// One virtualised line.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    /// The page header, toolbar and notice (when they scroll with the items).
+    Top,
+    /// The table's column headers.
+    Head,
+    Group(&'static str, usize),
+    Cards(Range<usize>),
+    Row(usize),
+    Details(Range<usize>),
+    Foot,
+}
+
+/// The source's capabilities.
+pub(crate) fn caps(c: Collection) -> Capabilities {
+    match c {
+        Collection::List => LIST_CAPS,
+        Collection::Search => Capabilities::ANILIST,
+        Collection::Seasons | Collection::Library => SEASONS_CAPS,
+    }
+}
+
+/// The views a collection offers: Details only on Seasons (FEATURES.md Decisions 15).
+pub(crate) fn modes(c: Collection) -> &'static [ViewMode] {
+    match c {
+        Collection::List => &[ViewMode::Table, ViewMode::Cards],
+        Collection::Search => &[ViewMode::Cards, ViewMode::Table],
+        Collection::Seasons | Collection::Library => {
+            &[ViewMode::Cards, ViewMode::Table, ViewMode::Details]
+        }
+    }
+}
+
+fn column_set(c: Collection) -> ColumnSet {
+    match c {
+        Collection::List => ColumnSet::List,
+        _ => ColumnSet::Remote,
+    }
+}
+
+/// The sort used when the query's is not available (relevance without text).
+pub(crate) fn fallback_sort(c: Collection) -> Sort {
+    match c {
+        Collection::List => Sort::by(SortKey::Title),
+        Collection::Search => Sort::new(SortKey::Average, false),
+        Collection::Seasons | Collection::Library => Sort::new(SortKey::Popularity, false),
+    }
+}
+
+// ---- session ------------------------------------------------------------------------------
+
+/// Search sort ids from before the query model (#112).
+fn legacy_search_sort(id: &str) -> SortKey {
+    match id {
+        "relevance" => SortKey::Relevance,
+        "title" => SortKey::Title,
+        "duration" => SortKey::Duration,
+        "type" => SortKey::Type,
+        "started" => SortKey::Season,
+        "popularity" => SortKey::Popularity,
+        _ => SortKey::Average,
+    }
+}
+
+/// Seasons sort ids from before the query model (#113).
+fn legacy_season_sort(id: &str) -> Sort {
+    match id {
+        "airing_date" => Sort::new(SortKey::Season, true),
+        "episodes" => Sort::new(SortKey::Episodes, false),
+        "score" => Sort::new(SortKey::Average, false),
+        "title" => Sort::new(SortKey::Title, true),
+        _ => Sort::new(SortKey::Popularity, false),
+    }
+}
+
+/// Search's list-status filter ids from before the query model.
+fn legacy_list_scope(id: &str) -> Option<ListScope> {
+    match id {
+        "in_list" => Some(ListScope::InList),
+        "not_in_list" => Some(ListScope::NotInList),
+        _ => ListGroup::ALL
+            .into_iter()
+            .find(|g| g.name().to_lowercase() == id)
+            .map(ListScope::Status),
+    }
+}
+
+/// SRCH-02 defaults: this season's TV anime by average score.
+pub(crate) fn default_search_query(year: i32, month: u32) -> AnimeQuery {
+    let (year, season) = super::search::current_season(year, month);
+    AnimeQuery {
+        year: Some(year),
+        season: Some(season),
+        format: Some(MediaFormat::Tv),
+        sort: Sort::new(SortKey::Average, false),
+        ..Default::default()
+    }
+}
+
+/// The saved view of `c`, with the pre-#111 fields as fallback.
+fn saved_view(
+    c: Collection,
+    s: &Session,
+    today: (i32, u32),
+) -> (AnimeQuery, ViewMode, Option<GroupBy>) {
+    match c {
+        Collection::List => {
+            let l = &s.list;
+            let query = l.query.clone().unwrap_or_else(|| AnimeQuery {
+                sort: Sort::new(
+                    SortKey::from_id(&l.sort_column).unwrap_or(SortKey::Title),
+                    l.sort_ascending,
+                ),
+                ..Default::default()
+            });
+            let view = if l.view_mode == ViewMode::Details {
+                ViewMode::Table
+            } else {
+                l.view_mode
+            };
+            (query, view, l.group_by)
+        }
+        Collection::Search => match &s.search {
+            Some(v) => {
+                let query = v.query.clone().unwrap_or_else(|| AnimeQuery {
+                    list: legacy_list_scope(&v.list_filter),
+                    format: v.format,
+                    status: v.status,
+                    year: v.year,
+                    season: v.season,
+                    genres: v.genre.clone().into_iter().collect(),
+                    tags: v.tags.clone(),
+                    min_score: v.min_score,
+                    adult: v.adult,
+                    sort: Sort::new(legacy_search_sort(&v.sort), v.sort_ascending),
+                    ..Default::default()
+                });
+                let view = if v.view_mode == ViewMode::Details {
+                    ViewMode::Cards
+                } else {
+                    v.view_mode
+                };
+                (query, view, v.group_by)
+            }
+            None => (
+                default_search_query(today.0, today.1),
+                ViewMode::Cards,
+                None,
+            ),
+        },
+        Collection::Seasons | Collection::Library => {
+            let v = &s.seasons;
+            let query = v.query.clone().unwrap_or_else(|| AnimeQuery {
+                sort: legacy_season_sort(&v.sort_by),
+                ..Default::default()
+            });
+            let view = match v.view.as_str() {
+                "details" => ViewMode::Details,
+                "table" => ViewMode::Table,
+                _ => ViewMode::Cards,
+            };
+            (query, view, GroupBy::from_id(&v.group_by))
+        }
+    }
+}
+
+fn view_id(view: ViewMode) -> &'static str {
+    match view {
+        ViewMode::Cards => "images",
+        ViewMode::Table => "table",
+        ViewMode::Details => "details",
+    }
+}
+
+/// The saved table columns of `c`.
+fn saved_columns(state: &AppState, c: Collection) -> &[ColumnState] {
+    match c {
+        Collection::List => &state.session.list.columns,
+        Collection::Search => state
+            .session
+            .search
+            .as_ref()
+            .map_or(&[][..], |s| &s.columns[..]),
+        Collection::Seasons | Collection::Library => &state.session.seasons.columns,
+    }
+}
+
+fn saved_columns_mut(state: &mut AppState, c: Collection) -> &mut Vec<ColumnState> {
+    match c {
+        Collection::List => &mut state.session.list.columns,
+        Collection::Search => &mut state.session.search.get_or_insert_default().columns,
+        Collection::Seasons | Collection::Library => &mut state.session.seasons.columns,
+    }
+}
+
+/// Every table column of `c` (order, visibility, width) per the session (LIST-02).
+pub(crate) fn column_layout(state: &AppState, c: Collection) -> Vec<ColumnLayout> {
+    columns::resolve(column_set(c), saved_columns(state, c))
+}
+
+/// "TV · 84%" under a card's title.
+fn caption(c: Collection, anime: &Anime, row: Option<&Row>, state: &AppState, now: i64) -> String {
+    let format = format_name(anime.format).to_string();
+    let parts: Vec<String> = match c {
+        Collection::List => {
+            let score = match row {
+                Some(r) if r.entry.score > 0 => state.score_format().format_or(r.entry.score, "-"),
+                _ => seiton_core::score::format_average(anime.average_score, "-"),
+            };
+            vec![format, score]
+        }
+        Collection::Search => vec![
+            format,
+            anime
+                .total_episodes()
+                .map(|_| episodes_label(anime))
+                .unwrap_or_default(),
+            anime
+                .average_score
+                .map(|s| format!("{s}%"))
+                .unwrap_or_default(),
+        ],
+        Collection::Seasons | Collection::Library => vec![
+            format,
+            next_episode_day(anime, now).unwrap_or_else(|| episodes_label(anime)),
+        ],
+    };
+    parts
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+}
+
+/// Lines for `groups` (or one unnamed group) laid out per `layout`, with the line of every
+/// item and the first item of every card or details line.
+fn build_lines(
+    groups: &[(Option<&'static str>, usize)],
+    layout: Layout,
+    has_footer: bool,
+) -> (Vec<Line>, Vec<usize>, Vec<usize>) {
+    let mut lines = Vec::new();
+    let mut item_line = Vec::new();
+    let mut line_start = Vec::new();
+    if layout.top_scrolls {
+        lines.push(Line::Top);
+        if layout.view == ViewMode::Table {
+            lines.push(Line::Head);
+        }
+    }
+    let mut start = 0;
+    for &(label, len) in groups {
+        if let Some(label) = label {
+            lines.push(Line::Group(label, len));
+        }
+        let end = start + len;
+        match layout.view {
+            ViewMode::Table => {
+                for i in start..end {
+                    item_line.push(lines.len());
+                    line_start.push(i);
+                    lines.push(Line::Row(i));
+                }
+            }
+            ViewMode::Cards | ViewMode::Details => {
+                let per = layout.per_line.max(1);
+                let mut i = start;
+                while i < end {
+                    let to = (i + per).min(end);
+                    for _ in i..to {
+                        item_line.push(lines.len());
+                    }
+                    line_start.push(i);
+                    lines.push(if layout.view == ViewMode::Cards {
+                        Line::Cards(i..to)
+                    } else {
+                        Line::Details(i..to)
+                    });
+                    i = to;
+                }
+            }
+        }
+        start = end;
+    }
+    if has_footer {
+        lines.push(Line::Foot);
+    }
+    (lines, item_line, line_start)
+}
+
+impl Shell {
+    /// Load the saved query and view of `c` once.
+    pub(crate) fn load_collection(&mut self, c: Collection, cx: &mut Context<Self>) {
+        if self.pages.views.get(c).loaded {
+            return;
+        }
+        let now = chrono::Local::now();
+        let today = (chrono::Datelike::year(&now), chrono::Datelike::month(&now));
+        let (query, view, group_by) = saved_view(c, &self.state.read(cx).session, today);
+        let v = self.pages.views.get_mut(c);
+        v.query = query;
+        v.view = view;
+        v.group_by = group_by;
+        v.loaded = true;
+    }
+
+    /// Write the query, view, group-by and columns of `c` to session.json.
+    pub(crate) fn save_collection(&mut self, c: Collection, cx: &mut Context<Self>) {
+        let v = self.pages.views.get(c);
+        let mut query = v.query.clone();
+        // The text belongs to the search box (NAV-05); the list's tab is the page.
+        query.text.clear();
+        if c == Collection::List {
+            query.list = None;
+        }
+        let (view, group_by) = (v.view, v.group_by);
+        if c == Collection::Search
+            && let Some(browse) = v.browse_sort
+        {
+            query.sort = browse;
+        }
+        self.state.update(cx, |s, _| {
+            match c {
+                Collection::List => {
+                    let l = &mut s.session.list;
+                    l.sort_column = query.sort.key.id().into();
+                    l.sort_ascending = query.sort.ascending;
+                    l.view_mode = view;
+                    l.group_by = group_by;
+                    l.query = Some(query);
+                }
+                Collection::Search => {
+                    let v = s.session.search.get_or_insert_default();
+                    v.view_mode = view;
+                    v.group_by = group_by;
+                    v.query = Some(query);
+                }
+                Collection::Seasons | Collection::Library => {
+                    let v = &mut s.session.seasons;
+                    v.view = view_id(view).into();
+                    v.group_by = group_by.map_or("", GroupBy::id).into();
+                    v.sort_by = query.sort.key.id().into();
+                    v.query = Some(query);
+                }
+            }
+            s.save_session();
+        });
+    }
+
+    /// Change the query of `c`: the selection goes, the session is saved and the source
+    /// fetches again when it filters remotely (#104, #112).
+    pub(crate) fn update_query(
+        &mut self,
+        c: Collection,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut AnimeQuery),
+    ) {
+        self.load_collection(c, cx);
+        let v = self.pages.views.get_mut(c);
+        let before = v.query.clone();
+        f(&mut v.query);
+        if v.query == before {
+            cx.notify();
+            return;
+        }
+        let after = v.query.clone();
+        if c == Collection::Search && after.sort != before.sort {
+            // A sort picked by hand is the browse sort again.
+            v.browse_sort = None;
+        }
+        self.pages.items.selection_mut(c).clear();
+        self.save_collection(c, cx);
+        match c {
+            // The list scope filters the shown results only (SRCH-01), no new search.
+            Collection::Search => {
+                let mut a = before;
+                a.list = after.list;
+                if a != after {
+                    self.search_filters_changed(cx);
+                }
+            }
+            Collection::Seasons if (before.year, before.season) != (after.year, after.season) => {
+                self.load_season(false, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Set the view mode of `c`.
+    fn set_view(&mut self, c: Collection, view: ViewMode, cx: &mut Context<Self>) {
+        let v = self.pages.views.get_mut(c);
+        if v.view != view {
+            v.view = view;
+            self.save_collection(c, cx);
+            cx.notify();
+        }
+    }
+
+    fn set_group_by(&mut self, c: Collection, group_by: Option<GroupBy>, cx: &mut Context<Self>) {
+        let v = self.pages.views.get_mut(c);
+        if v.group_by != group_by {
+            v.group_by = group_by;
+            self.save_collection(c, cx);
+            cx.notify();
+        }
+    }
+
+    /// A header click or the sort menu: the same key flips the direction, a new one uses its
+    /// default (LIST-03).
+    pub(crate) fn set_sort_key(&mut self, c: Collection, key: SortKey, cx: &mut Context<Self>) {
+        let current = self.sort_in_force(c);
+        self.update_query(c, cx, |q| {
+            q.sort = if current.key == key {
+                Sort::new(key, !current.ascending)
+            } else {
+                Sort::by(key)
+            };
+        });
+    }
+
+    /// The sort applied to `c` right now.
+    pub(crate) fn sort_in_force(&self, c: Collection) -> Sort {
+        let mut q = self.pages.views.get(c).query.clone();
+        q.text = self.collection_text(c);
+        q.sort_in_force(fallback_sort(c))
+    }
+
+    /// The text of the global search box as `c` uses it: live on the list and Seasons, the
+    /// submitted query on Search.
+    pub(crate) fn collection_text(&self, c: Collection) -> String {
+        match c {
+            Collection::Search => self.pages.search.query.clone(),
+            _ => self.filter.to_string(),
+        }
+    }
+
+    /// The query of `c` with the search box's text.
+    pub(crate) fn collection_query(&mut self, c: Collection, cx: &mut Context<Self>) -> AnimeQuery {
+        self.load_collection(c, cx);
+        let mut q = self.pages.views.get(c).query.clone();
+        q.text = self.collection_text(c);
+        q
+    }
+
+    /// Search's text changed: relevance while there is text, the browse sort again without
+    /// (SRCH-02).
+    pub(crate) fn search_text_changed(&mut self, had_text: bool, has_text: bool) {
+        let v = self.pages.views.get_mut(Collection::Search);
+        if !had_text && has_text {
+            v.browse_sort = Some(v.query.sort);
+            v.query.sort = Sort::by(SortKey::Relevance);
+        } else if had_text
+            && !has_text
+            && let Some(sort) = v.browse_sort.take()
+        {
+            v.query.sort = sort;
+        }
+    }
+
+    /// Cards (or details tiles) per line in the content width.
+    fn per_line(&self, view: ViewMode, window: &Window, cx: &Context<Self>) -> usize {
+        let sidebar = if self.state.read(cx).sidebar_collapsed {
+            8.0
+        } else {
+            layout::SIDEBAR_WIDTH
+        };
+        let width = f32::from(window.viewport_size().width) - sidebar - 10.0 - 2.0 * PAGE_X;
+        let (w, gap) = match view {
+            ViewMode::Cards => (CARD_W, CARD_GAP),
+            ViewMode::Details => (DETAILS_W, DETAILS_GAP_X),
+            ViewMode::Table => return 1,
+        };
+        ((width + gap) / (w + gap)).floor().max(1.0) as usize
+    }
+
+    /// The whole collection page of `c` (#111).
+    pub(crate) fn collection_page(
+        &mut self,
+        c: Collection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.load_collection(c, cx);
+        let theme = Theme::of(cx).clone();
+        let page = self.state.read(cx).page();
+        let Shown { items, total } = self.collection_items(c, cx);
+        self.pages.views.get_mut(c).counts = (items.len(), total);
+        let (view, group_by) = {
+            let v = self.pages.views.get(c);
+            (v.view, v.group_by)
+        };
+        let view = if modes(c).contains(&view) {
+            view
+        } else {
+            modes(c)[0]
+        };
+        let layout = Layout {
+            view,
+            per_line: self.per_line(view, window, cx),
+            top_scrolls: c != Collection::List,
+        };
+
+        // Group (SEAS-03), then flatten in display order.
+        let (items, groups): (Vec<Item>, Vec<(Option<&'static str>, usize)>) = match group_by {
+            Some(by) => {
+                let state = self.state.read(cx);
+                let today = seiton_core::jst_today(AppState::now());
+                let grouped = group_items(items, by, &today, |it: &Item| {
+                    let group = match it {
+                        Item::Listed(r) => Some(r.entry.status.group()),
+                        Item::Remote(a) => state.row(a.id).map(|r| r.entry.status.group()),
+                    };
+                    (it.anime(), group)
+                });
+                let mut flat = Vec::new();
+                let mut groups = Vec::new();
+                for (label, group) in grouped {
+                    groups.push((Some(label), group.len()));
+                    flat.extend(group);
+                }
+                (flat, groups)
+            }
+            None => {
+                let n = items.len();
+                (items, vec![(None, n)])
+            }
+        };
+        let ids: Vec<AnimeId> = items.iter().map(Item::id).collect();
+        let keyboard_per_line = if view == ViewMode::Table {
+            1
+        } else {
+            layout.per_line
+        };
+        self.pages.items.set_order(c, ids, keyboard_per_line);
+
+        let empty = items.is_empty();
+        let body: AnyElement = if empty {
+            let empty_el = self
+                .collection_empty(c, total, cx)
+                .unwrap_or_else(|| self.no_match(c, &theme, cx));
+            let mut col = div().flex().flex_col();
+            if layout.top_scrolls {
+                col = col.child(self.collection_top(c, layout, window, cx));
+            }
+            col = col.child(empty_el);
+            // Loaded results the list scope hides all of: the footer still offers the next
+            // page, which may match.
+            if self.collection_has_footer(c)
+                && let Some(foot) = self.collection_footer(c, &theme, cx)
+            {
+                col = col.child(foot);
+            }
+            seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, col).into_any_element()
+        } else {
+            let has_footer = self.collection_has_footer(c);
+            let (lines, item_line, line_start) = build_lines(&groups, layout, has_footer);
+            let shape = Shape {
+                page,
+                view,
+                per_line: layout.per_line,
+                group_by,
+                query: self.collection_query(c, cx),
+            };
+            let v = self.pages.views.get_mut(c);
+            let state = v
+                .list
+                .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(600.0)))
+                .clone();
+            if v.shape.as_ref() != Some(&shape) {
+                state.reset(lines.len());
+                v.shape = Some(shape);
+            } else {
+                let old = state.item_count();
+                let new = lines.len();
+                if new > old {
+                    state.splice(old..old, new - old);
+                } else if new < old {
+                    state.splice(new..old, 0);
+                }
+                // The top and the footer change height with their content.
+                if layout.top_scrolls {
+                    state.remeasure_items(0..1);
+                }
+                if has_footer && new > 0 {
+                    state.remeasure_items(new - 1..new);
+                }
+            }
+            v.item_line = item_line;
+            v.line_start = line_start;
+            let lines = Rc::new(lines);
+            let items = Rc::new(items);
+            let busy = self.collection_busy(c);
+            list(
+                state,
+                cx.processor(move |this, ix: usize, window, cx| match lines.get(ix) {
+                    Some(line) => this.collection_line(c, line, &items, layout, busy, window, cx),
+                    None => div().into_any_element(),
+                }),
+            )
+            .size_full()
+            .into_any_element()
+        };
+
+        let selected = self.pages.items.selected(c);
+        let mut page_el = div().size_full().relative().flex().flex_col();
+        if !layout.top_scrolls {
+            page_el = page_el.child(self.collection_top(c, layout, window, cx));
+            if view == ViewMode::Table && !empty {
+                page_el = page_el.child(self.table_header(c, &theme, cx));
+            }
+        }
+        page_el
+            .child(div().flex_1().min_h_0().child(body))
+            .when(!selected.is_empty(), |el| {
+                el.child(self.batch_bar(c, &theme, selected, cx))
+            })
+            .into_any_element()
+    }
+
+    /// The page header, filter bar, toolbar and notice of `c`.
+    fn collection_top(
+        &mut self,
+        c: Collection,
+        layout: Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let header = self.collection_header(c, window, cx);
+        let toolbar = self.collection_toolbar(c, &theme, layout.view, window, cx);
+        let notice = self.collection_notice(c, &theme, cx);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(toolbar)
+            .children(notice.map(|n| div().px(px(PAGE_X)).pb(px(14.0)).child(n)))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)] // one line = its kind, the items and how they lay out
+    fn collection_line(
+        &mut self,
+        c: Collection,
+        line: &Line,
+        items: &[Item],
+        layout: Layout,
+        busy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let dim = |el: Div| el.when(busy, |el| el.opacity(0.45));
+        match line {
+            Line::Top => self.collection_top(c, layout, window, cx),
+            Line::Head => self.table_header(c, &theme, cx).into_any_element(),
+            Line::Group(label, n) => div()
+                .px(px(PAGE_X))
+                .pt(px(20.0))
+                .pb(px(14.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(super::section_title(&theme, label))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .child(n.to_string()),
+                )
+                .into_any_element(),
+            Line::Cards(range) => {
+                let now = AppState::now();
+                let cards: Vec<AnyElement> = items[range.clone()]
+                    .iter()
+                    .map(|it| {
+                        let caption = {
+                            let state = self.state.read(cx);
+                            let row = match it {
+                                Item::Listed(r) => Some(r.clone()),
+                                Item::Remote(a) => state.row(a.id).cloned(),
+                            };
+                            caption(c, it.anime(), row.as_deref(), state, now)
+                        };
+                        let spec = CardSpec {
+                            key: "card",
+                            width: CARD_W,
+                            caption: caption.into(),
+                            foot: if c == Collection::List {
+                                Foot::Progress
+                            } else {
+                                Foot::Status
+                            },
+                            steps: c == Collection::List,
+                        };
+                        self.anime_card_item(&theme, it.anime(), &spec, ItemScope::In(c), cx)
+                    })
+                    .collect();
+                dim(div()
+                    .w_full()
+                    .h(px(card_height(CARD_W) + CARD_ROW_GAP))
+                    .px(px(PAGE_X))
+                    .flex()
+                    .flex_row()
+                    .gap(px(CARD_GAP))
+                    .children(cards))
+                .into_any_element()
+            }
+            Line::Row(i) => {
+                let row = self.collection_row(c, &theme, &items[*i], cx);
+                dim(div().child(row)).into_any_element()
+            }
+            Line::Details(range) => {
+                let tiles: Vec<AnyElement> = items[range.clone()]
+                    .iter()
+                    .map(|it| {
+                        let id = it.id();
+                        let m = self.details_model(it.anime(), "details", ItemScope::In(c), cx);
+                        let check = Self::check_slot(&theme, id, c, m.state.checked, false, cx);
+                        let preview = self.preview_fn(id, cx);
+                        Self::item_events(
+                            anime_details(&theme, &m, Some(check), Some(preview)),
+                            id,
+                            ItemScope::In(c),
+                            cx,
+                        )
+                        .into_any_element()
+                    })
+                    .collect();
+                dim(div()
+                    .w_full()
+                    .px(px(PAGE_X))
+                    .pb(px(DETAILS_GAP_Y))
+                    .flex()
+                    .flex_row()
+                    .gap(px(DETAILS_GAP_X))
+                    .children(tiles))
+                .into_any_element()
+            }
+            Line::Foot => self
+                .collection_footer(c, &theme, cx)
+                .unwrap_or_else(|| div().into_any_element()),
+        }
+    }
+
+    /// "No anime match": the filters a click drops, and the text (#111).
+    fn no_match(&mut self, c: Collection, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.collection_query(c, cx);
+        let removable = query.removable(&caps(c));
+        let has_text = query.has_text();
+        let hint = if !removable.is_empty() {
+            "Remove a filter to widen the results."
+        } else if c == Collection::List {
+            "Press Enter to search AniList instead."
+        } else {
+            "Check the spelling, or try another title."
+        };
+        let mut fixes = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(6.0));
+        for (i, (field, label)) in removable.into_iter().enumerate() {
+            let value = label
+                .split_once(": ")
+                .map(|(_, v)| v.to_string())
+                .unwrap_or_default();
+            fixes = fixes.child(
+                btn_ghost(theme, label)
+                    .id(ElementId::NamedInteger("drop-filter".into(), i as u64))
+                    .gap(px(6.0))
+                    .child(
+                        icon(Icon::Close)
+                            .size(px(10.0))
+                            .text_color(theme.text_muted),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_query(c, cx, |q| match field {
+                            QueryField::Genre => q.clear_genre(&value),
+                            QueryField::Tag => q.clear_tag(&value),
+                            f => q.clear(f),
+                        });
+                    })),
+            );
+        }
+        if has_text {
+            fixes = fixes.child(
+                btn_ghost(
+                    theme,
+                    format!("Clear \u{201c}{}\u{201d}", query.text.trim()),
+                )
+                .id("drop-text")
+                .on_click(cx.listener(|this, _, window, cx| this.clear_search_box(window, cx))),
+            );
+        }
+        empty_state(theme, Icon::Search, "No anime match", hint)
+            .child(fixes)
+            .into_any_element()
+    }
+
+    /// The floating batch bar (MEDIA-06) while anything is selected: Status, Score and
+    /// Episode open the batch edit menus at the button, More opens the batch menu.
+    fn batch_bar(
+        &mut self,
+        c: Collection,
+        theme: &Theme,
+        ids: Vec<AnimeId>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let n = ids.len();
+        let first = ids[0];
+        let menu_button = |key: &'static str,
+                           label: Option<&'static str>,
+                           sub: Option<MenuSub>,
+                           cx: &mut Context<Self>| {
+            tool_button(theme, false)
+                .id(key)
+                .text_color(theme.text)
+                .when_some(label, |el, l| {
+                    el.child(l).child(
+                        icon(Icon::ChevronDown)
+                            .size(px(12.0))
+                            .text_color(theme.text_faint),
+                    )
+                })
+                .when(label.is_none(), |el| {
+                    el.child(icon(Icon::More).size(px(14.0)).text_color(theme.text_muted))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_menu(
+                            ContextMenu {
+                                anime: first,
+                                position: ev.position,
+                            },
+                            cx,
+                        );
+                        // `open_menu` resets the submenu; open straight into this one.
+                        this.pages.list.menu_sub = sub;
+                    }),
+                )
+        };
+        let separator = || div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(hairline(0.10));
+        let any_listed = {
+            let state = self.state.read(cx);
+            ids.iter().any(|id| state.row(*id).is_some())
+        };
+        let episode_ids = ids.clone();
+        let bar = div()
+            .id("selection-bar")
+            .occlude()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .pl(px(14.0))
+            .pr(px(6.0))
+            .py(px(5.0))
+            .rounded(px(12.0))
+            .bg(theme.float_bg())
+            .border_1()
+            .border_color(theme.border_strong)
+            .shadow_lg()
+            .child(
+                div()
+                    .mr(px(8.0))
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(format!("{n} selected")),
+            )
+            .child(menu_button(
+                "batch-bar-status",
+                Some("Status"),
+                Some(MenuSub::BatchStatus),
+                cx,
+            ))
+            .when(any_listed, |el| {
+                el.child(menu_button(
+                    "batch-bar-score",
+                    Some("Score"),
+                    Some(MenuSub::BatchScore),
+                    cx,
+                ))
+                .child(
+                    tool_button(theme, false)
+                        .id("batch-bar-episode")
+                        .text_color(theme.text)
+                        .child("Episode...")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_batch_input(
+                                BatchInput::Episode,
+                                episode_ids.clone(),
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+            })
+            .child(menu_button("batch-bar-more", None, None, cx))
+            .child(separator())
+            .child(
+                tool_button(theme, false)
+                    .id("batch-bar-clear")
+                    .child(icon(Icon::Close).size(px(12.0)))
+                    .child("Clear")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pages.items.selection_mut(c).clear();
+                        cx.notify();
+                    })),
+            );
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(18.0))
+            .flex()
+            .flex_row()
+            .justify_center()
+            .child(bar)
+    }
+
+    /// Scroll the line of item `index` of `c` into view (#104 arrow keys).
+    pub(crate) fn reveal_focus(&mut self, c: Collection, index: usize, _cx: &mut Context<Self>) {
+        let v = self.pages.views.get(c);
+        if let (Some(list), Some(&line)) = (&v.list, v.item_line.get(index)) {
+            list.scroll_to_reveal_item(line);
+        }
+    }
+
+    /// Where Shift+F10 opens the menu of item `index`: inside its card or row, else `None`.
+    pub(crate) fn item_position(&self, c: Collection, index: usize) -> Option<Point<Pixels>> {
+        let v = self.pages.views.get(c);
+        let line = *v.item_line.get(index)?;
+        let bounds = v.list.as_ref()?.bounds_for_item(line)?;
+        let x = match v.view {
+            ViewMode::Table => PAGE_X + 40.0,
+            view => {
+                let first = v
+                    .line_start
+                    .iter()
+                    .rev()
+                    .find(|&&s| s <= index)
+                    .copied()
+                    .unwrap_or(index);
+                let w = if view == ViewMode::Cards {
+                    CARD_W + CARD_GAP
+                } else {
+                    DETAILS_W + DETAILS_GAP_X
+                };
+                PAGE_X + (index - first) as f32 * w + 24.0
+            }
+        };
+        Some(point(bounds.left() + px(x), bounds.top() + px(24.0)))
+    }
+
+    /// Change the table columns of `c`; `save` writes session.json (resizes save on drop).
+    pub(crate) fn update_columns(
+        &mut self,
+        c: Collection,
+        save: bool,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Vec<ColumnLayout>) -> bool,
+    ) {
+        self.state.update(cx, |s, cx| {
+            let mut layout = column_layout(s, c);
+            if f(&mut layout) {
+                *saved_columns_mut(s, c) = columns::to_state(&layout);
+                if save {
+                    s.save_session();
+                }
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// One item as the local evaluator reads it.
+struct Prepared {
+    item: Item,
+    row: Option<Arc<Row>>,
+    title: SharedString,
+    next_on_disk: bool,
+}
+
+fn query_item<'a>(state: &'a AppState, p: &'a Prepared) -> QueryItem<'a> {
+    QueryItem {
+        anime: p.item.anime(),
+        entry: p.row.as_deref().map(|r| &r.entry),
+        user: state.user.get(&p.item.id()),
+        display_title: &p.title,
+        score_format: state.score_format(),
+        next_on_disk: p.next_on_disk,
+    }
+}
+
+/// Filter and sort `items` by `query` locally (#107): the Anime List and Seasons.
+pub(crate) fn evaluate(
+    state: &AppState,
+    query: &AnimeQuery,
+    fallback: Sort,
+    items: Vec<Item>,
+) -> Vec<Item> {
+    let matcher = query.matcher();
+    let sort = query.sort_in_force(fallback);
+    let prepared: Vec<Prepared> = items
+        .into_iter()
+        .map(|item| {
+            let row = match &item {
+                Item::Listed(r) => Some(r.clone()),
+                Item::Remote(a) => state.row(a.id).cloned(),
+            };
+            let title = row
+                .as_ref()
+                .map_or_else(|| state.title_of(item.anime()), |r| r.title.clone());
+            let next_on_disk = row
+                .as_ref()
+                .is_some_and(|r| super::list_library::is_next_available(state, r));
+            Prepared {
+                item,
+                row,
+                title,
+                next_on_disk,
+            }
+        })
+        .collect();
+    let mut kept: Vec<&Prepared> = prepared
+        .iter()
+        .filter(|p| matcher.matches(&query_item(state, p)))
+        .collect();
+    if sort.key == SortKey::Relevance {
+        // Relevance per item once, not per comparison.
+        kept.sort_by_cached_key(|p| {
+            (
+                std::cmp::Reverse(matcher.relevance(&query_item(state, p))),
+                p.title.to_lowercase(),
+            )
+        });
+    } else {
+        kept.sort_by(|a, b| matcher.compare(sort, &query_item(state, a), &query_item(state, b)));
+    }
+    kept.into_iter().map(|p| p.item.clone()).collect()
+}
+
+impl Shell {
+    /// Items shown and before the filters, as last drawn.
+    pub(crate) fn collection_counts(&self, c: Collection) -> (usize, usize) {
+        self.pages.views.get(c).counts
+    }
+
+    /// What `c` shows, filtered and in order.
+    fn collection_items(&mut self, c: Collection, cx: &mut Context<Self>) -> Shown {
+        match c {
+            Collection::List => self.list_items(cx),
+            Collection::Search => self.search_items(cx),
+            Collection::Seasons | Collection::Library => self.season_items(cx),
+        }
+    }
+
+    /// The page's own header above the toolbar.
+    fn collection_header(
+        &mut self,
+        c: Collection,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        match c {
+            Collection::List => self.list_header(&theme, cx),
+            Collection::Search => self.search_header(&theme, cx),
+            Collection::Seasons | Collection::Library => self.seasons_header(&theme, cx),
+        }
+    }
+
+    /// Between the toolbar and the items: Search's error with Try again.
+    fn collection_notice(
+        &mut self,
+        c: Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match c {
+            Collection::Search => self.search_notice(theme, cx),
+            _ => None,
+        }
+    }
+
+    /// The page's own empty states; `None` leaves "No anime match".
+    fn collection_empty(
+        &mut self,
+        c: Collection,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = Theme::of(cx).clone();
+        match c {
+            Collection::List => self.list_empty(&theme, total, cx),
+            Collection::Search => self.search_empty(&theme, total, cx),
+            Collection::Seasons | Collection::Library => self.seasons_empty(&theme, total, cx),
+        }
+    }
+
+    fn collection_has_footer(&self, c: Collection) -> bool {
+        c == Collection::Search && !self.pages.search.results.is_empty()
+    }
+
+    fn collection_footer(
+        &mut self,
+        c: Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        (c == Collection::Search).then(|| self.search_footer(theme, cx))
+    }
+
+    /// Searching again keeps the old results, dimmed, so nothing jumps.
+    fn collection_busy(&self, c: Collection) -> bool {
+        c == Collection::Search && self.pages.search.busy
+    }
+}
+
+/// The season `query` names, when it names one.
+pub(crate) fn query_season(query: &AnimeQuery) -> Option<seiton_core::Season> {
+    match (query.season, query.year) {
+        (Some(name), Some(year)) => Some(seiton_core::Season::new(name, year)),
+        _ => None,
+    }
+}
+
+/// Seasons' query names `season` (SEAS-02).
+pub(crate) fn set_query_season(query: &mut AnimeQuery, season: seiton_core::Season) {
+    query.year = Some(season.year);
+    query.season = season.name;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seiton_core::SeasonName;
+
+    fn layout(view: ViewMode, per_line: usize, top_scrolls: bool) -> Layout {
+        Layout {
+            view,
+            per_line,
+            top_scrolls,
+        }
+    }
+
+    #[test]
+    fn cards_wrap_per_group() {
+        let groups = [(Some("TV"), 5), (Some("Movie"), 2)];
+        let (lines, item_line, starts) =
+            build_lines(&groups, layout(ViewMode::Cards, 3, true), true);
+        assert_eq!(
+            lines,
+            vec![
+                Line::Top,
+                Line::Group("TV", 5),
+                Line::Cards(0..3),
+                Line::Cards(3..5),
+                Line::Group("Movie", 2),
+                Line::Cards(5..7),
+                Line::Foot,
+            ]
+        );
+        assert_eq!(item_line, vec![2, 2, 2, 3, 3, 5, 5]);
+        assert_eq!(starts, vec![0, 3, 5]);
+    }
+
+    #[test]
+    fn table_rows_follow_the_header() {
+        let (lines, item_line, _) =
+            build_lines(&[(None, 2)], layout(ViewMode::Table, 1, true), false);
+        assert_eq!(
+            lines,
+            vec![Line::Top, Line::Head, Line::Row(0), Line::Row(1)]
+        );
+        assert_eq!(item_line, vec![2, 3]);
+        // A fixed header (the Anime List) leaves the rows alone.
+        let (lines, _, _) = build_lines(&[(None, 1)], layout(ViewMode::Table, 1, false), false);
+        assert_eq!(lines, vec![Line::Row(0)]);
+    }
+
+    #[test]
+    fn legacy_sessions_become_queries() {
+        let mut s = Session::default();
+        s.list.sort_column = "score".into();
+        s.list.sort_ascending = false;
+        let (q, view, _) = saved_view(Collection::List, &s, (2026, 10));
+        assert_eq!(q.sort, Sort::new(SortKey::Score, false));
+        assert_eq!(view, ViewMode::Table);
+
+        // No saved search: this season's TV anime by average, as cards (SRCH-02).
+        let (q, view, _) = saved_view(Collection::Search, &s, (2026, 10));
+        assert_eq!((q.year, q.season), (Some(2026), Some(SeasonName::Fall)));
+        assert_eq!(q.format, Some(MediaFormat::Tv));
+        assert_eq!(q.sort, Sort::new(SortKey::Average, false));
+        assert_eq!(view, ViewMode::Cards);
+
+        s.search = Some(seiton_store::settings::SearchViewState {
+            sort: "started".into(),
+            sort_ascending: true,
+            list_filter: "paused".into(),
+            genre: Some("Drama".into()),
+            ..Default::default()
+        });
+        let (q, _, _) = saved_view(Collection::Search, &s, (2026, 10));
+        assert_eq!(q.sort, Sort::new(SortKey::Season, true));
+        assert_eq!(q.list, Some(ListScope::Status(ListGroup::Paused)));
+        assert_eq!(q.genres, vec!["Drama".to_string()]);
+
+        // Seasons: popularity, grouped by type, posters (SEAS-03 defaults).
+        let (q, view, group) = saved_view(Collection::Seasons, &s, (2026, 10));
+        assert_eq!(q.sort, Sort::new(SortKey::Popularity, false));
+        assert_eq!(view, ViewMode::Cards);
+        assert_eq!(group, Some(GroupBy::Type));
+        s.seasons.view = "details".into();
+        s.seasons.sort_by = "airing_date".into();
+        s.seasons.group_by = String::new();
+        let (q, view, group) = saved_view(Collection::Seasons, &s, (2026, 10));
+        assert_eq!(q.sort, Sort::new(SortKey::Season, true));
+        assert_eq!(view, ViewMode::Details);
+        assert_eq!(group, None);
+    }
+
+    #[test]
+    fn details_is_only_offered_on_seasons() {
+        assert!(modes(Collection::Seasons).contains(&ViewMode::Details));
+        assert!(!modes(Collection::List).contains(&ViewMode::Details));
+        assert!(!modes(Collection::Search).contains(&ViewMode::Details));
+        assert!(!LIST_CAPS.supports(QueryField::List));
+        assert!(!SEASONS_CAPS.supports(QueryField::Season));
+        assert!(!SEASONS_CAPS.supports(QueryField::Adult));
+    }
+
+    #[test]
+    fn query_seasons() {
+        let mut q = AnimeQuery::default();
+        assert_eq!(query_season(&q), None);
+        let fall = seiton_core::Season::new(SeasonName::Fall, 2024);
+        set_query_season(&mut q, fall);
+        assert_eq!(query_season(&q), Some(fall));
+    }
+}

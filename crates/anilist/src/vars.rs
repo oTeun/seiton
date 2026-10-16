@@ -1,5 +1,6 @@
 //! GraphQL variable builders (pure, unit-tested).
 
+use seiton_core::query::{AnimeQuery, SortKey as QueryKey};
 use seiton_core::{AiringStatus, AnimeId, EntryId, EntryPatch, FuzzyDate, MediaFormat, SeasonName};
 use serde_json::{Map, Value, json};
 
@@ -60,6 +61,7 @@ pub enum SortKey {
     Format,
     StartDate,
     Popularity,
+    Episodes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,32 +92,31 @@ impl Sort {
             (StartDate, true) => "START_DATE_DESC",
             (Popularity, false) => "POPULARITY",
             (Popularity, true) => "POPULARITY_DESC",
+            (Episodes, false) => "EPISODES",
+            (Episodes, true) => "EPISODES_DESC",
         }
     }
 }
 
 /// AniList's fixed genre list (`GenreCollection`), for the search genre filter (SRCH-04).
-pub const GENRES: [&str; 19] = [
-    "Action",
-    "Adventure",
-    "Comedy",
-    "Drama",
-    "Ecchi",
-    "Fantasy",
-    "Hentai",
-    "Horror",
-    "Mahou Shoujo",
-    "Mecha",
-    "Music",
-    "Mystery",
-    "Psychological",
-    "Romance",
-    "Sci-Fi",
-    "Slice of Life",
-    "Sports",
-    "Supernatural",
-    "Thriller",
-];
+pub use seiton_core::query::GENRES;
+
+/// The AniList sort of a collection sort (#107); `None` for keys AniList cannot sort by
+/// (list fields such as progress) and for relevance without text.
+pub fn anilist_sort(sort: seiton_core::query::Sort, has_text: bool) -> Option<Sort> {
+    let key = match sort.key {
+        QueryKey::Relevance if has_text => SortKey::SearchMatch,
+        QueryKey::Title => SortKey::Title,
+        QueryKey::Duration => SortKey::Duration,
+        QueryKey::Average => SortKey::AverageScore,
+        QueryKey::Type => SortKey::Format,
+        QueryKey::Season => SortKey::StartDate,
+        QueryKey::Popularity => SortKey::Popularity,
+        QueryKey::Episodes => SortKey::Episodes,
+        _ => return None,
+    };
+    Some(Sort::new(key, !sort.ascending))
+}
 
 /// Remote search parameters (SRCH-01/02/04).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -140,6 +141,29 @@ pub struct SearchParams {
 }
 
 impl SearchParams {
+    /// The AniList search for a collection query (#107): LIST-13 terms with a pill are lifted
+    /// into the filters first, and only the free text is sent as `search`. The list scope and
+    /// "next episode on disk" are local: the caller applies them to the results.
+    pub fn from_query(q: &AnimeQuery, page: u32, per_page: u32) -> SearchParams {
+        let r = q.resolved();
+        let text = r.free_text();
+        let has_text = !text.is_empty();
+        SearchParams {
+            text: has_text.then_some(text),
+            season: r.season,
+            year: r.year,
+            formats: r.format.into_iter().collect(),
+            statuses: r.status.into_iter().collect(),
+            genres: r.genres.clone(),
+            tags: r.tags.clone(),
+            min_score: r.min_score,
+            adult: (!r.adult).then_some(false),
+            sort: anilist_sort(r.sort, has_text),
+            page,
+            per_page,
+        }
+    }
+
     pub fn variables(&self) -> Value {
         let mut v = Map::new();
         v.insert("page".into(), json!(self.page.max(1)));
@@ -308,6 +332,63 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(save_entry_variables(AnimeId(1), None, &p)["scoreRaw"], 0);
+    }
+
+    #[test]
+    fn params_carry_filters_and_sort() {
+        use seiton_core::query::Sort as QuerySort;
+        let mut q = AnimeQuery {
+            year: Some(2026),
+            season: Some(SeasonName::Fall),
+            format: Some(MediaFormat::Tv),
+            sort: QuerySort::new(QueryKey::Average, false),
+            ..Default::default()
+        };
+        let p = SearchParams::from_query(&q, 1, 50);
+        assert_eq!(p.year, Some(2026));
+        assert_eq!(p.season, Some(SeasonName::Fall));
+        assert_eq!(p.formats, vec![MediaFormat::Tv]);
+        assert_eq!(p.adult, Some(false));
+        assert_eq!(p.sort, Some(Sort::new(SortKey::AverageScore, true)));
+        assert_eq!(p.per_page, 50);
+
+        q.text = " frieren ".into();
+        q.genres = vec!["Fantasy".into()];
+        q.tags = vec!["Elf".into()];
+        q.min_score = Some(80);
+        q.adult = true;
+        q.sort = QuerySort::new(QueryKey::Relevance, true);
+        let p = SearchParams::from_query(&q, 2, 50);
+        assert_eq!(p.text.as_deref(), Some("frieren"));
+        assert_eq!(p.genres, vec!["Fantasy".to_string()]);
+        assert_eq!(p.tags, vec!["Elf".to_string()]);
+        assert_eq!(p.min_score, Some(80));
+        assert_eq!(p.adult, None);
+        assert_eq!(p.page, 2);
+        assert_eq!(p.sort, Some(Sort::new(SortKey::SearchMatch, false)));
+
+        // Relevance without text and list-only keys leave the sort to AniList.
+        q.text.clear();
+        assert_eq!(SearchParams::from_query(&q, 1, 50).sort, None);
+        q.sort = QuerySort::new(QueryKey::Progress, true);
+        assert_eq!(SearchParams::from_query(&q, 1, 50).sort, None);
+        q.sort = QuerySort::new(QueryKey::Episodes, false);
+        assert_eq!(
+            SearchParams::from_query(&q, 1, 50).variables()["sort"],
+            json!(["EPISODES_DESC"])
+        );
+    }
+
+    #[test]
+    fn typed_terms_become_filters() {
+        let q = AnimeQuery {
+            text: "genre:action year:2020 eps:>12 frieren".into(),
+            ..Default::default()
+        };
+        let p = SearchParams::from_query(&q, 1, 30);
+        assert_eq!(p.text.as_deref(), Some("frieren"));
+        assert_eq!(p.genres, vec!["Action".to_string()]);
+        assert_eq!(p.year, Some(2020));
     }
 
     #[test]

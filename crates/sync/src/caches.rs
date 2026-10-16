@@ -110,6 +110,7 @@ pub fn sort_local(anime: &mut [Anime], p: &SearchParams, needle: &str) {
                 opt(date(a), date(b), d)
             }
             SortKey::Popularity => opt(a.popularity, b.popularity, d),
+            SortKey::Episodes => opt(a.episodes, b.episodes, d),
         }
     });
 }

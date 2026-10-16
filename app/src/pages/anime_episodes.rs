@@ -1,5 +1,6 @@
 //! Episodes of the anime page (issue #2, layout #58): a grid of numbered cubes, one row per page,
-//! that play the file or shake when there is none, then the current page with each episode's
+//! that play the file, find torrents for an aired episode without one or shake when it has not
+//! aired yet (#108; right click for the rest), then the current page with each episode's
 //! title and air date (AniZip mapping cache), watched and aired state, the library file with a
 //! play button, and whether the change that set it has reached AniList.
 
@@ -7,17 +8,20 @@ use std::f32::consts::PI;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    Animation, AnimationExt as _, AnyElement, Context, Div, InteractiveElement as _,
+    IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 use seiton_core::episodes::{Airing, airing, episode_count, episode_pages};
 use seiton_core::format::{format_duration_minutes, format_relative_time};
-use seiton_core::{Anime, FuzzyDate};
+use seiton_core::{Anime, AnimeId, FuzzyDate};
 use seiton_store::QueueItem;
 use seiton_ui::button::icon_button;
 use seiton_ui::dialog::text_tooltip;
+use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::menu::{menu_row, menu_separator, popover_card};
 use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -73,6 +77,28 @@ fn strip_pages(page_count: usize, current: usize) -> std::ops::Range<usize> {
 /// Horizontal offset of a shaking cube at `t` (0..1): three damped swings of up to 4 px.
 fn shake_offset(t: f32) -> f32 {
     4.0 * (1.0 - t) * (t * 6.0 * PI).sin()
+}
+
+/// What clicking an episode cube does, for its tooltip (#108).
+fn cube_hint(has_file: bool, upcoming: bool) -> &'static str {
+    if has_file {
+        "Click to play · right click for more"
+    } else if upcoming {
+        "Not aired yet · right click for more"
+    } else {
+        "Click to find torrents · right click for more"
+    }
+}
+
+/// What the episode menu offers for one cube.
+#[derive(Clone, Copy)]
+struct CubeMenu {
+    id: AnimeId,
+    n: u32,
+    in_list: bool,
+    progress: u32,
+    has_file: bool,
+    aired: bool,
 }
 
 /// The page showing the next episode to watch.
@@ -151,7 +177,7 @@ impl Shell {
 
         // One cube per episode and one grid row per page, the current page's row marked: up
         // next, watched, in the library, aired or upcoming by colour. Clicking plays the file,
-        // or shakes the cube when there is none.
+        // finds torrents for an aired episode without one, or shakes an episode not aired yet.
         let accent = theme.accent;
         let shake = self.pages.anime.episode_shake;
         let mut strip = div().flex().flex_col();
@@ -207,17 +233,31 @@ impl Shell {
                     })
                     .hover(|s| s.opacity(0.8))
                     .child(a.to_string())
-                    .tooltip(text_tooltip(tip))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .tooltip(text_tooltip(format!(
+                        "{tip}\n{}",
+                        cube_hint(has_file, upcoming)
+                    )))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pages.anime.episode_menu = None;
                         if has_file {
                             this.state.update(cx, |s, cx| s.play_episode(id, a, cx));
+                        } else if !upcoming {
+                            this.open_find_torrents(id, Some(a), window, cx);
                         } else {
                             // A new key per click restarts the animation.
                             let key = this.pages.anime.episode_shake.map_or(0, |(_, k)| k + 1);
                             this.pages.anime.episode_shake = Some((a, key));
                         }
                         cx.notify();
-                    }));
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.pages.anime.episode_menu = Some((a, ev.position));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    );
                 // The last shaken cube keeps its wrapper after the shake settles: dropping it would
                 // change the cube's element id between mouse down and up and lose the click.
                 row = row.child(match shake {
@@ -447,10 +487,125 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        let menu = self.pages.anime.episode_menu.map(|(n, position)| {
+            let aired = !matches!(
+                airing(anime, n, air_date(n), today),
+                Airing::Upcoming { .. }
+            );
+            let spec = CubeMenu {
+                id,
+                n,
+                in_list,
+                progress,
+                has_file: available.contains(&n),
+                aired,
+            };
+            self.episode_menu(theme, spec, position, cx)
+        });
         section_with(theme, "Episodes", summary)
             .child(strip)
             .children(pager)
             .child(list)
+            .children(menu)
+    }
+
+    /// The right-click menu of an episode cube (#108): play, mark watched up to it or
+    /// unwatched from it, find torrents for it and open the anime's folder.
+    fn episode_menu(
+        &self,
+        theme: &Theme,
+        spec: CubeMenu,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let CubeMenu {
+            id,
+            n,
+            in_list,
+            progress,
+            has_file,
+            aired,
+        } = spec;
+        let item = |key: &'static str, glyph: Icon, label: String| {
+            menu_row(theme, false)
+                .id(key)
+                .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+                .child(label)
+        };
+        let close = |this: &mut Shell| this.pages.anime.episode_menu = None;
+        let mut card = popover_card(theme).w(px(230.0));
+        if has_file {
+            card = card.child(
+                item("ep-menu-play", Icon::Play, format!("Play episode {n}")).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
+                    }),
+                ),
+            );
+        }
+        if in_list {
+            if n > progress {
+                card = card.child(
+                    item(
+                        "ep-menu-watched",
+                        Icon::Check,
+                        format!("Mark watched up to {n}"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state.update(cx, |s, cx| s.set_episode(id, n, cx));
+                    })),
+                );
+            } else {
+                card = card.child(
+                    item(
+                        "ep-menu-unwatched",
+                        Icon::Minus,
+                        format!("Mark unwatched from {n}"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state.update(cx, |s, cx| s.set_episode(id, n - 1, cx));
+                    })),
+                );
+            }
+        }
+        if aired {
+            card = card.child(
+                item("ep-menu-find", Icon::Download, "Find torrents".into()).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        close(this);
+                        this.open_find_torrents(id, Some(n), window, cx);
+                    },
+                )),
+            );
+        }
+        card = card.child(menu_separator()).child(
+            item("ep-menu-folder", Icon::Folder, "Open folder".into()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    close(this);
+                    this.state.update(cx, |s, cx| s.open_folder(id, cx));
+                },
+            )),
+        );
+        deferred(
+            anchored()
+                .position(position)
+                .snap_to_window_with_margin(px(8.0))
+                .child(
+                    div()
+                        .id("episode-menu")
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.pages.anime.episode_menu = None;
+                            cx.notify();
+                        }))
+                        .child(frosted(layout::CARD_RADIUS, card)),
+                ),
+        )
+        .priority(1)
+        .into_any_element()
     }
 
     /// Short shows: a row of page ranges, and back to the next episode.

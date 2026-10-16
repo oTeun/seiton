@@ -14,11 +14,15 @@ pub mod episodes;
 pub mod export;
 pub mod filter;
 pub mod format;
+pub mod fuzzy;
 pub mod html;
 pub mod ids;
 pub mod links;
+pub mod preview;
+pub mod query;
 pub mod score;
 pub mod season;
+pub mod season_review;
 pub mod selection;
 pub mod stats;
 

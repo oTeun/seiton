@@ -1,7 +1,7 @@
 //! gpui actions and their default keybindings (NAV-03, NAV-05, NAV-07, LIST-06/07/09, UI-20).
 //! Users remap them in Settings > Shortcuts (UI-21, `keymap.rs`), which reads these defaults.
 
-use gpui::{App, KeyBinding, actions};
+use gpui::{App, KeyBinding, NoAction, actions};
 
 actions!(
     seiton,
@@ -50,11 +50,24 @@ actions!(
         OpenHelp,
         FocusNext,
         FocusPrev,
+        FocusUp,
+        FocusDown,
+        FocusLeft,
+        FocusRight,
+        ExtendUp,
+        ExtendDown,
+        ExtendLeft,
+        ExtendRight,
+        ToggleSelected,
+        OpenItemMenu,
     ]
 );
 
 /// Key context the shell root sets so these bindings only fire inside it.
 pub const SHELL_CONTEXT: &str = "Shell";
+
+/// Key context of gpui-base's text input.
+const INPUT_CONTEXT: &str = "Input";
 
 /// Bind the default keys. `secondary` is Cmd on macOS and Ctrl elsewhere. Bindings of a
 /// focused text input take precedence (its context is deeper), so Enter/Delete/Ctrl+C keep
@@ -112,5 +125,40 @@ pub fn bind_keys(cx: &mut App) {
         // Issue #14: move between controls; kept inside an open dialog or menu.
         KeyBinding::new("tab", FocusNext, c),
         KeyBinding::new("shift-tab", FocusPrev, c),
+        // Issue #104: arrows move the focused anime, Shift extends the selection, Space
+        // toggles it and Shift+F10 / the menu key open its context menu.
+        KeyBinding::new("up", FocusUp, c),
+        KeyBinding::new("down", FocusDown, c),
+        KeyBinding::new("left", FocusLeft, c),
+        KeyBinding::new("right", FocusRight, c),
+        KeyBinding::new("shift-up", ExtendUp, c),
+        KeyBinding::new("shift-down", ExtendDown, c),
+        KeyBinding::new("shift-left", ExtendLeft, c),
+        KeyBinding::new("shift-right", ExtendRight, c),
+        KeyBinding::new("space", ToggleSelected, c),
+        KeyBinding::new("shift-f10", OpenItemMenu, c),
+        KeyBinding::new("menu", OpenItemMenu, c),
     ]);
+    // Typed spaces stay text in an input and press a focused control; arrows keep moving
+    // inside open menus and dialogs. Text inputs bind their own arrows already.
+    let mut shadows = vec![
+        KeyBinding::new("space", NoAction, Some(INPUT_CONTEXT)),
+        KeyBinding::new("space", NoAction, Some(seiton_ui::focus::CONTROL)),
+    ];
+    for scope in [seiton_ui::focus::MENU, seiton_ui::focus::DIALOG] {
+        for key in [
+            "up",
+            "down",
+            "left",
+            "right",
+            "shift-up",
+            "shift-down",
+            "shift-left",
+            "shift-right",
+            "space",
+        ] {
+            shadows.push(KeyBinding::new(key, NoAction, Some(scope)));
+        }
+    }
+    cx.bind_keys(shadows);
 }

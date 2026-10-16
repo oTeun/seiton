@@ -187,10 +187,10 @@ impl Shell {
         };
         let total = r.total.map_or("?".to_string(), |t| t.to_string());
 
+        // #109: the shared click rules (open, right-click menu) and hover preview.
         let poster_el = div()
             .id("np-page-poster")
             .flex_none()
-            .cursor_pointer()
             .rounded(px(10.0))
             .shadow_lg()
             .child(poster(
@@ -198,8 +198,13 @@ impl Shell {
                 ("np-page-poster-img", id.0 as usize),
                 source,
                 POSTER_W,
-            ))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)));
+            ));
+        let poster_el = Self::item_events(
+            seiton_ui::anime::with_preview(poster_el, Some(self.preview_fn(id, cx))),
+            id,
+            super::anime_item::ItemScope::Plain,
+            cx,
+        );
         let ident = ident_column()
             .child(live_line(theme, paused))
             .child(

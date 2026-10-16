@@ -763,7 +763,9 @@ impl Shell {
             let t = &self.state.read(cx).torrent;
             (t.pending_downloads(), t.items.len())
         };
+        // Hug the tabs: the column would stretch the outlined track to full width.
         let tabs = tab_bar(theme)
+            .self_start()
             .child(
                 tab(theme, "Feed", current == TorTab::Feed)
                     .id("tor-tab-feed")

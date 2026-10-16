@@ -726,7 +726,8 @@ impl Shell {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex_1().child(tabs))
+                    // Flex, so the outlined track hugs its tabs instead of filling the row.
+                    .child(div().flex_1().flex().child(tabs))
                     .children(actions),
             )
             .child(body)

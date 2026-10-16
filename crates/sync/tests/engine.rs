@@ -631,6 +631,14 @@ async fn server_trouble_still_blocks_the_pull() {
     .await;
 }
 
+// A reply that is not AniList's (a captive portal's login page) is no verdict on the change:
+// the edit is kept and retried, not reverted by the next pull (#55).
+#[tokio::test(start_paused = true)]
+async fn unreadable_reply_still_blocks_the_pull() {
+    retryable_failure_holds_the_pull(ApiError::Parse("<html>Hotel Wi-Fi login</html>".into()))
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn expired_token_pauses_the_queue() {
     let h = Harness::logged_in(SyncConfig {

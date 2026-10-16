@@ -86,6 +86,9 @@ enum Failure {
     Unauthorized(String),
     /// Server trouble: back off, the next item would fail too.
     Degraded,
+    /// The reply was not readable AniList JSON, or the client is misconfigured (a captive
+    /// portal's login page, a bad proxy): nothing says AniList refused the change (#55).
+    Unreadable,
     /// This request is bad (validation, not found...): other items can proceed.
     Permanent,
 }
@@ -98,6 +101,7 @@ fn classify(e: &ApiError) -> Failure {
         }
         ApiError::Unauthorized(m) => Failure::Unauthorized(m.clone()),
         ApiError::Server { .. } | ApiError::CloudflareBlock { .. } => Failure::Degraded,
+        ApiError::Parse(_) | ApiError::Config(_) => Failure::Unreadable,
         _ => Failure::Permanent,
     }
 }
@@ -376,7 +380,7 @@ impl SyncService {
             Failure::Offline => self.note_offline(),
             Failure::Unauthorized(m) => self.set_auth(AuthState::Expired(m)),
             Failure::Degraded => self.note_degraded(),
-            Failure::RateLimited(_) | Failure::Permanent => {}
+            Failure::RateLimited(_) | Failure::Unreadable | Failure::Permanent => {}
         }
     }
 
@@ -582,6 +586,16 @@ impl SyncService {
                             });
                             (Requeue::Retry(now + RETRY_SECS), true)
                         }
+                        Failure::Unreadable => {
+                            // Not AniList's verdict, and the next item would fail the same way:
+                            // keep the edit, retry later and hold the pull (#55).
+                            self.state().hold_until = Some(now + RETRY_SECS);
+                            self.emit(SyncEvent::UpdateFailed {
+                                anime_id: item.anime_id,
+                                error: msg.clone(),
+                            });
+                            (Requeue::Retry(now + RETRY_SECS), true)
+                        }
                         Failure::Permanent => {
                             // #55: AniList will keep refusing it. Stop retrying; the next
                             // pull replaces the entry with AniList's version.
@@ -675,7 +689,7 @@ impl SyncService {
             Failure::Offline => Some(now),
             Failure::RateLimited(wait) => Some(now + wait),
             Failure::Degraded => Some(now + RETRY_SECS),
-            Failure::Unauthorized(_) | Failure::Permanent => {
+            Failure::Unauthorized(_) | Failure::Unreadable | Failure::Permanent => {
                 self.emit(SyncEvent::Error(e.to_string()));
                 None
             }

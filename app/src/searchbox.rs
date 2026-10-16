@@ -56,7 +56,6 @@ pub fn placeholder(page: Page) -> &'static str {
         Page::AnimeList(_) => "Filter your list · Enter searches AniList",
         Page::Schedule => "Filter the schedule · Enter searches AniList",
         Page::Search => "Search AniList · Ctrl+Enter searches this computer",
-        Page::Torrents => "Search for torrents",
         _ => "Search AniList",
     }
 }

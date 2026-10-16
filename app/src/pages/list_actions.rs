@@ -197,12 +197,12 @@ impl Shell {
         }
     }
 
-    /// The selected entries among those shown, or the single selected entry.
+    /// The selected entries among those shown, or the single selected entry of the page (#98).
     pub(crate) fn selected_ids(&self, cx: &Context<Self>) -> Vec<AnimeId> {
         let order = self.current_list_ids(cx);
         let ids = self.pages.list.selection.in_order(&order);
         if ids.is_empty() {
-            self.selected.into_iter().collect()
+            self.page_selected(cx).into_iter().collect()
         } else {
             ids
         }

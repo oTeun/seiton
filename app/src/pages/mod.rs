@@ -393,16 +393,30 @@ impl Shell {
         cx.notify();
     }
 
+    /// The selected anime while the page shown has it (#98): what keyboard actions act on.
+    /// `selected` itself survives page changes, so the list keeps its highlight on return.
+    pub(crate) fn page_selected(&self, cx: &Context<Self>) -> Option<AnimeId> {
+        let page = self.state.read(cx).page();
+        selection::page_selection(page, self.selected, |id| match page {
+            Page::AnimeList(_) => self.current_list_ids(cx).contains(&id),
+            Page::Search => self.pages.search.shows(id),
+            Page::Seasons => self.pages.seasons.anime(id).is_some(),
+            _ => false,
+        })
+    }
+
     /// Ctrl+= / Ctrl+- on the selected entry (LIST-06).
     pub(crate) fn step_selected(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected {
+        if let Some(id) = self.page_selected(cx) {
             self.state.update(cx, |s, cx| s.increment(id, delta, cx));
         }
     }
 
     /// Ctrl+0..9 sets the selected entry's score in tens (LIST-07).
     pub(crate) fn score_selected(&mut self, digit: u8, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.page_selected(cx) else {
+            return;
+        };
         self.state.update(cx, |s, cx| {
             if s.row(id).is_some()
                 && let Some(v) = s.score_format().score_from_digit(digit)

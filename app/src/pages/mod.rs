@@ -361,11 +361,6 @@ impl Shell {
     pub(crate) fn on_search_enter(&mut self, local: bool, cx: &mut Context<Self>) {
         let text = self.search.read(cx).value().trim().to_string();
         let on_search = matches!(self.state.read(cx).page(), Page::Search);
-        // TOR-05 9.6: Enter on the Torrents page runs a feed search.
-        if self.state.read(cx).page() == Page::Torrents {
-            self.state.read(cx).services.torrents.search(&text);
-            return;
-        }
         if text.is_empty() && !on_search {
             return;
         }

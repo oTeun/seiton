@@ -591,8 +591,8 @@ impl Shell {
     }
 
     /// "Search the feed for this anime" (#103 item 6): the typed query, else the anime's
-    /// search title, goes into the Torrents search box, where it can be edited and searched
-    /// again with Enter.
+    /// search title, goes into the Feed tab's search field, where it can be edited and
+    /// searched again with Enter.
     fn find_in_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.pages.torrents.find.take() else {
             return;
@@ -608,19 +608,12 @@ impl Shell {
         } else {
             typed
         };
-        self.pages.torrents.tab = super::torrents::TorTab::Feed;
-        if self.state.read(cx).page() == Page::Torrents {
-            self.search
-                .update(cx, |i, cx| i.set_value(query.clone(), window, cx));
-        } else {
-            // The box takes the page's remembered text when the page opens (NAV-05).
-            self.page_texts.set(Page::Torrents, query.clone());
+        if query.is_empty() {
+            return;
         }
-        self.state.update(cx, |s, cx| {
-            s.services.torrents.search(&query);
-            s.navigate(Page::Torrents, cx);
-        });
-        cx.notify();
+        self.search_feed(&query, window, cx);
+        self.state
+            .update(cx, |s, cx| s.navigate(Page::Torrents, cx));
     }
 
     pub(crate) fn render_find_drawer(
@@ -1406,7 +1399,7 @@ impl Shell {
                     .child(icon(Icon::ArrowRight).size(px(14.0)))
                     .id("find-feed")
                     .tooltip(text_tooltip(
-                        "Search the latest feed with this query; edit it in the search box",
+                        "Search the latest feed with this query; edit it in the Feed tab's search field",
                     ))
                     .on_click(cx.listener(|this, _, window, cx| this.find_in_feed(window, cx))),
             )

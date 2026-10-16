@@ -91,7 +91,10 @@ Dependency direction: `core` <- `parse` <- `matching`; `core` <- `store`, `anili
 - Queue semantics follow Taiga: per-anime dirty-field bitmask, edits merged, 10 s settle before
   sending, oldest first, 5 min retry after failure, pushed before any list pull, an in-flight
   request never overwrites newer local edits. The queue survives restarts and is only cleared
-  by an explicit user action.
+  by an explicit user action. Exception (#55): a change AniList rejects for good (validation
+  error, deleted media) is marked stuck, is not retried automatically and does not hold back
+  the pull; the next pull restores AniList's version and drops it ("Retry now" sends it once
+  more).
 - Connectivity: a `Connectivity` state (Online / Offline / Degraded) fed by request outcomes;
   while offline, services back off and a cheap probe (HEAD to graphql.anilist.co) runs with
   exponential backoff (15 s -> 5 min). On recovery the queue drains, then stale caches refresh.

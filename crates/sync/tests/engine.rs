@@ -525,7 +525,7 @@ async fn permanent_errors_skip_rate_limits_stop() {
     h.edit(2, |e| e.progress = 1);
     h.edit(3, |e| e.progress = 1);
     advance(11).await;
-    // 1 rejected (kept, retried in 5 min), 2 rate limited (pass stops), 3 not tried yet.
+    // 1 rejected (kept, never retried by itself), 2 rate limited (pass stops), 3 not tried yet.
     assert_eq!(saves(&h), ["save:1", "save:2"]);
     let q = h.store.queue_item(AnimeId(1)).unwrap().unwrap();
     assert_eq!(q.attempts, 1);
@@ -537,12 +537,144 @@ async fn permanent_errors_skip_rate_limits_stop() {
             ..
         }
     )));
-    // After the rate-limit wait 2 and 3 go through; 1 waits for its retry.
+    // After the rate-limit wait 2 and 3 go through; 1 is stuck (#55) and stays queued.
     advance(61).await;
     assert_eq!(saves(&h), ["save:1", "save:2", "save:2", "save:3"]);
-    advance(300).await;
-    assert_eq!(saves(&h).last().unwrap(), "save:1");
+    advance(600).await;
+    assert_eq!(saves(&h).len(), 4, "a rejected edit is not retried");
+    assert_eq!(h.store.queue_len().unwrap(), 1);
+    assert!(
+        h.store
+            .queue_item(AnimeId(1))
+            .unwrap()
+            .unwrap()
+            .failed_permanently
+    );
+}
+
+fn on_server(id: u32, progress: u32) -> ListEntry {
+    let mut e = ListEntry::new(AnimeId(id));
+    e.remote_id = Some(EntryId(100 + id as u64));
+    e.status = ListStatus::Current;
+    e.progress = progress;
+    e
+}
+
+fn pulled(h: &Harness) -> usize {
+    h.api
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("list"))
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_edit_does_not_block_the_pull() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 4));
+    });
+    h.start();
+    h.svc.synchronize();
+    advance(1).await;
+    assert_eq!(pulled(&h), 1);
+    assert_eq!(h.store.get_entry(AnimeId(1)).unwrap().unwrap().progress, 4);
+
+    // AniList refuses the next edit for good (#55).
+    h.api.with(|s| {
+        s.fail
+            .push_back(ApiError::GraphQL("Validation error: bad score".into()))
+    });
+    h.edit(1, |e| e.progress = 5);
+    advance(11).await;
+    assert_eq!(saves(&h), ["save:1"]);
+    assert!(h.drain_events().iter().any(|e| matches!(
+        e,
+        SyncEvent::UpdateFailed {
+            anime_id: AnimeId(1),
+            ..
+        }
+    )));
+    assert!(
+        h.store
+            .queue_item(AnimeId(1))
+            .unwrap()
+            .unwrap()
+            .failed_permanently
+    );
+    advance(600).await;
+    assert_eq!(saves(&h), ["save:1"], "not retried automatically");
+
+    // The pull is not held back: changes made elsewhere arrive, and AniList's version
+    // replaces the rejected edit.
+    h.api.with(|s| {
+        s.list.insert(AnimeId(2), on_server(2, 7));
+    });
+    h.svc.synchronize();
+    advance(1).await;
+    assert_eq!(pulled(&h), 2);
+    let progress = |id: u32| h.store.get_entry(AnimeId(id)).unwrap().map(|e| e.progress);
+    assert_eq!(progress(1), Some(4), "AniList wins");
+    assert_eq!(progress(2), Some(7));
     assert_eq!(h.store.queue_len().unwrap(), 0);
+    assert!(
+        h.drain_events()
+            .contains(&SyncEvent::QueueChanged { len: 0 })
+    );
+}
+
+/// An edit that failed through no fault of its own still holds the pull back until it is
+/// sent (push before pull).
+async fn retryable_failure_holds_the_pull(error: ApiError) {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| s.fail.push_back(error));
+    h.start();
+    h.edit(1, |e| e.progress = 1);
+    h.svc.synchronize();
+    advance(11).await;
+    assert_eq!(saves(&h), ["save:1"]);
+    assert_eq!(pulled(&h), 0, "the pull waits for the queue");
+    assert_eq!(h.store.queue_len().unwrap(), 1);
+    advance(300).await;
+    assert_eq!(saves(&h), ["save:1", "save:1"]);
+    assert_eq!(pulled(&h), 1);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_failure_still_blocks_the_pull() {
+    retryable_failure_holds_the_pull(FakeApi::offline()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_limit_still_blocks_the_pull() {
+    retryable_failure_holds_the_pull(ApiError::RateLimited {
+        retry_after: Some(Duration::from_secs(60)),
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_trouble_still_blocks_the_pull() {
+    retryable_failure_holds_the_pull(ApiError::Server {
+        status: 502,
+        message: "Bad gateway".into(),
+    })
+    .await;
+}
+
+// A reply that is not AniList's (a captive portal's login page) is no verdict on the change:
+// the edit is kept and retried, not reverted by the next pull (#55).
+#[tokio::test(start_paused = true)]
+async fn unreadable_reply_still_blocks_the_pull() {
+    retryable_failure_holds_the_pull(ApiError::Parse("<html>Hotel Wi-Fi login</html>".into()))
+        .await;
 }
 
 #[tokio::test(start_paused = true)]

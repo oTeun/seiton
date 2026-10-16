@@ -86,6 +86,9 @@ enum Failure {
     Unauthorized(String),
     /// Server trouble: back off, the next item would fail too.
     Degraded,
+    /// The reply was not readable AniList JSON, or the client is misconfigured (a captive
+    /// portal's login page, a bad proxy): nothing says AniList refused the change (#55).
+    Unreadable,
     /// This request is bad (validation, not found...): other items can proceed.
     Permanent,
 }
@@ -98,8 +101,20 @@ fn classify(e: &ApiError) -> Failure {
         }
         ApiError::Unauthorized(m) => Failure::Unauthorized(m.clone()),
         ApiError::Server { .. } | ApiError::CloudflareBlock { .. } => Failure::Degraded,
+        ApiError::Parse(_) | ApiError::Config(_) => Failure::Unreadable,
         _ => Failure::Permanent,
     }
+}
+
+/// What happens to a queue item whose push failed.
+enum Requeue {
+    /// Not the item's fault (offline, rate limit): try again at this time without recording
+    /// a failure, so the page shows it as waiting to sync, not as an error.
+    Postpone(i64),
+    /// Record the error and try again at this time.
+    Retry(i64),
+    /// Rejected for good (#55): record the error, never retry automatically.
+    Stuck,
 }
 
 impl SyncService {
@@ -377,7 +392,7 @@ impl SyncService {
             Failure::Offline => self.note_offline(),
             Failure::Unauthorized(m) => self.set_auth(AuthState::Expired(m)),
             Failure::Degraded => self.note_degraded(),
-            Failure::RateLimited(_) | Failure::Permanent => {}
+            Failure::RateLimited(_) | Failure::Unreadable | Failure::Permanent => {}
         }
     }
 
@@ -489,7 +504,7 @@ impl SyncService {
         self.inner.store.queue_list().ok().and_then(|items| {
             items
                 .iter()
-                .filter(|i| !i.in_flight)
+                .filter(|i| !i.in_flight && !i.failed_permanently)
                 .map(|i| i.next_attempt_at)
                 .min()
         })
@@ -521,7 +536,7 @@ impl SyncService {
                     break;
                 }
             };
-            let remaining = store.queue_len().unwrap_or(1);
+            let remaining = store.queue_len_unsent().unwrap_or(1);
             self.emit(SyncEvent::Activity(Activity::Pushing { remaining }));
 
             let remote_id = store
@@ -559,22 +574,20 @@ impl SyncService {
                 Err(e) => {
                     let msg = e.to_string();
                     let now = self.now();
-                    // `waiting`: not the item's fault, so it is postponed rather than failed
-                    // and the page shows it as waiting to sync, not as an error.
-                    let (retry_at, stop, waiting) = match classify(&e) {
+                    let (requeue, stop) = match classify(&e) {
                         Failure::Offline => {
                             self.note_offline();
                             // Due again as soon as we are back.
-                            (now, true, true)
+                            (Requeue::Postpone(now), true)
                         }
                         Failure::RateLimited(wait) => {
                             // The limit is per client: hold every push, not just this item.
                             self.state().hold_until = Some(now + wait);
-                            (now + wait, true, true)
+                            (Requeue::Postpone(now + wait), true)
                         }
                         Failure::Unauthorized(m) => {
                             self.set_auth(AuthState::Expired(m));
-                            (now + RETRY_SECS, true, false)
+                            (Requeue::Retry(now + RETRY_SECS), true)
                         }
                         Failure::Degraded => {
                             self.note_degraded();
@@ -583,20 +596,32 @@ impl SyncService {
                                 anime_id: item.anime_id,
                                 error: msg.clone(),
                             });
-                            (now + RETRY_SECS, true, false)
+                            (Requeue::Retry(now + RETRY_SECS), true)
                         }
-                        Failure::Permanent => {
+                        Failure::Unreadable => {
+                            // Not AniList's verdict, and the next item would fail the same way:
+                            // keep the edit, retry later and hold the pull (#55).
+                            self.state().hold_until = Some(now + RETRY_SECS);
                             self.emit(SyncEvent::UpdateFailed {
                                 anime_id: item.anime_id,
                                 error: msg.clone(),
                             });
-                            (now + RETRY_SECS, false, false)
+                            (Requeue::Retry(now + RETRY_SECS), true)
+                        }
+                        Failure::Permanent => {
+                            // #55: AniList will keep refusing it. Stop retrying; the next
+                            // pull replaces the entry with AniList's version.
+                            self.emit(SyncEvent::UpdateFailed {
+                                anime_id: item.anime_id,
+                                error: msg.clone(),
+                            });
+                            (Requeue::Stuck, false)
                         }
                     };
-                    let saved = if waiting {
-                        store.queue_postpone(item.id, retry_at)
-                    } else {
-                        store.queue_fail(item.id, &msg, retry_at)
+                    let saved = match requeue {
+                        Requeue::Postpone(at) => store.queue_postpone(item.id, at),
+                        Requeue::Retry(at) => store.queue_fail(item.id, &msg, at),
+                        Requeue::Stuck => store.queue_fail_permanently(item.id, &msg),
                     };
                     if let Err(e) = saved {
                         self.emit(SyncEvent::Error(e.to_string()));
@@ -614,14 +639,16 @@ impl SyncService {
 
     /// Download the list and replace the local one (SYNC-04). With an account, the pull waits
     /// until every queued edit has been pushed (push before pull); without one, the public list
-    /// of the configured username is read and queued entries keep their local values.
+    /// of the configured username is read and queued entries keep their local values. Edits
+    /// AniList rejected for good do not hold the pull back: AniList's version replaces them
+    /// (#55).
     pub(crate) async fn pull_list(&self) {
         let store = &self.inner.store;
         let logged_in = self.state().auth == AuthState::LoggedIn && self.inner.api.has_token();
         let username = self.state().config.username.clone();
 
         let user = if logged_in {
-            if store.queue_len().unwrap_or(0) > 0 {
+            if store.queue_len_unsent().unwrap_or(0) > 0 {
                 // Items not yet due (settling, retry wait) or failing: pull once they are sent.
                 // (Never reuse the current `pull_at`: it is due, and the loop would spin.)
                 let now = self.now();
@@ -655,7 +682,12 @@ impl SyncService {
             .and_then(|()| store.replace_list_from_server(&entries));
         self.state().pull_at = None;
         match res {
-            Ok(stats) => self.emit(SyncEvent::ListReplaced(stats)),
+            Ok(stats) => {
+                self.emit(SyncEvent::ListReplaced(stats));
+                if stats.reverted > 0 {
+                    self.emit_queue_len();
+                }
+            }
             Err(e) => self.emit(SyncEvent::Error(e.to_string())),
         }
         self.emit(SyncEvent::Activity(Activity::Idle));
@@ -669,7 +701,7 @@ impl SyncService {
             Failure::Offline => Some(now),
             Failure::RateLimited(wait) => Some(now + wait),
             Failure::Degraded => Some(now + RETRY_SECS),
-            Failure::Unauthorized(_) | Failure::Permanent => {
+            Failure::Unauthorized(_) | Failure::Unreadable | Failure::Permanent => {
                 self.emit(SyncEvent::Error(e.to_string()));
                 None
             }

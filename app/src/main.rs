@@ -151,6 +151,25 @@ fn main() {
     });
 }
 
+/// Window icon for X11 (`_NET_WM_ICON`). Windows takes it from the exe resource (build.rs);
+/// Wayland shells look up the icon by `app_id` instead.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    const PNG: &[u8] = include_bytes!("../../assets/icon/png/seiton-64.png");
+    match image::load_from_memory_with_format(PNG, image::ImageFormat::Png) {
+        Ok(icon) => Some(std::sync::Arc::new(icon.into_rgba8())),
+        Err(e) => {
+            tracing::warn!("window icon: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    None
+}
+
 fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
     startup_mark("opening window");
     let window_bounds = geometry::initial_bounds(&state.read(cx).session.window, cx);
@@ -171,6 +190,7 @@ fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
         window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
         window_background: Theme::of(cx).window_background(),
         app_id: Some("seiton".into()),
+        icon: window_icon(),
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
@@ -184,4 +204,14 @@ fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
         shell
     })
     .expect("failed to open the main window");
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[test]
+    fn window_icon_decodes() {
+        let icon = super::window_icon().expect("embedded icon decodes");
+        assert_eq!(icon.dimensions(), (64, 64));
+    }
 }

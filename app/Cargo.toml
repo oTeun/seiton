@@ -3,6 +3,11 @@ name = "seiton"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
+
+# Embeds the exe icon on Windows targets (build.rs); a no-op elsewhere.
+[build-dependencies]
+embed-resource = "3"
 
 [dependencies]
 seiton-ui.workspace = true

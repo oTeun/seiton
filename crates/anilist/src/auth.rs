@@ -7,6 +7,9 @@
 //! browsers never send to a server, so the listener serves a tiny page whose script moves the
 //! fragment into the query string of a second request. A pasted token (or a pasted redirect
 //! URL) is accepted as a fallback for both.
+//!
+//! Every login attempt sends a random OAuth `state`; the listener only accepts callbacks that
+//! echo it, so another web page cannot log Seiton into a different account (login CSRF).
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -67,8 +70,8 @@ impl Grant {
 }
 
 /// Login URL to open in the browser. `redirect_uri` must exactly match the one registered for
-/// the client.
-pub fn authorize_url(client_id: &str, redirect_uri: &str, grant: Grant) -> String {
+/// the client; `state` is the listener's [`LoopbackServer::state`].
+pub fn authorize_url(client_id: &str, redirect_uri: &str, grant: Grant, state: &str) -> String {
     let mut u = url::Url::parse(AUTHORIZE_URL).expect("static url");
     u.query_pairs_mut()
         .append_pair("client_id", client_id)
@@ -79,8 +82,27 @@ pub fn authorize_url(client_id: &str, redirect_uri: &str, grant: Grant) -> Strin
                 Grant::AuthorizationCode => "code",
                 Grant::Implicit => "token",
             },
-        );
+        )
+        .append_pair("state", state);
     u.into()
+}
+
+/// A fresh OAuth `state` for one login attempt: 128 random bits, hex encoded.
+fn new_state() -> Result<String, AuthError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| AuthError::Io(e.to_string()))?;
+    Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
+}
+
+/// Whether the callback `params` carry exactly the `state` this login sent.
+fn state_matches(params: &str, expected: &str) -> bool {
+    url::form_urlencoded::parse(params.as_bytes())
+        .find_map(|(k, v)| (k == "state").then_some(v))
+        .is_some_and(|v| {
+            // Constant time, so the listener's timing tells a guessing page nothing.
+            let (a, b) = (v.as_bytes(), expected.as_bytes());
+            a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+        })
 }
 
 /// What the browser brought back to the loopback listener.
@@ -298,6 +320,7 @@ pub struct LoopbackServer {
     listener: TcpListener,
     path: String,
     addr: SocketAddr,
+    state: String,
 }
 
 impl LoopbackServer {
@@ -316,11 +339,18 @@ impl LoopbackServer {
             listener,
             path,
             addr,
+            state: new_state()?,
         })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The OAuth `state` of this login attempt, for [`authorize_url`]. Callbacks without it are
+    /// rejected.
+    pub fn state(&self) -> &str {
+        &self.state
     }
 
     /// The redirect URI to open the login with ([`REDIRECT_URI`] with the default config).
@@ -365,18 +395,31 @@ impl LoopbackServer {
         let code_or_error = || {
             url::form_urlencoded::parse(query.as_bytes()).any(|(k, _)| k == "code" || k == "error")
         };
-        let result = if path == self.path && code_or_error() {
-            // Authorization code grant: everything is in the query.
-            code_from_params(query)
-        } else if path == self.path {
+        // Authorization code grant: everything is in the query.
+        let code_grant = path == self.path && code_or_error();
+        if path == self.path && !code_grant {
             // Implicit grant: the token is in the fragment, only the page's script can see it.
             respond(&mut stream, 200, &landing_page(&self.capture_path())).await;
             return None;
-        } else if path == self.capture_path() {
-            token_from_params(query, now).map(Callback::Token)
-        } else {
+        }
+        if !code_grant && path != self.capture_path() {
             respond(&mut stream, 404, &done_page("Not found", "")).await;
             return None;
+        }
+        if !state_matches(query, &self.state) {
+            // Not the redirect of this login (any web page can request a loopback URL): refuse
+            // it and keep waiting for the real one.
+            let html = done_page(
+                "Login failed",
+                "This sign-in did not come from the current Seiton login. Sign in again from Seiton.",
+            );
+            respond(&mut stream, 400, &html).await;
+            return None;
+        }
+        let result = if code_grant {
+            code_from_params(query)
+        } else {
+            token_from_params(query, now).map(Callback::Token)
         };
         let (code, html) = match &result {
             Ok(_) => (
@@ -448,6 +491,9 @@ async fn respond(stream: &mut TcpStream, status: u16, html: &str) {
     let _ = stream.shutdown().await;
 }
 
+/// Forwards the whole fragment (`access_token`, `expires_in` and the echoed `state`) as the query
+/// of a request to `capture_path`, where the `state` is checked. The page itself never contains
+/// the `state`.
 fn landing_page(capture_path: &str) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>Seiton login</title>
@@ -490,12 +536,13 @@ mod tests {
     #[test]
     fn authorize_url_shape() {
         assert_eq!(
-            authorize_url(CLIENT_ID, REDIRECT_URI, Grant::AuthorizationCode),
+            authorize_url(CLIENT_ID, REDIRECT_URI, Grant::AuthorizationCode, "s1"),
             "https://anilist.co/api/v2/oauth/authorize?client_id=15298\
-             &redirect_uri=http%3A%2F%2F127.0.0.1%3A47653%2Fcallback&response_type=code"
+             &redirect_uri=http%3A%2F%2F127.0.0.1%3A47653%2Fcallback&response_type=code&state=s1"
         );
         assert!(
-            authorize_url("1", REDIRECT_URI, Grant::Implicit).ends_with("&response_type=token")
+            authorize_url("1", REDIRECT_URI, Grant::Implicit, "s2")
+                .ends_with("&response_type=token&state=s2")
         );
         // The listener's default redirect is the registered one.
         assert_eq!(LoopbackConfig::default().port, 47653);
@@ -553,6 +600,7 @@ mod tests {
             server.redirect_uri(),
             format!("http://127.0.0.1:{}/callback", addr.port())
         );
+        let state = server.state().to_owned();
         let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 5000));
 
         // 1. Browser lands on the callback: gets the fragment-forwarding page.
@@ -560,6 +608,7 @@ mod tests {
         assert!(page.starts_with("HTTP/1.1 200"));
         assert!(page.contains("location.hash"));
         assert!(page.contains("/callback/token?"));
+        assert!(!page.contains(&state));
         // Unrelated requests (favicon) do not end the wait.
         assert!(get(addr, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
         assert!(!waiter.is_finished());
@@ -567,7 +616,9 @@ mod tests {
         // 2. The script forwards the fragment as a query.
         let ok = get(
             addr,
-            "/callback/token?access_token=abc.def.ghi&token_type=Bearer&expires_in=3600",
+            &format!(
+                "/callback/token?access_token=abc.def.ghi&token_type=Bearer&expires_in=3600&state={state}"
+            ),
         )
         .await;
         assert!(ok.starts_with("HTTP/1.1 200"));
@@ -587,8 +638,13 @@ mod tests {
         .await
         .unwrap();
         let addr = server.local_addr();
+        let state = server.state().to_owned();
         let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 0));
-        let ok = get(addr, "/callback?code=def50200abc%2B1").await;
+        let ok = get(
+            addr,
+            &format!("/callback?code=def50200abc%2B1&state={state}"),
+        )
+        .await;
         assert!(ok.starts_with("HTTP/1.1 200"));
         assert!(ok.contains("Signed in"));
         assert_eq!(
@@ -603,10 +659,13 @@ mod tests {
         .await
         .unwrap();
         let addr = server.local_addr();
+        let state = server.state().to_owned();
         let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 0));
         let r = get(
             addr,
-            "/callback?error=access_denied&error_description=The+user+denied+the+request",
+            &format!(
+                "/callback?error=access_denied&error_description=The+user+denied+the+request&state={state}"
+            ),
         )
         .await;
         assert!(r.starts_with("HTTP/1.1 400"));
@@ -614,6 +673,55 @@ mod tests {
             waiter.await.unwrap(),
             Err(AuthError::Denied("The user denied the request".into()))
         );
+    }
+
+    #[test]
+    fn state_is_random_and_checked() {
+        let (a, b) = (new_state().unwrap(), new_state().unwrap());
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+
+        assert!(state_matches("code=x&state=abc", "abc"));
+        assert!(state_matches("state=abc&code=x", "abc"));
+        assert!(!state_matches("code=x", "abc"));
+        assert!(!state_matches("code=x&state=", "abc"));
+        assert!(!state_matches("code=x&state=abd", "abc"));
+        assert!(!state_matches("code=x&state=abcd", "abc"));
+    }
+
+    #[tokio::test]
+    async fn loopback_rejects_callbacks_without_the_state() {
+        let server = LoopbackServer::bind(&LoopbackConfig {
+            port: 0,
+            path: "/callback".into(),
+        })
+        .await
+        .unwrap();
+        let addr = server.local_addr();
+        let state = server.state().to_owned();
+        let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 0));
+
+        // Forged callbacks (no state, wrong state; code, token or error) get an error page and
+        // do not end the wait.
+        for target in [
+            "/callback?code=attacker".to_owned(),
+            "/callback?code=attacker&state=00000000000000000000000000000000".to_owned(),
+            "/callback/token?access_token=attacker".to_owned(),
+            "/callback/token?access_token=attacker&state=wrong".to_owned(),
+            "/callback?error=access_denied".to_owned(),
+            format!("/callback?code=attacker&state={state}x"),
+        ] {
+            let r = get(addr, &target).await;
+            assert!(r.starts_with("HTTP/1.1 400"), "{target}");
+            assert!(r.contains("Login failed"), "{target}");
+            assert!(!waiter.is_finished(), "{target}");
+        }
+
+        // The real redirect still completes the login.
+        let ok = get(addr, &format!("/callback?code=real&state={state}")).await;
+        assert!(ok.starts_with("HTTP/1.1 200"));
+        assert_eq!(waiter.await.unwrap(), Ok(Callback::Code("real".into())));
     }
 
     /// One-shot token endpoint: replies `status`/`body` and returns the request it got.
@@ -721,8 +829,13 @@ mod tests {
         .unwrap();
         let addr = server.local_addr();
         assert!(server.redirect_uri().ends_with("/cb"));
+        let state = server.state().to_owned();
         let waiter = tokio::spawn(server.wait_for_callback(Duration::from_secs(10), || 0));
-        let r = get(addr, "/cb/token?error=access_denied&error_description=No").await;
+        let r = get(
+            addr,
+            &format!("/cb/token?error=access_denied&error_description=No&state={state}"),
+        )
+        .await;
         assert!(r.starts_with("HTTP/1.1 400"));
         assert_eq!(waiter.await.unwrap(), Err(AuthError::Denied("No".into())));
 

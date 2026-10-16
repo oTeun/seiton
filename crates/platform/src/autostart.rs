@@ -69,7 +69,7 @@ pub fn desktop_entry(exe: &Path, args: &[String]) -> String {
     exec.extend(args.iter().map(|a| quote_exec(a)));
     format!(
         "[Desktop Entry]\nType=Application\nName={ENTRY_NAME}\nComment=Anime tracker\n\
-         Exec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+         Exec={}\nIcon=seiton\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
         exec.join(" ")
     )
 }
@@ -116,10 +116,21 @@ pub fn launch_agent_path(home: &Path) -> PathBuf {
         .join(format!("{LAUNCH_AGENT_LABEL}.plist"))
 }
 
+/// The program a login entry should start. Inside an AppImage the running executable lives in
+/// a temporary mount (`/tmp/.mount_*`) that is gone after logout, so the entry points at the
+/// `.AppImage` file itself (the runtime exports its path as `$APPIMAGE`).
+pub fn login_program(current_exe: PathBuf, appimage: Option<&Path>) -> PathBuf {
+    match appimage {
+        Some(image) if cfg!(target_os = "linux") && image.is_absolute() => image.to_path_buf(),
+        _ => current_exe,
+    }
+}
+
 /// Register (or unregister) Seiton to start at login with `args`, pointing at the running
-/// executable. Re-registering refreshes the path after the exe moved.
+/// executable (or its AppImage). Re-registering refreshes the path after the exe moved.
 pub fn set_enabled(enabled: bool, args: &[String]) -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let exe = login_program(std::env::current_exe()?, appimage.as_deref());
     imp::set(enabled, &exe, args)
 }
 
@@ -274,6 +285,25 @@ mod tests {
         assert!(text.starts_with("[Desktop Entry]\n"));
         assert!(text.contains("Exec=\"/opt/Seiton App/seiton\" --data-dir \"/home/me/100%%\"\n"));
         assert!(text.contains("Name=Seiton\n"));
+        assert!(text.contains("Icon=seiton\n"));
+    }
+
+    #[test]
+    fn login_program_prefers_the_appimage_on_linux() {
+        let exe = PathBuf::from("/tmp/.mount_SeitonAbc/usr/bin/seiton");
+        let image = Path::new("/home/me/Apps/Seiton-x86_64.AppImage");
+        let expected = if cfg!(target_os = "linux") {
+            image.to_path_buf()
+        } else {
+            exe.clone()
+        };
+        assert_eq!(login_program(exe.clone(), Some(image)), expected);
+        assert_eq!(login_program(exe.clone(), None), exe);
+        // A relative $APPIMAGE is not something the runtime sets; keep the real exe.
+        assert_eq!(
+            login_program(exe.clone(), Some(Path::new("Seiton.AppImage"))),
+            exe
+        );
     }
 
     #[test]

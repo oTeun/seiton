@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Seiton
+GenericName=Anime Tracker
+Comment=Track the anime you watch, offline first
+Exec=seiton
+Icon=seiton
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=anime;anilist;tracker;mpv;
+StartupNotify=true
+StartupWMClass=seiton

@@ -27,7 +27,7 @@ use seiton_core::preview::episodes_label;
 use seiton_core::query::{
     AnimeQuery, Capabilities, GroupBy, ListScope, QueryField, QueryItem, Sort, SortKey, group_items,
 };
-use seiton_core::{Anime, AnimeId, ListGroup, MediaFormat};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, MediaFormat};
 use seiton_store::settings::{ColumnState, Session, ViewMode};
 use seiton_ui::anime::{CARD_W, DETAILS_W, anime_details, card_height};
 use seiton_ui::button::btn_ghost;
@@ -133,6 +133,28 @@ struct Shape {
     query: AnimeQuery,
 }
 
+/// What [`ShownItems`] were built from. The list, library and results are not in it: a
+/// change to them drops every cache instead ([`Views::invalidate`]).
+#[derive(Clone, PartialEq)]
+struct ItemsKey {
+    query: AnimeQuery,
+    /// The list tab is the page.
+    page: Page,
+    group_by: Option<GroupBy>,
+    /// Airing-status groups depend on the date.
+    today: FuzzyDate,
+}
+
+/// A collection's items after its query and group-by, as last built (#117).
+struct ShownItems {
+    key: ItemsKey,
+    items: Rc<Vec<Item>>,
+    /// Label and length of every group, in order; one unnamed group without a group-by.
+    groups: Vec<(Option<&'static str>, usize)>,
+    /// Items before the filters.
+    total: usize,
+}
+
 /// Query, view and scroll state of one collection (in `PageState`).
 #[derive(Default)]
 pub(crate) struct CollectionView {
@@ -151,6 +173,7 @@ pub(crate) struct CollectionView {
     line_start: Vec<usize>,
     /// Items shown and before the filters, as last drawn.
     counts: (usize, usize),
+    items: Option<Rc<ShownItems>>,
 }
 
 /// Every collection's view, indexed like [`Collection`].
@@ -164,6 +187,13 @@ impl Views {
 
     pub fn get_mut(&mut self, c: Collection) -> &mut CollectionView {
         &mut self.0[c.index()]
+    }
+
+    /// The list, library, settings or results changed: build every collection's items again.
+    pub fn invalidate(&mut self) {
+        for v in &mut self.0 {
+            v.items = None;
+        }
     }
 }
 
@@ -653,39 +683,32 @@ impl Shell {
         ((width + gap) / (w + gap)).floor().max(1.0) as usize
     }
 
-    /// The whole collection page of `c` (#111).
-    pub(crate) fn collection_page(
+    /// What `c` shows, filtered, sorted and grouped (SEAS-03) in display order. Kept until
+    /// its inputs change: a hover draws the page again, and redoing this for every item of a
+    /// big list then costs frames (#117).
+    fn shown_items(
         &mut self,
         c: Collection,
-        window: &mut Window,
+        page: Page,
+        group_by: Option<GroupBy>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.load_collection(c, cx);
-        let theme = Theme::of(cx).clone();
-        let page = self.state.read(cx).page();
+    ) -> Rc<ShownItems> {
+        let key = ItemsKey {
+            query: self.collection_query(c, cx),
+            page,
+            group_by,
+            today: seiton_core::jst_today(AppState::now()),
+        };
+        if let Some(cached) = &self.pages.views.get(c).items
+            && cached.key == key
+        {
+            return cached.clone();
+        }
         let Shown { items, total } = self.collection_items(c, cx);
-        self.pages.views.get_mut(c).counts = (items.len(), total);
-        let (view, group_by) = {
-            let v = self.pages.views.get(c);
-            (v.view, v.group_by)
-        };
-        let view = if modes(c).contains(&view) {
-            view
-        } else {
-            modes(c)[0]
-        };
-        let layout = Layout {
-            view,
-            per_line: self.per_line(view, window, cx),
-            top_scrolls: c != Collection::List,
-        };
-
-        // Group (SEAS-03), then flatten in display order.
-        let (items, groups): (Vec<Item>, Vec<(Option<&'static str>, usize)>) = match group_by {
+        let (items, groups) = match group_by {
             Some(by) => {
                 let state = self.state.read(cx);
-                let today = seiton_core::jst_today(AppState::now());
-                let grouped = group_items(items, by, &today, |it: &Item| {
+                let grouped = group_items(items, by, &key.today, |it: &Item| {
                     let group = match it {
                         Item::Listed(r) => Some(r.entry.status.group()),
                         Item::Remote(a) => state.row(a.id).map(|r| r.entry.status.group()),
@@ -705,6 +728,45 @@ impl Shell {
                 (items, vec![(None, n)])
             }
         };
+        let shown = Rc::new(ShownItems {
+            key,
+            items: Rc::new(items),
+            groups,
+            total,
+        });
+        self.pages.views.get_mut(c).items = Some(shown.clone());
+        shown
+    }
+
+    /// The whole collection page of `c` (#111).
+    pub(crate) fn collection_page(
+        &mut self,
+        c: Collection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.load_collection(c, cx);
+        let theme = Theme::of(cx).clone();
+        let page = self.state.read(cx).page();
+        let (view, group_by) = {
+            let v = self.pages.views.get(c);
+            (v.view, v.group_by)
+        };
+        let shown = self.shown_items(c, page, group_by, cx);
+        let (items, groups) = (shown.items.clone(), &shown.groups);
+        self.pages.views.get_mut(c).counts = (items.len(), shown.total);
+        let total = shown.total;
+        let view = if modes(c).contains(&view) {
+            view
+        } else {
+            modes(c)[0]
+        };
+        let layout = Layout {
+            view,
+            per_line: self.per_line(view, window, cx),
+            top_scrolls: c != Collection::List,
+        };
+
         let ids: Vec<AnimeId> = items.iter().map(Item::id).collect();
         let keyboard_per_line = if view == ViewMode::Table {
             1
@@ -733,7 +795,7 @@ impl Shell {
             seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, col).into_any_element()
         } else {
             let has_footer = self.collection_has_footer(c);
-            let (lines, item_line, line_start) = build_lines(&groups, layout, has_footer);
+            let (lines, item_line, line_start) = build_lines(groups, layout, has_footer);
             let shape = Shape {
                 page,
                 view,
@@ -768,7 +830,6 @@ impl Shell {
             v.item_line = item_line;
             v.line_start = line_start;
             let lines = Rc::new(lines);
-            let items = Rc::new(items);
             let busy = self.collection_busy(c);
             list(
                 state,

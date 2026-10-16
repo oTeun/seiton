@@ -383,10 +383,10 @@ impl Shell {
         item: &Item,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let anime = item.anime().clone();
+        let anime = item.anime();
         let id = anime.id;
         let scope = ItemScope::In(c);
-        let m = self.row_model(&anime, "row", scope, (ROW_PL, PAGE_X), cx);
+        let m = self.row_model(anime, "row", scope, (ROW_PL, PAGE_X), cx);
         let preview = self.preview_fn(id, cx);
         let (row, columns, subline, ready, tip) = {
             let state = self.state.read(cx);
@@ -395,15 +395,15 @@ impl Shell {
                 Item::Remote(_) => state.row(id).cloned(),
             };
             let now = AppState::now();
-            let subline = Self::row_subline(theme, state, &anime, row.as_deref(), now);
+            let subline = Self::row_subline(theme, state, anime, row.as_deref(), now);
             let ready = row.as_ref().is_some_and(|r| highlight_row(state, r));
-            let tip = title_tooltip(&m.title, &anime, row.as_deref());
+            let tip = title_tooltip(&m.title, anime, row.as_deref());
             let columns = columns::visible(&column_layout(state, c));
             (row, columns, subline, ready, tip)
         };
         let cells: Vec<AnyElement> = columns
             .iter()
-            .map(|&(col, w)| self.cell(theme, col, w, &anime, row.as_deref(), m.state.selected, cx))
+            .map(|&(col, w)| self.cell(theme, col, w, anime, row.as_deref(), m.state.selected, cx))
             .collect();
         let next = row.as_ref().map_or(1, |r| r.entry.progress + 1);
         let slots = RowSlots {

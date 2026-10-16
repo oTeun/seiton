@@ -116,6 +116,7 @@ impl Shell {
         let generation = st.generation;
         if st.loaded != Some(season) {
             st.anime.clear();
+            self.pages.views.invalidate();
             st.fetched_at = None;
         }
         let sync = self.state.read(cx).services.sync.clone();
@@ -133,6 +134,7 @@ impl Shell {
                         st.anime = out.anime.into_iter().map(Arc::new).collect();
                         st.fetched_at = out.fetched_at;
                         st.loaded = Some(season);
+                        this.pages.views.invalidate();
                         cx.notify();
                     }
                 });
@@ -149,6 +151,7 @@ impl Shell {
                         st.anime = out.anime.into_iter().map(Arc::new).collect();
                         st.fetched_at = out.fetched_at;
                         st.loaded = Some(season);
+                        this.pages.views.invalidate();
                     }
                     Ok(Err(e)) => st.error = Some(e.to_string()),
                     Err(e) => st.error = Some(e.to_string()),

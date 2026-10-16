@@ -53,7 +53,7 @@ impl Shell {
         let total = rows.len();
         let mut items = evaluate(state, &query, fallback_sort(Collection::List), rows);
         if state.settings.library.float_available && state.library.is_some() {
-            items.sort_by_key(|it| match it {
+            items.sort_by_cached_key(|it| match it {
                 Item::Listed(r) => !super::list_library::is_next_available(state, r),
                 Item::Remote(_) => true,
             });

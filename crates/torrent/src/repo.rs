@@ -4,6 +4,7 @@
 
 use crate::autodl::{AutoDlItem, AutoDlProfile, AutoDlRule, EpisodeType, TitleComparison};
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, FileSelection};
+use crate::feed::upgrade_feed_url;
 use crate::filter::{Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator};
 use crate::model::{ArchiveSet, FeedSource, MediaId, RawItem, SourceKind};
 use crate::settings::{ClientKind, TorrentSettings};
@@ -147,8 +148,9 @@ impl TorrentDb {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     kind: SourceKind::parse(&kind),
-                    latest_url: r.get(3)?,
-                    search_url: r.get(4)?,
+                    // Sources saved before a host moved (#5) follow it.
+                    latest_url: upgrade_feed_url(&r.get::<_, String>(3)?),
+                    search_url: r.get::<_, Option<String>>(4)?.map(|u| upgrade_feed_url(&u)),
                     enabled: r.get(5)?,
                     builtin: r.get(6)?,
                     position: r.get(7)?,
@@ -1142,5 +1144,26 @@ mod tests {
         )
         .unwrap();
         assert!(db.anime_prefs(MediaId(1)).unwrap().use_first_synonym);
+    }
+
+    /// A preset saved while AnimeTosho still lived on `feed.animetosho.org` follows the move.
+    #[test]
+    fn saved_sources_follow_moved_hosts() {
+        let db = db();
+        let mut at = crate::feed::builtin_sources()
+            .into_iter()
+            .find(|s| s.id == "animetosho")
+            .unwrap();
+        at.enabled = true;
+        at.latest_url = "https://feed.animetosho.org/rss2?only_tor=1".into();
+        at.search_url = Some("https://feed.animetosho.org/rss2?only_tor=1&q=%title%".into());
+        db.save_source(&at).unwrap();
+        let at = db.source("animetosho").unwrap().unwrap();
+        assert!(at.enabled);
+        assert_eq!(at.latest_url, "https://animetosho.org/feed/rss2?only_tor=1");
+        assert_eq!(
+            at.search_url.as_deref(),
+            Some("https://animetosho.org/feed/rss2?only_tor=1&q=%title%")
+        );
     }
 }

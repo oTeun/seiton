@@ -913,7 +913,7 @@ impl Shell {
             }));
         let source_options: Vec<(String, SharedString)> = sources
             .iter()
-            .filter(|s| s.enabled)
+            .filter(|s| s.enabled || s.id == settings.discovery.source_id)
             .map(|s| (s.id.clone(), s.name.clone().into()))
             .collect();
         let source = select_box(

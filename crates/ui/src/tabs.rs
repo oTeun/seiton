@@ -8,9 +8,19 @@ use gpui::{
 
 use crate::theme::{Theme, layout, wash};
 
-/// The tab strip container.
-pub fn tab_bar() -> Div {
-    div().flex().flex_row().items_center().gap(px(2.0))
+/// The tab strip container: an outlined track, so the unselected tabs read as
+/// buttons too (#116).
+pub fn tab_bar(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(layout::CONTROL_RADIUS + 4.0))
+        .border_1()
+        .border_color(theme.border_strong)
 }
 
 /// One tab: active tabs carry the selected wash and bright text. The caller adds

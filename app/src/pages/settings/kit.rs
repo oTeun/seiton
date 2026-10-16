@@ -578,6 +578,8 @@ impl Shell {
             .gap(px(2.0))
             .rounded(px(8.0))
             .bg(ink(0.06))
+            .border_1()
+            .border_color(theme.border_strong)
             .children(options.iter().map(|&(v, label)| {
                 let active = v == current;
                 let pick = pick.clone();

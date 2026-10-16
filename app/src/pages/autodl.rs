@@ -701,7 +701,7 @@ impl Shell {
                 label.to_string()
             }
         };
-        let tabs = tab_bar()
+        let tabs = tab_bar(theme)
             .child(pill(count("Rules", rules_len), AdTab::Rules, cx))
             .child(pill(count("Profiles", profiles_len), AdTab::Profiles, cx))
             .child(pill(count("Queue", queue_len), AdTab::Queue, cx))
@@ -726,7 +726,8 @@ impl Shell {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex_1().child(tabs))
+                    // Flex, so the outlined track hugs its tabs instead of filling the row.
+                    .child(div().flex_1().flex().child(tabs))
                     .children(actions),
             )
             .child(body)

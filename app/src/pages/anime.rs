@@ -623,8 +623,6 @@ impl Shell {
                     btn_primary(theme, label)
                 } else {
                     btn_ghost(theme, label)
-                        .border_1()
-                        .border_color(theme.border_strong)
                 };
                 button
                     .id(ElementId::from(SharedString::from(format!(
@@ -1009,8 +1007,6 @@ impl Shell {
                     )
                     .child(
                         btn_ghost(theme, "Save notes")
-                            .border_1()
-                            .border_color(theme.border_strong)
                             .id("anime-save-notes")
                             .on_click(cx.listener(move |this, _, _, cx| this.save_notes(id, cx))),
                     ),
@@ -1439,8 +1435,6 @@ impl Shell {
                 cx.notify();
             }));
         let save = btn_ghost(theme, "Save")
-            .border_1()
-            .border_color(theme.border_strong)
             .id("anime-save-recognition")
             .on_click(cx.listener(move |this, _, _, cx| this.save_recognition(id, cx)));
         card(theme).p(px(12.0)).child(header).when(open, |el| {

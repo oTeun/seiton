@@ -162,12 +162,9 @@ impl ParsedName {
     }
 }
 
-/// A ghost button with a hairline outline (secondary actions).
+/// A ghost button with bright text (secondary actions).
 pub(super) fn btn_outline(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    btn_ghost(theme, label)
-        .text_color(theme.text)
-        .border_1()
-        .border_color(theme.border_strong)
+    btn_ghost(theme, label).text_color(theme.text)
 }
 
 /// Uppercase group label inside the inspector.

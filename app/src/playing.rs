@@ -557,8 +557,9 @@ pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seiton_player::ConfirmReason;
 
-    fn playing_episode_2(now: &mut NowPlaying) {
+    fn playing_episode_2(now: &mut NowPlaying, decision: Decision) {
         now.media = Some((Some("E:/Anime/Show - 02.mkv".into()), None));
         now.recognized = Some(Recognized {
             anime_id: AnimeId(1),
@@ -572,13 +573,13 @@ mod tests {
             total: Some(12),
             outside_library: false,
         };
-        now.session.start(ep, Decision::Allow);
+        now.session.start(ep, decision);
     }
 
     #[test]
     fn closing_after_the_update_is_no_longer_playing() {
         let mut now = NowPlaying::default();
-        playing_episode_2(&mut now);
+        playing_episode_2(&mut now, Decision::Allow);
         assert!(now.playing().is_some());
         now.session.position(10.0, 1440.0);
         assert!(!now.session.position(1300.0, 1440.0).is_empty());
@@ -592,10 +593,23 @@ mod tests {
     #[test]
     fn closing_before_the_update_clears_everything() {
         let mut now = NowPlaying::default();
-        playing_episode_2(&mut now);
+        playing_episode_2(&mut now, Decision::Allow);
         assert!(now.close().is_empty());
         assert_eq!(now.phase(), Phase::Idle);
         assert!(now.recognized.is_none());
+        assert!(now.playing().is_none());
+    }
+
+    #[test]
+    fn a_due_confirmation_outlives_the_file() {
+        let mut now = NowPlaying::default();
+        playing_episode_2(&mut now, Decision::Confirm(ConfirmReason::Asked));
+        now.session.position(10.0, 1440.0);
+        assert!(!now.session.position(1300.0, 1440.0).is_empty());
+        assert!(now.close().is_empty());
+        // The question stays on screen; nothing is playing.
+        assert_eq!(now.phase(), Phase::Confirming(ConfirmReason::Asked));
+        assert!(now.recognized.is_some());
         assert!(now.playing().is_none());
     }
 }

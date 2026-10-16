@@ -55,6 +55,9 @@ pub struct QueueItem {
     pub in_flight_action: Option<QueueAction>,
     /// Progress AniList last confirmed (`None` for rows from before it was recorded).
     pub base_progress: Option<u32>,
+    /// AniList rejected the change for good (#55): not retried automatically, and the next
+    /// list pull replaces the entry with AniList's version and drops the item.
+    pub failed_permanently: bool,
 }
 
 impl QueueItem {
@@ -78,7 +81,8 @@ pub struct CompleteOutcome {
 }
 
 const COLS: &str = "id, anime_id, action, dirty, patch, created_at, updated_at, attempts, \
-                    last_error, next_attempt_at, in_flight, in_flight_action, base_progress";
+                    last_error, next_attempt_at, in_flight, in_flight_action, base_progress, \
+                    failed_permanently";
 
 fn from_row(r: &Row<'_>) -> rusqlite::Result<QueueItem> {
     let bad = |e: String| {
@@ -101,6 +105,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<QueueItem> {
         in_flight: r.get::<_, i64>(10)? != 0,
         in_flight_action: ifa.as_deref().and_then(QueueAction::parse),
         base_progress: r.get(12)?,
+        failed_permanently: r.get::<_, i64>(13)? != 0,
     })
 }
 
@@ -154,7 +159,8 @@ pub(crate) fn set_base_progress(conn: &Connection, id: i64, progress: u32) -> Re
     Ok(())
 }
 
-/// Rewrite action/patch of an existing row after a local edit (re-settles the timer).
+/// Rewrite action/patch of an existing row after a local edit (re-settles the timer). A new
+/// edit is worth sending again, so a stuck item (#55) becomes retryable.
 pub(crate) fn rewrite(
     conn: &Connection,
     id: i64,
@@ -164,7 +170,7 @@ pub(crate) fn rewrite(
 ) -> Result<()> {
     conn.execute(
         "UPDATE update_queue SET action = ?2, dirty = ?3, patch = ?4, updated_at = ?5,
-                next_attempt_at = ?6 WHERE id = ?1",
+                next_attempt_at = ?6, failed_permanently = 0 WHERE id = ?1",
         params![
             id,
             action.as_str(),
@@ -186,6 +192,14 @@ pub(crate) fn queued_ids(conn: &Connection) -> Result<std::collections::HashSet<
     let mut st = conn.prepare("SELECT anime_id FROM update_queue")?;
     let rows = st.query_map([], |r| r.get::<_, u32>(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Drop the items AniList rejected for good (#55). Returns how many were dropped.
+pub(crate) fn remove_stuck(conn: &Connection) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM update_queue WHERE failed_permanently = 1 AND in_flight = 0",
+        [],
+    )?)
 }
 
 /// Fields of `current` whose queued value differs from what was sent (i.e. re-edited).
@@ -210,13 +224,13 @@ fn changed_since(current: &EntryPatch, sent: &EntryPatch) -> DirtyFields {
 }
 
 impl Store {
-    /// Oldest item that is settled, not in flight, and past its retry time.
+    /// Oldest item that is settled, not in flight, not stuck, and past its retry time.
     pub fn queue_next_due(&self, now: i64) -> Result<Option<QueueItem>> {
         self.read(|c| {
             opt(c.query_row(
                 &format!(
                     "SELECT {COLS} FROM update_queue
-                     WHERE in_flight = 0 AND next_attempt_at <= ?1
+                     WHERE in_flight = 0 AND failed_permanently = 0 AND next_attempt_at <= ?1
                      ORDER BY created_at, id LIMIT 1"
                 ),
                 [now],
@@ -237,6 +251,18 @@ impl Store {
 
     pub fn queue_len(&self) -> Result<usize> {
         self.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM update_queue", [], |r| r.get(0))?))
+    }
+
+    /// Items that still hold back a list pull (push before pull): every item except the
+    /// stuck ones AniList rejected for good (#55).
+    pub fn queue_len_unsent(&self) -> Result<usize> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM update_queue WHERE failed_permanently = 0",
+                [],
+                |r| r.get(0),
+            )?)
+        })
     }
 
     pub fn queue_item(&self, anime_id: AnimeId) -> Result<Option<QueueItem>> {
@@ -361,6 +387,23 @@ impl Store {
         })
     }
 
+    /// AniList rejected the change for good (#55): keep the row and the error so the pages can
+    /// show it, but never retry it automatically. The next list pull reverts the entry.
+    pub fn queue_fail_permanently(&self, id: i64, error: &str) -> Result<()> {
+        self.write(|tx| {
+            let n = tx.execute(
+                "UPDATE update_queue SET attempts = attempts + 1, last_error = ?2,
+                        failed_permanently = 1, in_flight = 0, in_flight_action = NULL
+                 WHERE id = ?1",
+                params![id, error],
+            )?;
+            if n == 0 {
+                return Err(StoreError::NotFound(format!("queue {id}")));
+            }
+            Ok(())
+        })
+    }
+
     /// Not sent for a reason that is not the item's fault (offline, rate limit): keep the row,
     /// clear any earlier error and try again at `retry_at`. The attempt does not count, so the
     /// page shows the change as waiting rather than failed.
@@ -423,11 +466,13 @@ impl Store {
         })
     }
 
-    /// SYNC-11 "click to retry": make the anime's queued item due at `now`.
+    /// SYNC-11 "click to retry": make the anime's queued item due at `now`. A stuck item
+    /// (#55) is sent once more.
     pub fn queue_retry_now(&self, anime_id: AnimeId, now: i64) -> Result<bool> {
         self.write(|tx| {
             Ok(tx.execute(
-                "UPDATE update_queue SET next_attempt_at = ?2 WHERE anime_id = ?1 AND in_flight = 0",
+                "UPDATE update_queue SET next_attempt_at = ?2, failed_permanently = 0
+                 WHERE anime_id = ?1 AND in_flight = 0",
                 params![anime_id.0, now],
             )? > 0)
         })

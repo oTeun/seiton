@@ -361,7 +361,7 @@ impl<'a> Matcher<'a> {
         }
 
         // The year is scored once every candidate is known: a tag that contradicts every
-        // near-exact full-title match is ignored (#73).
+        // near-exact full-title match, but fits a weaker one, is ignored (#73).
         if year_tag_contradicted(file_year, &parts, &self.container.media) {
             file_year = -1;
         }
@@ -670,29 +670,35 @@ impl ScoreParts {
     }
 }
 
-/// The file's year disagrees with every candidate whose full title is a near-exact match.
+/// The file's year disagrees with every candidate whose full title is a near-exact match, and a
+/// weaker title match explains the tag by sharing its year.
 ///
 /// [`SCORE_YEAR_MISMATCH`] outweighs any title score, so a wrong tag (release groups sometimes
 /// tag a film with the franchise's original year) would hand the file to a weaker title match
 /// that happens to share the year (#73). Remakes and sequels sharing a title still separate by
-/// year: one of them is then a near-exact match that agrees, and weak title matches never
-/// override the tag.
+/// year: one of them is then a near-exact match that agrees. When no candidate has the tagged
+/// year, the tagged media is probably missing from the container (a remake not on the list), so
+/// the tag still counts. Weak title matches never override the tag.
 fn year_tag_contradicted(file_year: i32, parts: &[ScoreParts], media: &[MatchMedia]) -> bool {
     if file_year <= 0 {
         return false;
     }
-    let mut contradicted = false;
-    for p in parts.iter().filter(|p| p.near_exact()) {
+    let (mut contradicted, mut explained) = (false, false);
+    for p in parts {
         let year = i32::from(media[p.idx].start_year);
         if year == 0 {
             continue;
         }
-        if (file_year - year).abs() <= 1 {
+        let agrees = (file_year - year).abs() <= 1;
+        if !p.near_exact() {
+            explained |= agrees;
+        } else if agrees {
             return false;
+        } else {
+            contradicted = true;
         }
-        contradicted = true;
     }
-    contradicted
+    contradicted && explained
 }
 
 fn year_score(file_year: i32, media: &MatchMedia, title_score: f64) -> f64 {
@@ -890,6 +896,21 @@ mod tests {
         assert_eq!(m.match_file(&f).media_id, Some(AnimeId(1)));
     }
 
+    // #73: with only one remake in the container (the library's list-based container), a file
+    // tagged with the other remake's year is not handed to it.
+    #[test]
+    fn year_tag_still_rejects_a_remake_missing_from_the_container() {
+        let c = MediaContainer::new([dated(1, "Long Remade Classic Title", MediaFormat::Tv, 1998)]);
+        let m = Matcher::new(&c);
+        let f = LocalFile::new(
+            "E:/A/[Group] Long Remade Classic Title (2018) - 01 [1080p].mkv",
+            &["E:/A"],
+        );
+        let o = m.match_file(&f);
+        assert_eq!(o.media_id, None, "{o:?}");
+        assert_eq!(o.reason, MatchReason::ScoreTooLow);
+    }
+
     // #73: excluding the remake that agrees with the tag (torrent examine retries) must not
     // make the tag look wrong and hand the file to the other remake.
     #[test]
@@ -921,10 +942,18 @@ mod tests {
             format: 0.0,
             excluded: false,
         };
-        assert!(!year_tag_contradicted(2015, &[near_exact(0)], &media));
+        let weak = |idx| ScoreParts {
+            base: 0.0,
+            ..near_exact(idx)
+        };
+        assert!(!year_tag_contradicted(
+            2015,
+            &[near_exact(0), weak(2)],
+            &media
+        ));
         assert!(year_tag_contradicted(
             2015,
-            &[near_exact(0), near_exact(1)],
+            &[near_exact(0), near_exact(1), weak(2)],
             &media
         ));
         assert!(!year_tag_contradicted(
@@ -932,7 +961,18 @@ mod tests {
             &[near_exact(0), near_exact(1), near_exact(2)],
             &media
         ));
-        assert!(!year_tag_contradicted(-1, &[near_exact(1)], &media));
+        assert!(!year_tag_contradicted(
+            -1,
+            &[near_exact(1), weak(2)],
+            &media
+        ));
+        // Nothing has the tagged year: the tagged media is missing, so the tag still counts.
+        assert!(!year_tag_contradicted(2015, &[near_exact(1)], &media));
+        assert!(!year_tag_contradicted(
+            2015,
+            &[near_exact(1), weak(0)],
+            &media
+        ));
     }
 
     // #73 limitation: the parser keeps a year written right after the title in the title

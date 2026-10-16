@@ -1337,9 +1337,9 @@ pub trait TorrentProvider: Send + Sync {
     async fn magnet_link(&self, t: &ProviderTorrent) -> Result<String>;   // no scraping when known
     async fn info_hash(&self, t: &ProviderTorrent) -> Result<String>;
 }
-pub enum SmartFilter { Batch, EpisodeNumber, Resolution, Query, BestReleases }
-pub struct SmartSearchOptions { media: SearchMedia, query: String, batch: bool, episode_number: u32, resolution: String,
-                                anidb_aid: Option<u32>, anidb_eid: Option<u32>, best_releases: bool }
+pub enum SmartFilter { Batch, EpisodeNumber, Query }   // Resolution/BestReleases dropped with their drawer controls (#50)
+pub struct SmartSearchOptions { query: String, batch: bool, episode_number: u32 }
+pub enum QuerySyntax { Nyaa, AnimeTosho }   // smart_query(media, options, syntax), 12.4
 pub struct SearchMedia { id, id_mal, status: String, format: String, english_title: Option<String>, romaji_title: String,
                          episode_count: i32 /* -1 unknown */, absolute_season_offset: u32, synonyms: Vec<String> /* only those with a season */,
                          is_adult: bool, start_date: Option<FuzzyDate> }
@@ -1356,8 +1356,8 @@ pub struct ProviderTorrent {                        // = hibiketorrent.AnimeTorr
 
 | Provider | can_smart_search | smart filters | search |
 |---|---|---|---|
-| nyaa | yes | Query, EpisodeNumber, Resolution, Batch, BestReleases | `q=` |
-| animetosho | yes | Query, EpisodeNumber, Resolution, Batch (+ AniDB ids P2) | `q=` (+ `aid=`/`eid=`) |
+| nyaa | yes | Query, EpisodeNumber, Batch | `q=` |
+| animetosho | yes | Query, EpisodeNumber, Batch (+ AniDB ids P2) | `q=` (+ `aid=`/`eid=`) |
 | tokyotosho | no | - | `terms=` simple |
 | anidex | no | - | `q=` simple |
 | subsplease | no | - | none: "search" filters the cached latest feed client-side (case-insensitive substring of the query in the title) |
@@ -1379,7 +1379,8 @@ torrents = concat(provider results), each with provider id filled
 metadata for each torrent: parsed = habari(name) (LRU 100 by name); distance = min Levenshtein(parsed.title, media.all_titles()) else 1000
 sort: is_best_release first, then seeders descending (stable)
 previews (smart search only unless skip_previews): 12.5
-cache: key smart "m{media_id}-{query}-{episode}-{resolution}-{best}-{batch}", simple "s{media_id}-{query}"; per provider-set cache
+smart search with no error and no results -> run once more as the simple search; the response is marked `broadened` and the drawer says "No exact matches, showing broader results" (#50)
+cache: key smart "m{media_id}-{query}-{episode}-{batch}", simple "s{media_id}-{query}"; per provider-set cache
 TTL: 1 min if no torrents or (smart with previews requested and no previews); 5 min if media RELEASING; else 30 min (`constants.GcTime`, verified by `TestSearchCacheTTL`). `fresh` bypasses the read.
 ```
 Offline (D-29): a failed search returns the cached entry for the same key regardless of TTL, marked stale; the UI shows "Offline: showing results from {time}".
@@ -1392,9 +1393,10 @@ Normalization functions come from the matching crate (`seiton-matching::title_no
 fn sanitize_for_search(s) -> String   // replace each of [ ( ) [ ] { } | " ' ~ * ? \ ^ ! ] with a space, collapse runs of spaces, trim
 fn base_title(title) -> String        // denoised if non-empty else clean_base if non-empty else normalized
 fn build_season_query(title, season) -> String {          // season <= 1 -> base
-    let b = sanitize(base_title(title)); if season<=1 { b } else { format!("({b} S{s:02} | {b} S{s} | {b} Season {s} | {b} {ordinal(s)} Season)") } }
+    let b = sanitize(base_title(title)); if season<=1 { b } else { format!("({b} S{s:02} | {b} S{s} | {b} Season {s})") } }
 fn build_part_query(title, part) -> String {              // part <= 1 -> base
-    if part<=1 { base } else { format!("({b} Part {p} | {b} Part {roman(p) for 2..=9} | {b} {ordinal(p)} Cour)") } }
+    if part<=1 { base } else { format!("({b} Part {p} | {b} Part {roman(p) for 2..=9})") } }
+// No ordinal variants ("3rd Season", "2nd Cour"): one in an OR group makes Nyaa return nothing (#50).
 fn build_smart_search_titles(titles: &[String]) -> SmartTitles { titles, season, part } {
     for each title: season = first extract_season_number(title) > 0; part = first extract_part_number(title) > 0;
       add sanitized: denoised, clean_base, and the prefix before ':' or ' - ' when the prefix length >= 5 (each sanitized), deduped case-insensitively
@@ -1413,13 +1415,18 @@ title_expr:
    else: '("' + first up to 3 distinct sanitized titles joined by '"|"' + '")'
 episode_expr (non-batch, episode n known):  (nn|Enn[|SssEnn])   where nn = format!("{n:02}") for n < 100 else n, ss = season 2-digit (only when season > 1)
 absolute pass (only when offset > 0 and episode n known): base title (no season words) + (abs|abs_2digit) where abs = n + offset; executed as a second query when the first returns < 3 torrents
-resolution_expr: ("{r}p"|{r})  when resolution given ("1080","720","540","480")
-batch_expr: (batch|complete|BD|BluRay|"Blu-ray"|BDRip[|"01-{count:02}" when episode_count known])
-final query = join non-empty of [title_expr, batch ? batch_expr : episode_expr, resolution_expr] with single spaces
+batch_expr: (batch|complete|BD|BluRay|BDRip)
+   no "Blu-ray" / "01-{count}": a quoted hyphenated phrase in the OR group empties or guts Nyaa's result (#50)
+final query = join non-empty of [title_expr, batch ? batch_expr : episode_expr] with single spaces
 user query non-empty -> it REPLACES title_expr (the user is refining the title); other expressions still apply
-Nyaa best_releases -> add URL param f=2 (trusted only). AnimeTosho best_releases -> unsupported (filter absent, warning shown)
+
+AnimeTosho (QuerySyntax::AnimeTosho, #50): no OR operator; every term is required, so "(a|b)" means a AND b
+and both the quoted-title group and "(04|05)" match nothing. Plain term lists instead:
+   title = user query, else sanitized base_title(romaji) (drops season words and stopwords)
+   main  = title + (batch ? "batch" : "{nn}" when episode n known)
+   absolute pass = base title + "{abs_nn}"
 ```
-URL: Nyaa `https://nyaa.si/?page=rss&c=1_2&f={0|2}&q={pct(query)}`; AnimeTosho `https://feed.animetosho.org/rss2?only_tor=1&q={pct(query)}`. Result count is capped by the source (Nyaa ~75 per page: paging unsupported by RSS; the query must be selective).
+URL: Nyaa `https://nyaa.si/?page=rss&c=1_2&f=0&q={pct(query)}`; AnimeTosho `https://feed.animetosho.org/rss2?only_tor=1&q={pct(query)}`. Result count is capped by the source (Nyaa ~75 per page: paging unsupported by RSS; the query must be selective).
 
 After fetching, results that cannot plausibly be the target are demoted client-side: `confirmed = true` when `identifier` maps the parsed name to `media.id` (and, for episode search, the parsed/redirected episode equals the requested one); others are kept but sorted after confirmed ones when smart search is on (`Show only matching` toggle default on; filter = confirmed OR distance <= 3).
 
@@ -2247,7 +2254,7 @@ Mock providers replace the extension runtime; `metadata offset` is injected.
 - **Search flow** (`repository_test.go`): simple fallback with unknown provider id uses the default provider; results `[hash-2(10), best(1, IsBest), hash-2 duplicate(99), 720p(no hash, seeders 20)]` -> 3 torrents ordered `[best, 720p (info_hash := name), hash-2 with seeders 10]`; metadata map has 3 entries; simple search does not request previews; cache key/TTL rows (`SearchCacheTTL`): empty result or smart-with-previews-empty -> 1 min; RELEASING with previews or `skip_previews` -> 5 min; finished -> 30 min (`GcTime`); `fresh` bypasses the cache; smart search on a provider without smart support -> error for the main provider, falls back to simple for secondary providers; only main-provider errors fail the search.
 - **Resolution fallback** (`autoselect/search_test.go`): resolutions `[1080p]` single call; `[1080p,720p]` first succeeds -> one call; first empty -> second call; all empty -> error `no torrents found with any resolution`; no resolutions -> one call with empty resolution; batch search invalid -> retry non-batch; multiple providers dedupe by hash.
 - **Preview logic**: multi-number title `01-12` for a 12-episode show -> batch; single number equal to requested -> preview with episode; absolute number (13 for requested 1 with offset 12) -> `is_probably_same_episode` true; movie w/o number -> episode 1.
-- **Query builders**: `build_season_query("Mushoku Tensei II Part 2", 2)` -> `(mushoku tensei S02 | mushoku tensei S2 | mushoku tensei Season 2 | mushoku tensei 2nd Season)` (base from normalization test `Mushoku Tensei II Part 2` -> base `mushoku tensei`); `build_part_query(..., 2)` -> `( ... Part 2 | ... Part II | ... 2nd Cour)`; `sanitize_for_search("Re:Zero (2nd) [x]")` -> `Re:Zero 2nd x`; `clean_media_title("Steins;Gate 0 - Test (TV)")` -> `SteinsGate 0 Test TV`; smart titles for `["Bungou Stray Dogs 5th Season","Bungou Stray Dogs"]` -> season 5; prefix rule (`Sword Art Online: Alicization` -> also `Sword Art Online`, length >= 5).
+- **Query builders**: `build_season_query("Mushoku Tensei II Part 2", 2)` -> `(mushoku tensei S02 | mushoku tensei S2 | mushoku tensei Season 2)` (base from normalization test `Mushoku Tensei II Part 2` -> base `mushoku tensei`); `build_part_query(..., 2)` -> `( ... Part 2 | ... Part II)`; `sanitize_for_search("Re:Zero (2nd) [x]")` -> `Re:Zero 2nd x`; `clean_media_title("Steins;Gate 0 - Test (TV)")` -> `SteinsGate 0 Test TV`; smart titles for `["Bungou Stray Dogs 5th Season","Bungou Stray Dogs"]` -> season 5; prefix rule (`Sword Art Online: Alicization` -> also `Sword Art Online`, length >= 5).
 - **Missing episodes** (`entry_download_info_test.go` semantics): 12-episode finished show, progress 3, library {4,5} -> `[6..12]`, `can_batch` true, `batch_all` false; not-yet-released -> empty; airing show with `next_airing.episode = 8`, progress 5 -> `[6,7]`; COMPLETED status -> progress treated as 0.
 
 ### 22.6 Clients and download pipeline (`clients_*.rs`, `download.rs`)

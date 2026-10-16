@@ -392,7 +392,7 @@ impl Shell {
         let page = self.state.read(cx).page();
         selection::page_selection(page, self.selected, |id| match page {
             Page::AnimeList(_) => self.current_list_ids(cx).contains(&id),
-            Page::Search => self.pages.search.anime(id).is_some(),
+            Page::Search => self.pages.search.shows(id),
             Page::Seasons => self.pages.seasons.anime(id).is_some(),
             _ => false,
         })

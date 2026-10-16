@@ -103,16 +103,16 @@ impl Selection {
 /// The anime the shell's keyboard actions (Ctrl+0..9, Ctrl+=/-, Ctrl+N, Enter, Delete, Ctrl+C)
 /// act on: `selected`, but only while the page shown has it (#98), so an entry selected on the
 /// list does not follow to e.g. Torrents. `listed` tells whether the page's anime (the list rows
-/// shown, the search results, the season) include an id; the anime page has only its own.
+/// shown, the search results, the season) include an id. The anime page acts on its own anime,
+/// whichever page it was opened from.
 pub fn page_selection(
     page: Page,
     selected: Option<AnimeId>,
     listed: impl FnOnce(AnimeId) -> bool,
 ) -> Option<AnimeId> {
-    let id = selected?;
-    let shown = match page {
-        Page::AnimeList(_) | Page::Search | Page::Seasons => listed(id),
-        Page::Anime(own) => own == id,
+    let lists_anime = match page {
+        Page::Anime(own) => return Some(own),
+        Page::AnimeList(_) | Page::Search | Page::Seasons => true,
         Page::Home
         | Page::NowPlaying
         | Page::Schedule
@@ -122,7 +122,7 @@ pub fn page_selection(
         | Page::Torrents
         | Page::Settings => false,
     };
-    shown.then_some(id)
+    selected.filter(|&id| lists_anime && listed(id))
 }
 
 #[cfg(test)]
@@ -203,9 +203,16 @@ mod tests {
             assert_eq!(page_selection(page, sel, listed), sel, "{page:?}");
             assert_eq!(page_selection(page, sel, unlisted), None, "{page:?}");
         }
-        // The anime page only for its own anime.
+        // The anime page acts on its own anime, selected or not.
         assert_eq!(page_selection(Page::Anime(AnimeId(7)), sel, unlisted), sel);
-        assert_eq!(page_selection(Page::Anime(AnimeId(8)), sel, listed), None);
+        assert_eq!(
+            page_selection(Page::Anime(AnimeId(8)), sel, listed),
+            Some(AnimeId(8))
+        );
+        assert_eq!(
+            page_selection(Page::Anime(AnimeId(8)), None, unlisted),
+            Some(AnimeId(8))
+        );
         // #98: a stale list selection is ignored elsewhere.
         for page in [
             Page::Home,

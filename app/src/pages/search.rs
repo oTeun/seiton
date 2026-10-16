@@ -268,6 +268,12 @@ impl SearchState {
         }
     }
 
+    /// Whether the search results include `id`. Unlike [`Self::anime`], the airing rows the
+    /// Schedule page loads do not count: Search never shows them (#98).
+    pub fn shows(&self, id: AnimeId) -> bool {
+        self.results.iter().any(|a| a.id == id)
+    }
+
     pub fn anime(&self, id: AnimeId) -> Option<Anime> {
         self.results
             .iter()
@@ -2195,6 +2201,25 @@ pub fn previous_season(year: u16, season: SeasonName) -> (u16, SeasonName) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // #98: the airing rows the Schedule page loads are found by `anime` but never shown here.
+    #[test]
+    fn shows_only_the_results() {
+        let st = SearchState {
+            results: vec![Anime::new(AnimeId(1))],
+            all_airing: vec![seiton_anilist::AiringEntry {
+                id: 1,
+                media_id: AnimeId(2),
+                episode: 1,
+                airing_at: 0,
+                anime: Some(Anime::new(AnimeId(2))),
+            }],
+            ..Default::default()
+        };
+        assert!(st.shows(AnimeId(1)));
+        assert!(st.anime(AnimeId(2)).is_some());
+        assert!(!st.shows(AnimeId(2)));
+    }
 
     #[test]
     fn sort_in_force_follows_text() {

@@ -391,7 +391,7 @@ impl Render for Shell {
                     this.state.update(cx, |s, cx| s.go_back(cx));
                     return;
                 }
-                this.clear_search_box(window, cx);
+                this.clear_search_input(window, cx);
             }))
             .map(|el| Self::with_nav_shortcuts(el, cx))
             .map(|el| Self::with_menu_actions(el, cx))

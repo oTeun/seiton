@@ -143,6 +143,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// The user clears the box (Esc, its clear button). On Torrents that also ends the feed
+    /// search, like closing its chip (#103 item 6).
+    pub(crate) fn clear_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.state.read(cx);
+        if s.page() == Page::Torrents && s.torrent.feed.query.is_some() {
+            s.services.torrents.clear_search();
+        }
+        self.clear_search_box(window, cx);
+    }
+
     /// The clear button inside the titlebar search field, shown while it has text.
     pub(crate) fn search_clear_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         div().when(!self.search.read(cx).value().is_empty(), |el| {
@@ -159,7 +169,7 @@ impl Shell {
                     .hover(|s| s.opacity(0.8))
                     .tooltip(text_tooltip("Clear (Esc)"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.clear_search_box(window, cx);
+                        this.clear_search_input(window, cx);
                         this.search.update(cx, |i, cx| i.focus(window, cx));
                     })),
             )

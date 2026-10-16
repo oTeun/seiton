@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn shows_only_the_results() {
         let st = SearchState {
-            results: vec![Anime::new(AnimeId(1))],
+            results: vec![Anime::new(AnimeId(1)).into()],
             all_airing: vec![seiton_anilist::AiringEntry {
                 id: 1,
                 media_id: AnimeId(2),

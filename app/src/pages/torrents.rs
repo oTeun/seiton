@@ -14,7 +14,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, deferred, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::InputState;
+use gpui_base::input::{InputEvent, InputState};
 use seiton_core::selection::{SelectionMove, move_selection, reveal_offset};
 use seiton_store::settings::ColumnState;
 use seiton_torrent::download::DownloadState;
@@ -137,6 +137,20 @@ pub(crate) fn split_list(s: &str, sep: char) -> Vec<String> {
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .collect()
+}
+
+/// The Feed tab's search field; Enter runs the feed search (an empty field ends it).
+fn feed_search_field(window: &mut Window, cx: &mut Context<Shell>) -> Entity<InputState> {
+    let field = text_field(window, cx, "Search the feed for a title");
+    cx.subscribe_in(&field, window, |this, field, ev: &InputEvent, _, cx| {
+        if let InputEvent::PressEnter { .. } = ev {
+            let text = read_input(field, cx);
+            this.tor_svc(cx).search(&text);
+            cx.notify();
+        }
+    })
+    .detach();
+    field
 }
 
 pub(crate) fn read_input(e: &Entity<InputState>, cx: &gpui::App) -> String {
@@ -492,6 +506,9 @@ pub struct TorrentsUi {
     pub confirm: Option<TorConfirm>,
     ticking: bool,
     archive_filter: Entity<InputState>,
+    /// The Feed tab's search field (9.6, #103 item 6): shows the active feed search; Enter
+    /// searches, clearing it goes back to the latest feed.
+    pub(crate) feed_search: Entity<InputState>,
     /// Archive reason filter (redesign): None = all.
     archive_reason: Option<&'static str>,
     pub filters: super::torrents_filters::FilterUi,
@@ -520,6 +537,7 @@ impl TorrentsUi {
             confirm: None,
             ticking: false,
             archive_filter: text_field(window, cx, "Filter the archive"),
+            feed_search: feed_search_field(window, cx),
             archive_reason: None,
             filters: Default::default(),
             autodl: super::autodl::AutoDlUi::new(window, cx),
@@ -732,6 +750,23 @@ impl Shell {
         }
     }
 
+    /// Run a feed search for `query` and show it in the Feed tab's search field.
+    pub(crate) fn search_feed(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.pages.torrents.feed_search.clone();
+        set_input(&field, query.to_string(), window, cx);
+        self.pages.torrents.tab = TorTab::Feed;
+        self.tor_svc(cx).search(query);
+        cx.notify();
+    }
+
+    /// Clear the search field and go back to the latest feed.
+    fn end_feed_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.pages.torrents.feed_search.clone();
+        set_input(&field, "", window, cx);
+        self.tor_svc(cx).clear_search();
+        cx.notify();
+    }
+
     fn tor_svc(&self, cx: &gpui::App) -> seiton_torrent::TorrentService {
         self.state.read(cx).services.torrents.clone()
     }
@@ -910,7 +945,9 @@ impl Shell {
                 this.pages.torrents.selected = None;
                 this.pages.torrents.tab = TorTab::Feed;
                 this.state.update(cx, |s, _| s.torrent.new_results = false);
-                this.clear_search_box(window, cx);
+                // Both end a feed search: the field goes back to empty.
+                let field = this.pages.torrents.feed_search.clone();
+                set_input(&field, "", window, cx);
                 cx.notify();
             }));
         let source_options: Vec<(String, SharedString)> = sources
@@ -983,7 +1020,9 @@ impl Shell {
             .map(|r| r.key.clone())
             .collect();
 
-        // Search results and source errors (9.1, 9.6). Offline lives in the header.
+        // Search field (9.6, #103 item 6), then search results and source errors (9.1).
+        // Offline lives in the header.
+        let field_text = !read_input(&self.pages.torrents.feed_search, cx).is_empty();
         let mut chips = div()
             .flex()
             .flex_row()
@@ -991,47 +1030,35 @@ impl Shell {
             .items_center()
             .gap(px(8.0))
             .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.text_muted);
-        let mut has_chips = false;
-        if let Some(q) = &feed.query {
-            has_chips = true;
-            chips = chips.child(
-                div()
-                    .id("tor-search-chip")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .rounded_full()
-                    .bg(theme.accent_wash)
-                    .text_color(theme.text)
-                    .cursor_pointer()
-                    .child(SharedString::from(format!("Results for \"{q}\"")))
-                    .child(icon(Icon::Close).size(px(12.0)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.tor_svc(cx).clear_search();
-                        this.clear_search_box(window, cx);
-                        cx.notify();
-                    })),
-            );
-        }
+            .text_color(theme.text_muted)
+            .child(div().w(px(320.0)).child(
+                search_field(theme, &self.pages.torrents.feed_search).when(
+                    field_text || feed.query.is_some(),
+                    |el| {
+                        el.child(
+                            icon_button(theme, Icon::Close, true)
+                                .size(px(20.0))
+                                .id("tor-search-clear")
+                                .tooltip(text_tooltip("Back to the latest feed"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.end_feed_search(window, cx);
+                                })),
+                        )
+                    },
+                ),
+            ));
         if new_results && feed.query.is_some() {
-            has_chips = true;
             chips = chips.child(
                 badge_accent(theme, "New results available")
                     .id("tor-new-results")
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tor_svc(cx).clear_search();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.end_feed_search(window, cx);
                         this.state.update(cx, |s, _| s.torrent.new_results = false);
-                        cx.notify();
                     })),
             );
         }
         if let Some(e) = &feed.error {
-            has_chips = true;
             chips = chips.child(notice_chip(theme, true, e.clone()));
         }
 
@@ -1057,7 +1084,7 @@ impl Shell {
                 } else {
                     "No torrents"
                 },
-                "Check the feed, or search for a title with the search box.",
+                "Check the feed, or search for a title with the search field.",
             )
             .into_any_element()
         } else {
@@ -1096,7 +1123,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .when(has_chips, |el| el.child(chips))
+            .child(chips)
             .child(table)
             .child(
                 div()
@@ -1921,9 +1948,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     close(this);
                     if !title.is_empty() {
-                        this.search
-                            .update(cx, |i, cx| i.set_value(title.clone(), window, cx));
-                        this.tor_svc(cx).search(&title);
+                        this.search_feed(&title, window, cx);
                     }
                     cx.notify();
                 })),

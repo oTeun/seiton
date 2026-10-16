@@ -3,7 +3,8 @@
 //! bottom in the order it is used (issue #50); the per-anime search title (MEDIA-13) is
 //! no longer edited here. Styled after the Seiton design system's FindTorrentsDialog
 //! (issue #103): sections split by hairlines, the provider fused into the query field and
-//! 36 px controls.
+//! 36 px controls. Episode and Batch are one choice, and the selection is kept across
+//! searches, so results for several episodes can be downloaded together.
 
 use std::path::PathBuf;
 
@@ -18,8 +19,8 @@ use seiton_torrent::AnimeLookup as _;
 use seiton_torrent::download::FileSelection;
 use seiton_torrent::magnet::TorrentFileEntry;
 use seiton_torrent::search::{
-    DownloadInfo, SmartSearchOptions, TorrentPreview, download_info, provider_settings,
-    should_look_for_batches,
+    DownloadInfo, ProviderTorrent, SmartSearchOptions, TorrentPreview, download_info,
+    provider_settings, should_look_for_batches,
 };
 use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
@@ -179,7 +180,11 @@ pub struct FindDrawer {
     stale: bool,
     /// The smart query found nothing; these are the plain title search's results (#50).
     broadened: bool,
-    selected: Vec<usize>,
+    /// Picked results in click order. They are kept by value, so the selection survives new
+    /// searches (#103 item 4) and can hold results that are no longer on screen.
+    selected: Vec<TorrentPreview>,
+    /// The footer's list of everything selected is expanded.
+    selection_open: bool,
     loading: bool,
     error: Option<String>,
     destination: Entity<InputState>,
@@ -196,12 +201,48 @@ pub struct FindDrawer {
 }
 
 struct FilesView {
-    /// Result index the list belongs to.
-    index: usize,
+    /// [`selection_key`] of the torrent the list belongs to.
+    key: String,
     loading: bool,
     files: Result<Vec<TorrentFileEntry>, String>,
     /// Unchecked file indices (sent as `Deselect`).
     unchecked: Vec<u32>,
+}
+
+/// Identifies a result across searches and providers: the info hash when known, else the
+/// feed item's stable key, else the link.
+fn selection_key(t: &ProviderTorrent) -> String {
+    let hash = t.info_hash.trim();
+    if !hash.is_empty() {
+        format!("h:{}", hash.to_ascii_lowercase())
+    } else if !t.item.key.is_empty() {
+        format!("k:{}", t.item.key)
+    } else {
+        format!("l:{}", t.item.link)
+    }
+}
+
+/// Add `p` to the selection, or take it out when it is already in.
+fn toggle_selected(selected: &mut Vec<TorrentPreview>, p: &TorrentPreview) {
+    let key = selection_key(&p.torrent);
+    if let Some(i) = selected
+        .iter()
+        .position(|s| selection_key(&s.torrent) == key)
+    {
+        selected.remove(i);
+    } else {
+        selected.push(p.clone());
+    }
+}
+
+/// The episode a search asks for; 0 is none. A batch search has no episode, and neither do
+/// movies and single episodes, which hide the Episode control (#103 item 5).
+fn search_episode(batch: bool, is_movie: bool, typed: &str) -> u32 {
+    if batch || is_movie {
+        0
+    } else {
+        typed.trim().parse().unwrap_or(0)
+    }
 }
 
 /// The typed query, or empty while it is still the prefilled title.
@@ -266,8 +307,10 @@ impl Shell {
                 .copied()
                 .unwrap_or(view.last_watched + 1)
         });
-        let batch =
-            should_look_for_batches(&info, available.len(), view.date_end, AppState::today());
+        let is_movie = view.is_movie_or_single_episode();
+        // Movies and single episodes have neither Episode nor Batch (#103 item 5).
+        let batch = !is_movie
+            && should_look_for_batches(&info, available.len(), view.date_end, AppState::today());
         let has_search = self
             .state
             .read(cx)
@@ -312,13 +355,14 @@ impl Shell {
             episode: episode_input,
             episode_max: view.episode_count.filter(|n| *n > 0),
             batch,
-            is_movie: view.is_movie_or_single_episode(),
+            is_movie,
             info,
             results: Vec::new(),
             searched: String::new(),
             stale: false,
             broadened: false,
             selected: Vec::new(),
+            selection_open: false,
             loading: false,
             error: None,
             destination: new_input(window, cx, &dest.display().to_string()),
@@ -381,14 +425,12 @@ impl Shell {
         let Some(d) = self.pages.torrents.find.as_mut() else {
             return;
         };
-        let Some(&index) = d.selected.first() else {
+        let Some(t) = d.selected.first().map(|p| &p.torrent) else {
             return;
         };
-        let Some(link) = d.results.get(index).map(|p| p.torrent.item.link.clone()) else {
-            return;
-        };
+        let (key, link) = (selection_key(t), t.item.link.clone());
         d.files = Some(FilesView {
-            index,
+            key: key.clone(),
             loading: true,
             files: Ok(Vec::new()),
             unchecked: Vec::new(),
@@ -407,7 +449,7 @@ impl Shell {
                     .find
                     .as_mut()
                     .and_then(|d| d.files.as_mut())
-                    .filter(|f| f.index == index)
+                    .filter(|f| f.key == key)
                 {
                     f.loading = false;
                     f.files = r;
@@ -459,7 +501,7 @@ impl Shell {
             options: SmartSearchOptions {
                 query: custom_query(d, cx),
                 batch: d.batch,
-                episode_number: d.episode.read(cx).value().trim().parse().unwrap_or(0),
+                episode_number: search_episode(d.batch, d.is_movie, &d.episode.read(cx).value()),
             },
             fresh,
         };
@@ -482,7 +524,6 @@ impl Shell {
                     return;
                 }
                 d.loading = false;
-                d.selected.clear();
                 match r {
                     Ok(resp) => {
                         d.stale = resp.stale;
@@ -507,11 +548,7 @@ impl Shell {
         let Some(d) = self.pages.torrents.find.as_ref() else {
             return;
         };
-        let torrents: Vec<_> = d
-            .selected
-            .iter()
-            .filter_map(|i| d.results.get(*i).map(|p| p.torrent.clone()))
-            .collect();
+        let torrents: Vec<_> = d.selected.iter().map(|p| p.torrent.clone()).collect();
         if torrents.is_empty() {
             return;
         }
@@ -520,7 +557,7 @@ impl Shell {
         let deselect = d
             .files
             .as_ref()
-            .filter(|f| torrents.len() == 1 && d.selected.first() == Some(&f.index))
+            .filter(|f| torrents.len() == 1 && f.key == selection_key(&torrents[0]))
             .map(|f| f.unchecked.clone())
             .filter(|u| !u.is_empty());
         let selection = if smart {
@@ -553,6 +590,32 @@ impl Shell {
         cx.notify();
     }
 
+    /// "Search the feed for this anime" (#103 item 6): the typed query, else the anime's
+    /// search title, goes into the Feed tab's search field, where it can be edited and
+    /// searched again with Enter.
+    fn find_in_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.pages.torrents.find.take() else {
+            return;
+        };
+        let typed = custom_query(&d, cx);
+        let query = if typed.is_empty() {
+            self.state.update(cx, |s, _| {
+                s.torrent_lookup()
+                    .anime(d.media_id)
+                    .map(|a| a.search_title())
+                    .unwrap_or_default()
+            })
+        } else {
+            typed
+        };
+        if query.is_empty() {
+            return;
+        }
+        self.search_feed(&query, window, cx);
+        self.state
+            .update(cx, |s, cx| s.navigate(Page::Torrents, cx));
+    }
+
     pub(crate) fn render_find_drawer(
         &mut self,
         window: &mut Window,
@@ -572,6 +635,21 @@ impl Shell {
                     .then(|| (s.id.clone(), s.name.clone().into(), p.can_smart_search))
             })
             .collect();
+        // Episode | Batch is one choice (#103 item 5).
+        let batch = self.pages.torrents.find.as_ref()?.batch;
+        let mode = self.segmented(
+            &theme,
+            "find-mode",
+            &[(false, "Episode"), (true, "Batch")],
+            batch,
+            |this, batch, cx| {
+                if let Some(d) = this.pages.torrents.find.as_mut() {
+                    d.batch = batch;
+                }
+                this.run_find(false, cx);
+            },
+            cx,
+        );
         let d = self.pages.torrents.find.as_ref()?;
         let all = d.provider == ALL_PROVIDERS;
         let can_smart = sources
@@ -781,7 +859,8 @@ impl Shell {
             )
             .child(step_btn("find-ep-up", Icon::ChevronRight, can_up, 1));
 
-        // Filter row: smart search, then its episode and batch options.
+        // Filter row: smart search, then Episode (with its stepper) or Batch. Movies and
+        // single episodes have neither.
         let filters = div()
             .mt(px(layout::SPACE_MD))
             .flex()
@@ -789,7 +868,7 @@ impl Shell {
             .flex_wrap()
             .items_center()
             .child(smart_el)
-            .when(d.smart, |el| {
+            .when(d.smart && !d.is_movie, |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -804,26 +883,22 @@ impl Shell {
                         .flex_row()
                         .items_center()
                         .gap(px(layout::SPACE_SM))
-                        .mr(px(layout::SPACE_MD))
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .child("Episode")
-                        .child(stepper),
+                        .child(mode)
+                        .when(!d.batch, |el| el.child(stepper)),
                 )
-                .child(switch(
-                    "find-batch",
-                    "Batch",
-                    d.batch,
-                    true,
-                    |d| d.batch = !d.batch,
-                    cx,
-                ))
             });
 
         // Results.
         let mut results = div().flex().flex_col();
+        let selected_keys: Vec<String> = d
+            .selected
+            .iter()
+            .map(|p| selection_key(&p.torrent))
+            .collect();
         for (i, p) in d.results.iter().enumerate() {
             let t = &p.torrent;
-            let on = d.selected.contains(&i);
+            let on = selected_keys.contains(&selection_key(t));
+            let pick = p.clone();
             let date = t.date.get(..10).unwrap_or(&t.date).to_string();
             let mut badges = div().flex().flex_row().gap(px(4.0)).flex_none();
             if !t.resolution.is_empty() {
@@ -877,11 +952,7 @@ impl Shell {
                     .child(seeders_badge(&theme, t.seeders))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(d) = this.pages.torrents.find.as_mut() {
-                            if let Some(p) = d.selected.iter().position(|x| *x == i) {
-                                d.selected.remove(p);
-                            } else {
-                                d.selected.push(i);
-                            }
+                            toggle_selected(&mut d.selected, &pick);
                             // The file list belongs to a single selected torrent.
                             if d.selected.len() != 1 {
                                 d.files = None;
@@ -955,9 +1026,9 @@ impl Shell {
             let smart = d.smart && !d.broadened;
             let hint = match (smart, d.batch, all) {
                 (true, true, false) => {
-                    "Try turning Batch or Smart search off, or pick \u{201c}All providers\u{201d}."
+                    "Try Episode instead of Batch, turning Smart search off, or \u{201c}All providers\u{201d}."
                 }
-                (true, true, true) => "Try turning Batch or Smart search off.",
+                (true, true, true) => "Try Episode instead of Batch, or turning Smart search off.",
                 (true, false, false) => {
                     "Try turning Smart search off, or pick \u{201c}All providers\u{201d}."
                 }
@@ -1001,10 +1072,8 @@ impl Shell {
 
         // Download footer (14.6).
         let n = d.selected.len();
-        let single_batch = n == 1
-            && d.results
-                .get(d.selected[0])
-                .is_some_and(|p| p.torrent.is_batch);
+        let single = (n == 1).then(|| &d.selected[0].torrent);
+        let single_batch = single.is_some_and(|t| t.is_batch);
         let can_smart_select = single_batch
             && !d.is_movie
             && d.info.can_batch
@@ -1014,13 +1083,12 @@ impl Shell {
         let can_pick_files = n == 1
             && d.api_client
             && !(can_smart_select && d.smart_select)
-            && d.results.get(d.selected[0]).is_some_and(|p| {
-                !p.torrent.item.link.is_empty() && !p.torrent.item.link.starts_with("magnet:")
-            });
+            && single
+                .is_some_and(|t| !t.item.link.is_empty() && !t.item.link.starts_with("magnet:"));
         let files_view = d
             .files
             .as_ref()
-            .filter(|f| n == 1 && f.index == d.selected[0])
+            .filter(|f| single.is_some_and(|t| f.key == selection_key(t)))
             .map(|f| {
                 let body: AnyElement = if f.loading {
                     caption(
@@ -1108,6 +1176,119 @@ impl Shell {
                     .border_color(theme.border)
                     .child(body)
             });
+        // What is selected (#103 item 4): selections from earlier searches are not on screen,
+        // so they can be listed, removed one by one or cleared.
+        let link = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.accent)
+                .hover(|s| s.opacity(0.8))
+                .child(label)
+        };
+        let result_keys: Vec<String> = d
+            .results
+            .iter()
+            .map(|p| selection_key(&p.torrent))
+            .collect();
+        let off_screen = selected_keys
+            .iter()
+            .filter(|k| !result_keys.contains(k))
+            .count();
+        let selection_bar = (n > 0).then(|| {
+            let summary = match (n, off_screen) {
+                (1, 0) => "1 selected".to_string(),
+                (n, 0) => format!("{n} selected"),
+                (n, o) => format!("{n} selected · {o} from earlier searches"),
+            };
+            let bar = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(layout::SPACE_MD))
+                .child(caption(&theme, summary))
+                .child(
+                    link(
+                        "find-sel-show",
+                        if d.selection_open { "Hide" } else { "Show" },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(d) = this.pages.torrents.find.as_mut() {
+                            d.selection_open = !d.selection_open;
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    link("find-sel-clear", "Clear").on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(d) = this.pages.torrents.find.as_mut() {
+                            d.selected.clear();
+                            d.selection_open = false;
+                            d.files = None;
+                        }
+                        cx.notify();
+                    })),
+                );
+            let list = d.selection_open.then(|| {
+                div()
+                    .id("find-sel-list")
+                    .max_h(px(96.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(layout::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(d.selected.iter().enumerate().map(|(i, p)| {
+                        let t = &p.torrent;
+                        let pick = p.clone();
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .child(SharedString::from(t.name.clone())),
+                            )
+                            .child(caption(&theme, t.formatted_size.clone()))
+                            .child(
+                                icon_button(&theme, Icon::Close, true)
+                                    .size(px(20.0))
+                                    .id(ElementId::from(SharedString::from(format!(
+                                        "find-sel-x-{i}"
+                                    ))))
+                                    .tooltip(text_tooltip("Remove from the selection"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(d) = this.pages.torrents.find.as_mut() {
+                                            toggle_selected(&mut d.selected, &pick);
+                                            if d.selected.len() != 1 {
+                                                d.files = None;
+                                            }
+                                            if d.selected.is_empty() {
+                                                d.selection_open = false;
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                    }))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(layout::SPACE_XS))
+                .child(bar)
+                .children(list)
+        });
+
         // Destination with a folder picker.
         let dest_e = d.destination.clone();
         let destination = div()
@@ -1159,6 +1340,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(layout::SPACE_SM))
+            .children(selection_bar)
             .child(destination)
             .when(can_smart_select, |el| {
                 el.child(switch(
@@ -1204,7 +1386,6 @@ impl Shell {
             });
 
         // Actions: the one link that leaves the drawer, and the primary download.
-        let media = d.media_id;
         let actions = div()
             .mt(px(layout::SPACE_MD))
             .flex()
@@ -1217,15 +1398,10 @@ impl Shell {
                     .font_weight(gpui::FontWeight::NORMAL)
                     .child(icon(Icon::ArrowRight).size(px(14.0)))
                     .id("find-feed")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.torrents.find = None;
-                        this.pages.torrents.tab = super::torrents::TorTab::Feed;
-                        this.state.update(cx, |s, cx| {
-                            s.services.torrents.search_anime(media);
-                            s.navigate(Page::Torrents, cx);
-                        });
-                        cx.notify();
-                    })),
+                    .tooltip(text_tooltip(
+                        "Search the latest feed with this query; edit it in the Feed tab's search field",
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| this.find_in_feed(window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -1339,6 +1515,53 @@ mod tests {
     fn initial_provider_is_empty_without_providers() {
         assert_eq!(initial_provider("nyaa", &[]), "");
         assert_eq!(initial_provider(ALL_PROVIDERS, &[]), "");
+    }
+
+    fn result(hash: &str, key: &str, link: &str) -> TorrentPreview {
+        let mut t = ProviderTorrent {
+            info_hash: hash.into(),
+            ..Default::default()
+        };
+        t.item.key = key.into();
+        t.item.link = link.into();
+        TorrentPreview {
+            torrent: t,
+            episode: None,
+        }
+    }
+
+    #[test]
+    fn selection_key_prefers_the_hash_then_the_item_key_then_the_link() {
+        // The same torrent from two providers matches on its hash, whatever the case.
+        assert_eq!(
+            selection_key(&result("ABC", "nyaa-1", "a").torrent),
+            selection_key(&result("abc", "tosho-9", "b").torrent)
+        );
+        assert_eq!(selection_key(&result("", "k", "a").torrent), "k:k");
+        assert_eq!(selection_key(&result("", "", "a").torrent), "l:a");
+    }
+
+    #[test]
+    fn selection_survives_new_searches() {
+        let mut selected = Vec::new();
+        // Episode 1's search: pick one result.
+        toggle_selected(&mut selected, &result("e1", "", ""));
+        // Episode 2's search returns new previews of other torrents: pick one.
+        toggle_selected(&mut selected, &result("e2", "", ""));
+        assert_eq!(selected.len(), 2);
+        // A later search returns episode 1 again (a new value): clicking it unselects it.
+        toggle_selected(&mut selected, &result("E1", "", ""));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].torrent.info_hash, "e2");
+    }
+
+    #[test]
+    fn only_episode_searches_send_an_episode() {
+        assert_eq!(search_episode(false, false, " 7 "), 7);
+        assert_eq!(search_episode(false, false, "x"), 0);
+        assert_eq!(search_episode(true, false, "7"), 0);
+        // A watched movie's hidden field says 2; the query must not carry it.
+        assert_eq!(search_episode(false, true, "2"), 0);
     }
 
     #[test]

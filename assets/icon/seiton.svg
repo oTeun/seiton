@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Seiton app icon, the source of truth. Regenerate the PNGs and the ICO with
+       scripts/app_icon.py. Three tidy bars (整頓, "tidy, orderly"), left-aligned with the
+       middle one longest, so the stack also reads as a play arrow. Bars sit on a 32 unit grid
+       so they land on whole pixels at 16, 32, 48 and 64 px. Indigo accent from
+       seiton_ui::theme (AccentColor::Zeron, oklch L 0.673 to 0.511, hue 277). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7c86ff"/>
+      <stop offset="1" stop-color="#4f39f6"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g fill="#ffffff">
+    <rect x="128" y="96" width="160" height="64" rx="32"/>
+    <rect x="128" y="224" width="256" height="64" rx="32"/>
+    <rect x="128" y="352" width="160" height="64" rx="32"/>
+  </g>
+</svg>

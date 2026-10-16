@@ -514,3 +514,72 @@ async fn api_client_is_cached_until_its_settings_change() {
     assert_eq!(methods(5), ["session-get", "torrent_get"]);
     assert!(local.requests()[5].url.contains(":9092/"));
 }
+
+/// A smart search that finds nothing is retried once as the plain title search, flagged
+/// `broadened` (issue #50).
+#[tokio::test(start_paused = true)]
+async fn smart_search_falls_back_to_plain_search() {
+    const EMPTY: &str = "<rss version=\"2.0\"><channel><title>Nyaa</title></channel></rss>";
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeHttp::with(Box::new(|req: &HttpRequest| {
+        if req.url.contains("q=Sousou%20no%20Frieren") {
+            Some(resp(200, &[], NYAA))
+        } else if req.url.contains("nyaa.si") {
+            Some(resp(200, &[], EMPTY))
+        } else {
+            None
+        }
+    })));
+    let (svc, _rx) = service(
+        store(),
+        fake.clone(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let req = SearchRequest {
+        media_id: AnimeId(154587),
+        providers: vec!["nyaa".into()],
+        smart: true,
+        options: SmartSearchOptions {
+            episode_number: 12,
+            ..Default::default()
+        },
+        fresh: true,
+    };
+    let r = svc.search_torrents(req.clone()).await.unwrap();
+    assert!(r.broadened);
+    assert_eq!(r.torrents.len(), 1);
+    let urls: Vec<String> = fake
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.url.clone())
+        .collect();
+    assert_eq!(urls.len(), 2, "{urls:#?}");
+    assert!(urls[0].contains("q=%28%22sousou%20frieren%22"), "{urls:#?}");
+    // The drawer shows the plain query that ran, not the smart one.
+    assert_eq!(r.query, "Sousou no Frieren");
+    // A broadened result keeps the 1-minute TTL of a smart search without previews (12.3).
+    let cached = SearchRequest {
+        fresh: false,
+        ..req.clone()
+    };
+    tokio::time::advance(Duration::from_secs(30)).await;
+    svc.search_torrents(cached.clone()).await.unwrap();
+    assert_eq!(fake.requests.lock().unwrap().len(), 2);
+    tokio::time::advance(Duration::from_secs(31)).await;
+    svc.search_torrents(cached).await.unwrap();
+    assert_eq!(fake.requests.lock().unwrap().len(), 4);
+
+    // The smart query itself finds results: no fallback.
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let r = svc.search_torrents(req).await.unwrap();
+    assert!(!r.broadened);
+    assert_eq!(r.torrents.len(), 1);
+}

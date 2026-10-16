@@ -235,6 +235,7 @@ impl Shell {
     pub(crate) fn open_find_torrents(
         &mut self,
         id: AnimeId,
+        episode: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -258,11 +259,13 @@ impl Shell {
             return;
         };
         let info = download_info(&view, &available, 0);
-        let episode = info
-            .episodes_to_download
-            .first()
-            .copied()
-            .unwrap_or(view.last_watched + 1);
+        // An episode cube asks for its own episode (#108); otherwise the first one missing.
+        let episode = episode.unwrap_or_else(|| {
+            info.episodes_to_download
+                .first()
+                .copied()
+                .unwrap_or(view.last_watched + 1)
+        });
         let batch =
             should_look_for_batches(&info, available.len(), view.date_end, AppState::today());
         let has_search = self

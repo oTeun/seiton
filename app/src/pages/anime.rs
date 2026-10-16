@@ -79,6 +79,8 @@ pub struct AnimePage {
     pub(super) episode_page: Option<usize>,
     /// Episode cube last shaken because it has no file: episode, animation key.
     pub(super) episode_shake: Option<(u32, usize)>,
+    /// Episode cube whose context menu is open, and where (#108).
+    pub(crate) episode_menu: Option<(u32, gpui::Point<gpui::Pixels>)>,
     /// Long synopsis shown in full.
     synopsis_open: bool,
     /// List panel showing dates, rewatches and notes.
@@ -104,6 +106,7 @@ impl AnimePage {
             mapping: None,
             episode_page: None,
             episode_shake: None,
+            episode_menu: None,
             synopsis_open: false,
             entry_open: false,
             recognition_open: false,
@@ -166,6 +169,7 @@ impl Shell {
             self.pages.anime.shown = Some(id);
             self.pages.anime.episode_page = None;
             self.pages.anime.episode_shake = None;
+            self.pages.anime.episode_menu = None;
             self.pages.anime.synopsis_open = false;
             self.pages.anime.entry_open = false;
             self.pages.anime.recognition_open = false;
@@ -472,9 +476,9 @@ impl Shell {
         actions = actions.child(
             action_button(theme, Icon::Magnet, "Find torrents", true)
                 .id("anime-torrents")
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.open_find_torrents(id, window, cx)),
-                ),
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_find_torrents(id, None, window, cx)
+                })),
         );
         actions = actions
             .child(

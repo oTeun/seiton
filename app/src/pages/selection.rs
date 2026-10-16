@@ -1,10 +1,20 @@
-//! Multi-selection in the Anime List (MEDIA-06/07): Ctrl+click toggles, Shift+click selects a
-//! range from the anchor in the displayed order, Ctrl+A selects everything shown, and the
-//! selection can be inverted. Pure, so the rules are unit-tested.
+//! Multi-selection in a collection (MEDIA-06/07, #104): a plain click opens unless something
+//! is selected (then it toggles), Ctrl+click toggles, Shift+click selects a range from the
+//! anchor in the displayed order, Ctrl+A selects everything shown, and the selection can be
+//! inverted. Pure, so the rules are unit-tested.
 
 use seiton_core::AnimeId;
 
 use crate::nav::Page;
+
+/// What a click on an item did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Nothing was selected and no modifier held: open the item.
+    Open,
+    /// The selection changed.
+    Selected,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
@@ -39,8 +49,9 @@ impl Selection {
     }
 
     /// A click on `id` with the Ctrl (`toggle`) and Shift (`range`) modifiers. `order` is the
-    /// list as displayed.
-    pub fn click(&mut self, id: AnimeId, toggle: bool, range: bool, order: &[AnimeId]) {
+    /// collection as displayed. A plain click opens the item while nothing is selected and
+    /// toggles it otherwise; Shift+click without an anchor selects just the item (#104).
+    pub fn click(&mut self, id: AnimeId, toggle: bool, range: bool, order: &[AnimeId]) -> Click {
         let anchor = self.anchor.filter(|a| order.contains(a));
         match (range, anchor) {
             (true, Some(anchor)) => {
@@ -49,7 +60,7 @@ impl Selection {
                     order.iter().position(|&x| x == id),
                 ) else {
                     self.set_single(id);
-                    return;
+                    return Click::Selected;
                 };
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
                 if !toggle {
@@ -62,15 +73,42 @@ impl Selection {
                 }
                 // The anchor stays put so further Shift+clicks re-span from it.
             }
-            _ if toggle => {
-                if let Some(i) = self.ids.iter().position(|&x| x == id) {
-                    self.ids.remove(i);
-                } else {
-                    self.ids.push(id);
-                }
-                self.anchor = Some(id);
-            }
-            _ => self.set_single(id),
+            (true, None) if !toggle => self.set_single(id),
+            _ if toggle || range || !self.ids.is_empty() => self.toggle(id),
+            _ => return Click::Open,
+        }
+        Click::Selected
+    }
+
+    /// Add or remove `id` and make it the anchor; an emptied selection has no anchor.
+    pub fn toggle(&mut self, id: AnimeId) {
+        if let Some(i) = self.ids.iter().position(|&x| x == id) {
+            self.ids.remove(i);
+        } else {
+            self.ids.push(id);
+        }
+        self.anchor = (!self.ids.is_empty()).then_some(id);
+    }
+
+    /// Keyboard Shift+arrow: select the range from the anchor (or `from` without one) to `to`.
+    pub fn extend(&mut self, from: AnimeId, to: AnimeId, order: &[AnimeId]) {
+        if self.anchor.is_none_or(|a| !order.contains(&a)) {
+            self.anchor = Some(from);
+        }
+        let anchor = self.anchor;
+        self.click(to, false, true, order);
+        self.anchor = anchor;
+    }
+
+    /// Keep only ids still in `order` (the filter or the page changed).
+    pub fn retain(&mut self, order: &[AnimeId]) {
+        if self.ids.is_empty() && self.anchor.is_none() {
+            return;
+        }
+        let shown: std::collections::HashSet<AnimeId> = order.iter().copied().collect();
+        self.ids.retain(|id| shown.contains(id));
+        if self.anchor.is_some_and(|a| !shown.contains(&a)) || self.ids.is_empty() {
+            self.anchor = self.ids.first().copied();
         }
     }
 
@@ -137,24 +175,43 @@ mod tests {
     const ORDER: [AnimeId; 5] = [AnimeId(1), AnimeId(2), AnimeId(3), AnimeId(4), AnimeId(5)];
 
     #[test]
-    fn plain_and_ctrl_clicks() {
+    fn plain_clicks_open_until_something_is_selected() {
         let mut s = Selection::default();
         assert!(s.is_empty());
+        assert_eq!(s.click(AnimeId(2), false, false, &ORDER), Click::Open);
+        assert!(s.is_empty());
+        // Ctrl+click starts a selection; from then on plain clicks toggle.
+        assert_eq!(s.click(AnimeId(2), true, false, &ORDER), Click::Selected);
+        assert_eq!(s.click(AnimeId(4), false, false, &ORDER), Click::Selected);
+        assert_eq!(s.in_order(&ORDER), ids(&[2, 4]));
         s.click(AnimeId(2), false, false, &ORDER);
-        assert_eq!(s.in_order(&ORDER), ids(&[2]));
+        assert_eq!(s.in_order(&ORDER), ids(&[4]));
+        // Toggling the last one off empties the selection: the next plain click opens.
+        s.click(AnimeId(4), false, false, &ORDER);
+        assert!(s.is_empty());
+        assert_eq!(s.click(AnimeId(5), false, false, &ORDER), Click::Open);
+    }
+
+    #[test]
+    fn ctrl_clicks_toggle_and_anchor() {
+        let mut s = Selection::default();
+        s.click(AnimeId(2), true, false, &ORDER);
         s.click(AnimeId(4), true, false, &ORDER);
         assert_eq!(s.in_order(&ORDER), ids(&[2, 4]));
         s.click(AnimeId(2), true, false, &ORDER);
         assert_eq!(s.in_order(&ORDER), ids(&[4]));
-        s.click(AnimeId(5), false, false, &ORDER);
-        assert_eq!(s.in_order(&ORDER), ids(&[5]));
-        assert_eq!(s.len(), 1);
+        // The last Ctrl+click (2, even unselected) is the anchor: Shift+click spans from it.
+        s.click(AnimeId(4), false, true, &ORDER);
+        assert_eq!(s.in_order(&ORDER), ids(&[2, 3, 4]));
+        assert_eq!(s.len(), 3);
     }
 
     #[test]
     fn shift_ranges() {
         let mut s = Selection::default();
-        s.click(AnimeId(2), false, false, &ORDER);
+        // Shift+click without an anchor selects the item and makes it the anchor.
+        assert_eq!(s.click(AnimeId(2), false, true, &ORDER), Click::Selected);
+        assert_eq!(s.in_order(&ORDER), ids(&[2]));
         s.click(AnimeId(4), false, true, &ORDER);
         assert_eq!(s.in_order(&ORDER), ids(&[2, 3, 4]));
         // Re-span from the same anchor, upwards.
@@ -164,12 +221,26 @@ mod tests {
         s.click(AnimeId(5), true, false, &ORDER);
         s.click(AnimeId(4), true, true, &ORDER);
         assert_eq!(s.in_order(&ORDER), ids(&[1, 2, 4, 5]));
-        // Shift without an anchor (or one filtered out) selects just the row.
+        // An anchor that was filtered out counts as none.
         let mut t = Selection::default();
         t.click(AnimeId(3), false, true, &ORDER);
-        assert_eq!(t.in_order(&ORDER), ids(&[3]));
         t.click(AnimeId(5), false, true, &ids(&[4, 5]));
         assert_eq!(t.in_order(&ORDER), ids(&[5]));
+    }
+
+    #[test]
+    fn keyboard_extend_and_retain() {
+        let mut s = Selection::default();
+        s.extend(AnimeId(2), AnimeId(3), &ORDER);
+        assert_eq!(s.in_order(&ORDER), ids(&[2, 3]));
+        s.extend(AnimeId(3), AnimeId(4), &ORDER);
+        assert_eq!(s.in_order(&ORDER), ids(&[2, 3, 4]));
+        s.extend(AnimeId(4), AnimeId(1), &ORDER);
+        assert_eq!(s.in_order(&ORDER), ids(&[1, 2]));
+        s.retain(&ids(&[2, 5]));
+        assert_eq!(s.in_order(&ORDER), ids(&[2]));
+        s.retain(&ids(&[5]));
+        assert!(s.is_empty());
     }
 
     #[test]
@@ -177,7 +248,7 @@ mod tests {
         let mut s = Selection::default();
         s.select_all(&ORDER);
         assert_eq!(s.len(), 5);
-        s.click(AnimeId(3), true, false, &ORDER);
+        s.toggle(AnimeId(3));
         s.invert(&ORDER);
         assert_eq!(s.in_order(&ORDER), ids(&[3]));
         // Invert against a filtered view drops hidden selections.

@@ -5,8 +5,8 @@
 use chrono::{Datelike as _, Duration, Local, TimeZone as _};
 use gpui::{
     AnyElement, App, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseDownEvent, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_core::{AnimeId, FuzzyDate, ListStatus};
 use seiton_sync::Connectivity;
@@ -18,9 +18,12 @@ use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
+use seiton_ui::anime::{PreviewFn, with_preview};
+
+use super::anime_item::ItemScope;
 use super::empty_state;
 use crate::date_picker::date_popover;
-use crate::shell::{ContextMenu, Shell};
+use crate::shell::Shell;
 
 /// Statuses the schedule cache keeps airing times for (`SyncEngine::refresh_schedule`):
 /// the status filter offers exactly these.
@@ -145,22 +148,15 @@ fn status_shown(hidden: &[bool; 3], status: ListStatus) -> bool {
         .is_some_and(|i| !hidden[i])
 }
 
-/// Click opens the anime (AIR-05), right click its context menu (MEDIA-01).
-fn opens(el: Stateful<Div>, id: AnimeId, cx: &mut Context<Shell>) -> Stateful<Div> {
-    el.cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                this.open_menu(
-                    ContextMenu {
-                        anime: id,
-                        position: ev.position,
-                    },
-                    cx,
-                )
-            }),
-        )
+/// The shared click rules (#104: click opens the anime, AIR-05; right click its menu,
+/// MEDIA-01) and the hover preview (#110). Airing cards keep their compact layout.
+fn opens(
+    el: Stateful<Div>,
+    id: AnimeId,
+    preview: PreviewFn,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    Shell::item_events(with_preview(el, Some(preview)), id, ItemScope::Plain, cx)
 }
 
 /// A quiet dot-separated line of small text.
@@ -819,7 +815,7 @@ impl Shell {
                                 .child(countdown),
                         ),
                 );
-            row = row.child(opens(item, slot.id, cx));
+            row = row.child(opens(item, slot.id, self.preview_fn(slot.id, cx), cx));
         }
         // Keep each item a third of the row when fewer than three are coming.
         for _ in slots.len()..3 {
@@ -1081,7 +1077,7 @@ impl Shell {
                     )
                     .child(meta),
             );
-        opens(card, slot.id, cx)
+        opens(card, slot.id, self.preview_fn(slot.id, cx), cx)
     }
 }
 

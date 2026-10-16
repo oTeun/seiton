@@ -1,10 +1,10 @@
-//! Anime List table columns (LIST-02): order, visibility and widths as persisted in
-//! `session.json` (`list.columns`, in display order), plus the pure layout math behind header
-//! drag-reorder, "Move left/right", edge resize and "Reset to defaults".
+//! Table columns of the collection view (LIST-02, #111): order, visibility and widths as
+//! persisted in `session.json` (`list.columns`, `search.columns`, `seasons.columns`, in display
+//! order), plus the pure layout math behind header drag-reorder, "Move left/right", edge
+//! resize and "Reset to defaults".
 
+use seiton_core::query::SortKey;
 use seiton_store::settings::ColumnState;
-
-use super::list::SortKey;
 
 /// Optional table columns; Title is always shown first and takes the remaining width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,12 +20,62 @@ pub enum Column {
     Completed,
     Updated,
     Notes,
+    Episodes,
+    Popularity,
+    /// The list status and progress of an anime that may not be in the list.
+    MyList,
+}
+
+/// The columns a collection offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ColumnSet {
+    /// The Anime List: the entry's own columns.
+    List,
+    /// Search and Seasons: what AniList knows, plus the list status.
+    Remote,
+}
+
+impl ColumnSet {
+    /// Every column of the set in default order (Taiga Qt for the list: Title, Progress,
+    /// Duration, Rewatches, Score, Average, Type, Season, Started, Completed, Last updated,
+    /// Notes).
+    pub fn columns(self) -> &'static [Column] {
+        match self {
+            ColumnSet::List => &[
+                Column::Progress,
+                Column::Duration,
+                Column::Rewatches,
+                Column::Score,
+                Column::Average,
+                Column::Type,
+                Column::Season,
+                Column::Started,
+                Column::Completed,
+                Column::Updated,
+                Column::Notes,
+            ],
+            ColumnSet::Remote => &[
+                Column::Type,
+                Column::Episodes,
+                Column::Season,
+                Column::Average,
+                Column::Popularity,
+                Column::Duration,
+                Column::MyList,
+            ],
+        }
+    }
+
+    pub fn default_visible(self, column: Column) -> bool {
+        match self {
+            ColumnSet::List => matches!(column, Column::Progress | Column::Score | Column::Updated),
+            ColumnSet::Remote => !matches!(column, Column::Popularity | Column::Duration),
+        }
+    }
 }
 
 impl Column {
-    /// Default order (Taiga Qt: Title, Progress, Duration, Rewatches, Score, Average, Type,
-    /// Season, Started, Completed, Last updated, Notes).
-    pub const ALL: [Column; 11] = [
+    pub const ALL: [Column; 14] = [
         Column::Progress,
         Column::Duration,
         Column::Rewatches,
@@ -37,6 +87,9 @@ impl Column {
         Column::Completed,
         Column::Updated,
         Column::Notes,
+        Column::Episodes,
+        Column::Popularity,
+        Column::MyList,
     ];
 
     pub fn id(self) -> &'static str {
@@ -52,6 +105,9 @@ impl Column {
             Column::Completed => "completed",
             Column::Updated => "updated",
             Column::Notes => "notes",
+            Column::Episodes => "episodes",
+            Column::Popularity => "popularity",
+            Column::MyList => "my_list",
         }
     }
 
@@ -72,6 +128,9 @@ impl Column {
             Column::Completed => "Completed",
             Column::Updated => "Last updated",
             Column::Notes => "Notes",
+            Column::Episodes => "Episodes",
+            Column::Popularity => "Popularity",
+            Column::MyList => "My list",
         }
     }
 
@@ -85,6 +144,9 @@ impl Column {
             Column::Season | Column::Started | Column::Completed => 110.0,
             Column::Updated => 110.0,
             Column::Notes => 180.0,
+            Column::Episodes => 80.0,
+            Column::Popularity => 90.0,
+            Column::MyList => 150.0,
         }
     }
 
@@ -97,8 +159,9 @@ impl Column {
         }
     }
 
-    pub fn sort_key(self) -> SortKey {
-        match self {
+    /// The sort a header click picks; My list has none.
+    pub fn sort_key(self) -> Option<SortKey> {
+        Some(match self {
             Column::Progress => SortKey::Progress,
             Column::Duration => SortKey::Duration,
             Column::Rewatches => SortKey::Rewatches,
@@ -110,21 +173,10 @@ impl Column {
             Column::Completed => SortKey::Completed,
             Column::Updated => SortKey::Updated,
             Column::Notes => SortKey::Notes,
-        }
-    }
-
-    pub fn default_visible(self) -> bool {
-        !matches!(
-            self,
-            Column::Duration
-                | Column::Rewatches
-                | Column::Average
-                | Column::Type
-                | Column::Season
-                | Column::Started
-                | Column::Completed
-                | Column::Notes
-        )
+            Column::Episodes => SortKey::Episodes,
+            Column::Popularity => SortKey::Popularity,
+            Column::MyList => return None,
+        })
     }
 }
 
@@ -144,13 +196,15 @@ pub fn clamp_width(column: Column, width: f32) -> f32 {
     width.clamp(column.min_width(), MAX_WIDTH).round()
 }
 
-/// Every column in display order: saved columns first in their saved order (unknown ids and
-/// duplicates are dropped), then the ones missing from the session in default order with
-/// default visibility. A saved width of 0 means the default width.
-pub fn resolve(saved: &[ColumnState]) -> Vec<ColumnLayout> {
-    let mut out: Vec<ColumnLayout> = Vec::with_capacity(Column::ALL.len());
+/// Every column of `set` in display order: saved columns first in their saved order
+/// (unknown ids, other sets' columns and duplicates are dropped), then the ones missing from
+/// the session in default order with default visibility. A saved width of 0 means the default
+/// width.
+pub fn resolve(set: ColumnSet, saved: &[ColumnState]) -> Vec<ColumnLayout> {
+    let all = set.columns();
+    let mut out: Vec<ColumnLayout> = Vec::with_capacity(all.len());
     for s in saved {
-        let Some(column) = Column::from_id(&s.id) else {
+        let Some(column) = Column::from_id(&s.id).filter(|c| all.contains(c)) else {
             continue;
         };
         if out.iter().any(|l| l.column == column) {
@@ -166,11 +220,11 @@ pub fn resolve(saved: &[ColumnState]) -> Vec<ColumnLayout> {
             },
         });
     }
-    for column in Column::ALL {
+    for &column in all {
         if !out.iter().any(|l| l.column == column) {
             out.push(ColumnLayout {
                 column,
-                visible: column.default_visible(),
+                visible: set.default_visible(column),
                 width: column.default_width(),
             });
         }
@@ -284,8 +338,8 @@ mod tests {
 
     #[test]
     fn defaults() {
-        let l = resolve(&[]);
-        assert_eq!(order(&l), Column::ALL);
+        let l = resolve(ColumnSet::List, &[]);
+        assert_eq!(order(&l), ColumnSet::List.columns());
         assert_eq!(
             shown(&l),
             [Column::Progress, Column::Score, Column::Updated]
@@ -294,7 +348,7 @@ mod tests {
         // Round trip stores zeros for default widths.
         let s = to_state(&l);
         assert!(s.iter().all(|c| c.width == 0));
-        assert_eq!(resolve(&s), l);
+        assert_eq!(resolve(ColumnSet::List, &s), l);
     }
 
     #[test]
@@ -307,12 +361,12 @@ mod tests {
             state("updated", 99, false),
             state("score", 5, true),
         ];
-        let l = resolve(&saved);
+        let l = resolve(ColumnSet::List, &saved);
         assert_eq!(
             &order(&l)[..3],
             [Column::Updated, Column::Average, Column::Score]
         );
-        assert_eq!(l.len(), Column::ALL.len());
+        assert_eq!(l.len(), ColumnSet::List.columns().len());
         assert_eq!(l[0].width, 150.0);
         assert_eq!(l[1].width, Column::Average.default_width());
         assert_eq!(l[2].width, 40.0); // clamped to the minimum
@@ -329,7 +383,7 @@ mod tests {
 
     #[test]
     fn widths() {
-        let mut l = resolve(&[]);
+        let mut l = resolve(ColumnSet::List, &[]);
         assert!(set_width(&mut l, Column::Score, 90.4));
         assert_eq!(l[3].width, 90.0);
         assert!(!set_width(&mut l, Column::Score, 90.0));
@@ -340,12 +394,12 @@ mod tests {
         let s = to_state(&l);
         assert_eq!(s[3].width, 90);
         assert_eq!(s[0].width, 800);
-        assert_eq!(resolve(&s), l);
+        assert_eq!(resolve(ColumnSet::List, &s), l);
     }
 
     #[test]
     fn reorder() {
-        let mut l = resolve(&[]);
+        let mut l = resolve(ColumnSet::List, &[]);
         // Drag Updated onto Progress: goes first.
         assert!(move_to(&mut l, Column::Updated, Column::Progress));
         assert_eq!(
@@ -363,7 +417,7 @@ mod tests {
 
     #[test]
     fn move_left_right_skips_hidden() {
-        let mut l = resolve(&[]);
+        let mut l = resolve(ColumnSet::List, &[]);
         // Score's hidden neighbours (Duration, Rewatches) are skipped.
         assert!(move_by(&mut l, Column::Score, -1));
         assert_eq!(&shown(&l)[..2], [Column::Score, Column::Progress]);
@@ -378,8 +432,33 @@ mod tests {
     }
 
     #[test]
+    fn sets_keep_their_own_columns() {
+        let l = resolve(
+            ColumnSet::Remote,
+            &[state("progress", 0, true), state("my_list", 90, true)],
+        );
+        assert_eq!(l[0].column, Column::MyList);
+        assert!(!l.iter().any(|x| x.column == Column::Progress));
+        assert_eq!(
+            shown(&l),
+            [
+                Column::MyList,
+                Column::Type,
+                Column::Episodes,
+                Column::Season,
+                Column::Average
+            ]
+        );
+        assert_eq!(Column::MyList.sort_key(), None);
+        assert_eq!(Column::Episodes.sort_key(), Some(SortKey::Episodes));
+        for c in Column::ALL {
+            assert_eq!(Column::from_id(c.id()), Some(c));
+        }
+    }
+
+    #[test]
     fn toggle() {
-        let mut l = resolve(&[]);
+        let mut l = resolve(ColumnSet::List, &[]);
         toggle_visible(&mut l, Column::Notes);
         assert_eq!(shown(&l).last(), Some(&Column::Notes));
         toggle_visible(&mut l, Column::Notes);

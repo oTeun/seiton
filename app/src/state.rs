@@ -11,19 +11,11 @@ use seiton_core::{
     Anime, AnimeId, AnimeUserSettings, FuzzyDate, ListEntry, ListGroup, ListStatus, ScoreFormat,
     TitleLanguage,
 };
-use seiton_store::settings::ViewMode;
 use seiton_store::{Session, Settings};
 use seiton_sync::{Activity, AuthState, Connectivity, SyncEvent};
 
 use crate::nav::{NavHistory, Page};
 use crate::services::Services;
-
-/// How the Anime List renders its entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListView {
-    Cards,
-    Table,
-}
 
 /// One list entry with its anime and the display title.
 #[derive(Clone, Debug)]
@@ -550,25 +542,6 @@ impl AppState {
     pub fn toggle_list_expanded(&mut self, cx: &mut Context<Self>) {
         self.list_expanded = !self.list_expanded;
         cx.notify();
-    }
-
-    pub fn list_view(&self) -> ListView {
-        match self.session.list.view_mode {
-            ViewMode::Cards => ListView::Cards,
-            ViewMode::Table => ListView::Table,
-        }
-    }
-
-    pub fn set_list_view(&mut self, view: ListView, cx: &mut Context<Self>) {
-        let mode = match view {
-            ListView::Cards => ViewMode::Cards,
-            ListView::Table => ViewMode::Table,
-        };
-        if self.session.list.view_mode != mode {
-            self.session.list.view_mode = mode;
-            self.save_session();
-            cx.notify();
-        }
     }
 
     pub fn save_session(&self) {

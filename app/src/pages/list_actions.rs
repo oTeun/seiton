@@ -1,6 +1,7 @@
-//! Anime List power features: multi-selection (MEDIA-06/07), configurable click actions
-//! (LIST-15), the batch edit / search links / external links menus (MEDIA-05/06, SET-APP-06),
-//! copying titles and links (MEDIA-07), Markdown export (LIST-16) and the batch input dialog.
+//! Collection power features: multi-selection commands (MEDIA-06/07), the batch edit / search
+//! links / external links menus (MEDIA-05/06, SET-APP-06), copying titles and links
+//! (MEDIA-07), Markdown export (LIST-16) and the batch input dialog. The click rules live in
+//! `anime_item.rs` (#104); the old configurable click actions (LIST-15) are gone.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
@@ -12,21 +13,17 @@ use gpui_base::input::{InputEvent, InputState, TextareaState};
 use seiton_core::batch::{BatchEdit, apply_batch, common_value};
 use seiton_core::links::{ExternalLink, parse_external_links, search_links};
 use seiton_core::{AnimeId, FuzzyDate, ListGroup};
-use seiton_store::settings::ListAction;
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::calendar::{CalendarView, calendar};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{float, menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
 use seiton_ui::theme::{Theme, layout};
 
-use super::columns::Column;
-use super::list::visible_rows;
-use super::selection::Selection;
+use super::collection::Column;
 use crate::date_picker::{PickFn, wire_calendar};
-use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
 
@@ -76,9 +73,8 @@ pub enum BatchInput {
     Notes,
 }
 
-/// List page UI state (lives in `PageState`).
+/// Menu, column and batch dialog state of the collection pages (lives in `PageState`).
 pub struct ListUi {
-    pub selection: Selection,
     /// Column whose header was right-clicked (for Move left/right).
     pub column_target: Option<Column>,
     pub menu_sub: Option<MenuSub>,
@@ -121,7 +117,6 @@ impl ListUi {
             });
         });
         Self {
-            selection: Selection::default(),
             column_target: None,
             menu_sub: None,
             batch: None,
@@ -185,22 +180,12 @@ impl AppState {
 }
 
 impl Shell {
-    /// Ids of the list page's rows as displayed (empty on other pages).
-    pub(crate) fn current_list_ids(&self, cx: &Context<Self>) -> Vec<AnimeId> {
-        let state = self.state.read(cx);
-        match state.page() {
-            Page::AnimeList(group) => visible_rows(state, group, &self.filter)
-                .iter()
-                .map(|r| r.anime.id)
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
     /// The selected entries among those shown, or the single selected entry of the page (#98).
     pub(crate) fn selected_ids(&self, cx: &Context<Self>) -> Vec<AnimeId> {
-        let order = self.current_list_ids(cx);
-        let ids = self.pages.list.selection.in_order(&order);
+        let ids = self
+            .current_collection(cx)
+            .map(|c| self.pages.items.selected(c))
+            .unwrap_or_default();
         if ids.is_empty() {
             self.page_selected(cx).into_iter().collect()
         } else {
@@ -208,60 +193,37 @@ impl Shell {
         }
     }
 
-    /// Row click with Ctrl (`toggle`) / Shift (`range`) (MEDIA-06).
-    pub(crate) fn list_click(
-        &mut self,
-        id: AnimeId,
-        toggle: bool,
-        range: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let order = self.current_list_ids(cx);
-        self.pages.list.selection.click(id, toggle, range, &order);
-        self.selected = Some(id);
-        cx.notify();
-    }
-
-    /// Ctrl+A on the list.
+    /// Ctrl+A in a collection (#104).
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
-        let order = self.current_list_ids(cx);
+        let Some(c) = self.current_collection(cx) else {
+            return;
+        };
+        let order = self.pages.items.order(c).to_vec();
         if order.is_empty() {
             return;
         }
-        self.pages.list.selection.select_all(&order);
+        self.pages.items.selection_mut(c).select_all(&order);
         if self.selected.is_none_or(|id| !order.contains(&id)) {
             self.selected = order.first().copied();
         }
         cx.notify();
     }
 
-    /// MEDIA-07: invert the selection among the rows shown.
+    /// MEDIA-07: invert the selection among the items shown.
     pub(crate) fn invert_selection(&mut self, cx: &mut Context<Self>) {
-        let order = self.current_list_ids(cx);
-        if self.pages.list.selection.is_empty()
+        let Some(c) = self.current_collection(cx) else {
+            return;
+        };
+        let order = self.pages.items.order(c).to_vec();
+        let sel = self.pages.items.selection_mut(c);
+        if sel.is_empty()
             && let Some(id) = self.selected
         {
-            self.pages.list.selection.set_single(id);
+            sel.set_single(id);
         }
-        self.pages.list.selection.invert(&order);
-        self.selected = self.pages.list.selection.in_order(&order).first().copied();
+        sel.invert(&order);
+        self.selected = sel.in_order(&order).first().copied();
         cx.notify();
-    }
-
-    /// LIST-15: run a configured click action on an entry.
-    pub(crate) fn run_list_action(
-        &mut self,
-        action: ListAction,
-        id: AnimeId,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            ListAction::Nothing => {}
-            ListAction::EditDetails | ListAction::Info => self.open_details(id, cx),
-            ListAction::OpenFolder => self.state.update(cx, |s, cx| s.open_folder(id, cx)),
-            ListAction::PlayNext => self.state.update(cx, |s, cx| s.play_next(id, cx)),
-            ListAction::AnimePage => cx.open_url(&id.anilist_url()),
-        }
     }
 
     /// MEDIA-07: copy the titles (or AniList links) of `ids`, one per line.
@@ -270,10 +232,7 @@ impl Shell {
         let lines: Vec<String> = ids
             .iter()
             .filter_map(|&id| {
-                let anime = state
-                    .row(id)
-                    .map(|r| r.anime.clone())
-                    .or_else(|| self.pages.search.anime(id))?;
+                let anime = self.find_anime(id, cx)?;
                 Some(if links {
                     anime.url()
                 } else {
@@ -309,6 +268,20 @@ impl Shell {
     fn batch(&mut self, ids: Vec<AnimeId>, edit: BatchEdit, cx: &mut Context<Self>) {
         self.menu = None;
         self.pages.list.menu_sub = None;
+        // A status for anime outside the list adds them (Search, Seasons).
+        if let BatchEdit::Status(status) = &edit {
+            let status = *status;
+            let new: Vec<_> = ids
+                .iter()
+                .filter(|id| self.state.read(cx).row(**id).is_none())
+                .filter_map(|id| self.find_anime(*id, cx))
+                .collect();
+            self.state.update(cx, |s, cx| {
+                for a in &new {
+                    s.add_to_list(a, status, cx);
+                }
+            });
+        }
         self.state
             .update(cx, |s, cx| s.apply_batch(&ids, &edit, cx));
     }
@@ -424,66 +397,12 @@ impl Shell {
         parse_external_links(&self.state.read(cx).settings.list.external_links)
     }
 
-    /// The list toolbar's "More" menu: export and selection.
-    pub(crate) fn list_more_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let open = self.select_open == Some("list-more");
-        div()
-            .relative()
-            .child(
-                seiton_ui::button::icon_button(theme, Icon::More, true)
-                    .id("list-more")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_open = if this.select_open == Some("list-more") {
-                            None
-                        } else {
-                            Some("list-more")
-                        };
-                        cx.notify();
-                    })),
-            )
-            .when(open, |el| {
-                let item = |key: String, label: SharedString| {
-                    menu_row(theme, false)
-                        .id(ElementId::from(SharedString::from(key)))
-                        .child(label)
-                };
-                let card = popover_card(theme)
-                    .w(px(240.0))
-                    .child(
-                        item("more-export".into(), "Export as Markdown...".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.export_markdown(cx))),
-                    )
-                    .child(menu_separator())
-                    .child(
-                        item("more-select-all".into(), "Select all".into()).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.select_open = None;
-                                this.select_all(cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        item("more-invert".into(), "Invert selection".into()).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.select_open = None;
-                                this.invert_selection(cx);
-                            }),
-                        ),
-                    );
-                el.child(float(
-                    "list-more-menu",
-                    card,
-                    34.0,
-                    Shell::dismiss_select(cx),
-                ))
-            })
-    }
-
     /// Whether the context menu for `anime` acts on a multi-selection.
     fn batch_menu(&self, anime: AnimeId, cx: &Context<Self>) -> bool {
-        matches!(self.state.read(cx).page(), Page::AnimeList(_))
-            && self.pages.list.selection.len() > 1
-            && self.pages.list.selection.contains(anime)
+        self.current_collection(cx).is_some_and(|c| {
+            let sel = self.pages.items.selection(c);
+            sel.len() > 1 && sel.contains(anime)
+        })
     }
 
     /// Extra rows of the single-anime context menu: search links and copy.
@@ -642,7 +561,7 @@ impl Shell {
                 Self::row(theme, "batch-clear".into(), "Clear selection").on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.menu = None;
-                        this.pages.list.selection.clear();
+                        this.clear_selection(cx);
                         this.selected = d.first().copied();
                         cx.notify();
                     },
@@ -684,10 +603,7 @@ impl Shell {
                     .row(anime)
                     .map(|r| (r.anime.clone(), r.title.to_string()))
                     .or_else(|| {
-                        self.pages
-                            .search
-                            .anime(anime)
-                            .or_else(|| self.pages.anime.anime(anime))
+                        self.find_anime(anime, cx)
                             .map(|a| (a.clone(), state.title_of(&a).to_string()))
                     });
                 if let Some((a, title)) = found {

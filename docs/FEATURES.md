@@ -93,26 +93,26 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - AIR-02 [CORE] [done] Toggle to show all currently airing anime (AniList AiringSchedule, paginated), with "in my list" marker and text filter.
 - AIR-03 [CORE] [done] Per-entry episode number, air time, countdown (d/h/m, ticks locally), aired/upcoming state, watched-behind indicator.
 - AIR-04 [CORE] [done] Cached offline (DATA-11): last schedule shown with "as of" stamp and offline banner; refresh per DATA-10 policy.
-- AIR-05 [CORE] [done] Click opens details, context menu (MEDIA-01), poster tiles reuse UI-13.
+- AIR-05 [CORE] [done] Click opens the anime page, right click the context menu (MEDIA-01), hover preview (#110); airing cards keep their compact layout but share the click rules of Decisions 14 (#104, #109).
 - AIR-06 [LATER] [done] Notify when a list entry's new episode airs (local timer from cached schedule).
 
 ## LIST: anime list page (status pages)
 
 - LIST-01 [CORE] [partial] Status views via sidebar children with counts; rewatching entries appear under Watching; "all" list view. Audit: no "all" list view; the page always shows one status group.
 - LIST-02 [CORE] [done] Table view: columns Title, Progress, Duration, Rewatches, Score, Average, Type, Season, Started, Completed, Last updated, Notes; header show/hide, reorder, resize, persisted; Reset to defaults (v1 header menu; Qt code-only); status icon column (v1).
-- LIST-03 [CORE] [done] Sorting: header click, Sort menu (Title, Progress, Duration, Rewatches, Score, Average, Type, Season, Started, Completed, Last updated, Notes), per-column default direction, persisted; v1 secondary sort.
-- LIST-04 [CORE] [partial] Cards view (Qt-only): poster grid, progress overlay, summary "Type · N eps · Season · Score", genres/studios lines, 5-line synopsis; View menu List/Cards persisted. Audit: cards show poster, progress, title and "Type · score"; no episodes/season in the summary, no genres/studios lines, no synopsis.
+- LIST-03 [CORE] [done] Sorting: header click, Sort menu (Title, Progress, Duration, Rewatches, Score, Average, Type, Season, Started, Completed, Last updated, Notes, Popularity), per-column default direction, persisted; v1 secondary sort. Part of the shared query model (#107) and toolbar (#111); group-by (status, type, season, year, airing) on every collection.
+- LIST-04 [CORE] [done] Cards view (Qt-only): poster grid, progress overlay, summary "Type · N eps · Season · Score", genres/studios lines, 5-line synopsis; View menu List/Cards persisted. The shared card (#109) shows poster, status, progress and "Type · score"; episodes, season, genres, studios and the synopsis are in the hover preview (#110).
 - LIST-05 [CORE] [done] Progress cell: painted bar watched/total; unknown total ratio 0.8.
 - LIST-06 [CORE] [done] Hover quick actions in progress cell (-1/+1 episode, score dropdown); Ctrl+=/Ctrl+- and numpad increment/decrement. Audit: numpad keys: #95.
 - LIST-07 [CORE] [done] Inline score editing using AniList score system (POINT_100/10_DECIMAL/10/5/3) — spinbox or combo; Ctrl+0..9 sets score in tens.
-- LIST-08 [CORE] [done] Text filter on title/synonyms (romaji/english/native) bound to global search box; "No items found." empty state.
-- LIST-09 [CORE] [partial] Row interactions: Enter/double-click opens details, middle-click plays next, right-click context menu, multi-select (Ctrl/Shift, Ctrl+A), Del removes, Ctrl+C copies titles, Ctrl+O opens folder. Audit: Ctrl+O is not bound (#95).
+- LIST-08 [CORE] [done] Text filter on title/synonyms (romaji/english/native) bound to global search box; "No items found." empty state. Fuzzy, ranked by relevance while typing; "N of M match" in the toolbar (#111).
+- LIST-09 [CORE] [partial] Row interactions (Decisions 14, #104): click opens the anime page or toggles while anything is selected, Ctrl/Shift+click select, checkbox, right-click context menu (on the selection when the item is in it), Enter opens, arrows move the focus, Shift+arrows extend, Space toggles, Shift+F10 / menu key open the menu, Ctrl+A, Esc clears, Del removes, Ctrl+C copies titles, Ctrl+O opens folder; double and middle click do nothing. Audit: Ctrl+O is not bound (#95).
 - LIST-10 [CORE] [done] Persist list state (sort column/order, view mode, column layout) in session file.
 - LIST-11 [LATER] [done] Progress bar extra segments: available-in-library, aired-estimated; missing-episodes/airing tooltips — needs library index.
 - LIST-12 [LATER] [done] Highlight rows with next episode in library, optional float-on-top; now-playing row play icon — needs availability index.
-- LIST-13 [LATER] [partial] Advanced filter syntax (`id: eps: title: genre: producer: tag: note: type: season: year: rewatch: duration: score:` with `= >= > <= <`); v1 only. Audit: the parser is in `seiton-core` (`filter.rs`, tested), but the list redesign (a72875c) replaced it with fuzzy find; not wired.
+- LIST-13 [LATER] [done] Advanced filter syntax (`id: eps: title: genre: producer: tag: note: type: season: year: rewatch: duration: score:` with `= >= > <= <`); v1 only. Typed into the search box on any collection, translated into the query model (`seiton-core` `query.rs`, #107) and shown as removable pills (#111). On Search only the terms a pill holds apply (they go to AniList); the rest (`score:`, `eps:`, `note:`, ...) are left out of the request and a note names them as ignored (#112). `score:` is your own list score on your score scale; AniList's average score is Search's Score pill.
 - LIST-14 [LATER] [open] Group view while typing (per-status groups plus "Not in list" remote results) — Search page covers this.
-- LIST-15 [LATER] [done] Configurable double-click / middle-click actions (nothing, edit, open folder, play next, info, page) — see SET-APP-04.
+- LIST-15 [SKIP] Configurable double-click / middle-click actions (nothing, edit, open folder, play next, info, page) — replaced by one set of click rules (Decisions 14, #104).
 - LIST-16 [LATER] [done] Export list as Markdown (`animelist_<epoch>.md`, per-status headings) with folder picker and status message.
 - LIST-17 [LATER] [done] List tooltips (Title, Season dates, Last updated absolute, Notes) — polish.
 - LIST-18 [SKIP] Export as MyAnimeList XML (`update_on_import`) — MAL format; AniList-only.
@@ -131,26 +131,26 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - MEDIA-09 [CORE] [done] Anime page information: titles, synonyms, type, episodes, duration (non-TV), status, season, score, genres, tags, studios, producers, HTML synopsis (long ones collapsed with Show more), trailer link (YouTube/Dailymotion), poster click opens AniList, alternative titles header.
 - MEDIA-10 [CORE] [done] Anime page list entry (only if in list, else Watching / Planning add buttons): episodes watched (max=count), times rewatched, status, score (AniList format), start/finish dates (date pickers), rewatching, notes; rewatch toggle resets progress, Completed auto-fills progress.
 - MEDIA-11 [CORE] [done] Anime page recognition settings: display title override, recognition synonyms (one per line), library folder + Browse.
-- MEDIA-12 [CORE] [done] Anime page (issue #2, replaces the details windows): a page of the main window in the back/forward history (Esc / Alt+Left return), banner (blurred cover fallback), F5 refresh, refetch on open when not refreshed in the last 5 minutes, cached data offline; episode list (15 per page, opening on the page with the next episode) with AniZip titles/air dates, watched, aired/countdown, library file with play, and per-episode sync state (pending / failed with retry) from the update queue.
+- MEDIA-12 [CORE] [done] Anime page (issue #2, replaces the details windows): a page of the main window in the back/forward history (Esc / Alt+Left return), banner (blurred cover fallback), F5 refresh, refetch on open when not refreshed in the last 5 minutes, cached data offline; episode list (15 per page, opening on the page with the next episode) with AniZip titles/air dates, watched, aired/countdown, library file with play, and per-episode sync state (pending / failed with retry) from the update queue. Episode cubes (#108): click plays the file, opens Find torrents for that episode when it aired without a file, shakes when not aired yet; right click offers Play, Mark watched up to N, Mark unwatched from N, Find torrents and Open folder; tooltips say what a click does.
 - MEDIA-13 [LATER] [done] Torrent-search title override and "use first alternative title to search torrents"; fansub group preference (v1) — tied to TOR.
 - MEDIA-14 [SKIP] Separate v1 "Anime Information" popup vs Now Playing modes — Qt MediaDialog unifies.
 
 ## SRCH: search page
 
-- SRCH-01 [CORE] [done] Remote AniList search: text + filters Year (current+1..1940), Season, Type (TV, OVA, Movie, Special, ONA, Music), Status (Airing, Finished, Not yet aired), List status (local filter); Enter or filter change triggers; paginated accumulation.
-- SRCH-02 [CORE] [done] Sort (Title, Duration, Average, Type, Season, Started; SEARCH_MATCH for text), view List/Cards (default Cards), defaults year/season/TV and sort Average desc, persisted; Esc clears combo.
+- SRCH-01 [CORE] [done] Remote AniList search: text + filters Year (current+1..1940), Season, Type (TV, OVA, Movie, Special, ONA, Music), Status (Airing, Finished, Not yet aired), List status (local filter); Enter or filter change triggers; paginated accumulation. Runs on the collection view (#112): the same toolbar, pills, views and selection as the Anime List; the query model (#107) is translated to AniList variables.
+- SRCH-02 [CORE] [done] Sort (Title, Duration, Average, Type, Season, Started, Popularity; Relevance for text), view Cards/Table (default Cards), defaults year/season/TV and sort Average desc, persisted; Esc on an open filter menu clears that filter.
 - SRCH-03 [CORE] [done] Results carry list state (in list/not) and support full context menu; "No results found" empty state.
-- SRCH-04 [LATER] [done] Additional AniList filters: genre, tag, minimum average score, adult toggle (SEA `ListAnime`) — new; cheap after MVP.
+- SRCH-04 [LATER] [done] Additional AniList filters: genres (several), tags, minimum average score, adult toggle (SEA `ListAnime`), as pills on the collection toolbar (#111).
 - SRCH-05 [LATER] [done] Ctrl+Enter local-only title search (v1) — LIST-08 filter suffices.
 - SRCH-06 [CORE] [done] Offline search: show cached results for previously run queries; otherwise filter local list and cached metadata with an "offline" notice.
 
 ## SEAS: seasons browser (v1)
 
 - SEAS-01 [CORE] [done] Season definitions with AniList shifted seasons (Winter = Dec-Feb), date ranges, prev/next, unknown sorts as future — used by Search filters.
-- SEAS-02 [LATER] [done] Seasons page: prev/next, season selector (latest 2, per-year to 2010, decades), Refresh data — Search covers season browsing at MVP.
-- SEAS-03 [LATER] [done] Group by (Airing status/List status/Type), Sort by (Airing date/Episodes/Popularity/Score/Title), View (Images/Details tiles) persisted.
-- SEAS-04 [LATER] [done] Season tooltips, middle-click page open, context menu, empty-state texts, text filter.
-- SEAS-05 [LATER] [done] Season review: drop NSFW, out-of-range start dates, add list items in range; refresh if >20 items lack data.
+- SEAS-02 [LATER] [done] Seasons page: prev/next, season selector (latest 2, per-year to 2010, decades), Refresh data. A Search preset since #113: the collection view with the season as its query, filtered locally.
+- SEAS-03 [LATER] [done] Group by (Airing status/List status/Type and the other collection groupings), Sort by (Airing date/Episodes/Popularity/Score/Title), View (Cards/Details/Table) persisted (#113).
+- SEAS-04 [LATER] [done] Season hover preview (#110), context menu, empty-state texts, text filter; middle click does nothing (Decisions 14).
+- SEAS-05 [LATER] [done] Season review: drop NSFW, out-of-range start dates, add list items in range; refresh if >20 items lack data. Pure logic in `seiton-core` (`season_review.rs`), applied to the Seasons preset (#113).
 - SEAS-06 [SKIP] v1 in-memory SeasonDatabase file/format and MAL season endpoint — AniList season query replaces.
 
 ## HIST: history and sync queue
@@ -183,7 +183,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## NP: now playing and list-update session
 
-- NP-01 [CORE] [done] Now Playing bar: 64 px poster, title (click = details, right-click = menu), "Watching · Episode N/M · title", status row with icon, tooltip (player, episode title, group); hidden when idle.
+- NP-01 [CORE] [done] Now Playing bar: 64 px poster, title (click = details, right-click = menu), "Watching · Episode N/M · title", status row with icon, tooltip (player, episode title, group); hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110).
 - NP-02 [CORE] [done] Update session state machine: Idle, Denied, Countdown (mm:ss), WaitingForClose, Confirming, Committed, Cancelled; resets per new media; delay 10-3600 s default 120; immediate when delay 0.
 - NP-03 [CORE] [done] Update decision: Deny (outside library, invalid episode, already watched), Confirm (skips ahead), else Allow; status texts per reason.
 - NP-04 [CORE] [done] Triggers: after delay, on player close (after delay), or percent watched (NP-09). Taiga has no percent logic; Seiton adds it.
@@ -193,7 +193,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NP-08 [CORE] [done] Pause countdown while mpv is paused (mpv `pause` property) — replaces Taiga `pauseWhenUnfocused`/focus detection.
 - NP-09 [CORE] [done] Percent-watched trigger from mpv `time-pos`/`duration`; configurable threshold, default 85% (Seanime uses 80%; strict `>`; first tick after a file change never fires), alongside the optional delay (off by default, #36) and on-close triggers.
 - NP-10 [LATER] [done] "Ask for confirmation" mode with keep-status / change-status choices and "don't ask again" (v1 dialog).
-- NP-11 [CORE] [partial] Home dashboard: Continue Watching (up to 20), watched last week, Recently Started / Finished, Upcoming airing (from cached schedule, AIR-*); "new episodes in library" once LIBR-05 exists. Renders offline from cache. Audit: Upcoming airing and Recently started were dropped in the Home redesign (#97).
+- NP-11 [CORE] [partial] Home dashboard: Continue Watching (up to 20), watched last week, Recently Started / Finished, Upcoming airing (from cached schedule, AIR-*); "new episodes in library" once LIBR-05 exists. Renders offline from cache. The shelf and Recently completed use the shared card and row (#109); the hero poster opens the anime page (#104). Audit: Upcoming airing and Recently started were dropped in the Home redesign (#97).
 - NP-12 [LATER] [done] Unrecognized-media candidate picker with scores and "Not in the list? Search for more" (v1 Now Playing page).
 - NP-13 [LATER] [done] Recognition notifications: notify on recognized/not recognized, go-to-Now-Playing options, format string with title/episode/group.
 - NP-14 [CORE] [done] Tray badge and tooltip reflect playing state — tray is CORE (SHELL-07).
@@ -317,7 +317,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-ACC-03 [SKIP] Service selector plus Kitsu (email, username, password, tokens) and MAL (username, tokens) groups.
 - SET-APP-01 [CORE] [done] Title language (Romaji default / English / Native).
 - SET-APP-02 [LATER] [done] Appearance: colour scheme (System/Light/Dark), accent, surface, font — maps UI-16..19.
-- SET-APP-03 [LATER] [done] List actions: double-click and middle-click (nothing, edit, open folder, play next, info, page); default info / play next.
+- SET-APP-03 [SKIP] List actions: double-click and middle-click (nothing, edit, open folder, play next, info, page) — removed with the shared click rules (Decisions 14, #104).
 - SET-APP-04 [LATER] [done] List appearance: highlight next-episode-available, float highlighted on top; progress shows aired estimate and library-available.
 - SET-APP-05 [CORE] [done] Tray: close-to-tray, minimize-to-tray, start minimized (SHELL-07/08).
 - SET-APP-06 [LATER] [done] External links editor (`Name|URL`, `-` separator) with curated defaults (AniChart, trace.moe, etc.).
@@ -363,6 +363,10 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 13. Settings save model (#36): no OK/Cancel and no Save buttons. Toggles and selects save on change; text fields save on Enter, on blur, on switching settings page and on leaving Settings, and text that does not parse stays unsaved with a message under the field. Torrent filters save each change too.
 
+14. Click and selection rules (#104): one set for every anime card and row. A left click opens the anime page, or toggles the item while anything in its collection is selected; Ctrl+click toggles, Shift+click selects a range, the checkbox toggles; right click opens the context menu, on the selection when the item is in it, else on the item alone (the selection is dropped); buttons inside an item act alone; double and middle clicks mean nothing (LIST-15 and SET-APP-03 dropped). Selection lives per collection (Anime List, Search, Seasons, Library); Home, Schedule and Now Playing have no selection. Keyboard: arrows move a visible focus, Shift+arrows extend, Space toggles, Enter opens, Ctrl+A selects all, Esc clears, Shift+F10 / the menu key open the menu.
+
+15. Collection views (#111-#113): the Anime List, Search and Seasons are one collection view over one query model (#107) with the same toolbar, pills, sort, group-by and views. Cards and Table everywhere; the Details view (poster, synopsis, genres) only on Seasons, where browsing a whole season benefits from it.
+
 
 
 ## Counts
@@ -375,7 +379,7 @@ Status columns count CORE and LATER items by their audit status (#15).
 | UI | 15 | 7 | 4 | 26 | 13 / 2 / 0 | 7 / 0 / 0 |
 | NAV | 9 | 4 | 3 | 16 | 8 / 1 / 0 | 3 / 0 / 1 |
 | AIR | 5 | 1 | 0 | 6 | 5 / 0 / 0 | 1 / 0 / 0 |
-| LIST | 10 | 7 | 2 | 19 | 7 / 3 / 0 | 5 / 1 / 1 |
+| LIST | 10 | 6 | 3 | 19 | 8 / 2 / 0 | 5 / 0 / 1 |
 | MEDIA | 8 | 4 | 2 | 14 | 6 / 2 / 0 | 4 / 0 / 0 |
 | SRCH | 4 | 2 | 0 | 6 | 4 / 0 / 0 | 2 / 0 / 0 |
 | SEAS | 1 | 4 | 1 | 6 | 1 / 0 / 0 | 4 / 0 / 0 |
@@ -389,5 +393,5 @@ Status columns count CORE and LATER items by their audit status (#15).
 | DATA | 9 | 1 | 1 | 11 | 8 / 1 / 0 | 1 / 0 / 0 |
 | TOR | 0 | 12 | 3 | 15 | 0 / 0 / 0 | 8 / 4 / 0 |
 | SHARE | 0 | 0 | 7 | 7 | 0 / 0 / 0 | 0 / 0 / 0 |
-| SET | 12 | 11 | 7 | 30 | 11 / 1 / 0 | 11 / 0 / 0 |
-| **Total** | 131 | 77 | 63 | 271 | 117 / 14 / 0 | 69 / 6 / 2 |
+| SET | 12 | 10 | 8 | 30 | 11 / 1 / 0 | 10 / 0 / 0 |
+| **Total** | 131 | 75 | 65 | 271 | 118 / 13 / 0 | 68 / 5 / 2 |

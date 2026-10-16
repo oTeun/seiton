@@ -8,16 +8,20 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
+use seiton_core::AnimeId;
 use seiton_library::LibraryIndex;
 use seiton_library::files::{DirEntryInfo, is_executable, list_dir};
 use seiton_store::{FileAction, LocalFileRow};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
+use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
+use seiton_ui::menu::{menu_row, menu_separator, popover_card};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -49,6 +53,20 @@ pub enum LibraryMenu {
     Folder(usize),
 }
 
+/// What the right-click menu of a tree row offers, read when it opens.
+#[derive(Clone, Debug)]
+pub(crate) struct FileMenu {
+    path: PathBuf,
+    position: Point<Pixels>,
+    anime: Option<AnimeId>,
+    /// The main episode the file holds.
+    episode: Option<u32>,
+    /// Rename and delete are offered (not a library root, not a program).
+    editable: bool,
+    /// Ignored state when the file is in the index.
+    ignored: Option<bool>,
+}
+
 #[derive(Default)]
 pub struct LibraryBrowser {
     /// Library folder the views show (an index into the folders); `None` shows all of them.
@@ -60,6 +78,8 @@ pub struct LibraryBrowser {
     pub selected: Option<PathBuf>,
     pub(super) renaming: Option<(PathBuf, Entity<InputState>)>,
     confirm_delete: Option<PathBuf>,
+    /// The right-click menu of a tree row (#104).
+    pub(crate) file_menu: Option<FileMenu>,
     /// `AppState::data_version` the listings were read at.
     version: u64,
 }
@@ -454,6 +474,9 @@ impl Shell {
             .items_start()
             .gap(px(24.0))
             .child(tree);
+        if let Some(menu) = self.pages.browser.file_menu.clone() {
+            out = out.child(self.file_menu(theme, menu, cx));
+        }
         if wide {
             out = out.child(
                 div()
@@ -596,6 +619,21 @@ impl Shell {
         };
 
         let toggle_path = path.clone();
+        let menu = FileMenu {
+            path: path.clone(),
+            position: Point::default(),
+            anime: anime_id,
+            episode: stored
+                .as_ref()
+                .filter(|row| row.kind == "main")
+                .and_then(|row| row.episode),
+            editable: !is_dir || !r.root,
+            ignored: stored.as_ref().map(|row| row.ignored),
+        };
+        let menu = FileMenu {
+            editable: menu.editable && !exe && !r.root,
+            ..menu
+        };
         let el = div()
             .id(("lib-row", i))
             .flex()
@@ -657,24 +695,142 @@ impl Shell {
                     .text_color(theme.text_faint)
                     .child(size),
             )
-            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+            // A click selects (and folds a folder); double clicks mean nothing (#104): the
+            // inspector and the right-click menu hold the actions.
+            .on_click(cx.listener(move |this, _, _, cx| {
                 let b = &mut this.pages.browser;
-                if is_dir {
-                    if !offline && !b.expanded.remove(&toggle_path) {
-                        b.expanded.insert(toggle_path.clone());
-                    }
-                } else if ev.click_count() >= 2
-                    && let Some(id) = anime_id
-                {
-                    this.open_details(id, cx);
+                if is_dir && !offline && !b.expanded.remove(&toggle_path) {
+                    b.expanded.insert(toggle_path.clone());
                 }
                 if this.pages.browser.selected.as_ref() != Some(&toggle_path) {
                     this.pages.browser.confirm_delete = None;
                 }
                 this.pages.browser.selected = Some(toggle_path.clone());
                 cx.notify();
-            }));
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let b = &mut this.pages.browser;
+                    if b.selected.as_ref() != Some(&menu.path) {
+                        b.confirm_delete = None;
+                    }
+                    b.selected = Some(menu.path.clone());
+                    b.file_menu = Some(FileMenu {
+                        position: ev.position,
+                        ..menu.clone()
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
         el.into_any_element()
+    }
+
+    /// The right-click menu of a tree row (#104): the inspector's actions at the pointer.
+    fn file_menu(&self, theme: &Theme, menu: FileMenu, cx: &mut Context<Self>) -> AnyElement {
+        let item = |key: &'static str, glyph: Icon, label: String| {
+            menu_row(theme, false)
+                .id(key)
+                .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+                .child(label)
+        };
+        let close = |this: &mut Shell| this.pages.browser.file_menu = None;
+        let mut card = popover_card(theme).w(px(220.0));
+        if let Some(id) = menu.anime {
+            if let Some(ep) = menu.episode {
+                card = card.child(
+                    item("lib-menu-play", Icon::Play, format!("Play episode {ep}")).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            close(this);
+                            this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
+                        }),
+                    ),
+                );
+            }
+            card = card
+                .child(
+                    item("lib-menu-anime", Icon::Info, "Open anime page".into()).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            close(this);
+                            this.open_details(id, cx);
+                        }),
+                    ),
+                )
+                .child(menu_separator());
+        }
+        if menu.editable {
+            let p = menu.path.clone();
+            card = card.child(
+                item("lib-menu-rename", Icon::List, "Rename (F2)".into()).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        close(this);
+                        this.start_rename(p.clone(), window, cx);
+                    },
+                )),
+            );
+        }
+        let p = menu.path.clone();
+        card = card.child(
+            item("lib-menu-reveal", Icon::Folder, "Show in folder".into()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    close(this);
+                    if let Err(e) = seiton_platform::shell::open_path(&p) {
+                        this.state.update(cx, |s, _| {
+                            s.flash(format!("Could not open the folder: {e}"), true);
+                        });
+                    }
+                    cx.notify();
+                },
+            )),
+        );
+        if let Some(ignored) = menu.ignored {
+            let (action, label, glyph) = if ignored {
+                (FileAction::Unignore, "Unignore", Icon::Check)
+            } else {
+                (FileAction::Ignore, "Ignore", Icon::Close)
+            };
+            let p = menu.path.clone();
+            card = card.child(
+                item("lib-menu-ignore", glyph, label.into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        close(this);
+                        this.state.update(cx, |s, cx| s.file_action(&p, action, cx));
+                    },
+                )),
+            );
+        }
+        if menu.editable {
+            let p = menu.path.clone();
+            card = card.child(menu_separator()).child(
+                item("lib-menu-delete", Icon::Trash, "Delete...".into())
+                    .text_color(theme.danger)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        // The inspector asks before anything moves to the recycle bin.
+                        this.pages.browser.confirm_delete = Some(p.clone());
+                        this.pages.browser.renaming = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        deferred(
+            anchored()
+                .position(menu.position)
+                .snap_to_window_with_margin(px(8.0))
+                .child(
+                    div()
+                        .id("library-file-menu")
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.pages.browser.file_menu = None;
+                            cx.notify();
+                        }))
+                        .child(frosted(layout::CARD_RADIUS, card)),
+                ),
+        )
+        .priority(1)
+        .into_any_element()
     }
 
     /// The inspector for the selected entry: what it is, how it was matched, and its actions.

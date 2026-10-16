@@ -107,7 +107,7 @@ pub struct FilterItem<'a> {
 }
 
 /// Split on whitespace; double quotes group (and are removed).
-fn tokenize(input: &str) -> Vec<String> {
+pub(crate) fn tokenize(input: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -136,7 +136,7 @@ fn tokenize(input: &str) -> Vec<String> {
     out
 }
 
-fn split_op(rest: &str) -> (FilterOp, &str) {
+pub(crate) fn split_op(rest: &str) -> (FilterOp, &str) {
     for (prefix, op) in [
         (">=", FilterOp::Ge),
         ("<=", FilterOp::Le),
@@ -168,7 +168,7 @@ impl ListFilter {
     }
 
     /// `None` = not a field term; `Some(None)` = field term with an empty value.
-    fn parse_term(token: &str) -> Option<Option<FieldTerm>> {
+    pub(crate) fn parse_term(token: &str) -> Option<Option<FieldTerm>> {
         let (key, rest) = token.split_once(':')?;
         let field = FilterField::from_key(key)?;
         let (op, value) = split_op(rest);
@@ -230,7 +230,7 @@ fn num_match(op: FilterOp, actual: f64, wanted: f64) -> bool {
 }
 
 /// Normalized type name: "tv short" / "tv_short" / "TV Short" -> "tvshort".
-fn type_key(s: &str) -> String {
+pub(crate) fn type_key(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -238,7 +238,7 @@ fn type_key(s: &str) -> String {
 }
 
 /// "spring 2020", "2020 spring", "spring", "2020".
-fn parse_season(s: &str) -> Option<Season> {
+pub(crate) fn parse_season(s: &str) -> Option<Season> {
     let mut season = Season::UNKNOWN;
     for part in s.split_whitespace() {
         if let Ok(y) = part.parse::<u16>() {

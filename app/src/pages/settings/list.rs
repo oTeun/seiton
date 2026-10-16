@@ -1,12 +1,11 @@
-//! Settings > Anime List: click actions (SET-APP-03 / LIST-15), what rows show (SET-APP-04)
-//! and the external links editor (SET-APP-06).
+//! Settings > Anime List: what rows show (SET-APP-04) and the external links editor
+//! (SET-APP-06). Clicks follow one rule on every page (#104), so there are no click actions.
 
 use gpui::{
     Context, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, div, px,
 };
 use gpui_base::input::Textarea;
-use seiton_store::settings::ListAction;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
@@ -17,38 +16,6 @@ use crate::shell::Shell;
 impl Shell {
     pub(super) fn settings_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
-        let list = s.list.clone();
-        let options = ListAction::ALL.map(|a| (a, a.label()));
-        let double = self.choice(
-            theme,
-            "list-double-click",
-            &options,
-            list.double_click,
-            |s, v| s.list.double_click = v,
-            cx,
-        );
-        let middle = self.choice(
-            theme,
-            "list-middle-click",
-            &options,
-            list.middle_click,
-            |s, v| s.list.middle_click = v,
-            cx,
-        );
-        let actions = Section::new("Click actions")
-            .row(
-                theme,
-                "Double click",
-                "What double-clicking an entry in the list does.",
-                double,
-            )
-            .row(
-                theme,
-                "Middle click",
-                "What middle-clicking an entry in the list does.",
-                middle,
-            );
-
         let display = Section::new("List display")
             .keywords("highlight progress")
             .row(
@@ -135,6 +102,6 @@ impl Shell {
                 ),
             );
 
-        vec![actions, display, links]
+        vec![display, links]
     }
 }

@@ -4,6 +4,8 @@
 
 use seiton_core::AnimeId;
 
+use crate::nav::Page;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     /// Selected ids in selection order (no duplicates).
@@ -98,9 +100,35 @@ impl Selection {
     }
 }
 
+/// The anime the shell's keyboard actions (Ctrl+0..9, Ctrl+=/-, Ctrl+N, Enter, Delete, Ctrl+C)
+/// act on: `selected`, but only while the page shown has it (#98), so an entry selected on the
+/// list does not follow to e.g. Torrents. `listed` tells whether the page's anime (the list rows
+/// shown, the search results, the season) include an id. The anime page acts on its own anime,
+/// whichever page it was opened from.
+pub fn page_selection(
+    page: Page,
+    selected: Option<AnimeId>,
+    listed: impl FnOnce(AnimeId) -> bool,
+) -> Option<AnimeId> {
+    let lists_anime = match page {
+        Page::Anime(own) => return Some(own),
+        Page::AnimeList(_) | Page::Search | Page::Seasons => true,
+        Page::Home
+        | Page::NowPlaying
+        | Page::Schedule
+        | Page::History
+        | Page::Statistics
+        | Page::Library
+        | Page::Torrents
+        | Page::Settings => false,
+    };
+    selected.filter(|&id| lists_anime && listed(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seiton_core::ListGroup;
 
     fn ids(v: &[u32]) -> Vec<AnimeId> {
         v.iter().map(|&x| AnimeId(x)).collect()
@@ -159,5 +187,45 @@ mod tests {
         assert!(s.contains(AnimeId(2)));
         s.clear();
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn selection_only_on_its_page() {
+        let sel = Some(AnimeId(7));
+        let listed = |id: AnimeId| id == AnimeId(7);
+        let unlisted = |_: AnimeId| false;
+        // Pages that show the entry act on it; the same pages without it do not.
+        for page in [
+            Page::AnimeList(ListGroup::Watching),
+            Page::Search,
+            Page::Seasons,
+        ] {
+            assert_eq!(page_selection(page, sel, listed), sel, "{page:?}");
+            assert_eq!(page_selection(page, sel, unlisted), None, "{page:?}");
+        }
+        // The anime page acts on its own anime, selected or not.
+        assert_eq!(page_selection(Page::Anime(AnimeId(7)), sel, unlisted), sel);
+        assert_eq!(
+            page_selection(Page::Anime(AnimeId(8)), sel, listed),
+            Some(AnimeId(8))
+        );
+        assert_eq!(
+            page_selection(Page::Anime(AnimeId(8)), None, unlisted),
+            Some(AnimeId(8))
+        );
+        // #98: a stale list selection is ignored elsewhere.
+        for page in [
+            Page::Home,
+            Page::NowPlaying,
+            Page::Schedule,
+            Page::History,
+            Page::Statistics,
+            Page::Library,
+            Page::Torrents,
+            Page::Settings,
+        ] {
+            assert_eq!(page_selection(page, sel, listed), None, "{page:?}");
+        }
+        assert_eq!(page_selection(Page::Search, None, listed), None);
     }
 }

@@ -497,7 +497,7 @@ impl Shell {
 
     fn torrent_tabs(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let current = self.pages.settings.torrent_tab;
-        tab_bar().children(TorrentTab::ALL.map(|t| {
+        tab_bar(theme).children(TorrentTab::ALL.map(|t| {
             tab(theme, t.label(), t == current)
                 .id(ElementId::from(SharedString::from(format!(
                     "settings-tor-tab-{t:?}"

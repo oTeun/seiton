@@ -49,7 +49,8 @@ const SEASON_MONTHS: [(SeasonName, &str); 4] = [
 ];
 const MIN_SCORES: [u8; 8] = [90, 85, 80, 75, 70, 60, 50, 40];
 
-/// Quiet toolbar button: muted text, hover wash; `open` keeps the wash while its menu shows.
+/// Quiet toolbar button: muted text, resting outline (#116), hover wash; `open` keeps the
+/// wash while its menu shows.
 pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
     let text = theme.text;
     div()
@@ -61,6 +62,8 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
         .px(px(9.0))
         .py(px(5.0))
         .rounded(px(7.0))
+        .border_1()
+        .border_color(theme.border_strong)
         .text_size(ui_size(layout::TEXT_SMALL))
         .cursor_pointer()
         .text_color(if open { text } else { theme.text_muted })
@@ -289,7 +292,7 @@ fn seg_track(theme: &Theme) -> Div {
         .rounded(px(8.0))
         .bg(ink(0.04))
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.border_strong)
 }
 
 impl Shell {

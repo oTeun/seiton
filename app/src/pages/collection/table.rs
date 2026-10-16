@@ -615,9 +615,14 @@ impl Shell {
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
+                    // An unscored cell is outlined at rest so "Score" reads as a control (#116).
                     .border_1()
-                    .border_color(gpui::transparent_black())
-                    .group_hover("anime-row", |s| s.border_color(theme.border))
+                    .border_color(if current > 0 {
+                        gpui::transparent_black()
+                    } else {
+                        theme.border
+                    })
+                    .group_hover("anime-row", |s| s.border_color(theme.border_strong))
                     .hover(|s| s.bg(wash(0.06)))
                     .cursor_pointer()
                     .text_color(if current > 0 {

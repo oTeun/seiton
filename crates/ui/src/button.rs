@@ -27,10 +27,13 @@ fn base_button(theme: &Theme) -> Div {
         .cursor_pointer()
 }
 
-/// Quiet text button: muted to bright text, hover wash.
+/// Quiet text button: muted to bright text, hover wash. It has no fill, so a resting
+/// outline marks it as a button (#116).
 pub fn btn_ghost(theme: &Theme, label: impl Into<SharedString>) -> Div {
     let (muted, text) = (theme.text_muted, theme.text);
     base_button(theme)
+        .border_1()
+        .border_color(theme.border_strong)
         .text_color(muted)
         .hover(move |s| s.text_color(text).bg(crate::theme::ink(0.06)))
         .child(label.into())

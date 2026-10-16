@@ -763,7 +763,7 @@ impl Shell {
             let t = &self.state.read(cx).torrent;
             (t.pending_downloads(), t.items.len())
         };
-        let tabs = tab_bar()
+        let tabs = tab_bar(theme)
             .child(
                 tab(theme, "Feed", current == TorTab::Feed)
                     .id("tor-tab-feed")

@@ -99,6 +99,8 @@ pub fn skipped_text(progress: u32, to: u32) -> Option<String> {
 /// What the page shows, read from the state once per frame.
 struct Playing {
     connected: bool,
+    /// mpv still has the file open (the session can outlive it, #120).
+    open: bool,
     phase: Phase,
     recognized: Option<Recognized>,
     unrecognized: bool,
@@ -124,6 +126,7 @@ impl Shell {
             .unwrap_or_default();
         let p = Playing {
             connected: now.connected,
+            open: now.media.is_some(),
             phase: now.phase(),
             recognized: now.recognized.clone(),
             unrecognized: now.unrecognized.is_some(),
@@ -206,7 +209,7 @@ impl Shell {
             cx,
         );
         let ident = ident_column()
-            .child(live_line(theme, paused))
+            .child(live_line(theme, p.open, paused))
             .child(
                 div()
                     .id("np-page-title")
@@ -242,7 +245,7 @@ impl Shell {
                     .text_color(theme.text_faint),
             );
         let ident = ident_column()
-            .child(live_line(theme, false))
+            .child(live_line(theme, true, false))
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
@@ -937,9 +940,11 @@ fn ident_column() -> Div {
 }
 
 /// "Playing in mpv" with a live dot; grey while a countdown is paused (the only time the
-/// session knows mpv is paused).
-fn live_line(theme: &Theme, paused: bool) -> Div {
-    let (dot, label) = if paused {
+/// session knows mpv is paused) and once mpv closed the file.
+fn live_line(theme: &Theme, open: bool, paused: bool) -> Div {
+    let (dot, label) = if !open {
+        (theme.text_faint, "Closed in mpv")
+    } else if paused {
         (theme.text_faint, "Paused in mpv")
     } else {
         (theme.accent, "Playing in mpv")

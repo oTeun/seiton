@@ -2,12 +2,15 @@
 //! [`Http`] transport. Calls are serialized per client (cookie / session id).
 
 use crate::net::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse};
-use crate::settings::{QBittorrentSettings, TransmissionSettings};
+use crate::settings::{
+    ClientKind, ClientSecrets, ClientSettings, QBittorrentSettings, TransmissionSettings,
+};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -163,6 +166,23 @@ pub fn qbit_status(state: &str) -> TorrentStatus {
         | "forcedDL" => TorrentStatus::Downloading,
         "pausedUP" | "stoppedUP" => TorrentStatus::Stopped,
         _ => TorrentStatus::Other,
+    }
+}
+
+/// `content_path`; empty while a magnet waits for metadata, then `save_path/name` like
+/// Transmission so the Transfers panel can still open the folder (#6).
+fn qbit_content_path(t: &Value) -> String {
+    match t["content_path"].as_str().unwrap_or_default() {
+        "" => {
+            let save = t["save_path"].as_str().unwrap_or_default();
+            let name = t["name"].as_str().unwrap_or_default();
+            if save.is_empty() {
+                String::new()
+            } else {
+                format!("{}/{name}", save.trim_end_matches(['/', '\\']))
+            }
+        }
+        p => p.to_string(),
     }
 }
 
@@ -401,7 +421,7 @@ impl ClientBackend for QBittorrent {
                     eta: t["eta"].as_i64().unwrap_or(-1),
                     seeds: t["num_seeds"].as_i64().unwrap_or(0),
                     status: qbit_status(t["state"].as_str().unwrap_or_default()),
-                    content_path: t["content_path"].as_str().unwrap_or_default().into(),
+                    content_path: qbit_content_path(t),
                 })
                 .collect())
         })
@@ -493,7 +513,9 @@ pub struct Transmission {
     password: String,
     session: Mutex<Option<String>>,
     /// JSON-RPC 2.0 (U-4): set once `session-get` reports `rpc-version-semver >= 6.0.0`.
-    jsonrpc: std::sync::atomic::AtomicBool,
+    jsonrpc: AtomicBool,
+    /// A classic `session-get` succeeded, so `jsonrpc` is known.
+    negotiated: AtomicBool,
 }
 
 /// Transmission status code -> status (15.2).
@@ -534,22 +556,44 @@ impl Transmission {
             settings,
             password,
             session: Mutex::new(None),
-            jsonrpc: std::sync::atomic::AtomicBool::new(false),
+            jsonrpc: AtomicBool::new(false),
+            negotiated: AtomicBool::new(false),
         }
     }
 
     /// Whether requests use the JSON-RPC 2.0 protocol (Transmission 4.1+, U-4).
     pub fn uses_jsonrpc(&self) -> bool {
-        self.jsonrpc.load(std::sync::atomic::Ordering::Relaxed)
+        self.jsonrpc.load(Ordering::Relaxed)
     }
 
     async fn rpc(&self, method: &str, arguments: Value) -> ClientResult<Value> {
+        // Negotiate the protocol once per client (U-4, #6): the first call of a fresh client
+        // asks `session-get` for `rpc-version-semver` so JSON-RPC 2.0 is used from then on.
+        if method != "session-get"
+            && !self.negotiated.load(Ordering::Relaxed)
+            && let Err(e @ (ClientError::Unreachable(_) | ClientError::Auth)) =
+                self.rpc_as("session-get", &json!({}), false).await
+        {
+            return Err(e);
+        }
         let jsonrpc = self.uses_jsonrpc();
+        match self.rpc_as(method, &arguments, jsonrpc).await {
+            // A JSON-RPC request answered in the classic format: the client was replaced by
+            // an older version behind the same address. Fall back and ask again.
+            Err(ClientError::Other(e)) if jsonrpc && e == LEGACY_REPLY => {
+                self.jsonrpc.store(false, Ordering::Relaxed);
+                self.rpc_as(method, &arguments, false).await
+            }
+            r => r,
+        }
+    }
+
+    async fn rpc_as(&self, method: &str, arguments: &Value, jsonrpc: bool) -> ClientResult<Value> {
         let body = if jsonrpc {
             serde_json::to_vec(&json!({
                 "jsonrpc": "2.0",
                 "method": snake_case(method),
-                "params": jsonrpc_params(&arguments),
+                "params": jsonrpc_params(arguments),
                 "id": 1,
             }))
         } else {
@@ -588,6 +632,9 @@ impl Transmission {
             let v: Value =
                 serde_json::from_slice(&r.body).map_err(|e| ClientError::Other(e.to_string()))?;
             if jsonrpc {
+                if v.get("jsonrpc").is_none() {
+                    return Err(ClientError::Other(LEGACY_REPLY.into()));
+                }
                 if let Some(e) = v.get("error") {
                     let msg = e["message"].as_str().unwrap_or("RPC error").to_string();
                     return Err(ClientError::Rejected(msg));
@@ -600,14 +647,13 @@ impl Transmission {
             return match v["result"].as_str() {
                 Some("success") => {
                     let args = v["arguments"].clone();
-                    if method == "session-get"
-                        && args["rpc-version-semver"]
+                    if method == "session-get" {
+                        let v6 = args["rpc-version-semver"]
                             .as_str()
                             .and_then(|s| s.split('.').next()?.parse::<u32>().ok())
-                            .is_some_and(|major| major >= 6)
-                    {
-                        self.jsonrpc
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                            .is_some_and(|major| major >= 6);
+                        self.jsonrpc.store(v6, Ordering::Relaxed);
+                        self.negotiated.store(true, Ordering::Relaxed);
                     }
                     Ok(args)
                 }
@@ -620,6 +666,9 @@ impl Transmission {
         ))
     }
 }
+
+/// Internal marker: a JSON-RPC 2.0 request got a classic reply.
+const LEGACY_REPLY: &str = "classic RPC reply";
 
 /// `torrent-add` / `hashString` -> `torrent_add` / `hash_string` (JSON-RPC 2.0 names).
 fn snake_case(s: &str) -> String {
@@ -841,6 +890,61 @@ impl ClientBackend for Transmission {
     }
 }
 
+/// What a cached client was built from; any change builds a new client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CacheKey {
+    QBittorrent(QBittorrentSettings, String),
+    Transmission(TransmissionSettings, String),
+}
+
+/// One API client per kind, kept while its settings and password stay the same (#6), so the
+/// qBittorrent cookie, the Transmission session id and the negotiated JSON-RPC 2.0 protocol
+/// survive between calls instead of being set up again for every request.
+#[derive(Default)]
+pub struct ClientCache {
+    slots: std::sync::Mutex<Vec<(CacheKey, Arc<dyn ClientBackend>)>>,
+}
+
+impl ClientCache {
+    /// The client for `kind` (`None` for the external application), built on first use and
+    /// rebuilt when its settings or password change.
+    pub fn get(
+        &self,
+        http: &Arc<dyn Http>,
+        kind: ClientKind,
+        clients: &ClientSettings,
+        secrets: &ClientSecrets,
+    ) -> Option<Arc<dyn ClientBackend>> {
+        let key = match kind {
+            ClientKind::External => return None,
+            ClientKind::QBittorrent => CacheKey::QBittorrent(
+                clients.qbittorrent.clone(),
+                secrets.qbittorrent_password.clone(),
+            ),
+            ClientKind::Transmission => CacheKey::Transmission(
+                clients.transmission.clone(),
+                secrets.transmission_password.clone(),
+            ),
+        };
+        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let same_kind = |k: &CacheKey| std::mem::discriminant(k) == std::mem::discriminant(&key);
+        if let Some((_, c)) = slots.iter().find(|(k, _)| *k == key) {
+            return Some(c.clone());
+        }
+        let client: Arc<dyn ClientBackend> = match &key {
+            CacheKey::QBittorrent(s, p) => {
+                Arc::new(QBittorrent::new(http.clone(), s.clone(), p.clone()))
+            }
+            CacheKey::Transmission(s, p) => {
+                Arc::new(Transmission::new(http.clone(), s.clone(), p.clone()))
+            }
+        };
+        slots.retain(|(k, _)| !same_kind(k));
+        slots.push((key, client.clone()));
+        Some(client)
+    }
+}
+
 /// Process name of a client executable for "is it running" checks.
 pub fn process_name(kind: crate::settings::ClientKind) -> &'static str {
     match (kind, cfg!(windows)) {
@@ -1027,5 +1131,128 @@ mod tests {
         );
         assert_eq!(snake_case("delete-local-data"), "delete_local_data");
         assert_eq!(snake_case("peersSendingToUs"), "peers_sending_to_us");
+    }
+
+    #[test]
+    fn qbittorrent_content_path_of_a_magnet_without_metadata() {
+        let t = json!({"name": "Show", "save_path": "/dl/", "content_path": ""});
+        assert_eq!(qbit_content_path(&t), "/dl/Show");
+        let t = json!({"name": "Show", "save_path": "/dl", "content_path": "/dl/Show/a.mkv"});
+        assert_eq!(qbit_content_path(&t), "/dl/Show/a.mkv");
+        assert_eq!(qbit_content_path(&json!({"name": "Show"})), "");
+    }
+
+    const SESSION_V6: &str =
+        r#"{"result":"success","arguments":{"version":"4.1.0","rpc-version-semver":"6.0.0"}}"#;
+    const LIST_V6: &str = r#"{"jsonrpc":"2.0","result":{"torrents":[]},"id":1}"#;
+
+    #[tokio::test]
+    async fn transmission_negotiates_before_the_first_call() {
+        let http = Arc::new(FakeHttp::default());
+        http.push(resp(200, &[], SESSION_V6));
+        http.push(resp(200, &[], LIST_V6));
+        http.push(resp(200, &[], LIST_V6));
+        let t = Transmission::new(http.clone(), TransmissionSettings::default(), String::new());
+        assert!(t.list().await.unwrap().is_empty());
+        assert!(t.list().await.unwrap().is_empty());
+        let methods: Vec<Value> = http
+            .requests()
+            .iter()
+            .map(|r| {
+                serde_json::from_slice::<Value>(r.body.as_ref().unwrap()).unwrap()["method"].clone()
+            })
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                json!("session-get"),
+                json!("torrent_get"),
+                json!("torrent_get")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn transmission_falls_back_after_a_classic_reply() {
+        let http = Arc::new(FakeHttp::default());
+        http.push(resp(200, &[], SESSION_V6));
+        // The client was replaced by an older Transmission behind the same port.
+        http.push(resp(
+            200,
+            &[],
+            r#"{"result":"method name not recognized","arguments":{}}"#,
+        ));
+        http.push(resp(
+            200,
+            &[],
+            r#"{"result":"success","arguments":{"torrents":[]}}"#,
+        ));
+        let t = Transmission::new(http.clone(), TransmissionSettings::default(), String::new());
+        t.test().await.unwrap();
+        assert!(t.uses_jsonrpc());
+        assert!(t.list().await.unwrap().is_empty());
+        assert!(!t.uses_jsonrpc());
+        let last: Value =
+            serde_json::from_slice(http.requests()[2].body.as_ref().unwrap()).unwrap();
+        assert_eq!(last["method"], "torrent-get");
+    }
+
+    #[tokio::test]
+    async fn transmission_unreachable_skips_the_call() {
+        let http = Arc::new(FakeHttp::default());
+        let t = Transmission::new(http.clone(), TransmissionSettings::default(), String::new());
+        assert!(t.list().await.unwrap_err().is_unreachable());
+        assert_eq!(http.requests().len(), 1);
+    }
+
+    #[test]
+    fn cache_keeps_a_client_per_settings() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::default());
+        let cache = ClientCache::default();
+        let mut clients = ClientSettings::default();
+        let mut secrets = ClientSecrets::default();
+        let get = |k, c: &ClientSettings, s: &ClientSecrets| cache.get(&http, k, c, s).unwrap();
+        assert!(
+            cache
+                .get(&http, ClientKind::External, &clients, &secrets)
+                .is_none()
+        );
+
+        let q1 = get(ClientKind::QBittorrent, &clients, &secrets);
+        let t1 = get(ClientKind::Transmission, &clients, &secrets);
+        assert_eq!(q1.name(), "qBittorrent");
+        assert_eq!(t1.name(), "Transmission");
+        // Same settings: the same client (and its session / protocol) for both kinds.
+        assert!(Arc::ptr_eq(
+            &q1,
+            &get(ClientKind::QBittorrent, &clients, &secrets)
+        ));
+        assert!(Arc::ptr_eq(
+            &t1,
+            &get(ClientKind::Transmission, &clients, &secrets)
+        ));
+
+        // A changed password or setting builds a new client of that kind only.
+        secrets.transmission_password = "new".into();
+        let t2 = get(ClientKind::Transmission, &clients, &secrets);
+        assert!(!Arc::ptr_eq(&t1, &t2));
+        assert!(Arc::ptr_eq(
+            &q1,
+            &get(ClientKind::QBittorrent, &clients, &secrets)
+        ));
+        clients.qbittorrent.port = 8081;
+        let q2 = get(ClientKind::QBittorrent, &clients, &secrets);
+        assert!(!Arc::ptr_eq(&q1, &q2));
+        assert!(Arc::ptr_eq(
+            &t2,
+            &get(ClientKind::Transmission, &clients, &secrets)
+        ));
+        // Going back to the old settings does not resurrect the old client.
+        clients.qbittorrent.port = 8080;
+        assert!(!Arc::ptr_eq(
+            &q1,
+            &get(ClientKind::QBittorrent, &clients, &secrets)
+        ));
+        assert_eq!(cache.slots.lock().unwrap().len(), 2);
     }
 }

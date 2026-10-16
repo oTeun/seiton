@@ -139,6 +139,14 @@ Useful dev tools:
   (`--bulk N` for performance runs).
 - `cargo test -p seiton-torrent --test feeds_alive -- --ignored` checks the live torrent feeds.
 - `cargo test -p seiton-player --test mpv_live -- --ignored` drives a real mpv.
+- `scripts/torrent_clients_live.sh` checks the qBittorrent and Transmission APIs against real
+  clients: it starts throwaway `qbittorrent-nox` and `transmission-daemon` instances on loopback
+  (`sudo apt-get install -y qbittorrent-nox transmission-daemon`) and runs
+  `cargo test -p seiton-torrent --test clients_live -- --ignored`. To use clients that are
+  already running, set `SEITON_LIVE_QBITTORRENT=host:port` and/or
+  `SEITON_LIVE_TRANSMISSION=host:port`, plus `..._USER` / `..._PASS`. A client without its
+  variable is skipped. The test torrents are made up and have no peers; everything added is
+  removed again.
 
 ## Installer
 

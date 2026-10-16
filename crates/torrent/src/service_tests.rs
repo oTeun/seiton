@@ -452,3 +452,65 @@ async fn check_press_during_search_coalesces() {
     assert!(!svc.state().manual_running);
     assert!(!svc.state().pending.manual_check);
 }
+
+#[tokio::test]
+async fn api_client_is_cached_until_its_settings_change() {
+    // #6: the Transmission protocol is negotiated once, not on every call.
+    let dir = tempfile::tempdir().unwrap();
+    let local = Arc::new(FakeHttp::default());
+    let (svc, _rx) = TorrentService::new(
+        store(),
+        http(),
+        local.clone(),
+        Arc::new(FakeLauncher::default()),
+        Arc::new(TokioClock::new(1_711_800_000)),
+        ServiceConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut s = svc.settings();
+    s.download.client = ClientKind::Transmission;
+    svc.set_settings(s.clone());
+    let session =
+        r#"{"result":"success","arguments":{"version":"4.1.0","rpc-version-semver":"6.0.0"}}"#;
+    let list = r#"{"jsonrpc":"2.0","result":{"torrents":[]},"id":1}"#;
+    let methods = |from: usize| -> Vec<String> {
+        local.requests()[from..]
+            .iter()
+            .map(|r| {
+                let v: serde_json::Value =
+                    serde_json::from_slice(r.body.as_ref().unwrap()).unwrap();
+                v["method"].as_str().unwrap_or_default().to_string()
+            })
+            .collect()
+    };
+    for body in [session, list, list] {
+        local.push(resp(200, &[], body));
+    }
+    assert_eq!(svc.transfers().await, Ok(Some(Vec::new())));
+    assert_eq!(svc.transfers().await, Ok(Some(Vec::new())));
+    assert_eq!(methods(0), ["session-get", "torrent_get", "torrent_get"]);
+
+    // A new password: a new client that negotiates again.
+    for body in [session, list] {
+        local.push(resp(200, &[], body));
+    }
+    svc.set_client_secrets(ClientSecrets {
+        transmission_password: "pw".into(),
+        ..Default::default()
+    });
+    assert_eq!(svc.transfers().await, Ok(Some(Vec::new())));
+    assert_eq!(methods(3), ["session-get", "torrent_get"]);
+
+    // Changed client settings: again a new client.
+    for body in [session, list] {
+        local.push(resp(200, &[], body));
+    }
+    s.clients.transmission.port = 9092;
+    svc.set_settings(s);
+    assert_eq!(svc.transfers().await, Ok(Some(Vec::new())));
+    assert_eq!(methods(5), ["session-get", "torrent_get"]);
+    assert!(local.requests()[5].url.contains(":9092/"));
+}

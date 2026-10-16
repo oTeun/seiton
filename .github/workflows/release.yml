@@ -3,14 +3,26 @@ name: Release
 # Releases are cut by hand only (see CONTRIBUTING.md, "Releases"): nothing builds on pushes,
 # merges or pull requests, to save runner time and Actions minutes. Run this workflow from the
 # Actions tab with a version (for example `0.2.0`): it checks, builds and publishes release
-# v<version> with the Windows installer and the portable zip, marked latest (Seiton's update
-# check reads it).
+# v<version> with the Windows installer and portable zip, the Linux AppImage, .deb and
+# tarball, and the macOS .dmg, marked latest (Seiton's update check reads it).
+#
+# Windows builds on the self-hosted runner; Linux and macOS use GitHub-hosted runners (Actions
+# minutes, macOS at 10x) and can be switched off per run. The release is published only when
+# every enabled build succeeded.
 on:
   workflow_dispatch:
     inputs:
       version:
         description: "Version to release, major.minor.patch (for example 0.2.0)"
         required: true
+      linux:
+        description: "Build the Linux packages (GitHub-hosted runner)"
+        type: boolean
+        default: true
+      macos:
+        description: "Build the macOS .dmg (GitHub-hosted runner, 10x minutes)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -23,10 +35,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    name: Version
+    # On the self-hosted runner, so a run with Linux and macOS off uses no Actions minutes.
+    runs-on: [self-hosted, windows, x64]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $version = $env:INPUT_VERSION.Trim().TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version '$version' is not major.minor.patch" }
+          $tag = "v$version"
+          gh release view $tag --repo ${{ github.repository }} 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "release $tag already exists" }
+          $global:LASTEXITCODE = 0
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "Version $version, tag $tag"
+
   build:
     name: Windows installer + portable zip
+    needs: version
     # Self-hosted Windows runner (CONTRIBUTING.md, "CI runner"); `target/` stays between runs.
     runs-on: [self-hosted, windows, x64]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,23 +78,11 @@ jobs:
         shell: pwsh
         run: if (Test-Path dist) { Remove-Item -Recurse -Force dist }
 
-      - name: Version
+      # Stamp the version into the binary (About page, update check).
+      - name: Stamp version
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $version = $env:INPUT_VERSION.Trim().TrimStart('v')
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version '$version' is not major.minor.patch" }
-          $tag = "v$version"
-          gh release view $tag --repo ${{ github.repository }} 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) { throw "release $tag already exists" }
-          $global:LASTEXITCODE = 0
-          # Stamp the version into the binary (About page, update check).
-          (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$version`"" | Set-Content Cargo.toml
-          "VERSION=$version" >> $env:GITHUB_ENV
-          "TAG=$tag" >> $env:GITHUB_ENV
-          "Version $version, tag $tag"
+          (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$env:VERSION`"" | Set-Content Cargo.toml
 
       # Nothing else compiles the app between releases, so a release checks everything first.
       - name: Check (fmt, clippy, test)
@@ -202,15 +229,165 @@ jobs:
         with:
           name: seiton-${{ env.VERSION }}-windows-x64
           path: |
-            dist/*.exe
+            dist/*-setup.exe
             dist/*.zip
           if-no-files-found: error
 
+  linux:
+    name: Linux AppImage + .deb + tarball
+    needs: version
+    if: inputs.linux
+    # The oldest hosted image, so the binary runs on glibc 2.35 and newer.
+    runs-on: ubuntu-22.04
+    # Only the publish job writes to the repository.
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Install build tools and gpui system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev \
+            dpkg-dev desktop-file-utils
+      # Pinned release, checked against its sha256 before it runs.
+      - name: Install appimagetool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          echo "APPIMAGETOOL=$RUNNER_TEMP/appimagetool" >> "$GITHUB_ENV"
+      # Same stamp as the Windows job: the version in the binary (About page, update check).
+      - name: Stamp version
+        run: perl -pi -e 's/^version = ".*"/version = "$ENV{VERSION}"/' Cargo.toml
+      # fmt, clippy and the tests run in the Windows job; this one only builds and packages.
+      - run: cargo build --release -p seiton
+        env:
+          SEITON_ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
+      - name: Size budget
+        run: |
+          size=$(stat -c %s target/release/seiton)
+          echo "seiton: $((size / 1024 / 1024)) MB"
+          if [ "$size" -gt $((30 * 1024 * 1024)) ]; then
+            echo "::error::release binary is over the 30 MB budget"
+            exit 1
+          fi
+      - name: Packages
+        env:
+          REQUIRE_APPIMAGE: 1
+        run: scripts/package_linux.sh target/release/seiton "$VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seiton-${{ env.VERSION }}-linux-x86_64
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: macOS .dmg
+    needs: version
+    if: inputs.macos
+    # Apple silicon only. Intel Macs would need a second build (x86_64-apple-darwin) + `lipo`.
+    runs-on: macos-14
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # Signing and notarization happen only when these secrets exist (CONTRIBUTING.md,
+      # "Releases"); without them the app is ad-hoc signed and Gatekeeper asks on first open.
+      # The secrets themselves are only given to the two steps that use them.
+      HAVE_SIGNING_CERT: ${{ secrets.APPLE_CERTIFICATE_P12 != '' && secrets.MACOS_SIGNING_IDENTITY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Stamp version
+        run: perl -pi -e 's/^version = ".*"/version = "$ENV{VERSION}"/' Cargo.toml
+      - run: cargo build --release -p seiton
+        env:
+          SEITON_ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
+      - name: Size budget
+        run: |
+          size=$(stat -f %z target/release/seiton)
+          echo "seiton: $((size / 1024 / 1024)) MB"
+          if [ "$size" -gt $((30 * 1024 * 1024)) ]; then
+            echo "::error::release binary is over the 30 MB budget"
+            exit 1
+          fi
+      - name: Import signing certificate
+        id: cert
+        if: env.HAVE_SIGNING_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 16)
+          echo "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          rm "$RUNNER_TEMP/cert.p12"
+          echo "imported=true" >> "$GITHUB_OUTPUT"
+      - name: Package
+        env:
+          CERT_IMPORTED: ${{ steps.cert.outputs.imported }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          # No certificate in the keychain: sign ad-hoc even if the identity secret exists.
+          if [ "$CERT_IMPORTED" != true ]; then unset MACOS_SIGNING_IDENTITY; fi
+          scripts/package_macos.sh target/release/seiton "$VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seiton-${{ env.VERSION }}-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [version, build, linux, macos]
+    # Linux and macOS may be switched off (skipped); every build that ran must have succeeded.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.linux.result == 'success' || needs.linux.result == 'skipped') &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped')
+    runs-on: [self-hosted, windows, x64]
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      # Not a checkout: drop the previous run's downloads by hand.
+      - name: Clean release files
+        shell: pwsh
+        run: if (Test-Path release) { Remove-Item -Recurse -Force release }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: seiton-${{ env.VERSION }}-*
+          path: release
+          merge-multiple: true
       - name: Publish release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = @(Get-ChildItem dist/*-setup.exe, dist/*.zip | ForEach-Object FullName)
-          gh release create $env:TAG @files --target ${{ github.sha }} --latest `
-            --title "Seiton $env:VERSION" --generate-notes
+          $files = @(Get-ChildItem release -File | ForEach-Object FullName)
+          $files | ForEach-Object { Split-Path $_ -Leaf }
+          gh release create $env:TAG @files --repo ${{ github.repository }} --target ${{ github.sha }} `
+            --latest --title "Seiton $env:VERSION" --generate-notes

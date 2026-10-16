@@ -62,7 +62,7 @@ Dependency direction: `core` <- `parse` <- `matching`; `core` <- `store`, `anili
 | Config | serde_json files in the per-OS data dir (`directories`) | settings.json, session.json |
 | Secrets | `keyring` crate | AniList token never on disk in plain text |
 | Logging | `tracing` + `tracing-appender` daily file | SHELL-05 |
-| Tray | `tray-icon` + `muda` | Windows/Linux/macOS |
+| Tray | `tray-icon` + `muda` | Windows/macOS (no tray on Linux yet: needs a StatusNotifierItem and window hide) |
 | Notifications | `notify-rust` (Linux/macOS), `winrt-notification`/`tauri-winrt-notification` (Windows) | SHELL-04 |
 | Strings | `strsim` for Levenshtein; own Sorensen-Dice as in Seanime | parity with Seanime |
 | Images | gpui image loading from our disk cache; `image` for downscaling thumbnails | DATA-04 |

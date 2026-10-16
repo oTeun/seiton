@@ -202,7 +202,7 @@ impl Shell {
                 Err(_) => return,
             };
             let grant = Grant::for_build();
-            let url = authorize_url(CLIENT_ID, &server.redirect_uri(), grant);
+            let url = authorize_url(CLIENT_ID, &server.redirect_uri(), grant, server.state());
             let Ok(wait) = this.update(cx, |_, cx| {
                 cx.open_url(&url);
                 gpui_tokio::Tokio::spawn(cx, async move {

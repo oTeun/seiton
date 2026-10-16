@@ -497,19 +497,22 @@ impl Shell {
 
     fn torrent_tabs(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let current = self.pages.settings.torrent_tab;
-        tab_bar().children(TorrentTab::ALL.map(|t| {
-            tab(theme, t.label(), t == current)
-                .id(ElementId::from(SharedString::from(format!(
-                    "settings-tor-tab-{t:?}"
-                ))))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.commit_settings_fields(window, cx);
-                    this.pages.settings.torrent_tab = t;
-                    this.select_open = None;
-                    this.pages.torrents.open = None;
-                    cx.notify();
-                }))
-        }))
+        // Hug the tabs: the column would stretch the outlined track to full width.
+        tab_bar(theme)
+            .self_start()
+            .children(TorrentTab::ALL.map(|t| {
+                tab(theme, t.label(), t == current)
+                    .id(ElementId::from(SharedString::from(format!(
+                        "settings-tor-tab-{t:?}"
+                    ))))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.commit_settings_fields(window, cx);
+                        this.pages.settings.torrent_tab = t;
+                        this.select_open = None;
+                        this.pages.torrents.open = None;
+                        cx.notify();
+                    }))
+            }))
     }
 
     /// The account at the top of the page list: who is logged in and whether every change

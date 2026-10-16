@@ -1157,12 +1157,9 @@ fn button_row() -> Div {
     div().flex().flex_row().items_center().gap(px(6.0))
 }
 
-/// Ghost button with a border, for secondary actions that need to read as buttons.
+/// Ghost button with bright text, for secondary actions.
 fn outline(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    btn_ghost(theme, label)
-        .border_1()
-        .border_color(theme.border_strong)
-        .text_color(theme.text)
+    btn_ghost(theme, label).text_color(theme.text)
 }
 
 /// Whether the update reached AniList. Pending is a quiet grey "waiting": offline is normal.

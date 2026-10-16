@@ -582,7 +582,7 @@ impl Shell {
                     })),
             );
 
-        let mode = tab_bar()
+        let mode = tab_bar(theme)
             .child(
                 tab(theme, "My list", !show_all)
                     .id("schedule-mine")
@@ -689,6 +689,8 @@ impl Shell {
                     .px(px(10.0))
                     .py(px(5.0))
                     .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.border_strong)
                     .cursor_pointer()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(if open { text } else { muted })

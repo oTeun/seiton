@@ -419,8 +419,6 @@ impl Shell {
             .gap(px(4.0))
             .child(
                 btn_ghost(theme, "Sync now")
-                    .border_1()
-                    .border_color(theme.border_strong)
                     .text_color(theme.text)
                     .when(busy, |el| el.opacity(0.45))
                     .id("sync-now")

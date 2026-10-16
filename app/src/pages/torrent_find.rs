@@ -235,6 +235,16 @@ fn toggle_selected(selected: &mut Vec<TorrentPreview>, p: &TorrentPreview) {
     }
 }
 
+/// The episode a search asks for; 0 is none. A batch search has no episode, and neither do
+/// movies and single episodes, which hide the Episode control (#103 item 5).
+fn search_episode(batch: bool, is_movie: bool, typed: &str) -> u32 {
+    if batch || is_movie {
+        0
+    } else {
+        typed.trim().parse().unwrap_or(0)
+    }
+}
+
 /// The typed query, or empty while it is still the prefilled title.
 fn custom_query(d: &FindDrawer, cx: &gpui::App) -> String {
     let typed = d.query.read(cx).value().trim().to_string();
@@ -491,12 +501,7 @@ impl Shell {
             options: SmartSearchOptions {
                 query: custom_query(d, cx),
                 batch: d.batch,
-                // A batch search has no episode (#103 item 5).
-                episode_number: if d.batch {
-                    0
-                } else {
-                    d.episode.read(cx).value().trim().parse().unwrap_or(0)
-                },
+                episode_number: search_episode(d.batch, d.is_movie, &d.episode.read(cx).value()),
             },
             fresh,
         };
@@ -1555,6 +1560,15 @@ mod tests {
         toggle_selected(&mut selected, &result("E1", "", ""));
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].torrent.info_hash, "e2");
+    }
+
+    #[test]
+    fn only_episode_searches_send_an_episode() {
+        assert_eq!(search_episode(false, false, " 7 "), 7);
+        assert_eq!(search_episode(false, false, "x"), 0);
+        assert_eq!(search_episode(true, false, "7"), 0);
+        // A watched movie's hidden field says 2; the query must not carry it.
+        assert_eq!(search_episode(false, true, "2"), 0);
     }
 
     #[test]

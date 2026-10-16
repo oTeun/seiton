@@ -150,10 +150,15 @@ jobs:
     if: inputs.linux
     # The oldest hosted image, so the binary runs on glibc 2.35 and newer.
     runs-on: ubuntu-22.04
+    # Only the publish job writes to the repository.
+    permissions:
+      contents: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - name: Install build tools and gpui system dependencies
         run: |
@@ -162,10 +167,12 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
             libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev \
             dpkg-dev desktop-file-utils
+      # Pinned release, checked against its sha256 before it runs.
       - name: Install appimagetool
         run: |
           curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/appimagetool"
           echo "APPIMAGETOOL=$RUNNER_TEMP/appimagetool" >> "$GITHUB_ENV"
       # Same stamp as the Windows job: the version in the binary (About page, update check).
@@ -184,6 +191,8 @@ jobs:
             exit 1
           fi
       - name: Packages
+        env:
+          REQUIRE_APPIMAGE: 1
         run: scripts/package_linux.sh target/release/seiton "$VERSION" dist
       - uses: actions/upload-artifact@v4
         with:
@@ -200,18 +209,18 @@ jobs:
     if: inputs.macos
     # Apple silicon only. Intel Macs would need a second build (x86_64-apple-darwin) + `lipo`.
     runs-on: macos-14
+    permissions:
+      contents: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
       # Signing and notarization happen only when these secrets exist (CONTRIBUTING.md,
       # "Releases"); without them the app is ad-hoc signed and Gatekeeper asks on first open.
-      APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      # The secrets themselves are only given to the two steps that use them.
+      HAVE_SIGNING_CERT: ${{ secrets.APPLE_CERTIFICATE_P12 != '' && secrets.MACOS_SIGNING_IDENTITY != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - name: Stamp version
         run: perl -pi -e 's/^version = ".*"/version = "$ENV{VERSION}"/' Cargo.toml
@@ -228,7 +237,10 @@ jobs:
           fi
       - name: Import signing certificate
         id: cert
-        if: env.APPLE_CERTIFICATE_P12 != '' && env.MACOS_SIGNING_IDENTITY != ''
+        if: env.HAVE_SIGNING_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
           keychain="$RUNNER_TEMP/signing.keychain-db"
           password=$(openssl rand -hex 16)
@@ -245,6 +257,10 @@ jobs:
       - name: Package
         env:
           CERT_IMPORTED: ${{ steps.cert.outputs.imported }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           # No certificate in the keychain: sign ad-hoc even if the identity secret exists.
           if [ "$CERT_IMPORTED" != true ]; then unset MACOS_SIGNING_IDENTITY; fi

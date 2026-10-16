@@ -11,6 +11,7 @@
 #
 # Environment:
 #   APPIMAGETOOL  appimagetool to use (default: `appimagetool` from PATH; skipped when absent)
+#   REQUIRE_APPIMAGE=1  fail instead of skipping the AppImage (set by the release workflow)
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
@@ -125,11 +126,18 @@ dpkg-deb --root-owner-group -Zxz --build "$deb" "$deb_file" > /dev/null
 echo "built $deb_file"
 
 # --- AppImage ---------------------------------------------------------------------------------
+no_appimage() {
+  if [ "${REQUIRE_APPIMAGE:-}" = 1 ]; then
+    echo "error: $*" >&2
+    exit 1
+  fi
+  warn "$*"
+}
 tool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
 if [ -z "$tool" ]; then
-  warn "appimagetool not found: no AppImage"
+  no_appimage "appimagetool not found: no AppImage"
 elif [ "$have_icon" = 0 ]; then
-  warn "an AppImage needs the app icon: no AppImage"
+  no_appimage "an AppImage needs the app icon: no AppImage"
 else
   app="$work/Seiton.AppDir"
   cp -a "$work/tree" "$app"

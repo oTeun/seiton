@@ -79,8 +79,13 @@ pub enum Confirm {
 
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Re-render whenever navigation or badges change.
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // Re-render whenever navigation or badges change. The list, library or settings may
+        // have changed too, so the collections filter and sort again (#117).
+        cx.observe(&state, |this, _, cx| {
+            this.pages.views.invalidate();
+            cx.notify();
+        })
+        .detach();
         let (collapsed, expanded) = {
             let s = state.read(cx);
             (s.sidebar_collapsed, s.list_expanded)

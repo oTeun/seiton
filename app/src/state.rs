@@ -85,8 +85,10 @@ pub struct AppState {
     pub services: Services,
     pub settings: Settings,
     pub session: Session,
-    /// Every list entry not pending removal, sorted by title.
+    /// Every list entry not pending removal, sorted by title. Replaced only by `apply_list`.
     pub rows: Vec<Arc<Row>>,
+    /// Index into `rows` by anime id, for [`Self::row`].
+    row_index: HashMap<AnimeId, usize>,
     pub user: HashMap<AnimeId, AnimeUserSettings>,
     /// Entries per group, indexed like [`ListGroup::ALL`].
     pub list_counts: [usize; 5],
@@ -138,6 +140,7 @@ impl AppState {
             settings,
             session,
             rows: Vec::new(),
+            row_index: HashMap::new(),
             user: HashMap::new(),
             list_counts: [0; 5],
             queue_len: 0,
@@ -233,6 +236,11 @@ impl AppState {
         for r in &rows {
             counts[r.entry.status.group() as usize] += 1;
         }
+        self.row_index = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.anime.id, i))
+            .collect();
         self.rows = rows;
         self.list_counts = counts;
         self.recognition_cache = None;
@@ -244,8 +252,9 @@ impl AppState {
             .filter(move |r| r.entry.status.group() == group)
     }
 
+    /// The list row of `id`. Called several times per drawn item, so not a scan (#117).
     pub fn row(&self, id: AnimeId) -> Option<&Arc<Row>> {
-        self.rows.iter().find(|r| r.anime.id == id)
+        self.row_index.get(&id).map(|&i| &self.rows[i])
     }
 
     // ---- edits (local first; the sync engine pushes the queue) -----------------------------

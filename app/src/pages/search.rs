@@ -234,6 +234,7 @@ impl Shell {
         if !criteria {
             st.busy = false;
             st.results.clear();
+            self.pages.views.invalidate();
             st.source = None;
             st.has_next = false;
             cx.notify();
@@ -286,6 +287,7 @@ impl Shell {
 
     fn apply_search_outcome(&mut self, page: u32, out: SearchOutcome, cx: &mut Context<Self>) {
         let st = &mut self.pages.search;
+        self.pages.views.invalidate();
         let new: Vec<Anime> = out.anime;
         self.state
             .update(cx, |s, cx| s.request_posters(new.iter(), cx));

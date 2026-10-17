@@ -123,8 +123,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
             let s = state.read(cx);
             window_title(
                 s.now
-                    .recognized
-                    .as_ref()
+                    .playing()
                     .map(|r| (r.title.as_ref(), r.number, r.total)),
             )
         };

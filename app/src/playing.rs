@@ -34,7 +34,7 @@ pub struct NowPlaying {
     pub recognized: Option<Recognized>,
     /// Title of media that was not recognized (manual match, MEDIA-04).
     pub unrecognized: Option<SharedString>,
-    /// Raw media of the current playback (for manual match).
+    /// Raw media of the current playback (for manual match); `None` once mpv closed it.
     pub media: Option<(Option<String>, Option<String>)>,
     /// Playback position and duration in seconds, once mpv reports both.
     pub position: Option<(f64, f64)>,
@@ -59,6 +59,26 @@ impl Default for NowPlaying {
 impl NowPlaying {
     pub fn phase(&self) -> Phase {
         self.session.phase()
+    }
+
+    /// The recognized episode while mpv still has it open. `recognized` outlives the file
+    /// when the session is kept after closing (list updated, confirmation due), so "playing"
+    /// labels must use this (#120).
+    pub fn playing(&self) -> Option<&Recognized> {
+        self.recognized.as_ref().filter(|_| self.media.is_some())
+    }
+
+    /// The media closed: end the session and forget the file, keeping `recognized` while the
+    /// session still has something to show.
+    fn close(&mut self) -> Vec<Output> {
+        let out = self.session.media_closed();
+        if matches!(self.session.phase(), Phase::Idle) {
+            self.recognized = None;
+        }
+        self.unrecognized = None;
+        self.media = None;
+        self.position = None;
+        out
     }
 }
 
@@ -150,14 +170,8 @@ impl AppState {
     }
 
     fn media_closed(&mut self, cx: &mut Context<Self>) {
-        let out = self.now.session.media_closed();
+        let out = self.now.close();
         self.handle_outputs(out, cx);
-        if matches!(self.now.session.phase(), Phase::Idle) {
-            self.now.recognized = None;
-        }
-        self.now.unrecognized = None;
-        self.now.media = None;
-        self.now.position = None;
     }
 
     /// DET-05/06, MATCH-12: identify the playing file and start the update session.
@@ -496,7 +510,7 @@ impl AppState {
 
     /// Tray tooltip and badge (NP-14).
     pub fn update_tray(&mut self) {
-        let (tip, badge) = match (&self.now.recognized, &self.now.unrecognized) {
+        let (tip, badge) = match (self.now.playing(), &self.now.unrecognized) {
             (Some(r), _) => (
                 format!("Watching: {} #{}", r.title, r.number),
                 seiton_platform::tray::TrayBadge::Recognized,
@@ -538,4 +552,64 @@ pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seiton_player::ConfirmReason;
+
+    fn playing_episode_2(now: &mut NowPlaying, decision: Decision) {
+        now.media = Some((Some("E:/Anime/Show - 02.mkv".into()), None));
+        now.recognized = Some(Recognized {
+            anime_id: AnimeId(1),
+            title: "Show".into(),
+            number: 2,
+            total: Some(12),
+        });
+        let ep = PlayingEpisode {
+            anime_id: AnimeId(1),
+            numbers: vec![2],
+            total: Some(12),
+            outside_library: false,
+        };
+        now.session.start(ep, decision);
+    }
+
+    #[test]
+    fn closing_after_the_update_is_no_longer_playing() {
+        let mut now = NowPlaying::default();
+        playing_episode_2(&mut now, Decision::Allow);
+        assert!(now.playing().is_some());
+        now.session.position(10.0, 1440.0);
+        assert!(!now.session.position(1300.0, 1440.0).is_empty());
+        assert!(now.close().is_empty());
+        // "List updated" stays on the Now Playing page, but nothing is playing.
+        assert_eq!(now.phase(), Phase::Committed);
+        assert!(now.recognized.is_some());
+        assert!(now.playing().is_none());
+    }
+
+    #[test]
+    fn closing_before_the_update_clears_everything() {
+        let mut now = NowPlaying::default();
+        playing_episode_2(&mut now, Decision::Allow);
+        assert!(now.close().is_empty());
+        assert_eq!(now.phase(), Phase::Idle);
+        assert!(now.recognized.is_none());
+        assert!(now.playing().is_none());
+    }
+
+    #[test]
+    fn a_due_confirmation_outlives_the_file() {
+        let mut now = NowPlaying::default();
+        playing_episode_2(&mut now, Decision::Confirm(ConfirmReason::Asked));
+        now.session.position(10.0, 1440.0);
+        assert!(!now.session.position(1300.0, 1440.0).is_empty());
+        assert!(now.close().is_empty());
+        // The question stays on screen; nothing is playing.
+        assert_eq!(now.phase(), Phase::Confirming(ConfirmReason::Asked));
+        assert!(now.recognized.is_some());
+        assert!(now.playing().is_none());
+    }
 }

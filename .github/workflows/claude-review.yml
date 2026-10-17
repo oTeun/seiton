@@ -42,20 +42,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
-      # The review method is the owner's personal pr-review skill, synced into ~/.claude/skills
-      # on the VPS. This prompt only adds what is specific to Seiton and to running unattended.
-      - name: Check the pr-review skill is synced
-        run: ls ~/.claude/skills/synced/*/pr-review/SKILL.md
-
+      # The review method is the pr-review skill in .claude/skills/pr-review (loaded from the
+      # checkout). This prompt only adds what is specific to Seiton and to running unattended.
       - name: Review
         run: |
-          claude -p --model opus --allowedTools \
+          claude -p --model sonnet --allowedTools \
             "Skill" "Read" "Grep" "Glob" \
             "Bash(gh pr view:*)" "Bash(gh pr diff:*)" "Bash(gh api:*)" \
             "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" \
             "Bash(cargo check:*)" "Bash(cargo clippy:*)" "Bash(cargo test:*)" "Bash(cargo fmt:*)" \
             <<EOF
-          /anthropic-skills:pr-review $REPO#$PR
+          /pr-review $REPO#$PR
 
           Context for this run:
 

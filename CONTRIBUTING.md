@@ -215,8 +215,9 @@ The Linux CI job runs on GitHub-hosted `ubuntu-latest` when CI is started by han
 Every non-draft pull request gets an automatic review from Claude Code
 (`.github/workflows/claude-review.yml`), posted by `github-actions[bot]`: inline comments on
 the changed lines and one summary comment (verdict, merge risk, promise check and a fix prompt for
-coding agents) that later runs edit in place. The review method is the owner's personal
-`pr-review` Claude skill, which syncs to the VPS; the workflow adds the Seiton rules from
+coding agents) that later runs edit in place. The reviewer is Claude Sonnet. The review method is
+the `pr-review` skill in `.claude/skills/pr-review/SKILL.md` (change it with a PR like any other
+code; agents working in this repo can use it too); the workflow adds the Seiton rules from
 `AGENTS.md` on top. It may run fmt, clippy and tests to confirm a finding, but it is not a
 substitute for the CI checks.
 

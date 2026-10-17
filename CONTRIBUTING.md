@@ -213,18 +213,24 @@ The Linux CI job runs on GitHub-hosted `ubuntu-latest` when CI is started by han
 ## PR reviews
 
 Every non-draft pull request gets an automatic review from Claude Code
-(`.github/workflows/claude-review.yml`): inline comments on the changed lines and one summary
-comment with a verdict. It reads `AGENTS.md` as its checklist and does not build or run anything,
-so it does not replace the CI checks. Setup, once:
+(`.github/workflows/claude-review.yml`): one review from `github-actions[bot]` with inline
+comments on the changed lines and a summary with a verdict. It reads `AGENTS.md` as its checklist
+and may run fmt, clippy and tests to confirm a finding. It is not a substitute for the CI checks.
 
-1. Install the [Claude GitHub App](https://github.com/apps/claude) on this repository.
-2. Run `claude setup-token` and store the token as the `CLAUDE_CODE_OAUTH_TOKEN` secret
-   (`gh secret set CLAUDE_CODE_OAUTH_TOKEN`).
+It runs on a second self-hosted runner, the Linux ARM64 VPS (`ssh iplay`, runner name `iplay`,
+label `seiton-review`), so it uses no Actions minutes:
 
-It runs on GitHub-hosted `ubuntu-latest`, so it uses Actions minutes. To pause it, set the
-repository variable `CLAUDE_REVIEW` to `off` (`gh variable set CLAUDE_REVIEW --body off`). The
-action only trusts a workflow file identical to the one on `main`, so the PR that changes the
-workflow itself is not reviewed.
+- The runner lives in `~/actions-runner` and runs as the service
+  `actions.runner.oTeun-seiton.iplay` under the `ubuntu` user. Its PATH comes from
+  `~/actions-runner/.path` (a service does not read `.bashrc`).
+- It calls the `claude` CLI that is installed and logged in there, so no Claude secret is stored
+  in GitHub. If reviews fail with an auth error, log in again with `claude` on the VPS.
+- Builds go to `~/seiton-target` (outside the checkout, shared with `~/seiton`) and through
+  sccache, so they stay incremental. Delete that folder if the disk fills up.
+- Review jobs run one at a time; queued PRs wait for the runner.
+
+To pause reviews, set the repository variable `CLAUDE_REVIEW` to `off`
+(`gh variable set CLAUDE_REVIEW --body off`).
 
 ## Architecture and rules
 

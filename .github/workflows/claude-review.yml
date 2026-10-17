@@ -1,12 +1,11 @@
 name: Claude review
 
-# Reviews every non-draft pull request with Claude Code (anthropics/claude-code-action) and
-# posts inline comments plus one summary comment. Needs the Claude GitHub App installed on the
-# repository and the CLAUDE_CODE_OAUTH_TOKEN secret (`claude setup-token`); see CONTRIBUTING.md,
-# "PR reviews".
+# Reviews every non-draft pull request with Claude Code and posts one review: inline comments on
+# the changed lines plus a summary with a verdict. Runs on the self-hosted VPS runner (label
+# `seiton-review`, CONTRIBUTING.md "PR reviews"), so it uses no Actions minutes, the `claude`
+# login already on that machine (no secret here) and a target dir that stays warm between runs.
 #
-# GitHub-hosted, so it uses the account's Actions minutes (a review takes a few minutes; it
-# does not build). Set the repository variable CLAUDE_REVIEW to `off` to skip it.
+# Set the repository variable CLAUDE_REVIEW to `off` to skip it.
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
@@ -19,53 +18,68 @@ jobs:
   review:
     name: Claude review
     if: vars.CLAUDE_REVIEW != 'off' && !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: [self-hosted, linux, seiton-review]
+    timeout-minutes: 60
     permissions:
       contents: read
       pull-requests: write
-      issues: read
-      id-token: write
+    env:
+      CARGO_TERM_COLOR: never
+      # Outside the checkout and shared with the builds in ~/seiton; sccache (~/.cargo/config.toml)
+      # covers the rest.
+      CARGO_TARGET_DIR: /home/ubuntu/seiton-target
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          ref: ${{ github.event.pull_request.head.sha }}
 
-      - uses: anthropics/claude-code-action@v1
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          track_progress: true
-          prompt: |
-            REPO: ${{ github.repository }}
-            PR NUMBER: ${{ github.event.pull_request.number }}
+      - name: Review
+        run: |
+          claude -p --model opus --allowedTools \
+            "Read" "Grep" "Glob" \
+            "Bash(gh pr view:*)" "Bash(gh pr diff:*)" "Bash(gh api:*)" \
+            "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" \
+            "Bash(cargo check:*)" "Bash(cargo clippy:*)" "Bash(cargo test:*)" "Bash(cargo fmt:*)" \
+            <<EOF
+          You are reviewing pull request #$PR of $REPO (head commit $HEAD_SHA), checked out in the
+          current directory. Seiton is an offline-first desktop anime tracker in Rust (GPUI app in
+          app/, library crates under crates/). Read AGENTS.md first: its rules are the review
+          checklist. Check docs/ARCHITECTURE.md and docs/FEATURES.md when a change touches crate
+          boundaries or a feature id. Read the PR with gh pr view $PR and gh pr diff $PR, and
+          earlier review comments with gh api, so you do not repeat them.
 
-            Review this pull request for Seiton, an offline-first desktop anime tracker in
-            Rust (GPUI app in `app/`, library crates under `crates/`). Read AGENTS.md first;
-            its rules are the review checklist. Check docs/ARCHITECTURE.md and
-            docs/FEATURES.md when a change touches crate boundaries or a feature id.
+          Look for, in this order:
+          1. Correctness bugs: wrong logic, panics (unwrap/indexing on untrusted input), broken
+             edge cases, sync or store state that can get out of step.
+          2. Architecture rule breaks: IO or gpui in seiton-core/seiton-parse/seiton-matching; gpui
+             below app/seiton-ui; OS-specific code outside seiton-platform; user edits that bypass
+             Store::apply_edit or the sync queue; a missing network treated as an error; an
+             existing migration edited instead of a new one added.
+          3. Secrets: the AniList token or client secret written to disk, logs or code.
+          4. UI rules: colours not from seiton_ui::theme, text sized with px() instead of
+             .text_size(ui_size(layout::TEXT_*)), polling timers.
+          5. Tests: new pure logic without unit tests next to it; network or mpv tests that are not
+             #[ignore]d.
+          6. Process: the description has "Closes #<issue>" and a "How to test" section (or "Not
+             user-visible: ..."); dependency changes come with a regenerated
+             THIRD_PARTY_NOTICES.md; rust-toolchain.toml is only bumped in its own PR.
 
-            Look for, in this order:
-            1. Correctness bugs: wrong logic, panics (`unwrap`/indexing on untrusted input),
-               broken edge cases, sync or store state that can get out of step.
-            2. Architecture rule breaks: IO or gpui in `seiton-core`/`seiton-parse`/
-               `seiton-matching`; gpui below `app`/`seiton-ui`; OS-specific code outside
-               `seiton-platform`; user edits that bypass `Store::apply_edit` or the sync queue;
-               a missing network treated as an error; an existing migration edited instead of
-               a new one added.
-            3. Secrets: the AniList token or client secret written to disk, logs or code.
-            4. UI rules: colours not from `seiton_ui::theme`, text sized with `px()` instead of
-               `.text_size(ui_size(layout::TEXT_*))`, polling timers.
-            5. Tests: new pure logic without unit tests next to it; network or mpv tests that
-               are not `#[ignore]`d.
-            6. Process: the PR description has `Closes #<issue>` and a "How to test" section
-               (or "Not user-visible: ..."); dependency changes come with a regenerated
-               THIRD_PARTY_NOTICES.md; `rust-toolchain.toml` is only bumped in its own PR.
+          You may run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings
+          and cargo test on the crates the PR touches to confirm a suspicion. This machine has two
+          cores, so do not build more than you need. Verify every finding against the code before
+          reporting it; skip nits that rustfmt or clippy already enforce.
 
-            Verify each finding against the code before reporting it. Skip style nits that
-            rustfmt or clippy would catch, and do not repeat points already raised on the PR.
-            Post specific problems as inline comments on the changed lines. Finish with one
-            summary comment (`gh pr comment`): a verdict (ready to merge / needs changes), the
-            findings ranked by severity, and anything you could not check (you cannot build or
-            run the app here). If you find nothing, say so briefly.
-          claude_args: |
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
+          Post exactly one review with gh api, event COMMENT, commit_id $HEAD_SHA, body = the summary
+          and comments = the inline findings (path, line, side RIGHT, body), for example:
+            gh api repos/$REPO/pulls/$PR/reviews --input - <<'JSON'
+            {"commit_id": "...", "event": "COMMENT", "body": "...", "comments": [...]}
+            JSON
+          The summary starts with "**Claude review**", then a verdict (ready to merge / needs
+          changes), the findings ranked by severity, which checks you ran and their result, and
+          anything you could not check. If you find nothing, say so briefly. Do not post anything
+          else.
+          EOF

@@ -24,9 +24,9 @@ use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::settings::{setting_row, settings_card};
+use super::torrents::TorrentsPage;
 use super::torrents::{TorConfirm, caption, checkbox, labeled, read_input, select_box, set_input};
 use crate::date_picker::date_popover;
-use crate::shell::Shell;
 
 #[derive(Default)]
 pub struct FilterUi {
@@ -111,9 +111,9 @@ fn value_suggestions(e: Element) -> Vec<String> {
     }
 }
 
-pub(crate) fn new_input(
+pub(crate) fn new_input<V: 'static>(
     window: &mut Window,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<V>,
     v: &str,
 ) -> Entity<InputState> {
     use gpui::AppContext as _;
@@ -123,7 +123,7 @@ pub(crate) fn new_input(
     e
 }
 
-impl Shell {
+impl TorrentsPage {
     /// A date condition value: the text field plus a calendar that writes `YYYY-MM-DD`.
     fn filter_date_input(
         &self,
@@ -205,7 +205,7 @@ impl Shell {
             .map(|c| new_input(window, cx, &c.value))
             .collect();
         let anime_filter = new_input(window, cx, "");
-        self.pages.torrents.filters.editor = Some(FilterEditor {
+        self.ui.filters.editor = Some(FilterEditor {
             page: if index.is_some() { 1 } else { 0 },
             index,
             preset: 0,
@@ -221,7 +221,7 @@ impl Shell {
 
     /// Copy the edited fields back into the working filter.
     fn collect_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(ed) = self.pages.torrents.filters.editor.as_mut() else {
+        let Some(ed) = self.ui.filters.editor.as_mut() else {
             return;
         };
         ed.filter.name = read_input(&ed.name, cx);
@@ -240,7 +240,7 @@ impl Shell {
 
     fn finish_filter_editor(&mut self, cx: &mut Context<Self>) {
         self.collect_editor(cx);
-        let Some(ed) = self.pages.torrents.filters.editor.take() else {
+        let Some(ed) = self.ui.filters.editor.take() else {
             return;
         };
         if ed.filter.conditions.is_empty() {
@@ -274,9 +274,9 @@ impl Shell {
                     msg.push(' ');
                     msg.push_str(&w);
                 }
-                self.pages.torrents.filters.message = Some(msg);
+                self.ui.filters.message = Some(msg);
             }
-            Err(e) => self.pages.torrents.filters.message = Some(e),
+            Err(e) => self.ui.filters.message = Some(e),
         }
         cx.notify();
     }
@@ -299,8 +299,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| match text {
                 Ok(t) => this.import_filters_text(&t, cx),
                 Err(e) => {
-                    this.pages.torrents.filters.message =
-                        Some(format!("Could not read the filter file: {e}"));
+                    this.ui.filters.message = Some(format!("Could not read the filter file: {e}"));
                     cx.notify();
                 }
             });
@@ -331,7 +330,7 @@ impl Shell {
             let path = dir.join(name);
             let r = std::fs::write(&path, body);
             let _ = this.update(cx, |this, cx| {
-                this.pages.torrents.filters.message = Some(match r {
+                this.ui.filters.message = Some(match r {
                     Ok(()) => format!("Exported {} filters to {}.", filters.len(), path.display()),
                     Err(e) => format!("Could not write {}: {e}", path.display()),
                 });
@@ -466,7 +465,7 @@ impl Shell {
                         .id("tf-share")
                         .on_click(cx.listener(|this, _, _, cx| {
                             let filters = this.tor_filters_current(cx);
-                            this.pages.torrents.filters.message =
+                            this.ui.filters.message =
                                 Some(match filter_io::encode_share_string(&filters, "Seiton") {
                                     Ok(s) => {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(s));
@@ -486,8 +485,7 @@ impl Shell {
                                 .and_then(|c| c.text())
                                 .unwrap_or_default();
                             if text.trim().is_empty() {
-                                this.pages.torrents.filters.message =
-                                    Some("The clipboard is empty.".into());
+                                this.ui.filters.message = Some("The clipboard is empty.".into());
                                 cx.notify();
                             } else {
                                 this.import_filters_text(&text, cx);
@@ -498,7 +496,7 @@ impl Shell {
                     btn_ghost(theme, "Reset filters")
                         .id("tf-reset")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.torrents.confirm = Some(TorConfirm::ResetFilters);
+                            this.ui.confirm = Some(TorConfirm::ResetFilters);
                             cx.notify();
                         })),
                 );
@@ -536,8 +534,7 @@ impl Shell {
             .child(list)
             .child(toolbar)
             .children(
-                self.pages
-                    .torrents
+                self.ui
                     .filters
                     .message
                     .clone()
@@ -552,7 +549,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let ed = self.pages.torrents.filters.editor.as_ref()?;
+        let ed = self.ui.filters.editor.as_ref()?;
         let theme = Theme::of(cx).clone();
         let page = ed.page;
         // Editing starts at the options page; going back to the presets would replace it.
@@ -575,8 +572,7 @@ impl Shell {
             _ => self.filter_scope_page(&theme, cx).into_any_element(),
         };
         let error = self
-            .pages
-            .torrents
+            .ui
             .filters
             .editor
             .as_ref()
@@ -589,7 +585,7 @@ impl Shell {
                 btn_ghost(&theme, "Cancel")
                     .id("fe-cancel")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.torrents.filters.editor = None;
+                        this.ui.filters.editor = None;
                         cx.notify();
                     })),
             )
@@ -600,7 +596,7 @@ impl Shell {
                         .id("fe-back")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.collect_editor(cx);
-                            if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                            if let Some(ed) = this.ui.filters.editor.as_mut() {
                                 ed.page = ed.page.saturating_sub(1);
                                 ed.error = None;
                             }
@@ -632,18 +628,12 @@ impl Shell {
 
     fn filter_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.collect_editor(cx);
-        let Some(page) = self.pages.torrents.filters.editor.as_ref().map(|e| e.page) else {
+        let Some(page) = self.ui.filters.editor.as_ref().map(|e| e.page) else {
             return;
         };
         match page {
             0 => {
-                let preset = self
-                    .pages
-                    .torrents
-                    .filters
-                    .editor
-                    .as_ref()
-                    .map(|e| e.preset);
+                let preset = self.ui.filters.editor.as_ref().map(|e| e.preset);
                 let choices: Vec<_> = filter::presets()
                     .into_iter()
                     .filter(|p| !p.is_default)
@@ -658,7 +648,7 @@ impl Shell {
                     .iter()
                     .map(|c| new_input(window, cx, &c.value))
                     .collect();
-                if let Some(ed) = self.pages.torrents.filters.editor.as_mut() {
+                if let Some(ed) = self.ui.filters.editor.as_mut() {
                     ed.filter = f;
                     ed.name = name;
                     ed.values = values;
@@ -666,7 +656,7 @@ impl Shell {
                 }
             }
             1 => {
-                if let Some(ed) = self.pages.torrents.filters.editor.as_mut() {
+                if let Some(ed) = self.ui.filters.editor.as_mut() {
                     if ed.filter.conditions.is_empty() {
                         ed.error = Some(
                             "There must be at least one condition in order to create a filter. \
@@ -686,13 +676,7 @@ impl Shell {
     }
 
     fn filter_presets_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let current = self
-            .pages
-            .torrents
-            .filters
-            .editor
-            .as_ref()
-            .map_or(0, |e| e.preset);
+        let current = self.ui.filters.editor.as_ref().map_or(0, |e| e.preset);
         let mut tiles = vec![(
             "(Custom)".to_string(),
             "Create a filter from scratch.".to_string(),
@@ -729,7 +713,7 @@ impl Shell {
                     .child(SharedString::from(name))
                     .child(caption(theme, desc))
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                        if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                        if let Some(ed) = this.ui.filters.editor.as_mut() {
                             ed.preset = i;
                         }
                         if ev.click_count() >= 2 {
@@ -741,8 +725,8 @@ impl Shell {
     }
 
     fn filter_options_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let open = self.pages.torrents.open.clone();
-        let Some(ed) = self.pages.torrents.filters.editor.as_ref() else {
+        let open = self.ui.open.clone();
+        let Some(ed) = self.ui.filters.editor.as_ref() else {
             return div();
         };
         let f = ed.filter.clone();
@@ -759,7 +743,7 @@ impl Shell {
                 .map(|m| (*m, SharedString::from(m.label())))
                 .collect(),
             |this, v, _, _| {
-                if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                if let Some(ed) = this.ui.filters.editor.as_mut() {
                     ed.filter.match_mode = v;
                 }
             },
@@ -776,7 +760,7 @@ impl Shell {
                 .map(|m| (*m, SharedString::from(m.label())))
                 .collect(),
             |this, v, _, _| {
-                if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                if let Some(ed) = this.ui.filters.editor.as_mut() {
                     ed.filter.action = v;
                     if v == FilterAction::Select {
                         ed.filter.option = DiscardOption::Default;
@@ -797,7 +781,7 @@ impl Shell {
                     .map(|m| (*m, SharedString::from(m.label())))
                     .collect(),
                 |this, v, _, _| {
-                    if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                    if let Some(ed) = this.ui.filters.editor.as_mut() {
                         ed.filter.option = v;
                     }
                 },
@@ -850,7 +834,7 @@ impl Shell {
                     let value = value_choices(v)
                         .and_then(|c| c.first().map(|(v, _)| v.clone()))
                         .unwrap_or_default();
-                    if let Some(ed) = this.pages.torrents.filters.editor.as_mut()
+                    if let Some(ed) = this.ui.filters.editor.as_mut()
                         && let Some(c) = ed.filter.conditions.get_mut(i)
                     {
                         c.element = v;
@@ -875,7 +859,7 @@ impl Shell {
                     .map(|o: &Operator| (*o, SharedString::from(o.label())))
                     .collect(),
                 move |this, v, _, _| {
-                    if let Some(ed) = this.pages.torrents.filters.editor.as_mut()
+                    if let Some(ed) = this.ui.filters.editor.as_mut()
                         && let Some(c) = ed.filter.conditions.get_mut(i)
                     {
                         c.op = v;
@@ -959,7 +943,7 @@ impl Shell {
                             .id(ElementId::from(SharedString::from(format!("fe-cup-{i}"))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.collect_editor(cx);
-                                if let Some(ed) = this.pages.torrents.filters.editor.as_mut()
+                                if let Some(ed) = this.ui.filters.editor.as_mut()
                                     && i > 0
                                 {
                                     ed.filter.conditions.swap(i, i - 1);
@@ -973,7 +957,7 @@ impl Shell {
                             .id(ElementId::from(SharedString::from(format!("fe-cdn-{i}"))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.collect_editor(cx);
-                                if let Some(ed) = this.pages.torrents.filters.editor.as_mut()
+                                if let Some(ed) = this.ui.filters.editor.as_mut()
                                     && i + 1 < ed.filter.conditions.len()
                                 {
                                     ed.filter.conditions.swap(i, i + 1);
@@ -987,7 +971,7 @@ impl Shell {
                             .id(ElementId::from(SharedString::from(format!("fe-cdel-{i}"))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.collect_editor(cx);
-                                if let Some(ed) = this.pages.torrents.filters.editor.as_mut()
+                                if let Some(ed) = this.ui.filters.editor.as_mut()
                                     && i < ed.filter.conditions.len()
                                 {
                                     ed.filter.conditions.remove(i);
@@ -1003,7 +987,7 @@ impl Shell {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.collect_editor(cx);
                 let input = new_input(window, cx, "");
-                if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                if let Some(ed) = this.ui.filters.editor.as_mut() {
                     ed.filter.conditions.push(Condition::new(
                         Element::ALL[0],
                         Element::ALL[0].operators()[0],
@@ -1045,7 +1029,7 @@ impl Shell {
     }
 
     fn filter_scope_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let Some(ed) = self.pages.torrents.filters.editor.as_ref() else {
+        let Some(ed) = self.ui.filters.editor.as_ref() else {
             return div();
         };
         let ids = ed.filter.anime_ids.clone();
@@ -1105,7 +1089,7 @@ impl Shell {
                         format!("{label} ({})", group.len())
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                        if let Some(ed) = this.ui.filters.editor.as_mut() {
                             ed.scope_open[gi] = !ed.scope_open[gi];
                         }
                         cx.notify();
@@ -1141,7 +1125,7 @@ impl Shell {
                         .child(div().size(px(7.0)).flex_none().rounded_full().bg(dot))
                         .child(div().flex_1().truncate().child(title.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(ed) = this.pages.torrents.filters.editor.as_mut() {
+                            if let Some(ed) = this.ui.filters.editor.as_mut() {
                                 if let Some(p) = ed.filter.anime_ids.iter().position(|x| *x == id) {
                                     ed.filter.anime_ids.remove(p);
                                 } else {

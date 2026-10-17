@@ -75,6 +75,14 @@ Dependency direction: `core` <- `parse` <- `matching`; `core` <- `store`, `anili
   (queue, history, airing schedule, off-list anime) is read into `AppState` or `PageState` when
   a page opens or an event says it changed, never in a render function (#125). Off-list anime go
   through `Shell::want_anime`, which reads missing ones off the UI thread.
+- **Page entities** (#126): a page with its own timers or polls is an `Entity` that the `Shell`
+  draws with `.cached(...)`, so its redraws (countdown, transfers poll, hover) re-render only
+  that page. It holds its UI state and talks back through `PageEvent`s that the `Shell`
+  subscribes to (open settings, search, open details); helpers shared with `Shell` code are
+  generic over the view (`select_box` via `SelectHost`, `segmented`, `text_field`). Torrents is
+  the first one. The sidebar body is a cached `ChromeSlot` that redraws only when the `Shell`
+  notifies. gpui always renders the root view, and the titlebar stays uncached: a reused
+  subtree does not carry its window-control hitboxes (drag strip, caption buttons).
 - **Services** run on tokio and own IO: `SyncService`, `LibraryService`, `PlayerService`,
   `ImageService`, `ScheduleService`, (later) `TorrentService`. They talk to the UI through
   `async_channel` event streams that the app pumps into `AppState` with `cx.spawn`, and receive

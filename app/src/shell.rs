@@ -39,6 +39,12 @@ pub struct Shell {
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) confirm: Option<Confirm>,
     pub(crate) pages: crate::pages::PageState,
+    /// The Torrents page, its own view (#126).
+    pub(crate) torrents: Entity<crate::pages::torrents::TorrentsPage>,
+    /// The sidebar body as a cached view (#126), made on the first render.
+    sidebar_body: Option<Entity<ChromeSlot>>,
+    /// The sidebar's list height for this frame, read by its [`ChromeSlot`].
+    sidebar_list_height: f32,
     /// Search box text per page (NAV-05).
     pub(crate) page_texts: crate::searchbox::PageTexts,
     /// A re-render is scheduled for when the status message expires.
@@ -145,9 +151,18 @@ impl Shell {
             }
         })
         .detach();
+        let focus = cx.focus_handle();
+        let torrents = {
+            let (state, focus) = (state.clone(), focus.clone());
+            cx.new(|cx| crate::pages::torrents::TorrentsPage::new(state, focus, window, cx))
+        };
+        cx.subscribe(&torrents, |this, _, ev, cx| {
+            this.on_page_event(ev.clone(), cx)
+        })
+        .detach();
         Self {
             state,
-            focus: cx.focus_handle(),
+            focus,
             sidebar_width: Animated::new(sidebar_target(collapsed), RESIZE),
             list_height: Animated::new(list_target(expanded), COLLAPSE),
             last_page: None,
@@ -161,6 +176,9 @@ impl Shell {
             menu: None,
             confirm: None,
             pages: crate::pages::PageState::new(window, cx),
+            torrents,
+            sidebar_body: None,
+            sidebar_list_height: 0.0,
             page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,
@@ -189,9 +207,61 @@ impl Shell {
         })
     }
 
+    /// Requests from a page entity (#126).
+    fn on_page_event(&mut self, ev: crate::pages::torrents::PageEvent, cx: &mut Context<Self>) {
+        use crate::pages::torrents::PageEvent;
+        match ev {
+            PageEvent::OpenSettings(page) => self.open_settings_at(page, cx),
+            PageEvent::SearchAniList(title) => {
+                self.page_texts.set(Page::Search, title.clone());
+                self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+                self.run_search(title, cx);
+            }
+            PageEvent::OpenDetails(id) => self.open_details(id, cx),
+        }
+        cx.notify();
+    }
+
     /// Give the shell keyboard focus so its actions and shortcuts dispatch.
     pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
         window.focus(&self.focus, cx);
+    }
+}
+
+/// A piece of the Shell's chrome drawn as its own cached view (#126). It draws with the
+/// Shell's state and listeners (`draw`), and draws again only when the Shell is notified (which
+/// covers `AppState`, which the Shell observes) or for a hover inside it. A page entity's
+/// redraws, such as the Torrents countdown, mark the Shell for drawing but do not notify it,
+/// so they leave the slot as it was.
+///
+/// Only the sidebar uses one. The titlebar cannot: gpui does not carry window-control areas
+/// (the Windows drag strip and caption buttons) over when a cached view reuses its paint.
+pub(crate) struct ChromeSlot {
+    shell: gpui::WeakEntity<Shell>,
+    draw: fn(&mut Shell, &mut Window, &mut Context<Shell>) -> gpui::AnyElement,
+}
+
+impl ChromeSlot {
+    fn new(
+        shell: &Entity<Shell>,
+        draw: fn(&mut Shell, &mut Window, &mut Context<Shell>) -> gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(shell, |_, _, cx| cx.notify()).detach();
+        Self {
+            shell: shell.downgrade(),
+            draw,
+        }
+    }
+}
+
+impl Render for ChromeSlot {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn after `Shell::render` returned, so the Shell is free to update here.
+        let draw = self.draw;
+        self.shell
+            .update(cx, |shell, cx| draw(shell, window, cx))
+            .unwrap_or_else(|_| div().into_any_element())
     }
 }
 
@@ -265,6 +335,20 @@ impl Render for Shell {
         if sidebar_moving || list_moving {
             window.request_animation_frame();
         }
+        self.sidebar_list_height = list_h;
+        let sidebar_body = self
+            .sidebar_body
+            .get_or_insert_with(|| {
+                let shell = cx.entity();
+                cx.new(|cx| {
+                    ChromeSlot::new(
+                        &shell,
+                        |shell, _, cx| shell.render_sidebar_body(shell.sidebar_list_height, cx),
+                        cx,
+                    )
+                })
+            })
+            .clone();
         if Some(page) != self.last_page {
             let prev = self.last_page.replace(page);
             self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -288,7 +372,13 @@ impl Render for Shell {
             .pt(px(layout::TITLEBAR_HEIGHT))
             // Not drawn while fully collapsed, so Tab skips its hidden rows (#14).
             .when(sidebar_w > 0.0, |el| {
-                el.child(self.render_sidebar_body(list_h, cx))
+                el.child(
+                    sidebar_body.cached(
+                        gpui::StyleRefinement::default()
+                            .w(px(layout::SIDEBAR_WIDTH))
+                            .h_full(),
+                    ),
+                )
             });
 
         // The content card is inset from the window edge and floats over glass.
@@ -366,16 +456,13 @@ impl Render for Shell {
                     || this.pages.browser.file_menu.take().is_some()
                     || std::mem::take(&mut this.about_open)
                     || this.dates.close()
-                    || this.close_overlay_on_escape()
+                    || this.close_overlay_on_escape(cx)
                 {
                     cx.notify();
                     return;
                 }
                 // Esc closes the Find torrents drawer; an open select inside it goes first.
-                if this.pages.torrents.find.is_some() {
-                    if this.pages.torrents.open.take().is_none() {
-                        this.pages.torrents.find = None;
-                    }
+                if this.torrents.update(cx, |t, cx| t.close_find_on_escape(cx)) {
                     cx.notify();
                     return;
                 }
@@ -481,7 +568,10 @@ impl Render for Shell {
             .children(self.render_menu(window, cx))
             .children(self.render_column_menu(cx))
             .children(self.render_dialog(window, cx))
-            .children(self.render_torrent_overlays(window, cx))
+            .children(
+                self.torrents
+                    .update(cx, |t, cx| t.render_torrent_overlays(window, cx)),
+            )
             .children(self.render_palette(window, cx))
             .children(self.render_about(window, cx))
             .children(Self::render_resize_borders(frame))

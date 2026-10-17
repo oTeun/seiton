@@ -22,7 +22,7 @@ mod selection;
 pub(crate) mod settings;
 mod statistics;
 mod torrent_find;
-mod torrents;
+pub(crate) mod torrents;
 mod torrents_filters;
 
 pub(crate) use anime_item::{Collection, Step};
@@ -73,7 +73,8 @@ pub struct PageState {
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
     pub history_remove: Option<i64>,
     /// Torrents page, filter editor, auto-downloader and find drawer (TOR-*).
-    pub torrents: torrents::TorrentsUi,
+    /// Torrent settings fields (Settings > Torrents).
+    pub tor_settings: settings::TorSettingsForm,
     /// The anime page (issue #2).
     pub anime: anime::AnimePage,
     /// Selection, displayed order and keyboard focus of every collection (#104).
@@ -102,7 +103,7 @@ impl PageState {
             fonts: Default::default(),
             shortcuts: Default::default(),
             history_remove: None,
-            torrents: torrents::TorrentsUi::new(window, cx),
+            tor_settings: settings::TorSettingsForm::new(window, cx),
             anime: anime::AnimePage::new(window, cx),
             items: Default::default(),
             views: Default::default(),
@@ -112,9 +113,9 @@ impl PageState {
     }
 }
 
-pub(crate) fn text_field(
+pub(crate) fn text_field<V: 'static>(
     window: &mut Window,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<V>,
     placeholder: &str,
 ) -> Entity<InputState> {
     let placeholder = placeholder.to_owned();
@@ -206,6 +207,41 @@ pub(crate) fn progress_bar(theme: &Theme, progress: u32, total: Option<u32>) -> 
         )
 }
 
+/// A page's title and subtitle above its body (the pages without their own header).
+pub(crate) fn page_frame(
+    theme: &Theme,
+    title: &'static str,
+    subtitle: impl Into<SharedString>,
+    body: impl gpui::IntoElement,
+) -> Div {
+    let header = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .px(px(24.0))
+        .pt(px(20.0))
+        .pb(px(12.0))
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_BODY))
+                .text_color(theme.text_muted)
+                .child(subtitle.into()),
+        );
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(div().flex_1().min_h_0().child(body))
+}
+
 pub(crate) fn section_title(theme: &Theme, title: &str) -> Div {
     menu_heading(theme, title).px(px(0.0))
 }
@@ -246,6 +282,15 @@ impl Shell {
         if let Page::NowPlaying = page {
             return self.now_playing_page(cx);
         }
+        // The Torrents page is its own view (#126), cached: it draws again only when it is
+        // notified (its timers, input, `AppState`), not for every Shell redraw.
+        if page == Page::Torrents {
+            return self
+                .torrents
+                .clone()
+                .cached(gpui::StyleRefinement::default().size_full())
+                .into_any_element();
+        }
         // The Library draws its own header with folder cards and views (LIBR-08).
         if page == Page::Library {
             return self.library_page(window, cx);
@@ -261,12 +306,8 @@ impl Shell {
                 self.history_body(&theme, cx).into_any_element(),
                 true,
             ),
-            Page::Torrents => (
-                "New releases from torrent feeds".into(),
-                self.torrents_body(&theme, window, cx).into_any_element(),
-                true,
-            ),
             Page::Home
+            | Page::Torrents
             | Page::Anime(_)
             | Page::Library
             | Page::NowPlaying
@@ -278,26 +319,6 @@ impl Shell {
                 unreachable!("drawn above")
             }
         };
-        let header = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .px(px(24.0))
-            .pt(px(20.0))
-            .pb(px(12.0))
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(page.title()),
-            )
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .child(subtitle),
-            );
         let body = if scrolls {
             seiton_ui::scroll::scroll_column(
                 "page-scroll",
@@ -313,13 +334,7 @@ impl Shell {
                 .child(body)
                 .into_any_element()
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
+        page_frame(&theme, page.title(), subtitle, body).into_any_element()
     }
 
     /// Work to do when a page is shown (lazy loads, cache refreshes).
@@ -336,14 +351,18 @@ impl Shell {
         self.pages.browser.menu = None;
         self.pages.fonts.open = false;
         self.pages.list.batch = None;
-        self.pages.torrents.close_overlays();
+        self.torrents.update(cx, |t, cx| {
+            t.ui.close_overlays();
+            cx.notify();
+        });
         // Selection lives per collection and goes with the page (#104).
         self.pages.items.clear_all();
         if page != Page::Settings {
             self.leave_settings_fields(window, cx);
         }
         if page != Page::Torrents {
-            self.release_feed_focus(window, cx);
+            self.torrents
+                .update(cx, |t, cx| t.release_feed_focus(window, cx));
         }
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
@@ -355,7 +374,7 @@ impl Shell {
             Page::History => {}
             Page::Search => self.search_page_opened(window, cx),
             Page::Library | Page::NowPlaying => {}
-            Page::Torrents => self.torrents_page_opened(cx),
+            Page::Torrents => self.torrents.update(cx, |t, cx| t.torrents_page_opened(cx)),
             Page::Anime(id) => self.anime_page_opened(id, window, cx),
             Page::Settings => self.load_settings_fields(window, cx),
         }
@@ -485,17 +504,34 @@ impl Shell {
         });
     }
 
+    /// Open the Find torrents drawer over the current page (anime page, menus). The drawer
+    /// belongs to the Torrents page (#126).
+    pub(crate) fn open_find_torrents(
+        &mut self,
+        id: AnimeId,
+        episode: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.torrents.update(cx, |t, cx| {
+            t.open_find_torrents(id, episode, window, cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// Esc closes the topmost menu or dialog that `ClearSearch` does not close itself
     /// (#14): page popovers first, then dialogs. True when something closed. The batch
     /// Notes editor keeps its text on Esc (Cancel closes it), like the other editors.
-    pub(crate) fn close_overlay_on_escape(&mut self) -> bool {
+    pub(crate) fn close_overlay_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let pages = &mut self.pages;
         pages.score_open.take().is_some()
             || pages.column_menu.take().is_some()
             || pages.browser.menu.take().is_some()
             || std::mem::take(&mut pages.fonts.open)
-            || pages.torrents.close_on_escape()
-            || pages
+            || self.torrents.update(cx, |t, cx| t.close_on_escape(cx))
+            || self
+                .pages
                 .list
                 .batch
                 .take_if(|(kind, _)| *kind != list_actions::BatchInput::Notes)

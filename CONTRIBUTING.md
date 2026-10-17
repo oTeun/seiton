@@ -210,6 +210,22 @@ The Linux CI job runs on GitHub-hosted `ubuntu-latest` when CI is started by han
 (to save Actions minutes), set the repository variable `HOSTED_LINUX` to `off`
 (`gh variable set HOSTED_LINUX --body off`). The Windows job also runs fmt and clippy.
 
+## PR reviews
+
+Every non-draft pull request gets an automatic review from Claude Code
+(`.github/workflows/claude-review.yml`): inline comments on the changed lines and one summary
+comment with a verdict. It reads `AGENTS.md` as its checklist and does not build or run anything,
+so it does not replace the CI checks. Setup, once:
+
+1. Install the [Claude GitHub App](https://github.com/apps/claude) on this repository.
+2. Run `claude setup-token` and store the token as the `CLAUDE_CODE_OAUTH_TOKEN` secret
+   (`gh secret set CLAUDE_CODE_OAUTH_TOKEN`).
+
+It runs on GitHub-hosted `ubuntu-latest`, so it uses Actions minutes. To pause it, set the
+repository variable `CLAUDE_REVIEW` to `off` (`gh variable set CLAUDE_REVIEW --body off`). The
+action only trusts a workflow file identical to the one on `main`, so the PR that changes the
+workflow itself is not reviewed.
+
 ## Architecture and rules
 
 Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` ("Decisions"). In short:

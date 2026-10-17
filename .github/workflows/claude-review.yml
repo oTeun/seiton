@@ -1,0 +1,71 @@
+name: Claude review
+
+# Reviews every non-draft pull request with Claude Code (anthropics/claude-code-action) and
+# posts inline comments plus one summary comment. Needs the Claude GitHub App installed on the
+# repository and the CLAUDE_CODE_OAUTH_TOKEN secret (`claude setup-token`); see CONTRIBUTING.md,
+# "PR reviews".
+#
+# GitHub-hosted, so it uses the account's Actions minutes (a review takes a few minutes; it
+# does not build). Set the repository variable CLAUDE_REVIEW to `off` to skip it.
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Claude review
+    if: vars.CLAUDE_REVIEW != 'off' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          track_progress: true
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Review this pull request for Seiton, an offline-first desktop anime tracker in
+            Rust (GPUI app in `app/`, library crates under `crates/`). Read AGENTS.md first;
+            its rules are the review checklist. Check docs/ARCHITECTURE.md and
+            docs/FEATURES.md when a change touches crate boundaries or a feature id.
+
+            Look for, in this order:
+            1. Correctness bugs: wrong logic, panics (`unwrap`/indexing on untrusted input),
+               broken edge cases, sync or store state that can get out of step.
+            2. Architecture rule breaks: IO or gpui in `seiton-core`/`seiton-parse`/
+               `seiton-matching`; gpui below `app`/`seiton-ui`; OS-specific code outside
+               `seiton-platform`; user edits that bypass `Store::apply_edit` or the sync queue;
+               a missing network treated as an error; an existing migration edited instead of
+               a new one added.
+            3. Secrets: the AniList token or client secret written to disk, logs or code.
+            4. UI rules: colours not from `seiton_ui::theme`, text sized with `px()` instead of
+               `.text_size(ui_size(layout::TEXT_*))`, polling timers.
+            5. Tests: new pure logic without unit tests next to it; network or mpv tests that
+               are not `#[ignore]`d.
+            6. Process: the PR description has `Closes #<issue>` and a "How to test" section
+               (or "Not user-visible: ..."); dependency changes come with a regenerated
+               THIRD_PARTY_NOTICES.md; `rust-toolchain.toml` is only bumped in its own PR.
+
+            Verify each finding against the code before reporting it. Skip style nits that
+            rustfmt or clippy would catch, and do not repeat points already raised on the PR.
+            Post specific problems as inline comments on the changed lines. Finish with one
+            summary comment (`gh pr comment`): a verdict (ready to merge / needs changes), the
+            findings ranked by severity, and anything you could not check (you cannot build or
+            run the app here). If you find nothing, say so briefly.
+          claude_args: |
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"

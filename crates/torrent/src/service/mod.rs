@@ -1,0 +1,613 @@
+//! `TorrentService`: wires the pure modules to IO (sections 2.2, 6, 13, 14, 17, 19).
+//!
+//! Spawn [`TorrentService::run`] once on tokio; call the other methods from anywhere. Long
+//! work (feed checks, auto-downloader runs, the download queue) happens on the run loop, one
+//! job at a time; commands only update state and wake it. The UI listens to
+//! [`TorrentEvent`]s and reads snapshots ([`TorrentService::feed`], `downloads()`, ...).
+
+use crate::autodl::plan_delayed;
+use crate::clients::ClientCache;
+use crate::examine::ReleaseIdentifier;
+use crate::filter;
+use crate::model::{ArchiveSet, ExaminedFeed, MediaId, TorrentItem};
+use crate::net::{Http, Launcher};
+use crate::notify::Notification;
+use crate::repo::TorrentDb;
+use crate::search::{SmartSearchOptions, TorrentPreview};
+use crate::settings::{ClientSecrets, TorrentSettings};
+use seiton_core::TitleLanguage;
+use seiton_store::Store;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
+
+mod autodl;
+mod check;
+mod clients;
+mod downloads;
+mod feed;
+mod hints;
+mod search;
+mod sources;
+
+// ---- clock --------------------------------------------------------------------------------
+
+/// Wall clock in unix seconds (tests drive it with tokio's paused time).
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> i64;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    }
+}
+
+/// `base + elapsed` on tokio's clock.
+#[derive(Clone, Copy, Debug)]
+pub struct TokioClock {
+    base: i64,
+    start: tokio::time::Instant,
+}
+
+impl TokioClock {
+    pub fn new(base: i64) -> Self {
+        TokioClock {
+            base,
+            start: tokio::time::Instant::now(),
+        }
+    }
+}
+
+impl Clock for TokioClock {
+    fn now(&self) -> i64 {
+        self.base + self.start.elapsed().as_secs() as i64
+    }
+}
+
+// ---- events -------------------------------------------------------------------------------
+
+/// Auto-downloader run summary.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub downloaded: usize,
+    pub queued: usize,
+    pub delayed: usize,
+    /// Status text ("Auto-downloader waiting for connection", errors...).
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TorrentEvent {
+    /// The visible feed changed; read [`TorrentService::feed`].
+    FeedChanged,
+    /// A background latest check finished while a search list is shown (D-25).
+    NewResultsAvailable,
+    /// Status bar text (9.6 strings).
+    Status(String),
+    CheckStarted {
+        host: String,
+        manual: bool,
+    },
+    CheckFinished {
+        ok: bool,
+        message: String,
+    },
+    /// Show an OS notification (`seiton_platform::shell::notify`).
+    Notify(Notification),
+    /// Queue rows changed; read `downloads()`.
+    DownloadsChanged,
+    DownloadFinished {
+        title: String,
+        ok: bool,
+        message: String,
+        /// Anime to add to the list as Planning (the job's `add_to_list`, only when `ok`).
+        add_to_list: Option<MediaId>,
+    },
+    FiltersChanged,
+    ArchiveChanged,
+    SettingsChanged,
+    AutoDlRunStarted,
+    AutoDlRunFinished(RunSummary),
+    /// Rules, profiles or queue items changed.
+    AutoDlChanged,
+    Error(String),
+}
+
+/// Service configuration from the app.
+#[derive(Clone, Debug)]
+pub struct ServiceConfig {
+    /// Data directory root (`.torrent` files go to `<root>/torrents/<source>/`).
+    pub data_dir: PathBuf,
+    pub title_language: TitleLanguage,
+    /// AniList user name (`%user%`).
+    pub username: String,
+    /// Local time zone offset (east of UTC) for "today".
+    pub utc_offset_secs: i32,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        ServiceConfig {
+            data_dir: PathBuf::new(),
+            title_language: TitleLanguage::Romaji,
+            username: String::new(),
+            utc_offset_secs: 0,
+        }
+    }
+}
+
+/// Smart/simple search request from the "Find torrents" drawer (9.7, 12.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchRequest {
+    pub media_id: MediaId,
+    /// Provider ids; the first is the main provider.
+    pub providers: Vec<String>,
+    pub smart: bool,
+    pub options: SmartSearchOptions,
+    /// Bypass the cache.
+    pub fresh: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub torrents: Vec<TorrentPreview>,
+    /// Offline: cached results regardless of TTL (D-29).
+    pub stale: bool,
+    pub fetched_at: i64,
+    /// The query the main provider was searched with (the smart query when smart search
+    /// ran), for the drawer's empty state (#103).
+    #[serde(default)]
+    pub query: String,
+    /// The smart query found nothing, so these are the plain title search's results
+    /// (issue #50): a provider syntax change must not silently empty the drawer.
+    #[serde(default)]
+    pub broadened: bool,
+}
+
+/// "Test" result for a feed URL (11.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedTest {
+    pub item_count: usize,
+    pub first_title: Option<String>,
+    pub kind: crate::model::SourceKind,
+}
+
+/// Cache page rows (11.6).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub torrent_files: (usize, u64),
+    pub history: usize,
+    pub feed_cache: (usize, u64),
+    pub search_cache: (usize, u64),
+}
+
+// ---- state --------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+struct FeedData {
+    source_id: String,
+    query: Option<String>,
+    channel_title: String,
+    items: Vec<TorrentItem>,
+    fetched_at: Option<i64>,
+    from_cache: bool,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct Pending {
+    manual_check: bool,
+    search: Option<String>,
+    autodl: bool,
+    reexamine: bool,
+}
+
+struct State {
+    settings: TorrentSettings,
+    secrets: ClientSecrets,
+    config: ServiceConfig,
+    online: bool,
+    shutdown: bool,
+    latest: Option<FeedData>,
+    search: Option<FeedData>,
+    feed: Arc<ExaminedFeed>,
+    marks: HashMap<String, bool>,
+    available: HashMap<MediaId, HashSet<u32>>,
+    identifier: Option<Arc<dyn ReleaseIdentifier>>,
+    next_feed_check: Option<i64>,
+    next_autodl: Option<i64>,
+    pending: Pending,
+    /// A manual check is running: further manual checks coalesce into it (2.3).
+    manual_running: bool,
+    /// Memory-only archive when `archive_limit == 0`.
+    memory_archive: ArchiveSet,
+    client_offline_notified: bool,
+    search_cache: HashMap<String, (i64, i64, SearchResponse)>,
+}
+
+struct Inner {
+    db: TorrentDb,
+    http: Arc<dyn Http>,
+    local_http: Arc<dyn Http>,
+    launcher: Arc<dyn Launcher>,
+    clock: Arc<dyn Clock>,
+    events: async_channel::Sender<TorrentEvent>,
+    wake: Notify,
+    /// Interrupts preemptable automatic work (2.3): a manual check, a feed search or shutdown.
+    preempt: Notify,
+    state: Mutex<State>,
+    clients: ClientCache,
+}
+
+/// The torrent service. Cheap to clone.
+#[derive(Clone)]
+pub struct TorrentService {
+    inner: Arc<Inner>,
+}
+
+/// Transfers panel actions (15.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferAction {
+    Pause,
+    Resume,
+    Remove,
+}
+
+/// Status of an auto-downloader run interrupted by a manual check or search (2.3).
+pub const AUTODL_INTERRUPTED: &str = "Auto-downloader run interrupted; it runs again shortly.";
+
+/// Seconds after startup before the first overdue feed check (D-26) / auto-downloader run.
+const STARTUP_FEED_DELAY: i64 = 15;
+const STARTUP_AUTODL_DELAY: i64 = 30;
+
+impl TorrentService {
+    /// `http` fetches feeds (the app's proxied client); `local_http` talks to local clients.
+    pub fn new(
+        store: Store,
+        http: Arc<dyn Http>,
+        local_http: Arc<dyn Http>,
+        launcher: Arc<dyn Launcher>,
+        clock: Arc<dyn Clock>,
+        config: ServiceConfig,
+    ) -> seiton_store::Result<(Self, async_channel::Receiver<TorrentEvent>)> {
+        let db = TorrentDb::open(store)?;
+        let settings = db.settings();
+        let (tx, rx) = async_channel::unbounded();
+        let svc = TorrentService {
+            inner: Arc::new(Inner {
+                db,
+                http,
+                local_http,
+                launcher,
+                clock,
+                events: tx,
+                wake: Notify::new(),
+                preempt: Notify::new(),
+                state: Mutex::new(State {
+                    settings,
+                    secrets: ClientSecrets::default(),
+                    config,
+                    online: true,
+                    shutdown: false,
+                    latest: None,
+                    search: None,
+                    feed: Arc::new(ExaminedFeed::default()),
+                    marks: HashMap::new(),
+                    available: HashMap::new(),
+                    identifier: None,
+                    next_feed_check: None,
+                    next_autodl: None,
+                    pending: Pending::default(),
+                    manual_running: false,
+                    memory_archive: ArchiveSet::default(),
+                    client_offline_notified: false,
+                    search_cache: HashMap::new(),
+                }),
+                clients: ClientCache::default(),
+            }),
+        };
+        Ok((svc, rx))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.inner.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn now(&self) -> i64 {
+        self.inner.clock.now()
+    }
+    fn emit(&self, e: TorrentEvent) {
+        let _ = self.inner.events.try_send(e);
+    }
+    fn wake(&self) {
+        self.inner.wake.notify_one();
+    }
+
+    /// Wake the loop and interrupt a running automatic feed check or auto-downloader run.
+    fn wake_preempting(&self) {
+        self.inner.preempt.notify_waiters();
+        self.wake();
+    }
+
+    /// User work is waiting, or the service is shutting down (see [`Self::preemptable`]).
+    fn should_preempt(&self) -> bool {
+        let st = self.state();
+        st.shutdown || st.pending.manual_check || st.pending.search.is_some()
+    }
+
+    /// Run automatic work until it finishes (`Some`) or user work preempts it (`None`, 2.3). The
+    /// future is dropped at an await point; the wrapped jobs only write after their network
+    /// awaits, so an interrupted job leaves nothing half-written.
+    async fn preemptable<T>(&self, job: impl std::future::Future<Output = T>) -> Option<T> {
+        let mut job = std::pin::pin!(job);
+        loop {
+            let mut notified = std::pin::pin!(self.inner.preempt.notified());
+            // Register before checking, so a preemption between the two is not lost.
+            notified.as_mut().enable();
+            if self.should_preempt() {
+                return None;
+            }
+            tokio::select! {
+                out = &mut job => return Some(out),
+                _ = notified => {}
+            }
+        }
+    }
+    pub fn db(&self) -> &TorrentDb {
+        &self.inner.db
+    }
+    fn settings_snapshot(&self) -> TorrentSettings {
+        self.state().settings.clone()
+    }
+    fn report<T>(&self, r: seiton_store::Result<T>) -> Option<T> {
+        r.map_err(|e| self.emit(TorrentEvent::Error(e.to_string())))
+            .ok()
+    }
+
+    // ---- settings & environment -----------------------------------------------------------
+
+    pub fn settings(&self) -> TorrentSettings {
+        self.settings_snapshot()
+    }
+
+    /// Save settings (validated) and reschedule timers.
+    pub fn set_settings(&self, s: TorrentSettings) {
+        let s = s.validated();
+        self.report(self.inner.db.save_settings(&s));
+        let now = self.now();
+        {
+            let mut st = self.state();
+            let autodl_was = st.settings.autodl.enabled;
+            st.settings = s.clone();
+            st.next_feed_check = s
+                .discovery
+                .auto_check
+                .then(|| now + i64::from(s.discovery.check_interval_min) * 60);
+            st.next_autodl = if !s.autodl.enabled {
+                None
+            } else if !autodl_was {
+                Some(now + STARTUP_AUTODL_DELAY)
+            } else {
+                Some(now + i64::from(s.autodl.interval_min) * 60)
+            };
+            st.identifier = None;
+            st.pending.reexamine = true;
+        }
+        self.emit(TorrentEvent::SettingsChanged);
+        self.wake();
+    }
+
+    /// Client passwords from the keyring.
+    pub fn set_client_secrets(&self, s: ClientSecrets) {
+        self.state().secrets = s;
+    }
+
+    pub fn set_config(&self, c: ServiceConfig) {
+        let mut st = self.state();
+        st.config = c;
+        st.pending.reexamine = true;
+        drop(st);
+        self.wake();
+    }
+
+    /// Connectivity from the app (`SyncEvent::Connectivity`). Coming back online triggers
+    /// overdue checks after a short delay (13.11, 19).
+    pub fn set_online(&self, online: bool) {
+        let now = self.now();
+        let mut st = self.state();
+        let was = st.online;
+        st.online = online;
+        if online && !was {
+            if let Some(n) = st.next_feed_check.filter(|n| *n <= now) {
+                st.next_feed_check = Some(n.max(now + 10));
+            }
+            if st.settings.autodl.enabled {
+                st.next_autodl = Some(now + 10);
+            }
+        }
+        drop(st);
+        self.wake();
+    }
+
+    /// The list, progress or anime cache changed: re-identify and re-examine.
+    pub fn list_changed(&self) {
+        let mut st = self.state();
+        st.identifier = None;
+        st.pending.reexamine = true;
+        drop(st);
+        self.wake();
+    }
+
+    pub fn shutdown(&self) {
+        self.state().shutdown = true;
+        self.wake_preempting();
+    }
+
+    /// When the next automatic feed check runs (toolbar countdown).
+    pub fn next_check_at(&self) -> Option<i64> {
+        let st = self.state();
+        st.settings
+            .discovery
+            .auto_check
+            .then_some(st.next_feed_check)
+            .flatten()
+    }
+
+    // ---- the loop (17) -------------------------------------------------------------------------
+
+    /// Background loop: feed auto-check, auto-downloader, delayed items, download queue. Sleeps
+    /// until the next deadline or a command.
+    pub async fn run(&self) {
+        self.startup();
+        loop {
+            if self.state().shutdown {
+                break;
+            }
+            self.tick().await;
+            if self.state().shutdown {
+                break;
+            }
+            let next = self.next_wake();
+            let now = self.now();
+            match next {
+                Some(at) => {
+                    let secs = (at - now).clamp(0, 3600) as u64;
+                    tokio::select! {
+                        _ = self.inner.wake.notified() => {}
+                        _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
+                    }
+                }
+                None => self.inner.wake.notified().await,
+            }
+        }
+    }
+
+    fn startup(&self) {
+        let mut s = self.settings_snapshot();
+        if !s.filter.filters_initialized {
+            if self.filters().is_empty() {
+                self.report(self.inner.db.replace_filters(&filter::default_filters()));
+            }
+            s.filter.filters_initialized = true;
+            self.report(self.inner.db.save_settings(&s));
+            self.state().settings = s.clone();
+        }
+        self.report(self.inner.db.prune_downloads(self.now()));
+        let now = self.now();
+        let last = self
+            .current_source()
+            .and_then(|src| self.inner.db.snapshot(&src.id, "").ok().flatten())
+            .map(|s| s.fetched_at);
+        let mut st = self.state();
+        st.next_feed_check = s.discovery.auto_check.then(|| {
+            let interval = i64::from(s.discovery.check_interval_min) * 60;
+            match last {
+                Some(l) if l + interval > now => l + interval,
+                _ => now + STARTUP_FEED_DELAY,
+            }
+        });
+        st.next_autodl = s.autodl.enabled.then_some(now + STARTUP_AUTODL_DELAY);
+        st.pending.reexamine = true;
+    }
+
+    fn next_wake(&self) -> Option<i64> {
+        let (feed, autodl) = {
+            let st = self.state();
+            let feed = if st.online { st.next_feed_check } else { None };
+            (feed, st.next_autodl)
+        };
+        let delay = crate::autodl::next_delay_due(&self.autodl_items()).map(|d| d + 1);
+        let download = self.inner.db.next_download_due().ok().flatten();
+        [feed, autodl, delay, download].into_iter().flatten().min()
+    }
+
+    /// Everything due now.
+    pub async fn tick(&self) {
+        let (search, manual, reexamine, autodl_now) = {
+            let mut st = self.state();
+            let manual = std::mem::take(&mut st.pending.manual_check);
+            // Marked together with the take, so a press while a feed search runs first
+            // coalesces into this check too (2.3).
+            st.manual_running |= manual;
+            (
+                st.pending.search.take(),
+                manual,
+                std::mem::take(&mut st.pending.reexamine),
+                std::mem::take(&mut st.pending.autodl),
+            )
+        };
+        if reexamine {
+            self.reexamine();
+        }
+        if let Some(q) = search {
+            self.run_search(q).await;
+        }
+        if manual {
+            self.check_feed(true).await;
+            self.state().manual_running = false;
+        }
+        let now = self.now();
+        let s = self.settings_snapshot();
+        let (feed_due, online) = {
+            let st = self.state();
+            (st.next_feed_check.is_some_and(|t| t <= now), st.online)
+        };
+        if feed_due && s.discovery.auto_check {
+            let done = !online || self.preemptable(self.check_feed(false)).await.is_some();
+            if !done {
+                self.emit(TorrentEvent::CheckFinished {
+                    ok: true,
+                    message: "Automatic check interrupted.".into(),
+                });
+            }
+            // A pending manual check replaces the interrupted one; after a search the automatic
+            // check stays due and runs on the next pass.
+            if done || self.state().pending.manual_check {
+                self.state().next_feed_check =
+                    Some(self.now() + i64::from(s.discovery.check_interval_min) * 60);
+            }
+        }
+        let autodl_due = self.state().next_autodl.is_some_and(|t| t <= now);
+        if s.autodl.enabled && (autodl_due || autodl_now) {
+            self.emit(TorrentEvent::AutoDlRunStarted);
+            match self.preemptable(self.autodl_run(false, None)).await {
+                Some((summary, _)) => {
+                    self.emit(TorrentEvent::AutoDlRunFinished(summary));
+                    self.state().next_autodl =
+                        Some(self.now() + i64::from(s.autodl.interval_min) * 60);
+                }
+                None => {
+                    // Interrupted while fetching (nothing written yet): run again after the
+                    // user's check or search.
+                    self.emit(TorrentEvent::AutoDlRunFinished(RunSummary {
+                        message: AUTODL_INTERRUPTED.into(),
+                        ..Default::default()
+                    }));
+                    self.state().next_autodl = Some(self.now());
+                }
+            }
+        } else if crate::autodl::next_delay_due(&self.autodl_items()).is_some_and(|d| d < now) {
+            // D-34: delayed items wake at their due time (no fetch).
+            let items = self.autodl_items();
+            let rules = self.rules();
+            let mut summary = RunSummary::default();
+            let mut sim = Vec::new();
+            for a in plan_delayed(&items, &rules, now, &[]) {
+                self.execute(a, &rules, &items, false, &s, &mut summary, &mut sim);
+            }
+            self.emit(TorrentEvent::AutoDlChanged);
+        }
+        self.process_downloads().await;
+    }
+}
+
+#[cfg(test)]
+mod tests;

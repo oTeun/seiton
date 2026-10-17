@@ -19,6 +19,7 @@ use seiton_ui::typography::ui_size;
 use super::section_title;
 use super::settings::{setting_row, settings_card};
 use crate::shell::Shell;
+use crate::state::OrLog;
 
 const BAR_MAX_H: f32 = 140.0;
 
@@ -108,7 +109,7 @@ impl Shell {
             let meta = services
                 .store
                 .cache_size(CacheKind::Metadata)
-                .unwrap_or_default();
+                .or_log("the cache size");
             LocalData {
                 image_files,
                 image_bytes,

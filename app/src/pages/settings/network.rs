@@ -3,13 +3,13 @@
 //! Library and Playback pages ([`MoreForm`]).
 
 use gpui::{
-    AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
 use seiton_store::settings::{ProxyKind, ProxySettings};
-use seiton_store::{CacheKind, Settings};
+use seiton_store::{CacheKind, CacheSize, Settings};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
@@ -19,6 +19,7 @@ use seiton_ui::typography::ui_size;
 use super::kit::Section;
 use super::{bind, validate};
 use crate::shell::Shell;
+use crate::state::OrLog;
 
 /// HIST-04 choices (0 = keep everything).
 const HISTORY_LIMITS: [(u32, &str); 5] = [
@@ -41,6 +42,8 @@ pub struct MoreForm {
     pub proxy_port: Entity<InputState>,
     pub proxy_user: Entity<InputState>,
     pub proxy_pass: Entity<InputState>,
+    /// Storage rows, read when Settings opens and after a clear (#125).
+    pub cache_sizes: Vec<(CacheKind, CacheSize)>,
 }
 
 impl MoreForm {
@@ -63,6 +66,7 @@ impl MoreForm {
             proxy_port: field("Port", window, cx),
             proxy_user: field("Username", window, cx),
             proxy_pass: pass,
+            cache_sizes: Vec::new(),
         };
         bind(
             window,
@@ -272,6 +276,9 @@ impl Shell {
                     if kind == CacheKind::Images {
                         s.posters.clear(cx);
                     }
+                    s.refresh_log();
+                    s.off_list.clear();
+                    s.reload_airing();
                     s.data_version += 1;
                     s.flash(format!("{} cleared.", cache_label(kind)), false);
                 }
@@ -279,6 +286,21 @@ impl Shell {
             }
             cx.notify();
         });
+        self.load_cache_sizes(cx);
+    }
+
+    /// Read the Storage rows off the UI thread.
+    pub(crate) fn load_cache_sizes(&mut self, cx: &mut Context<Self>) {
+        let store = self.state.read(cx).services.store.clone();
+        let read = cx.background_spawn(async move { store.cache_sizes() });
+        cx.spawn(async move |this, cx| {
+            let sizes = read.await.or_log("the cache sizes");
+            let _ = this.update(cx, |this, cx| {
+                this.pages.settings.more.cache_sizes = sizes;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn history_limit_select(
@@ -325,6 +347,7 @@ impl Shell {
                                     s.data_version += 1;
                                     cx.notify();
                                 });
+                                this.load_cache_sizes(cx);
                             }))
                     }));
                 el.child(float(
@@ -344,13 +367,7 @@ impl Shell {
     ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
         let offline = self.state.read(cx).connectivity == seiton_sync::Connectivity::Offline;
-        let sizes = self
-            .state
-            .read(cx)
-            .services
-            .store
-            .cache_sizes()
-            .unwrap_or_default();
+        let sizes = self.pages.settings.more.cache_sizes.clone();
         let f = &self.pages.settings.more;
         let (host, port, user, pass) = (
             f.proxy_host.clone(),

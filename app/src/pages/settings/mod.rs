@@ -463,6 +463,7 @@ impl Shell {
         self.pages.library_settings.sync_from(&s, window, cx);
         self.sync_torrent_settings(window, cx);
         self.mark_settings_fields_saved(cx);
+        self.load_cache_sizes(cx);
     }
 
     /// The sections of `page`.

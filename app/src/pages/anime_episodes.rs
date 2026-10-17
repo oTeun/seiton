@@ -124,9 +124,7 @@ impl Shell {
             .as_ref()
             .map(|l| l.episodes(id).to_vec())
             .unwrap_or_default();
-        let queued = in_list
-            .then(|| state.services.store.queue_item(id).ok().flatten())
-            .flatten();
+        let queued = in_list.then(|| state.queue_item(id).cloned()).flatten();
         let mapping = self.pages.anime.mapping_for(id);
         let known = mapping
             .map_or(0, |m| m.main_episode_count())

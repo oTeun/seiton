@@ -127,7 +127,7 @@ pub struct Prepared {
     pub services: Services,
     pub events: async_channel::Receiver<SyncEvent>,
     pub torrent_events: async_channel::Receiver<seiton_torrent::TorrentEvent>,
-    pub list: crate::state::ListSnapshot,
+    pub list: seiton_store::Result<crate::state::ListSnapshot>,
 }
 
 /// Open the store, build the clients, restore the token and read the list. Nothing here

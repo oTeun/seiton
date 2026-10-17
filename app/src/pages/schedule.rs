@@ -244,6 +244,10 @@ impl Shell {
     }
 
     pub(crate) fn load_schedule(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.reload_airing();
+            cx.notify();
+        });
         self.refresh_schedule(false, cx);
     }
 
@@ -336,12 +340,8 @@ impl Shell {
                 })
                 .collect()
         } else {
-            state
-                .services
-                .store
-                .airing_between(from, to)
-                .unwrap_or_default()
-                .into_iter()
+            airing_between(&state.airing, from, to)
+                .iter()
                 .filter_map(|a| {
                     let r = state.row(a.anime_id)?;
                     (status_shown(&hidden, r.entry.status) && matches(&r.title)).then(|| Slot {
@@ -544,7 +544,7 @@ impl Shell {
         let show_all = self.pages.search.show_all_airing;
         let state = self.state.read(cx);
         let offline = state.connectivity == Connectivity::Offline;
-        let fetched = state.services.store.airing_fetched_at().ok().flatten();
+        let fetched = state.airing_fetched_at;
         let busy = self.pages.search.all_airing_busy;
 
         let nav = div()
@@ -1100,15 +1100,49 @@ fn now_line(theme: &Theme, now: i64) -> Div {
         .child(div().flex_1().h(px(1.5)).rounded_full().bg(theme.accent))
 }
 
+/// The airings in `[from, to)` of a schedule sorted by time: one slice, no scan.
+fn airing_between(
+    airing: &[seiton_store::AiringRow],
+    from: i64,
+    to: i64,
+) -> &[seiton_store::AiringRow] {
+    let start = airing.partition_point(|a| a.airing_at < from);
+    let end = airing.partition_point(|a| a.airing_at < to);
+    &airing[start..end.max(start)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        STATUSES, behind, local_date, relative_airing, status_shown, week_bounds, week_name,
-        week_offset,
+        STATUSES, airing_between, behind, local_date, relative_airing, status_shown, week_bounds,
+        week_name, week_offset,
     };
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
     use seiton_core::ListStatus;
+
+    #[test]
+    fn airing_slice_is_half_open() {
+        use seiton_core::AnimeId;
+        use seiton_store::AiringRow;
+        let row = |at| AiringRow {
+            anime_id: AnimeId(1),
+            episode: 1,
+            airing_at: at,
+        };
+        let airing = [row(10), row(20), row(20), row(30)];
+        let at = |from, to| -> Vec<i64> {
+            airing_between(&airing, from, to)
+                .iter()
+                .map(|a| a.airing_at)
+                .collect()
+        };
+        assert_eq!(at(20, 30), [20, 20], "from included, to excluded");
+        assert_eq!(at(0, 100), [10, 20, 20, 30]);
+        assert_eq!(at(31, 100), Vec::<i64>::new());
+        assert_eq!(at(30, 10), Vec::<i64>::new(), "from after to");
+        assert!(airing_between(&[], 0, 100).is_empty());
+    }
 
     #[test]
     fn week_is_seven_local_days_from_monday() {

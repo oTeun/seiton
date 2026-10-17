@@ -800,7 +800,7 @@ Taiga's weak prefer filters (8.7) only compare releases of the same group, so se
 
 ### 7.8 Re-examination triggers
 
-Re-run steps 1-10 over the current raw items (no network) when: filters, filter enabled flag or presets change; the anime list or watched progress changes (marks refresh: MarkNewEpisodes, `my_status`, `last_watched`, `is_episode_available`); library index changes (episode availability); archive changes via Clear; identification cache invalidates. Keep user marks: after re-examine, restore session marks (`Mark` overrides) for items whose `ItemKey` survives; new state computed by filters is the default.
+Re-run steps 1-11 over the current raw items (no network) when: filters, filter enabled flag or presets change; the anime list or watched progress changes (marks refresh: MarkNewEpisodes, `my_status`, `last_watched`, `is_episode_available`); library index changes (episode availability); archive changes via Clear; identification cache invalidates. Keep user marks: after re-examine, restore session marks (`Mark` overrides) for items whose `ItemKey` survives; new state computed by filters is the default.
 
 ---
 
@@ -2297,7 +2297,7 @@ Fields: `title=Show A`, `episode=4`, `total=`(empty), `group=SubsPlease`. Rows: 
 |---|---|
 | `base/rss.cpp`: `ParseChannel`, `ParseItem`, `ParseDocument` (item validity, entity decode, namespace elements) | 5.3 |
 | `track/feed.h/.cpp`: `FeedItemState`, `Discard(option)`, `IsDiscarded` | 3.1, 8.2 |
-| `track/feed.cpp`: `operator<` (state priority `{1,2,3,4,0}`) | 7.2 step 10, 9.2 |
+| `track/feed.cpp`: `operator<` (state priority `{1,2,3,4,0}`) | 7.2 step 11, 9.2 |
 | `track/feed.cpp`: `operator==` (guid/link/title) | 5.7, 8.7 |
 | `track/feed.cpp`: `TorrentCategory`, `GetTorrentCategory`, `TranslateTorrentCategory` | 3.1, 7.4, 8.3 |
 | `track/feed.cpp`: `Feed::GetDataPath`, `Load()`, `Load(data)`, `TidyFeedItemDescription` | 6.4, 5.3, 5.5 |

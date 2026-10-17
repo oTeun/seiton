@@ -26,6 +26,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      # The skill checks the PR against its linked issue.
+      issues: read
     env:
       CARGO_TERM_COLOR: never
       # Outside the checkout and shared with the builds in ~/seiton; sccache (~/.cargo/config.toml)

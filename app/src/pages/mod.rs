@@ -382,7 +382,11 @@ impl Shell {
         }
         let store = state.services.store.clone();
         let read = cx.background_spawn(async move {
-            let found = store.get_animes(&missing).or_log("the anime");
+            // A failed read caches nothing, so the next render asks again.
+            let found = store
+                .get_animes(&missing)
+                .inspect_err(|e| tracing::warn!("could not read the anime: {e}"))
+                .ok();
             (missing, found)
         });
         cx.spawn(async move |this, cx| {
@@ -391,6 +395,7 @@ impl Shell {
                 for id in &ids {
                     this.pages.anime_loading.remove(id);
                 }
+                let Some(found) = found else { return };
                 this.state.update(cx, |s, cx| {
                     for id in ids {
                         s.off_list.insert(id, None);

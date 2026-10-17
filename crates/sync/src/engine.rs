@@ -536,6 +536,8 @@ impl SyncService {
                     break;
                 }
             };
+            // The item is now in flight: queued rows show "Sending...".
+            self.emit_queue_len();
             let remaining = store.queue_len_unsent().unwrap_or(1);
             self.emit(SyncEvent::Activity(Activity::Pushing { remaining }));
 
@@ -626,6 +628,8 @@ impl SyncService {
                     if let Err(e) = saved {
                         self.emit(SyncEvent::Error(e.to_string()));
                     }
+                    // The row's error and retry time are stored: let the queue views re-read.
+                    self.emit_queue_len();
                     if stop {
                         break;
                     }

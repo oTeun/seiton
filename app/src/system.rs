@@ -230,11 +230,16 @@ pub fn trim_history(s: &mut AppState, limit: u32) {
     }
 }
 
-/// After a queue change (an edit was saved): keep the history within its cap.
+/// After a queue change (an edit was saved, a push started or failed): keep the history within
+/// its cap and re-read the queue and history once.
 pub fn after_queue_changed(s: &mut AppState) {
-    if s.settings.history.limit > 0 {
-        trim_history(s, s.settings.history.limit);
+    let limit = s.settings.history.limit;
+    if limit > 0
+        && let Err(e) = s.services.store.history_trim(limit as usize)
+    {
+        tracing::warn!("could not trim history: {e}");
     }
+    s.refresh_log();
 }
 
 // ---- SHELL-09 ------------------------------------------------------------------------------

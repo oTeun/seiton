@@ -468,7 +468,6 @@ impl AppState {
             SyncEvent::QueueChanged { len } => {
                 self.queue_len = len;
                 crate::system::after_queue_changed(self);
-                self.refresh_log();
             }
             SyncEvent::EntryChanged(_) | SyncEvent::ListReplaced(_) => {
                 self.viewer = self.services.sync.viewer();

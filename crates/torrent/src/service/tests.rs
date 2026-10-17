@@ -1,12 +1,17 @@
 //! Service tests against scripted HTTP and launcher fakes on tokio's paused clock.
 
 use super::*;
+use crate::autodl::AutoDlRule;
+use crate::download::{DownloadOrigin, DownloadState};
 use crate::model::ItemState;
 use crate::net::fake::{FakeHttp, FakeLauncher, resp};
-use crate::net::{HttpError, HttpResponse};
-use seiton_core::{Anime, AnimeId, ListEntry, ListStatus, MediaFormat, Titles};
+use crate::net::{HttpError, HttpRequest, HttpResponse};
+use crate::settings::ClientKind;
+use seiton_core::{
+    AiringStatus, Anime, AnimeId, FuzzyDate, ListEntry, ListStatus, MediaFormat, Titles,
+};
 
-const NYAA: &str = include_str!("../tests/fixtures/nyaa.xml");
+const NYAA: &str = include_str!("../../tests/fixtures/nyaa.xml");
 const TORRENT: &str = "d4:infod6:lengthi10e4:name5:a.mkvee";
 
 fn store() -> Store {

@@ -34,13 +34,10 @@ pub struct ListSnapshot {
 }
 
 impl ListSnapshot {
-    /// Fails when the entries or their anime cannot be read: an empty list would look like
-    /// the user's list was wiped (#127).
+    /// Fails when anything cannot be read (#127): an empty list would look like the user's
+    /// list was wiped, and empty anime settings would be saved over the stored ones.
     pub fn read(store: &seiton_store::Store) -> seiton_store::Result<Self> {
-        let user = store
-            .all_anime_user()
-            .map(|v| v.into_iter().collect())
-            .or_log("the anime settings");
+        let user = store.all_anime_user()?.into_iter().collect();
         let entries: Vec<ListEntry> = store
             .list_entries()?
             .into_iter()
@@ -58,6 +55,11 @@ impl ListSnapshot {
             anime,
         })
     }
+}
+
+/// Status-bar text of a failed store action (NAV-06).
+fn failure_text(action: &str, e: impl std::fmt::Display) -> String {
+    format!("Could not {action}: {e}")
 }
 
 /// Store reads that fall back to a default (empty list, `None`) when they fail (#127).
@@ -487,7 +489,21 @@ impl AppState {
 
     fn report_error(&mut self, action: &str, e: impl std::fmt::Display) {
         tracing::error!("could not {action}: {e}");
-        self.flash(format!("Could not {action}: {e}"), true);
+        self.flash(failure_text(action, e), true);
+    }
+
+    /// Whether `id` is not on the list, for automatic adds (NP-06, 14.6). A missing row is
+    /// checked against the store: the rows are empty when the list could not be read (#127),
+    /// and an add must not overwrite a stored entry. A failed read counts as listed.
+    pub fn is_unlisted(&self, id: AnimeId) -> bool {
+        self.row(id).is_none()
+            && match self.services.store.get_entry(id) {
+                Ok(e) => e.is_none_or(|e| e.pending_delete),
+                Err(e) => {
+                    tracing::warn!("could not read the list entry: {e}");
+                    false
+                }
+            }
     }
 
     // ---- posters ---------------------------------------------------------------------------
@@ -643,7 +659,36 @@ pub fn pump_events(
 
 #[cfg(test)]
 mod tests {
-    use super::OrLog;
+    use super::{ListSnapshot, OrLog, failure_text};
+    use seiton_store::Store;
+
+    #[test]
+    fn list_snapshot_fails_instead_of_reading_empty() {
+        assert!(ListSnapshot::read(&Store::open_in_memory().unwrap()).is_ok());
+        // Each part: entries, their anime, and the per-anime settings (#127 review).
+        for table in ["list_entry", "anime", "anime_user"] {
+            let store = Store::open_in_memory().unwrap();
+            // The anime are only read for listed entries.
+            store
+                .replace_list_from_server(&[seiton_core::ListEntry::new(seiton_core::AnimeId(1))])
+                .unwrap();
+            store
+                .write(|tx| {
+                    tx.execute_batch(&format!("DROP TABLE {table};"))?;
+                    Ok(())
+                })
+                .unwrap();
+            assert!(ListSnapshot::read(&store).is_err(), "{table}");
+        }
+    }
+
+    #[test]
+    fn failure_text_names_the_action() {
+        assert_eq!(
+            failure_text("save the library folders", "database is locked"),
+            "Could not save the library folders: database is locked"
+        );
+    }
 
     #[test]
     fn or_log_falls_back_to_default() {

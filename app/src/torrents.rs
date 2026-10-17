@@ -305,7 +305,7 @@ impl AppState {
                 // 14.6: "Add to my list (Planning)" applies after a successful download; the
                 // job carries the choice, so it survives a restart (#8).
                 if let Some(id) = add_to_list
-                    && self.row(id).is_none()
+                    && self.is_unlisted(id)
                     && let Some(anime) = self.services.store.get_anime(id).or_log("the anime")
                 {
                     self.add_to_list(&anime, seiton_core::ListStatus::Planning, cx);

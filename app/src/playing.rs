@@ -371,7 +371,7 @@ impl AppState {
 
     /// NP-06: write the episode; anime not on the list are added first (Watching).
     fn commit_episode(&mut self, anime_id: AnimeId, number: u32, cx: &mut Context<Self>) {
-        if self.row(anime_id).is_none() {
+        if self.is_unlisted(anime_id) {
             let anime = self.services.store.get_anime(anime_id).or_log("the anime");
             if let Some(a) = anime {
                 self.add_to_list(&a, ListStatus::Current, cx);

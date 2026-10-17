@@ -152,11 +152,14 @@ impl AppState {
                     ptx.clone(),
                 );
                 tokio::task::spawn_blocking(move || {
-                    let existing = store.local_files().or_log("the library files");
+                    // Without the stored files the scan would keep rows of deleted files.
+                    let existing = store
+                        .local_files()
+                        .map_err(|e| format!("could not read the library files: {e}"))?;
                     let mut progress = |s| {
                         let _ = ptx.try_send(s);
                     };
-                    scan::prepare_scan(
+                    Ok::<_, String>(scan::prepare_scan(
                         existing,
                         &folders,
                         &opts,
@@ -164,10 +167,10 @@ impl AppState {
                         &rules,
                         full,
                         &mut progress,
-                    )
+                    ))
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())??
             };
             let mut data = rec.data.clone();
             if online {
@@ -191,7 +194,9 @@ impl AppState {
             let _ = ptx.try_send(ScanStage::Hydrating);
             let container = rec.container.clone();
             tokio::task::spawn_blocking(move || {
-                let other_dirs = store.local_dirs().or_log("the library folders");
+                let other_dirs = store
+                    .local_dirs()
+                    .map_err(|e| format!("could not read the library folders: {e}"))?;
                 let out = scan::finish_scan(prepared, &container, &*data, &rules, other_dirs);
                 let _ = ptx.try_send(ScanStage::Saving);
                 store

@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      issues: read
       pull-requests: write
       # The skill checks the PR against its linked issue.
       issues: read

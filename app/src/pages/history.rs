@@ -26,6 +26,7 @@ use seiton_ui::typography::ui_size;
 
 use super::{empty_state, section_title};
 use crate::shell::{Confirm, Shell};
+use crate::state::OrLog;
 
 /// Rows `history_list` loads; the footer says so when the log is cut there.
 const HISTORY_LIMIT: usize = 300;
@@ -255,8 +256,10 @@ impl Shell {
             Activity::Pushing { remaining } => Some(remaining),
             _ => None,
         };
-        let queue = store.queue_list().unwrap_or_default();
-        let history = store.history_list(HISTORY_LIMIT).unwrap_or_default();
+        let queue = store.queue_list().or_log("the update queue");
+        let history = store
+            .history_list(HISTORY_LIMIT)
+            .or_log("the watch history");
         let mut animes: HashMap<AnimeId, (SharedString, Option<Anime>)> = HashMap::new();
         for id in queue
             .iter()
@@ -265,7 +268,7 @@ impl Shell {
         {
             animes.entry(id).or_insert_with(|| match state.row(id) {
                 Some(r) => (r.title.clone(), Some(r.anime.clone())),
-                None => match store.get_anime(id).ok().flatten() {
+                None => match store.get_anime(id).or_log("the anime") {
                     Some(a) => (state.title_of(&a), Some(a)),
                     None => (format!("#{}", id.0).into(), None),
                 },

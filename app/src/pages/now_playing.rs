@@ -26,7 +26,7 @@ use super::play_menu::Confidence;
 use super::{empty_state, section_title};
 use crate::playing::Recognized;
 use crate::shell::Shell;
-use crate::state::AppState;
+use crate::state::{AppState, OrLog};
 
 /// How many matcher candidates the page lists (NP-12).
 const CANDIDATES: usize = 10;
@@ -177,7 +177,7 @@ impl Shell {
             state
                 .row(id)
                 .map(|row| row.anime.clone())
-                .or_else(|| state.services.store.get_anime(id).ok().flatten())
+                .or_else(|| state.services.store.get_anime(id).or_log("the anime"))
         };
         let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
         let wash = anime.as_ref().and_then(|a| self.np_cover_wash(a, cx));
@@ -396,7 +396,11 @@ impl Shell {
                 let (queued, next_file) = {
                     let state = self.state.read(cx);
                     (
-                        state.services.store.queue_item(id).ok().flatten(),
+                        state
+                            .services
+                            .store
+                            .queue_item(id)
+                            .or_log("the update queue"),
                         state
                             .library
                             .as_ref()
@@ -564,7 +568,7 @@ impl Shell {
                         (Some(row.anime.clone()), status)
                     }
                     None => (
-                        state.services.store.get_anime(id).ok().flatten(),
+                        state.services.store.get_anime(id).or_log("the anime"),
                         "Not on your list".to_string(),
                     ),
                 }

@@ -16,7 +16,7 @@ use seiton_library::watch::FolderWatcher;
 use seiton_library::{LibraryIndex, ScanOptions, StoreEpisodeData};
 use seiton_store::FileAction;
 
-use crate::state::AppState;
+use crate::state::{AppState, OrLog};
 
 /// How long the folders must be quiet before a watcher rescan, and the longest wait.
 const WATCH_QUIET: Duration = Duration::from_secs(5);
@@ -56,8 +56,8 @@ impl AppState {
         let load = gpui_tokio::Tokio::spawn(cx, async move {
             tokio::task::spawn_blocking(move || {
                 LibraryIndex::from_rows(
-                    store.local_files().unwrap_or_default(),
-                    store.local_dirs().unwrap_or_default(),
+                    store.local_files().or_log("the library files"),
+                    store.local_dirs().or_log("the library folders"),
                 )
             })
             .await
@@ -84,8 +84,8 @@ impl AppState {
     pub fn reload_library_index(&mut self) {
         let store = &self.services.store;
         let index = LibraryIndex::from_rows(
-            store.local_files().unwrap_or_default(),
-            store.local_dirs().unwrap_or_default(),
+            store.local_files().or_log("the library files"),
+            store.local_dirs().or_log("the library folders"),
         );
         self.library = Some(Arc::new(index));
         self.data_version += 1;
@@ -98,7 +98,8 @@ impl AppState {
         if folders.is_empty() {
             self.library = None;
             self.lib.progress = None;
-            let _ = self.services.store.local_files_retain_roots(&[]);
+            let cleared = self.services.store.local_files_retain_roots(&[]);
+            self.report(cleared, "clear the library index", cx);
             return;
         }
         if self.library_busy {
@@ -151,7 +152,7 @@ impl AppState {
                     ptx.clone(),
                 );
                 tokio::task::spawn_blocking(move || {
-                    let existing = store.local_files().unwrap_or_default();
+                    let existing = store.local_files().or_log("the library files");
                     let mut progress = |s| {
                         let _ = ptx.try_send(s);
                     };
@@ -190,15 +191,17 @@ impl AppState {
             let _ = ptx.try_send(ScanStage::Hydrating);
             let container = rec.container.clone();
             tokio::task::spawn_blocking(move || {
-                let other_dirs = store.local_dirs().unwrap_or_default();
+                let other_dirs = store.local_dirs().or_log("the library folders");
                 let out = scan::finish_scan(prepared, &container, &*data, &rules, other_dirs);
                 let _ = ptx.try_send(ScanStage::Saving);
                 store
                     .local_files_apply(&out.put, &out.remove)
                     .map_err(|e| e.to_string())?;
-                let _ = store.local_dirs_replace(&out.scanned_roots, &out.dirs);
-                let _ = store.local_files_retain_roots(&roots);
-                Ok::<_, String>((out.index, out.summary))
+                // The files are saved: keep the new index even if the cleanup below fails.
+                let saved = store
+                    .local_dirs_replace(&out.scanned_roots, &out.dirs)
+                    .and_then(|()| store.local_files_retain_roots(&roots));
+                Ok::<_, String>((out.index, out.summary, saved))
             })
             .await
             .map_err(|e| e.to_string())?
@@ -209,8 +212,9 @@ impl AppState {
                 s.library_busy = false;
                 s.lib.progress = None;
                 match result {
-                    Ok(Ok((index, summary))) => {
+                    Ok(Ok((index, summary, saved))) => {
                         s.flash(summary.message(), false);
+                        s.report(saved, "save the library folders", cx);
                         s.lib.summary = Some(summary);
                         s.library = Some(Arc::new(index));
                         s.recognition_cache = None;
@@ -396,7 +400,7 @@ impl AppState {
             .services
             .store
             .history_recent_anime(20)
-            .unwrap_or_default();
+            .or_log("the watch history");
         match recent.into_iter().find(|id| {
             self.row(*id)
                 .is_some_and(|r| !matches!(r.entry.status, ListStatus::Dropped))

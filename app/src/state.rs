@@ -34,29 +34,44 @@ pub struct ListSnapshot {
 }
 
 impl ListSnapshot {
-    pub fn read(store: &seiton_store::Store) -> Self {
+    /// Fails when the entries or their anime cannot be read: an empty list would look like
+    /// the user's list was wiped (#127).
+    pub fn read(store: &seiton_store::Store) -> seiton_store::Result<Self> {
         let user = store
             .all_anime_user()
             .map(|v| v.into_iter().collect())
-            .unwrap_or_default();
+            .or_log("the anime settings");
         let entries: Vec<ListEntry> = store
-            .list_entries()
-            .unwrap_or_default()
+            .list_entries()?
             .into_iter()
             .filter(|e| !e.pending_delete)
             .collect();
         let ids: Vec<AnimeId> = entries.iter().map(|e| e.anime_id).collect();
         let anime = store
-            .get_animes(&ids)
-            .unwrap_or_default()
+            .get_animes(&ids)?
             .into_iter()
             .map(|a| (a.id, a))
             .collect();
-        Self {
+        Ok(Self {
             user,
             entries,
             anime,
-        }
+        })
+    }
+}
+
+/// Store reads that fall back to a default (empty list, `None`) when they fail (#127).
+pub trait OrLog<T> {
+    /// The value, or `T::default()` after logging that `what` could not be read.
+    fn or_log(self, what: &str) -> T;
+}
+
+impl<T: Default, E: std::fmt::Display> OrLog<T> for Result<T, E> {
+    fn or_log(self, what: &str) -> T {
+        self.unwrap_or_else(|e| {
+            tracing::warn!("could not read {what}: {e}");
+            T::default()
+        })
     }
 }
 
@@ -129,7 +144,7 @@ impl AppState {
         services: Services,
         settings: Settings,
         session: Session,
-        list: ListSnapshot,
+        list: seiton_store::Result<ListSnapshot>,
     ) -> Self {
         let sync = services.sync.clone();
         let mut s = Self {
@@ -164,8 +179,11 @@ impl AppState {
             window_active: true,
             torrent: Default::default(),
         };
-        s.apply_list(list);
-        s.queue_len = s.services.store.queue_len().unwrap_or(0);
+        match list {
+            Ok(list) => s.apply_list(list),
+            Err(e) => s.report_error("read the anime list", e),
+        }
+        s.queue_len = s.services.store.queue_len().or_log("the update queue");
         s.refresh_queued();
         // NAV-02: Anime List > Watching when non-empty.
         if s.list_counts[0] > 0 {
@@ -200,10 +218,12 @@ impl AppState {
         )
     }
 
-    /// Re-read the list from the store.
+    /// Re-read the list from the store. A failed read keeps the rows shown.
     pub fn reload_list(&mut self) {
-        let snapshot = ListSnapshot::read(&self.services.store);
-        self.apply_list(snapshot);
+        match ListSnapshot::read(&self.services.store) {
+            Ok(snapshot) => self.apply_list(snapshot),
+            Err(e) => return self.report_error("read the anime list", e),
+        }
         self.torrent_list_changed();
     }
 
@@ -272,11 +292,12 @@ impl AppState {
         f: impl FnOnce(&mut ListEntry),
         cx: &mut Context<Self>,
     ) {
-        let store = &self.services.store;
-        let mut e = store
-            .get_entry(id)
-            .ok()
-            .flatten()
+        // A failed read must not save a fresh entry over the stored one (#127).
+        let read = self.services.store.get_entry(id);
+        let Some(current) = self.report(read, "read the list entry", cx) else {
+            return;
+        };
+        let mut e = current
             .filter(|e| !e.pending_delete)
             .unwrap_or_else(|| ListEntry::new(id));
         f(&mut e);
@@ -348,13 +369,19 @@ impl AppState {
 
     /// Add an anime (from search/schedule) to the list with `status` (MEDIA-02).
     pub fn add_to_list(&mut self, anime: &Anime, status: ListStatus, cx: &mut Context<Self>) {
-        let _ = self.services.store.upsert_anime(anime, Self::now());
-        self.set_status(anime.id, status, cx);
+        let saved = self.services.store.upsert_anime(anime, Self::now());
+        if self
+            .report(saved, "add the anime to the list", cx)
+            .is_some()
+        {
+            self.set_status(anime.id, status, cx);
+        }
     }
 
     /// Remove from the list (queued as a delete).
     pub fn remove(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        let Some(mut e) = self.services.store.get_entry(id).ok().flatten() else {
+        let read = self.services.store.get_entry(id);
+        let Some(Some(mut e)) = self.report(read, "remove the anime", cx) else {
             return;
         };
         e.pending_delete = true;
@@ -364,10 +391,14 @@ impl AppState {
     /// Re-read which anime have queued updates; rejections of updates that left the queue
     /// are forgotten.
     fn refresh_queued(&mut self) {
-        self.queued = match self.services.store.queue_list() {
-            Ok(items) => items.into_iter().map(|i| i.anime_id).collect(),
-            Err(_) => HashSet::new(),
-        };
+        self.queued = self
+            .services
+            .store
+            .queue_list()
+            .or_log("the update queue")
+            .into_iter()
+            .map(|i| i.anime_id)
+            .collect();
         let queued = &self.queued;
         self.failed.retain(|id| queued.contains(id));
     }
@@ -434,6 +465,29 @@ impl AppState {
             error,
             at: std::time::Instant::now(),
         });
+    }
+
+    /// A store write that must not fail silently (#127): on error, log it and show
+    /// "Could not `action`" in the status bar (NAV-06).
+    pub fn report<T, E: std::fmt::Display>(
+        &mut self,
+        result: Result<T, E>,
+        action: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<T> {
+        match result {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.report_error(action, e);
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    fn report_error(&mut self, action: &str, e: impl std::fmt::Display) {
+        tracing::error!("could not {action}: {e}");
+        self.flash(format!("Could not {action}: {e}"), true);
     }
 
     // ---- posters ---------------------------------------------------------------------------
@@ -585,4 +639,18 @@ pub fn pump_events(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OrLog;
+
+    #[test]
+    fn or_log_falls_back_to_default() {
+        let failed: Result<Vec<u32>, &str> = Err("database is locked");
+        assert!(failed.or_log("the list").is_empty());
+        let missing: Result<Option<u32>, &str> = Err("disk I/O error");
+        assert_eq!(missing.or_log("the anime"), None);
+        assert_eq!(Ok::<_, &str>(Some(3)).or_log("the anime"), Some(3));
+    }
 }

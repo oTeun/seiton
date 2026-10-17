@@ -24,6 +24,7 @@ use super::anime_item::ItemScope;
 use super::empty_state;
 use crate::date_picker::date_popover;
 use crate::shell::Shell;
+use crate::state::OrLog;
 
 /// Statuses the schedule cache keeps airing times for (`SyncEngine::refresh_schedule`):
 /// the status filter offers exactly these.
@@ -340,7 +341,7 @@ impl Shell {
                 .services
                 .store
                 .airing_between(from, to)
-                .unwrap_or_default()
+                .or_log("the airing schedule")
                 .into_iter()
                 .filter_map(|a| {
                     let r = state.row(a.anime_id)?;
@@ -544,7 +545,11 @@ impl Shell {
         let show_all = self.pages.search.show_all_airing;
         let state = self.state.read(cx);
         let offline = state.connectivity == Connectivity::Offline;
-        let fetched = state.services.store.airing_fetched_at().ok().flatten();
+        let fetched = state
+            .services
+            .store
+            .airing_fetched_at()
+            .or_log("the airing schedule");
         let busy = self.pages.search.all_airing_busy;
 
         let nav = div()

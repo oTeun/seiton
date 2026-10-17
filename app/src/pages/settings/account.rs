@@ -23,7 +23,7 @@ use seiton_ui::typography::ui_size;
 use super::kit::Section;
 use crate::pages::history::describe_patch;
 use crate::shell::Shell;
-use crate::state::AppState;
+use crate::state::{AppState, OrLog};
 
 /// SET-ACC-01: AniList's sign-up page.
 const SIGNUP_URL: &str = "https://anilist.co/signup";
@@ -78,7 +78,7 @@ fn pending_changes(state: &AppState, limit: usize) -> Vec<(String, String, Optio
     let fmt = state.score_format();
     store
         .queue_list()
-        .unwrap_or_default()
+        .or_log("the update queue")
         .into_iter()
         .take(limit)
         .map(|q| {
@@ -88,8 +88,7 @@ fn pending_changes(state: &AppState, limit: usize) -> Vec<(String, String, Optio
                 .or_else(|| {
                     store
                         .get_anime(q.anime_id)
-                        .ok()
-                        .flatten()
+                        .or_log("the anime")
                         .map(|a| state.title_of(&a).to_string())
                 })
                 .unwrap_or_else(|| format!("#{}", q.anime_id));

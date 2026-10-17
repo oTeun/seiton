@@ -17,7 +17,7 @@ use seiton_player::{
 };
 use seiton_store::settings::EpisodeAhead;
 
-use crate::state::AppState;
+use crate::state::{AppState, OrLog};
 
 /// What is playing, as shown in the now-playing bar.
 #[derive(Clone, Debug)]
@@ -372,7 +372,7 @@ impl AppState {
     /// NP-06: write the episode; anime not on the list are added first (Watching).
     fn commit_episode(&mut self, anime_id: AnimeId, number: u32, cx: &mut Context<Self>) {
         if self.row(anime_id).is_none() {
-            let anime = self.services.store.get_anime(anime_id).ok().flatten();
+            let anime = self.services.store.get_anime(anime_id).or_log("the anime");
             if let Some(a) = anime {
                 self.add_to_list(&a, ListStatus::Current, cx);
             }
@@ -424,7 +424,8 @@ impl AppState {
             let mut u = self.user.get(&anime).cloned().unwrap_or_default();
             if !u.synonyms.iter().any(|s| s.eq_ignore_ascii_case(&t)) {
                 u.synonyms.push(t);
-                let _ = self.services.store.set_anime_user(anime, &u);
+                let saved = self.services.store.set_anime_user(anime, &u);
+                self.report(saved, "save the learned title", cx);
             }
         }
         self.reload_list();
@@ -469,7 +470,8 @@ impl AppState {
         if self.settings.library.folders.is_empty() {
             self.library = None;
             self.recognition_cache = None;
-            let _ = self.services.store.local_files_retain_roots(&[]);
+            let cleared = self.services.store.local_files_retain_roots(&[]);
+            self.report(cleared, "clear the library index", cx);
         } else {
             self.rebuild_library(cx);
         }

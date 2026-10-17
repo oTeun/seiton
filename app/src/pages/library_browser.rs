@@ -28,6 +28,7 @@ use seiton_ui::typography::ui_size;
 
 use crate::nav::Page;
 use crate::shell::Shell;
+use crate::state::OrLog;
 
 /// Most rows drawn at once (huge folders stay responsive).
 const MAX_ROWS: usize = 1500;
@@ -524,8 +525,7 @@ impl Shell {
                                 .services
                                 .store
                                 .get_anime(id)
-                                .ok()
-                                .flatten()
+                                .or_log("the anime")
                                 .map(|a| state.title_of(&a).to_string())
                         })
                         .unwrap_or_else(|| format!("#{id}"));
@@ -896,8 +896,7 @@ impl Shell {
                         .services
                         .store
                         .get_anime(id)
-                        .ok()
-                        .flatten();
+                        .or_log("the anime");
                     let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
                     let state = self.state.read(cx);
                     let title = state

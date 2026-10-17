@@ -19,6 +19,7 @@ use seiton_ui::typography::ui_size;
 use super::kit::Section;
 use super::{bind, validate};
 use crate::shell::Shell;
+use crate::state::OrLog;
 
 /// HIST-04 choices (0 = keep everything).
 const HISTORY_LIMITS: [(u32, &str); 5] = [
@@ -350,7 +351,7 @@ impl Shell {
             .services
             .store
             .cache_sizes()
-            .unwrap_or_default();
+            .or_log("the cache sizes");
         let f = &self.pages.settings.more;
         let (host, port, user, pass) = (
             f.proxy_host.clone(),

@@ -44,6 +44,7 @@ use seiton_ui::typography::ui_size;
 
 use crate::nav::Page;
 use crate::shell::{Confirm, ContextMenu, Shell};
+use crate::state::OrLog;
 
 /// Per-page UI state that is not shared through `AppState`.
 pub struct PageState {
@@ -750,7 +751,11 @@ impl Shell {
                 self.state.update(cx, |s, cx| s.remove(anime, cx));
             }
             Confirm::ClearQueue => self.state.update(cx, |s, cx| {
-                if s.services.store.queue_in_flight().unwrap_or(false) {
+                if s.services
+                    .store
+                    .queue_in_flight()
+                    .or_log("the update queue")
+                {
                     s.flash("Please wait until the current update is sent.", false);
                     cx.notify();
                     return;

@@ -40,52 +40,55 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
+      # The review method is the owner's personal pr-review skill, synced into ~/.claude/skills
+      # on the VPS. This prompt only adds what is specific to Seiton and to running unattended.
+      - name: Check the pr-review skill is synced
+        run: ls ~/.claude/skills/synced/*/pr-review/SKILL.md
+
       - name: Review
         run: |
           claude -p --model opus --allowedTools \
-            "Read" "Grep" "Glob" \
+            "Skill" "Read" "Grep" "Glob" \
             "Bash(gh pr view:*)" "Bash(gh pr diff:*)" "Bash(gh api:*)" \
             "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" \
             "Bash(cargo check:*)" "Bash(cargo clippy:*)" "Bash(cargo test:*)" "Bash(cargo fmt:*)" \
             <<EOF
-          You are reviewing pull request #$PR of $REPO (head commit $HEAD_SHA), checked out in the
-          current directory. Seiton is an offline-first desktop anime tracker in Rust (GPUI app in
-          app/, library crates under crates/). Read AGENTS.md first: its rules are the review
-          checklist. Check docs/ARCHITECTURE.md and docs/FEATURES.md when a change touches crate
-          boundaries or a feature id. Read the PR with gh pr view $PR --json title,body,files
-          (plain gh pr view fails here) and gh pr diff $PR, and earlier review comments with
-          gh api, so you do not repeat them.
+          /anthropic-skills:pr-review $REPO#$PR
 
-          Look for, in this order:
-          1. Correctness bugs: wrong logic, panics (unwrap/indexing on untrusted input), broken
-             edge cases, sync or store state that can get out of step.
-          2. Architecture rule breaks: IO or gpui in seiton-core/seiton-parse/seiton-matching; gpui
-             below app/seiton-ui; OS-specific code outside seiton-platform; user edits that bypass
-             Store::apply_edit or the sync queue; a missing network treated as an error; an
-             existing migration edited instead of a new one added.
-          3. Secrets: the AniList token or client secret written to disk, logs or code.
-          4. UI rules: colours not from seiton_ui::theme, text sized with px() instead of
-             .text_size(ui_size(layout::TEXT_*)), polling timers.
-          5. Tests: new pure logic without unit tests next to it; network or mpv tests that are not
-             #[ignore]d.
-          6. Process: the description has "Closes #<issue>" and a "How to test" section (or "Not
-             user-visible: ..."); dependency changes come with a regenerated
-             THIRD_PARTY_NOTICES.md; rust-toolchain.toml is only bumped in its own PR.
+          Context for this run:
 
-          You may run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings
-          and cargo test on the crates the PR touches to confirm a suspicion. This machine has two
-          cores, so do not build more than you need. Verify every finding against the code before
-          reporting it; skip nits that rustfmt or clippy already enforce.
-
-          Post exactly one review with gh api, event COMMENT, commit_id $HEAD_SHA, body = the summary
-          and comments = the inline findings (path, line, side RIGHT, body), for example:
-            gh api repos/$REPO/pulls/$PR/reviews --input - <<'JSON'
-            {"commit_id": "...", "event": "COMMENT", "body": "...", "comments": [...]}
-            JSON
-          The summary starts with "**Claude review**", then a verdict (ready to merge / needs
-          changes), the findings ranked by severity, which checks you ran and their result, and
-          anything you could not check. If you find nothing, say so briefly. Do not post anything
-          else.
+          - You run unattended in GitHub Actions on a self-hosted VPS. Nobody can answer questions;
+            finish the review and post it. The PR's head commit $HEAD_SHA is checked out in the
+            current directory (shallow: use gh api repos/$REPO/compare/<old>...<new> to diff
+            against an earlier reviewed SHA). Read the PR with gh pr view $PR --json ... and
+            gh pr diff $PR; plain gh pr view fails on this machine.
+          - Posting: inline comments as one review with gh api repos/$REPO/pulls/$PR/reviews,
+            event COMMENT, commit_id $HEAD_SHA (pass the JSON with --input - and a heredoc). The
+            summary is an issue comment; find an earlier one of yours (author github-actions[bot],
+            starting with "## PR review") and PATCH it in place, otherwise create it.
+          - Seiton is an offline-first desktop anime tracker in Rust: GPUI app in app/, library
+            crates under crates/. AGENTS.md holds the repo rules; check docs/ARCHITECTURE.md and
+            docs/FEATURES.md when a change touches crate boundaries or a feature id. Breaking any
+            of these is a finding:
+            - Pure logic only (no IO, no gpui) in seiton-core, seiton-parse, seiton-matching; gpui
+              only in seiton-ui and app; OS-specific code only in seiton-platform.
+            - Every user edit goes through Store::apply_edit and the sync queue; a missing network
+              is a normal state, not an error.
+            - Schema changes are new migrations in seiton-store; an edited existing migration is a
+              Blocker.
+            - The AniList token and client secret never reach disk, logs or the repo.
+            - UI colours come from seiton_ui::theme; text is sized with
+              .text_size(ui_size(layout::TEXT_*)), never px(); no polling timers in the UI.
+            - New pure logic has unit tests next to it; tests that hit the network or a real mpv
+              are #[ignore]d.
+            - The PR description has "Closes #<issue>" and a "How to test" section naming where to
+              try the change in the app (or "Not user-visible: ..."); dependency changes come with
+              a regenerated THIRD_PARTY_NOTICES.md; rust-toolchain.toml is only bumped in its own
+              PR.
+          - To confirm or rule out a finding you may run cargo fmt --all --check,
+            cargo clippy --workspace --all-targets -- -D warnings and cargo test (scoped to the
+            crates the PR touches). This machine has two cores: build only what a finding needs,
+            and say in the summary which checks you ran and their result.
           EOF
 
       # Cargo replaces a workspace crate's artifacts in place, but old dependency versions and

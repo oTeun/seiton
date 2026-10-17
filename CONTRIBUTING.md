@@ -226,7 +226,9 @@ label `seiton-review`), so it uses no Actions minutes:
 - It calls the `claude` CLI that is installed and logged in there, so no Claude secret is stored
   in GitHub. If reviews fail with an auth error, log in again with `claude` on the VPS.
 - Builds go to `~/seiton-target` (outside the checkout, shared with `~/seiton`) and through
-  sccache, so they stay incremental. Delete that folder if the disk fills up.
+  sccache (capped at 6 GB), so they stay incremental. After each review the workflow deletes
+  `~/seiton-target` if it has grown past 6 GB; the next build refills it mostly from sccache.
+- PRs from forks are never reviewed, because the review builds the PR's code on the VPS.
 - Review jobs run one at a time; queued PRs wait for the runner.
 
 To pause reviews, set the repository variable `CLAUDE_REVIEW` to `off`

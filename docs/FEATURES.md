@@ -46,7 +46,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-03 [CORE] [done] Zeron Dark token set (oklch neutrals, indigo accent, danger/warning/success, ink/hairline/wash helpers, layout constants).
 - UI-04 [CORE] [done] Typography: bundled Geist + Geist Mono (16 TTF, OFL), optional bundled Libron (OFL), rem-based sizes, fallback fonts per OS.
 - UI-05 [CORE] [done] Solar icon set (CC BY 4.0, tinted SVG), replaces Taiga Material Symbols; only icons Seiton needs.
-- UI-06 [CORE] [partial] Motion: cubic-bezier evaluator, presets (hover fade 150 ms, menu, dialog, collapse, tab slide), animated sidebar width. Audit: hover washes use plain gpui hover, not the 150 ms fade (#21, PR #86).
+- UI-06 [CORE] [partial] Motion: cubic-bezier evaluator, presets (hover fade 150 ms, menu, dialog, collapse, tab slide), animated sidebar width. Audit: the 150 ms hover fade runs on the titlebar, sidebar toggle and caption buttons (#21, PR #86); card, row, menu and other button hovers still use plain gpui hover.
 - UI-07 [CORE] [done] Component recipes as free fns over Theme: buttons (ghost/primary/danger), inputs, toggle switch, select/dropdown, menu rows, popover card, modal + scrim, tooltip, tabs, badges.
 - UI-08 [CORE] [done] Thin auto-fading scrollbars, edge-fade scroll bands, virtualized lists (`list()`/ListState) for big lists.
 - UI-09 [CORE] [done] Loaders: spinner, poster-loading spinner, skeleton rows/bars.
@@ -229,7 +229,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - MATCH-04 [CORE] [done] Title variations: file/folder titles, season and part expansions (Season N, SN, 2nd Season, Part, Cour, Roman), folder-title combos, ignored folder names, parent-folder titles with -2.0 penalty.
 - MATCH-05 [CORE] [done] Candidate media set: user's AniList collection plus one-hop relations (PREQUEL/SEQUEL/SPIN_OFF/ALTERNATIVE/PARENT; TV/MOVIE/OVA/SPECIAL); NormalizedMedia helpers (titles, current episode count = nextAiring-1).
 - MATCH-06 [CORE] [done] MediaContainer: normalized-title cache, token index (with short adjacent-token joins), Latin-only synonym filter; `NormalizeTitle` (season/part/year/clean base/denoised).
-- MATCH-07 [CORE] [partial] Matcher scoring: title compare (exact 15, normalized 14, token, Dice), season/part/year/format scores, threshold 6.0, deterministic tie-break by collection order then id; byte-length parity. Audit: a wrong year tag vetoes a near-exact title (#73, PR #85).
+- MATCH-07 [CORE] [done] Matcher scoring: title compare (exact 15, normalized 14, token, Dice), season/part/year/format scores, threshold 6.0, deterministic tie-break by collection order then id; byte-length parity. A wrong year tag no longer vetoes a near-exact title (#73).
 - MATCH-08 [CORE] [done] Helper library: ExtractSeasonNumber/PartNumber/Year, ValueContains{Season,Special,NC,Batch,IgnoredKeywords}, ExtractNCType, resolution normalize, EfficientDice, `strsim`.
 - MATCH-09 [CORE] [done] File format type detection (NC, OVA, Special, Movie, Extras/Specials folder) feeding format score.
 - MATCH-10 [CORE] [done] Hydrator: episode/AniDB-episode assignment for main, NC (OP/ED), special (S-numbering), movie, unnumbered, episode 0 (progress = Episode+1), batch ranges.
@@ -250,9 +250,9 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 ## SYNC: AniList service and sync engine
 
 - SYNC-01 [CORE] [done] AniList GraphQL client: Viewer, Media, MediaListCollection (full list), MediaSearch (Page, season/year/format/status/sort), SaveMediaListEntry (dirty fields only), DeleteMediaListEntry (404 = success).
-- SYNC-02 [CORE] [partial] Auth: Seiton's own AniList client (id 15298); login by local loopback redirect (preferred; authorization code grant when the build carries the client secret, implicit grant otherwise) or token paste; token in OS keyring; Viewer name and score format read; expiry asks re-authorize. Audit: no OAuth state check on the loopback callback (#56, PR #81).
+- SYNC-02 [CORE] [done] Auth: Seiton's own AniList client (id 15298); login by local loopback redirect (preferred; authorization code grant when the build carries the client secret, implicit grant otherwise) or token paste; token in OS keyring; Viewer name and score format read; expiry asks re-authorize; the loopback callback checks a random OAuth state (#56).
 - SYNC-03 [CORE] [done] Offline-first dirty-field queue (persisted in SQLite, survives restarts): per-anime bitmask, merged pushes, 10 s settle, 5 min retry, oldest first, add/update/delete, reconcile with in-flight edits, retry count/last error; auto-drains when online (DATA-09).
-- SYNC-04 [CORE] [partial] Synchronize: push queue before pull; pull whole list only when queue empty; prune server-missing entries not queued; public-list read by username when unauthenticated. Audit: a permanently rejected edit blocks list pulls (#55, PR #84).
+- SYNC-04 [CORE] [done] Synchronize: push queue before pull; pull whole list only when queue empty; prune server-missing entries not queued; public-list read by username when unauthenticated; an edit AniList rejects for good is marked stuck and does not block pulls (#55).
 - SYNC-05 [CORE] [done] Status/enum mapping (CURRENT/REPEATING, PLANNING, PAUSED...; formats, media status), 0-100 internal score, fuzzy dates, HTML description strip, main-studio split, non-JP native title as synonym.
 - SYNC-06 [CORE] [done] Metadata staleness and refetch per DATA-10 TTL policy (1 week finished / 1 hour otherwise); 404 invalidates anime unless queued; never refetch while offline.
 - SYNC-07 [CORE] [done] HTTP layer (reqwest): User-Agent, timeouts, proxy (HTTP/SOCKS5), Cloudflare/DDoS-guard error text, GraphQL error and validation message rewriting.
@@ -275,7 +275,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - DATA-06 [LATER] [done] Portable mode (data next to exe) — packaging option.
 - DATA-07 [CORE] [done] Cache management: sizes, clear images / metadata / search / schedule / mapping / history (v1 Cache page); queue never cleared silently.
 - DATA-08 [SKIP] v1 XML databases (`anime.xml`, `history.xml`, per-user folders) and `.new` write-swap — SQLite/JSON replace.
-- DATA-09 [CORE] [partial] Offline mode: detect connectivity (request failures + OS hint), banner/status chip, every page renders from cache, queued edits survive restarts, sync resumes automatically on reconnect. Offline-first is a core principle. Audit: connectivity comes from request outcomes only, no OS network hint (#96, PR #100).
+- DATA-09 [CORE] [done] Offline mode: detect connectivity (request failures + OS hint), banner/status chip, every page renders from cache, queued edits survive restarts, sync resumes automatically on reconnect. Offline-first is a core principle. The OS network-change hint triggers the probe (#96).
 - DATA-10 [CORE] [done] Cache TTL / refresh policy: per-kind TTLs (metadata, list, schedule, search, mapping, images), stale-while-revalidate, manual refresh (F5), never evict while offline.
 - DATA-11 [CORE] [done] Persistent caches beyond metadata/list/images: search results, airing schedule, mapping data (SQLite).
 
@@ -283,15 +283,15 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
-- TOR-01 [LATER] [partial] Feed fetching + RSS 2.0 parse (namespace elements), per-source extraction (size, seeders, magnet, info link) for Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Audit: live-site fixes pending (#5, PR #92).
+- TOR-01 [LATER] [done] Feed fetching + RSS 2.0 parse (namespace elements), per-source extraction (size, seeders, magnet, info link) for Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Checked against the live sites (#5).
 - TOR-02 [LATER] [done] Examine pipeline: habari parse, matcher identify, category Anime/Batch/Other, mark new episodes (episode > watched), then filters, archive filter, state sort.
 - TOR-03 [LATER] [done] Filter engine: elements (meta, user, episode, file), operators, actions discard/select/prefer, match all/any, discard options, anime scope, weak/strong prefer, two passes.
 - TOR-04 [LATER] [done] Filter presets (fansub, bad video keywords, new versions, select watching, airing planned, discard dropped, deactivate not-in-list, discard watched, prefer 1080p), wizard UI, import/export, quick filters from context menu.
 - TOR-05 [LATER] [done] Torrents page: grouped checkable list, columns, mark/discard/download-marked, countdown, status messages, alt-row tints, context menu.
 - TOR-06 [LATER] [done] Auto-check interval 10-3600 min, new-item action (notify / download immediately), notification.
 - TOR-07 [LATER] [done] Download: queued, magnet-or-.torrent validation, sort by episode/date, save path, archive of downloaded titles (cap 1000).
-- TOR-08 [LATER] [partial] Client launch with per-anime save path (aria2, Deluge, PicoTorrent, qBittorrent, Transmission, uTorrent) -> repl: `Command`, `xdg-open`/`open`, or SEA-style qBittorrent/Transmission API. Audit: live client checks (#6, PR #91); .bat/.cmd magnet escaping (#53, PR #83).
-- TOR-09 [LATER] [partial] Per-anime torrent search (feed search URL with `%title%`, context "Search for more torrents"), SEA smart-query builders (season/part queries). Audit: smart search returns nothing on Nyaa/AnimeTosho (#50, PR #87).
+- TOR-08 [LATER] [done] Client launch with per-anime save path (aria2, Deluge, PicoTorrent, qBittorrent, Transmission, uTorrent) -> repl: `Command`, `xdg-open`/`open`, or SEA-style qBittorrent/Transmission API. Checked against real clients (#6); .bat/.cmd magnets escaped (#53).
+- TOR-09 [LATER] [done] Per-anime torrent search (feed search URL with `%title%`, context "Search for more torrents"), SEA smart-query builders (season/part queries) that Nyaa and AnimeTosho accept (#50).
 - TOR-10 [LATER] [done] Fansub group preference per anime (v1) and resolution filters.
 - TOR-11 [SKIP] Defunct or dead feeds: nyaa.net, Pantsu, minglong, ShanaProject, acgnx, AnimeBytes title hack.
 - TOR-12 [SKIP] SEA provider-extension runtime (goja), auto-select scoring profiles, torrent file analyzer — heavy; duplicates Taiga filters.
@@ -388,10 +388,10 @@ Status columns count CORE and LATER items by their audit status (#15).
 | LIBR | 5 | 5 | 1 | 11 | 5 / 0 / 0 | 5 / 0 / 0 |
 | NP | 11 | 3 | 1 | 15 | 10 / 1 / 0 | 3 / 0 / 0 |
 | DET | 6 | 0 | 13 | 19 | 6 / 0 / 0 | 0 / 0 / 0 |
-| MATCH | 16 | 3 | 4 | 23 | 15 / 1 / 0 | 3 / 0 / 0 |
-| SYNC | 10 | 2 | 3 | 15 | 8 / 2 / 0 | 2 / 0 / 0 |
-| DATA | 9 | 1 | 1 | 11 | 8 / 1 / 0 | 1 / 0 / 0 |
-| TOR | 0 | 12 | 3 | 15 | 0 / 0 / 0 | 8 / 4 / 0 |
+| MATCH | 16 | 3 | 4 | 23 | 16 / 0 / 0 | 3 / 0 / 0 |
+| SYNC | 10 | 2 | 3 | 15 | 10 / 0 / 0 | 2 / 0 / 0 |
+| DATA | 9 | 1 | 1 | 11 | 9 / 0 / 0 | 1 / 0 / 0 |
+| TOR | 0 | 12 | 3 | 15 | 0 / 0 / 0 | 11 / 1 / 0 |
 | SHARE | 0 | 0 | 7 | 7 | 0 / 0 / 0 | 0 / 0 / 0 |
 | SET | 12 | 10 | 8 | 30 | 11 / 1 / 0 | 10 / 0 / 0 |
-| **Total** | 131 | 75 | 65 | 271 | 118 / 13 / 0 | 68 / 5 / 2 |
+| **Total** | 131 | 75 | 65 | 271 | 122 / 9 / 0 | 71 / 2 / 2 |

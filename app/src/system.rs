@@ -151,7 +151,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
             tracing::warn!("could not refresh autostart: {e}");
         }
     }
-    trim_history(state.read(cx), limit);
+    state.update(cx, |s, _| trim_history(s, limit));
     if check {
         let state = state.clone();
         cx.spawn(async move |cx| {
@@ -222,14 +222,16 @@ pub fn on_update_failed(s: &mut AppState, id: AnimeId, error: &str, cx: &mut Con
 }
 
 /// Apply the history cap (HIST-04).
-pub fn trim_history(s: &AppState, limit: u32) {
-    if let Err(e) = s.services.store.history_trim(limit as usize) {
-        tracing::warn!("could not trim history: {e}");
+pub fn trim_history(s: &mut AppState, limit: u32) {
+    match s.services.store.history_trim(limit as usize) {
+        Ok(0) => {}
+        Ok(_) => s.refresh_log(),
+        Err(e) => tracing::warn!("could not trim history: {e}"),
     }
 }
 
 /// After a queue change (an edit was saved): keep the history within its cap.
-pub fn after_queue_changed(s: &AppState) {
+pub fn after_queue_changed(s: &mut AppState) {
     if s.settings.history.limit > 0 {
         trim_history(s, s.settings.history.limit);
     }

@@ -25,7 +25,6 @@ use super::library_browser::{LibraryMenu, LibraryView, ParsedName, btn_outline};
 use super::list_library::is_playing;
 use super::settings::SettingsPage;
 use crate::shell::Shell;
-use crate::state::OrLog;
 
 /// Side padding of the Library page (wider than the shared page frame).
 const GUTTER: f32 = 32.0;
@@ -952,6 +951,7 @@ impl Shell {
             .collect();
         ids.sort();
         ids.dedup();
+        self.want_anime(ids.iter().copied(), cx);
 
         struct Line {
             id: AnimeId,
@@ -969,7 +969,7 @@ impl Shell {
                     let row = state.row(id);
                     let anime = row
                         .map(|r| r.anime.clone())
-                        .or_else(|| state.services.store.get_anime(id).or_log("the anime"));
+                        .or_else(|| state.anime(id).cloned());
                     let title = row
                         .map(|r| r.title.to_string())
                         .or_else(|| anime.as_ref().map(|a| state.title_of(a).to_string()))

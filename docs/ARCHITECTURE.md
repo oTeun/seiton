@@ -71,6 +71,10 @@ Dependency direction: `core` <- `parse` <- `matching`; `core` <- `store`, `anili
 
 - **AppState** (`Entity<AppState>` in `app`) holds UI-facing snapshots: list entries by status,
   current page + nav history, now-playing view model, sync/connectivity status, toasts/status bar.
+  Pages render from memory only, because a hover redraws the whole page: data from the store
+  (queue, history, airing schedule, off-list anime) is read into `AppState` or `PageState` when
+  a page opens or an event says it changed, never in a render function (#125). Off-list anime go
+  through `Shell::want_anime`, which reads missing ones off the UI thread.
 - **Services** run on tokio and own IO: `SyncService`, `LibraryService`, `PlayerService`,
   `ImageService`, `ScheduleService`, (later) `TorrentService`. They talk to the UI through
   `async_channel` event streams that the app pumps into `AppState` with `cx.spawn`, and receive

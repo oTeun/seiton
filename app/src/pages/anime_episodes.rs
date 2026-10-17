@@ -27,7 +27,7 @@ use seiton_ui::typography::ui_size;
 
 use super::anime::section_with;
 use crate::shell::Shell;
-use crate::state::{AppState, OrLog};
+use crate::state::AppState;
 
 /// Episodes per page: long shows stay fast to draw and easy to scan. Also the columns of the
 /// strip, so each grid row is one page.
@@ -124,15 +124,7 @@ impl Shell {
             .as_ref()
             .map(|l| l.episodes(id).to_vec())
             .unwrap_or_default();
-        let queued = in_list
-            .then(|| {
-                state
-                    .services
-                    .store
-                    .queue_item(id)
-                    .or_log("the update queue")
-            })
-            .flatten();
+        let queued = in_list.then(|| state.queue_item(id).cloned()).flatten();
         let mapping = self.pages.anime.mapping_for(id);
         let known = mapping
             .map_or(0, |m| m.main_episode_count())

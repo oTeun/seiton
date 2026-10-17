@@ -26,9 +26,9 @@ use seiton_ui::typography::ui_size;
 
 use super::{empty_state, section_title};
 use crate::shell::{Confirm, Shell};
-use crate::state::OrLog;
 
-/// Rows `history_list` loads; the footer says so when the log is cut there.
+/// History rows the page shows (of `AppState::history`); the footer says so when the log is
+/// cut there.
 const HISTORY_LIMIT: usize = 300;
 /// Poster widths: queue rows, and the dense log rows.
 const QUEUE_POSTER_W: f32 = 28.0;
@@ -230,6 +230,7 @@ impl Shell {
             if let Err(e) = s.services.store.history_remove(id) {
                 s.flash(format!("Could not remove the history entry: {e}"), true);
             }
+            s.refresh_log();
             s.data_version += 1;
             cx.notify();
         });
@@ -245,9 +246,20 @@ impl Shell {
     }
 
     pub(crate) fn history_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        // Anime that left the list still show their title and poster (#125: loaded once,
+        // not on every render).
+        let ids: Vec<AnimeId> = {
+            let state = self.state.read(cx);
+            state
+                .queue
+                .iter()
+                .map(|q| q.anime_id)
+                .chain(state.history.iter().take(HISTORY_LIMIT).map(|h| h.anime_id))
+                .collect()
+        };
+        self.want_anime(ids, cx);
         // Read everything first: the rows below need `cx` for their click handlers.
         let state = self.state.read(cx);
-        let store = &state.services.store;
         let fmt = state.score_format();
         let now = crate::state::AppState::now();
         let online = state.connectivity != Connectivity::Offline;
@@ -256,20 +268,18 @@ impl Shell {
             Activity::Pushing { remaining } => Some(remaining),
             _ => None,
         };
-        let queue = store.queue_list().or_log("the update queue");
-        let history = store
-            .history_list(HISTORY_LIMIT)
-            .or_log("the watch history");
+        let queue = state.queue.clone();
+        let history = state.history.clone();
         let mut animes: HashMap<AnimeId, (SharedString, Option<Anime>)> = HashMap::new();
         for id in queue
             .iter()
             .map(|q| q.anime_id)
-            .chain(history.iter().map(|h| h.anime_id))
+            .chain(history.iter().take(HISTORY_LIMIT).map(|h| h.anime_id))
         {
             animes.entry(id).or_insert_with(|| match state.row(id) {
                 Some(r) => (r.title.clone(), Some(r.anime.clone())),
-                None => match store.get_anime(id).or_log("the anime") {
-                    Some(a) => (state.title_of(&a), Some(a)),
+                None => match state.anime(id) {
+                    Some(a) => (state.title_of(a), Some(a.clone())),
                     None => (format!("#{}", id.0).into(), None),
                 },
             });
@@ -617,7 +627,7 @@ impl Shell {
         let today = Local::now().date_naive();
         let pending_remove = self.pages.history_remove;
         let mut groups: Vec<(Period, Vec<gpui::Stateful<Div>>)> = Vec::new();
-        for h in &history {
+        for h in history.iter().take(HISTORY_LIMIT) {
             let hid = h.id;
             let anime_id = h.anime_id;
             let s = shown_of(anime_id);

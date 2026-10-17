@@ -24,7 +24,6 @@ use super::anime_item::ItemScope;
 use super::empty_state;
 use crate::date_picker::date_popover;
 use crate::shell::Shell;
-use crate::state::OrLog;
 
 /// Statuses the schedule cache keeps airing times for (`SyncEngine::refresh_schedule`):
 /// the status filter offers exactly these.
@@ -245,6 +244,10 @@ impl Shell {
     }
 
     pub(crate) fn load_schedule(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.reload_airing();
+            cx.notify();
+        });
         self.refresh_schedule(false, cx);
     }
 
@@ -337,12 +340,12 @@ impl Shell {
                 })
                 .collect()
         } else {
-            state
-                .services
-                .store
-                .airing_between(from, to)
-                .or_log("the airing schedule")
-                .into_iter()
+            // Sorted by time: `[from, to)` is one slice.
+            let airing = &state.airing;
+            let start = airing.partition_point(|a| a.airing_at < from);
+            let end = airing.partition_point(|a| a.airing_at < to);
+            airing[start..end.max(start)]
+                .iter()
                 .filter_map(|a| {
                     let r = state.row(a.anime_id)?;
                     (status_shown(&hidden, r.entry.status) && matches(&r.title)).then(|| Slot {
@@ -545,11 +548,7 @@ impl Shell {
         let show_all = self.pages.search.show_all_airing;
         let state = self.state.read(cx);
         let offline = state.connectivity == Connectivity::Offline;
-        let fetched = state
-            .services
-            .store
-            .airing_fetched_at()
-            .or_log("the airing schedule");
+        let fetched = state.airing_fetched_at;
         let busy = self.pages.search.all_airing_busy;
 
         let nav = div()

@@ -23,7 +23,7 @@ use super::cards::{CardSpec, Foot};
 use super::section_title;
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
-use crate::state::{AppState, OrLog, Row};
+use crate::state::{AppState, Row};
 use seiton_ui::anime::{RowSlots, anime_row};
 
 /// Continue watching keeps this many shows (NP-11).
@@ -104,16 +104,12 @@ impl Shell {
         let has_account = state.viewer.is_some() || !state.settings.account.username.is_empty();
         let now = AppState::now();
         let week_ago = now - 7 * 86_400;
-        let history = state
-            .services
-            .store
-            .history_list(500)
-            .or_log("the watch history");
+        let history = state.history.clone();
         let watched_week = history
             .iter()
             .filter(|h| h.time >= week_ago && h.episode.is_some())
             .count();
-        let queue = state.services.store.queue_list().or_log("the update queue");
+        let queued = state.queue.len();
 
         let mut rows: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
         rows.sort_by_key(|r| Reverse(r.entry.updated_at));
@@ -179,7 +175,7 @@ impl Shell {
             format!(
                 "{watching_count} watching · {watched_week} episode updates in the last 7 days"
             ),
-            has_account.then_some(queue.len()),
+            has_account.then_some(queued),
         );
 
         let mut body = div().flex().flex_col().gap(px(44.0)).child(header);

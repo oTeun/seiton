@@ -174,35 +174,166 @@ mod imp {
 }
 
 /// Open a folder (or reveal a file) in the system file manager.
+///
+/// Goes through the shell's own "open folder" so a replacement file manager set as the
+/// default (File Pilot, Directory Opus, ...) is used instead of always Explorer (#121).
 pub fn open_path(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
-    let mut cmd = {
-        let mut c = std::process::Command::new("explorer");
-        if path.is_file() {
-            c.arg(format!("/select,{}", path.display()));
-        } else {
-            c.arg(path);
-        }
-        c
-    };
+    {
+        win::open_path(path)
+    }
     #[cfg(target_os = "macos")]
-    let mut cmd = {
+    {
         let mut c = std::process::Command::new("open");
         if path.is_file() {
             c.arg("-R");
         }
-        c.arg(path);
-        c
-    };
+        c.arg(path).spawn().map(|_| ())
+    }
     #[cfg(not(any(windows, target_os = "macos")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(if path.is_file() {
-            path.parent().unwrap_or(path)
-        } else {
-            path
-        });
-        c
+    {
+        std::process::Command::new("xdg-open")
+            .arg(if path.is_file() {
+                path.parent().unwrap_or(path)
+            } else {
+                path
+            })
+            .spawn()
+            .map(|_| ())
+    }
+}
+
+/// `path` as the shell expects it: backslashes, and no `\\?\` verbatim prefix (which
+/// `canonicalize` adds and the item-id functions reject).
+#[cfg(any(windows, test))]
+fn shell_path(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::path::Path;
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
-    cmd.spawn().map(|_| ())
+    use windows_sys::Win32::UI::Shell::{
+        ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// Checks the path here so the caller can report a missing folder, then hands the shell
+    /// call to a short-lived thread: shell handlers may block, and they want their own
+    /// single-threaded COM apartment.
+    pub fn open_path(path: &Path) -> std::io::Result<()> {
+        if !path.exists() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        let is_file = path.is_file();
+        let path = super::shell_path(&path.to_string_lossy());
+        std::thread::Builder::new()
+            .name("open-path".into())
+            .spawn(move || {
+                // SAFETY: plain COM init for this thread, balanced below when it succeeded.
+                let hr = unsafe {
+                    CoInitializeEx(
+                        std::ptr::null(),
+                        (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+                    )
+                };
+                let result = if is_file {
+                    reveal(&path).or_else(|e| {
+                        tracing::debug!("reveal failed ({e}), opening the parent instead");
+                        let parent = Path::new(&path).parent().map(|p| p.to_string_lossy());
+                        open(parent.as_deref().unwrap_or(&path))
+                    })
+                } else {
+                    open(&path)
+                };
+                if let Err(e) = result {
+                    tracing::warn!("could not open {path} in the file manager: {e}");
+                }
+                if hr >= 0 {
+                    // SAFETY: matches the successful CoInitializeEx above.
+                    unsafe { CoUninitialize() };
+                }
+            })
+            .map(|_| ())
+    }
+
+    /// Open a folder with its default verb, as a double-click in the shell would.
+    fn open(folder: &str) -> std::io::Result<()> {
+        let file = wide(folder);
+        // SAFETY: NUL-terminated wide string that outlives the call; null verb = default verb.
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecute returns a value > 32 on success, an error code otherwise.
+        if rc as usize > 32 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "ShellExecute failed ({})",
+                rc as usize
+            )))
+        }
+    }
+
+    /// Open the file's folder with the file selected. Replacement file managers hook this
+    /// call; without one it opens Explorer.
+    fn reveal(file: &str) -> std::io::Result<()> {
+        let wide = wide(file);
+        // SAFETY: NUL-terminated wide string; the returned id list is freed below.
+        let pidl = unsafe { ILCreateFromPathW(wide.as_ptr()) };
+        if pidl.is_null() {
+            return Err(std::io::Error::other("ILCreateFromPath failed"));
+        }
+        // SAFETY: `pidl` is a valid absolute id list; with no children it selects the item
+        // itself in its parent folder.
+        let hr = unsafe {
+            let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+            ILFree(pidl);
+            hr
+        };
+        if hr >= 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(hr))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_path;
+
+    #[test]
+    fn shell_path_drops_verbatim_prefix() {
+        assert_eq!(shell_path(r"\\?\D:\Anime\Show"), r"D:\Anime\Show");
+        assert_eq!(shell_path(r"\\?\UNC\nas\anime\Show"), r"\\nas\anime\Show");
+        assert_eq!(shell_path(r"D:\Anime\Show"), r"D:\Anime\Show");
+        assert_eq!(shell_path(r"\\nas\anime"), r"\\nas\anime");
+    }
+
+    #[test]
+    fn shell_path_uses_backslashes() {
+        assert_eq!(shell_path("D:/Anime/Show/01.mkv"), r"D:\Anime\Show\01.mkv");
+    }
 }

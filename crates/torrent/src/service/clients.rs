@@ -1,0 +1,77 @@
+//! Torrent client calls: connection test, file lists and transfers (15.4).
+
+use super::{TorrentService, TransferAction};
+use crate::clients::{ClientBackend, ClientTorrent};
+use crate::download::validate_torrent_response;
+use crate::net::HttpRequest;
+use crate::settings::ClientKind;
+use std::sync::Arc;
+
+impl TorrentService {
+    /// "Test connection" for an API client: version or error text.
+    pub async fn test_client(&self, kind: ClientKind) -> Result<String, String> {
+        let client = self.client_for(kind).ok_or("Not an API client")?;
+        client.test().await.map_err(|e| e.to_string())
+    }
+
+    /// Files inside a `.torrent` link ("Select files...", 14.6). Magnets have no list.
+    pub async fn torrent_files(
+        &self,
+        link: &str,
+    ) -> Result<Vec<crate::magnet::TorrentFileEntry>, String> {
+        if link.is_empty() || link.starts_with("magnet:") {
+            return Err("The file list is only available for .torrent links.".into());
+        }
+        let req = HttpRequest {
+            max_bytes: 5 * 1024 * 1024,
+            ..HttpRequest::get(link).header("Accept", "application/x-bittorrent, */*")
+        };
+        let resp = self.inner.http.send(req).await.map_err(|e| e.to_string())?;
+        validate_torrent_response(
+            link,
+            resp.status,
+            resp.header("content-type"),
+            resp.header("content-disposition").is_some(),
+            &resp.body,
+        )
+        .map(|m| m.files)
+        .map_err(|e| e.message().to_string())
+    }
+
+    /// Torrents in the configured API client (15.4 "Transfers"); `Ok(None)` when the
+    /// client is an external application.
+    pub async fn transfers(&self) -> Result<Option<Vec<ClientTorrent>>, String> {
+        let kind = self.settings_snapshot().download.client;
+        let Some(client) = self.client_for(kind) else {
+            return Ok(None);
+        };
+        client.list().await.map(Some).map_err(|e| e.to_string())
+    }
+
+    /// Pause, resume or remove (keeping the files) a transfer of the API client.
+    pub async fn transfer_action(
+        &self,
+        hash: String,
+        action: TransferAction,
+    ) -> Result<(), String> {
+        let kind = self.settings_snapshot().download.client;
+        let client = self.client_for(kind).ok_or("Not an API client")?;
+        let r = match action {
+            TransferAction::Pause => client.pause(vec![hash]).await,
+            TransferAction::Resume => client.resume(vec![hash]).await,
+            TransferAction::Remove => client.remove(vec![hash], false).await,
+        };
+        r.map_err(|e| e.to_string())
+    }
+
+    /// The API client for `kind`, cached per settings (#6).
+    pub(super) fn client_for(&self, kind: ClientKind) -> Option<Arc<dyn ClientBackend>> {
+        let (clients, secrets) = {
+            let st = self.state();
+            (st.settings.clients.clone(), st.secrets.clone())
+        };
+        self.inner
+            .clients
+            .get(&self.inner.local_http, kind, &clients, &secrets)
+    }
+}

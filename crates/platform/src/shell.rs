@@ -224,7 +224,8 @@ mod win {
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
     use windows_sys::Win32::UI::Shell::{
-        ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW,
+        ILCreateFromPathW, ILFree, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+        SHOpenFolderAndSelectItems, ShellExecuteExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -274,25 +275,20 @@ mod win {
     /// Open a folder with its default verb, as a double-click in the shell would.
     fn open(folder: &str) -> std::io::Result<()> {
         let file = wide(folder);
-        // SAFETY: NUL-terminated wide string that outlives the call; null verb = default verb.
-        let rc = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        // ShellExecute returns a value > 32 on success, an error code otherwise.
-        if rc as usize > 32 {
+        // SAFETY: all-zero is a valid SHELLEXECUTEINFOW (null pointers, no flags).
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        // NOASYNC: this thread uninitializes COM and exits right after, so let the shell
+        // finish first. NO_UI: no error dialog from a background thread; we log instead.
+        info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.lpFile = file.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        // SAFETY: `info` is initialized and `file` (NUL-terminated) outlives the call; a null
+        // verb means the default verb.
+        if unsafe { ShellExecuteExW(&mut info) } != 0 {
             Ok(())
         } else {
-            Err(std::io::Error::other(format!(
-                "ShellExecute failed ({})",
-                rc as usize
-            )))
+            Err(std::io::Error::last_os_error())
         }
     }
 

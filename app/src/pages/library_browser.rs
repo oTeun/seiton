@@ -510,6 +510,9 @@ impl Shell {
         let is_dir = r.entry.is_dir;
         let exe = !is_dir && is_executable(&path);
         let offline = r.root && !path.is_dir();
+        if let Some(id) = stored.as_ref().and_then(|s| s.media_id) {
+            self.want_anime([id], cx);
+        }
         let state = self.state.read(cx);
         // MATCH-16 states as text: the anime, "Ignored", "Not recognized" or "Program".
         let (anime_label, locked, episode_label, anime_id, dim) = match &stored {
@@ -519,15 +522,7 @@ impl Shell {
                     let title = state
                         .row(id)
                         .map(|r| r.title.to_string())
-                        .or_else(|| {
-                            state
-                                .services
-                                .store
-                                .get_anime(id)
-                                .ok()
-                                .flatten()
-                                .map(|a| state.title_of(&a).to_string())
-                        })
+                        .or_else(|| state.anime(id).map(|a| state.title_of(a).to_string()))
                         .unwrap_or_else(|| format!("#{id}"));
                     let ep = match (row.kind.as_str(), row.episode) {
                         ("main", Some(e)) => e.to_string(),
@@ -890,14 +885,8 @@ impl Shell {
             // Match: the anime with its poster, or why there is none.
             match row.media_id.filter(|_| !row.ignored) {
                 Some(id) => {
-                    let anime = self
-                        .state
-                        .read(cx)
-                        .services
-                        .store
-                        .get_anime(id)
-                        .ok()
-                        .flatten();
+                    self.want_anime([id], cx);
+                    let anime = self.state.read(cx).anime(id).cloned();
                     let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
                     let state = self.state.read(cx);
                     let title = state

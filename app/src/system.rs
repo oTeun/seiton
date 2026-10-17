@@ -15,7 +15,7 @@ use seiton_sync::{Connectivity, ReleaseInfo};
 
 use crate::airing::{BACKLOG_SECS, MAX_SLEEP_SECS, plan_airing, sleep_secs};
 use crate::nav::Page;
-use crate::state::AppState;
+use crate::state::{AppState, OrLog};
 
 /// kv key: airing notifications were handled up to this unix time.
 const AIRING_KEY: &str = "notify.airing_until";
@@ -151,7 +151,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
             tracing::warn!("could not refresh autostart: {e}");
         }
     }
-    trim_history(state.read(cx), limit);
+    state.update(cx, |s, _| trim_history(s, limit));
     if check {
         let state = state.clone();
         cx.spawn(async move |cx| {
@@ -222,17 +222,24 @@ pub fn on_update_failed(s: &mut AppState, id: AnimeId, error: &str, cx: &mut Con
 }
 
 /// Apply the history cap (HIST-04).
-pub fn trim_history(s: &AppState, limit: u32) {
-    if let Err(e) = s.services.store.history_trim(limit as usize) {
-        tracing::warn!("could not trim history: {e}");
+pub fn trim_history(s: &mut AppState, limit: u32) {
+    match s.services.store.history_trim(limit as usize) {
+        Ok(0) => {}
+        Ok(_) => s.refresh_log(),
+        Err(e) => tracing::warn!("could not trim history: {e}"),
     }
 }
 
-/// After a queue change (an edit was saved): keep the history within its cap.
-pub fn after_queue_changed(s: &AppState) {
-    if s.settings.history.limit > 0 {
-        trim_history(s, s.settings.history.limit);
+/// After a queue change (an edit was saved, a push started or failed): keep the history within
+/// its cap and re-read the queue and history once.
+pub fn after_queue_changed(s: &mut AppState) {
+    let limit = s.settings.history.limit;
+    if limit > 0
+        && let Err(e) = s.services.store.history_trim(limit as usize)
+    {
+        tracing::warn!("could not trim history: {e}");
     }
+    s.refresh_log();
 }
 
 // ---- SHELL-09 ------------------------------------------------------------------------------
@@ -375,7 +382,10 @@ pub fn run_import(state: &Entity<AppState>, cx: &mut App) {
             }
             s.save_settings();
             s.reload_list();
-            s.queue_len = s.services.store.queue_len().unwrap_or(s.queue_len);
+            s.queue_len = s.services.store.queue_len().unwrap_or_else(|e| {
+                tracing::warn!("could not read the update queue: {e}");
+                s.queue_len
+            });
             s.services.sync.synchronize();
             if folders_changed {
                 s.rebuild_library(cx);
@@ -432,11 +442,11 @@ fn airing_tick(s: &mut AppState, cx: &mut Context<AppState>) -> u64 {
     let store = s.services.store.clone();
     let since = store
         .kv_get(AIRING_KEY)
-        .ok()
-        .flatten()
+        .or_log("the last airing check")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(now);
-    let _ = store.kv_set(AIRING_KEY, &now.to_string());
+    let saved = store.kv_set(AIRING_KEY, &now.to_string());
+    s.report(saved, "save the airing check time", cx);
     if !s.settings.notifications.new_episodes {
         return MAX_SLEEP_SECS as u64;
     }
@@ -450,7 +460,7 @@ fn airing_tick(s: &mut AppState, cx: &mut Context<AppState>) -> u64 {
     }
     let rows = store
         .airing_between(now - BACKLOG_SECS - 60, now + 30 * 86_400)
-        .unwrap_or_default();
+        .or_log("the airing schedule");
     let progress: HashMap<AnimeId, u32> = s
         .rows
         .iter()

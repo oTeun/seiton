@@ -104,12 +104,12 @@ impl Shell {
         let has_account = state.viewer.is_some() || !state.settings.account.username.is_empty();
         let now = AppState::now();
         let week_ago = now - 7 * 86_400;
-        let history = state.services.store.history_list(500).unwrap_or_default();
+        let history = state.history.clone();
         let watched_week = history
             .iter()
             .filter(|h| h.time >= week_ago && h.episode.is_some())
             .count();
-        let queue = state.services.store.queue_list().unwrap_or_default();
+        let queued = state.queue.len();
 
         let mut rows: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
         rows.sort_by_key(|r| Reverse(r.entry.updated_at));
@@ -175,7 +175,7 @@ impl Shell {
             format!(
                 "{watching_count} watching · {watched_week} episode updates in the last 7 days"
             ),
-            has_account.then_some(queue.len()),
+            has_account.then_some(queued),
         );
 
         let mut body = div().flex().flex_col().gap(px(44.0)).child(header);

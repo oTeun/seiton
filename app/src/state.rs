@@ -11,11 +11,14 @@ use seiton_core::{
     Anime, AnimeId, AnimeUserSettings, FuzzyDate, ListEntry, ListGroup, ListStatus, ScoreFormat,
     TitleLanguage,
 };
-use seiton_store::{Session, Settings};
+use seiton_store::{AiringRow, HistoryRow, QueueItem, Session, Settings};
 use seiton_sync::{Activity, AuthState, Connectivity, SyncEvent};
 
 use crate::nav::{NavHistory, Page};
 use crate::services::Services;
+
+/// History rows kept in memory: Home counts the last week from them, History shows 300.
+pub const HISTORY_ROWS: usize = 500;
 
 /// One list entry with its anime and the display title.
 #[derive(Clone, Debug)]
@@ -34,29 +37,46 @@ pub struct ListSnapshot {
 }
 
 impl ListSnapshot {
-    pub fn read(store: &seiton_store::Store) -> Self {
-        let user = store
-            .all_anime_user()
-            .map(|v| v.into_iter().collect())
-            .unwrap_or_default();
+    /// Fails when anything cannot be read (#127): an empty list would look like the user's
+    /// list was wiped, and empty anime settings would be saved over the stored ones.
+    pub fn read(store: &seiton_store::Store) -> seiton_store::Result<Self> {
+        let user = store.all_anime_user()?.into_iter().collect();
         let entries: Vec<ListEntry> = store
-            .list_entries()
-            .unwrap_or_default()
+            .list_entries()?
             .into_iter()
             .filter(|e| !e.pending_delete)
             .collect();
         let ids: Vec<AnimeId> = entries.iter().map(|e| e.anime_id).collect();
         let anime = store
-            .get_animes(&ids)
-            .unwrap_or_default()
+            .get_animes(&ids)?
             .into_iter()
             .map(|a| (a.id, a))
             .collect();
-        Self {
+        Ok(Self {
             user,
             entries,
             anime,
-        }
+        })
+    }
+}
+
+/// Status-bar text of a failed store action (NAV-06).
+fn failure_text(action: &str, e: impl std::fmt::Display) -> String {
+    format!("Could not {action}: {e}")
+}
+
+/// Store reads that fall back to a default (empty list, `None`) when they fail (#127).
+pub trait OrLog<T> {
+    /// The value, or `T::default()` after logging that `what` could not be read.
+    fn or_log(self, what: &str) -> T;
+}
+
+impl<T: Default, E: std::fmt::Display> OrLog<T> for Result<T, E> {
+    fn or_log(self, what: &str) -> T {
+        self.unwrap_or_else(|e| {
+            tracing::warn!("could not read {what}: {e}");
+            T::default()
+        })
     }
 }
 
@@ -94,6 +114,17 @@ pub struct AppState {
     pub list_counts: [usize; 5],
     /// Pending AniList updates (History badge).
     pub queue_len: usize,
+    /// The update queue and the newest [`HISTORY_ROWS`] history rows, re-read when they
+    /// change so pages render from memory (#125).
+    pub queue: Arc<Vec<QueueItem>>,
+    pub history: Arc<Vec<HistoryRow>>,
+    /// Cached anime that are not on the list, for pages that show them (History, Now
+    /// Playing, Library). `None`: not in the cache. Filled by `Shell::want_anime`.
+    pub off_list: HashMap<AnimeId, Option<Anime>>,
+    /// The cached airing schedule (AIR-01) and when it was fetched. Read when the Schedule
+    /// page opens and on `SyncEvent::ScheduleUpdated`.
+    pub airing: Arc<Vec<AiringRow>>,
+    pub airing_fetched_at: Option<i64>,
     /// Anime with a queued update, for the list's "Waiting to sync" line.
     pub queued: HashSet<AnimeId>,
     /// Queued anime whose last push AniList rejected (`SyncEvent::UpdateFailed`, never sent
@@ -129,7 +160,7 @@ impl AppState {
         services: Services,
         settings: Settings,
         session: Session,
-        list: ListSnapshot,
+        list: seiton_store::Result<ListSnapshot>,
     ) -> Self {
         let sync = services.sync.clone();
         let mut s = Self {
@@ -144,6 +175,11 @@ impl AppState {
             user: HashMap::new(),
             list_counts: [0; 5],
             queue_len: 0,
+            queue: Arc::default(),
+            history: Arc::default(),
+            off_list: HashMap::new(),
+            airing: Arc::default(),
+            airing_fetched_at: None,
             queued: HashSet::new(),
             failed: HashSet::new(),
             connectivity: sync.connectivity(),
@@ -164,9 +200,12 @@ impl AppState {
             window_active: true,
             torrent: Default::default(),
         };
-        s.apply_list(list);
-        s.queue_len = s.services.store.queue_len().unwrap_or(0);
-        s.refresh_queued();
+        match list {
+            Ok(list) => s.apply_list(list),
+            Err(e) => s.report_error("read the anime list", e),
+        }
+        s.queue_len = s.services.store.queue_len().or_log("the update queue");
+        s.refresh_log();
         // NAV-02: Anime List > Watching when non-empty.
         if s.list_counts[0] > 0 {
             s.nav = NavHistory::new(Page::AnimeList(ListGroup::Watching));
@@ -200,10 +239,14 @@ impl AppState {
         )
     }
 
-    /// Re-read the list from the store.
+    /// Re-read the list from the store, with the queue and history its edits change. A
+    /// failed read keeps the rows shown.
     pub fn reload_list(&mut self) {
-        let snapshot = ListSnapshot::read(&self.services.store);
-        self.apply_list(snapshot);
+        self.refresh_log();
+        match ListSnapshot::read(&self.services.store) {
+            Ok(snapshot) => self.apply_list(snapshot),
+            Err(e) => return self.report_error("read the anime list", e),
+        }
         self.torrent_list_changed();
     }
 
@@ -272,11 +315,12 @@ impl AppState {
         f: impl FnOnce(&mut ListEntry),
         cx: &mut Context<Self>,
     ) {
-        let store = &self.services.store;
-        let mut e = store
-            .get_entry(id)
-            .ok()
-            .flatten()
+        // A failed read must not save a fresh entry over the stored one (#127).
+        let read = self.services.store.get_entry(id);
+        let Some(current) = self.report(read, "read the list entry", cx) else {
+            return;
+        };
+        let mut e = current
             .filter(|e| !e.pending_delete)
             .unwrap_or_else(|| ListEntry::new(id));
         f(&mut e);
@@ -348,28 +392,58 @@ impl AppState {
 
     /// Add an anime (from search/schedule) to the list with `status` (MEDIA-02).
     pub fn add_to_list(&mut self, anime: &Anime, status: ListStatus, cx: &mut Context<Self>) {
-        let _ = self.services.store.upsert_anime(anime, Self::now());
-        self.set_status(anime.id, status, cx);
+        let saved = self.services.store.upsert_anime(anime, Self::now());
+        if self
+            .report(saved, "add the anime to the list", cx)
+            .is_some()
+        {
+            self.set_status(anime.id, status, cx);
+        }
     }
 
     /// Remove from the list (queued as a delete).
     pub fn remove(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        let Some(mut e) = self.services.store.get_entry(id).ok().flatten() else {
+        let read = self.services.store.get_entry(id);
+        let Some(Some(mut e)) = self.report(read, "remove the anime", cx) else {
             return;
         };
         e.pending_delete = true;
         self.save_entry(id, e, cx);
     }
 
-    /// Re-read which anime have queued updates; rejections of updates that left the queue
-    /// are forgotten.
-    fn refresh_queued(&mut self) {
-        self.queued = match self.services.store.queue_list() {
-            Ok(items) => items.into_iter().map(|i| i.anime_id).collect(),
-            Err(_) => HashSet::new(),
-        };
+    /// Re-read the update queue and the history (#125). Rejections of updates that left the
+    /// queue are forgotten.
+    pub fn refresh_log(&mut self) {
+        let store = &self.services.store;
+        let queue = store.queue_list().or_log("the update queue");
+        self.history = Arc::new(store.history_list(HISTORY_ROWS).or_log("the watch history"));
+        self.queued = queue.iter().map(|i| i.anime_id).collect();
+        self.queue = Arc::new(queue);
         let queued = &self.queued;
         self.failed.retain(|id| queued.contains(id));
+    }
+
+    /// The queued update of `id`, if any.
+    pub fn queue_item(&self, id: AnimeId) -> Option<&QueueItem> {
+        self.queue.iter().find(|q| q.anime_id == id)
+    }
+
+    /// The anime of a list row, else the cached off-list copy (see `Shell::want_anime`).
+    pub fn anime(&self, id: AnimeId) -> Option<&Anime> {
+        self.row(id)
+            .map(|r| &r.anime)
+            .or_else(|| self.off_list.get(&id)?.as_ref())
+    }
+
+    /// Re-read the cached airing schedule (AIR-01).
+    pub fn reload_airing(&mut self) {
+        let store = &self.services.store;
+        self.airing = Arc::new(
+            store
+                .airing_between(i64::MIN, i64::MAX)
+                .or_log("the airing schedule"),
+        );
+        self.airing_fetched_at = store.airing_fetched_at().or_log("the airing schedule");
     }
 
     // ---- sync events ----------------------------------------------------------------------
@@ -393,22 +467,28 @@ impl AppState {
             SyncEvent::Activity(a) => self.activity = a,
             SyncEvent::QueueChanged { len } => {
                 self.queue_len = len;
-                self.refresh_queued();
                 crate::system::after_queue_changed(self);
             }
             SyncEvent::EntryChanged(_) | SyncEvent::ListReplaced(_) => {
                 self.viewer = self.services.sync.viewer();
                 self.reload_list();
             }
-            SyncEvent::AnimeUpdated(_) => {
+            SyncEvent::AnimeUpdated(ids) => {
+                for id in &ids {
+                    self.off_list.remove(id);
+                }
                 self.data_version += 1;
                 self.reload_list();
             }
-            SyncEvent::AnimeRemoved { title, .. } => {
+            SyncEvent::AnimeRemoved { id, title } => {
+                self.off_list.remove(&id);
                 self.flash(format!("Anime removed from database: {title}"), false);
                 self.reload_list();
             }
-            SyncEvent::ScheduleUpdated => self.data_version += 1,
+            SyncEvent::ScheduleUpdated => {
+                self.reload_airing();
+                self.data_version += 1;
+            }
             SyncEvent::UpdateFailed { anime_id, error } => {
                 self.failed.insert(anime_id);
                 let title = self
@@ -434,6 +514,43 @@ impl AppState {
             error,
             at: std::time::Instant::now(),
         });
+    }
+
+    /// A store write that must not fail silently (#127): on error, log it and show
+    /// "Could not `action`" in the status bar (NAV-06).
+    pub fn report<T, E: std::fmt::Display>(
+        &mut self,
+        result: Result<T, E>,
+        action: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<T> {
+        match result {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.report_error(action, e);
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    fn report_error(&mut self, action: &str, e: impl std::fmt::Display) {
+        tracing::error!("could not {action}: {e}");
+        self.flash(failure_text(action, e), true);
+    }
+
+    /// Whether `id` is not on the list, for automatic adds (NP-06, 14.6). A missing row is
+    /// checked against the store: the rows are empty when the list could not be read (#127),
+    /// and an add must not overwrite a stored entry. A failed read counts as listed.
+    pub fn is_unlisted(&self, id: AnimeId) -> bool {
+        self.row(id).is_none()
+            && match self.services.store.get_entry(id) {
+                Ok(e) => e.is_none_or(|e| e.pending_delete),
+                Err(e) => {
+                    tracing::warn!("could not read the list entry: {e}");
+                    false
+                }
+            }
     }
 
     // ---- posters ---------------------------------------------------------------------------
@@ -585,4 +702,47 @@ pub fn pump_events(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ListSnapshot, OrLog, failure_text};
+    use seiton_store::Store;
+
+    #[test]
+    fn list_snapshot_fails_instead_of_reading_empty() {
+        assert!(ListSnapshot::read(&Store::open_in_memory().unwrap()).is_ok());
+        // Each part: entries, their anime, and the per-anime settings (#127 review).
+        for table in ["list_entry", "anime", "anime_user"] {
+            let store = Store::open_in_memory().unwrap();
+            // The anime are only read for listed entries.
+            store
+                .replace_list_from_server(&[seiton_core::ListEntry::new(seiton_core::AnimeId(1))])
+                .unwrap();
+            store
+                .write(|tx| {
+                    tx.execute_batch(&format!("DROP TABLE {table};"))?;
+                    Ok(())
+                })
+                .unwrap();
+            assert!(ListSnapshot::read(&store).is_err(), "{table}");
+        }
+    }
+
+    #[test]
+    fn failure_text_names_the_action() {
+        assert_eq!(
+            failure_text("save the library folders", "database is locked"),
+            "Could not save the library folders: database is locked"
+        );
+    }
+
+    #[test]
+    fn or_log_falls_back_to_default() {
+        let failed: Result<Vec<u32>, &str> = Err("database is locked");
+        assert!(failed.or_log("the list").is_empty());
+        let missing: Result<Option<u32>, &str> = Err("disk I/O error");
+        assert_eq!(missing.or_log("the anime"), None);
+        assert_eq!(Ok::<_, &str>(Some(3)).or_log("the anime"), Some(3));
+    }
 }

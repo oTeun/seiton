@@ -35,7 +35,7 @@ use super::{section_title, text_field};
 use crate::date_picker::date_field;
 use crate::nav::Page;
 use crate::shell::{Confirm, ContextMenu, Shell};
-use crate::state::AppState;
+use crate::state::{AppState, OrLog};
 
 /// Opening an anime again within this long does not refetch it (F5 still does).
 const REFRESH_AFTER: Duration = Duration::from_secs(5 * 60);
@@ -182,8 +182,7 @@ impl Shell {
                 .services
                 .store
                 .get_anime(id)
-                .ok()
-                .flatten();
+                .or_log("the anime");
             if let Some(a) = cached {
                 self.pages.anime.hint(a);
             }
@@ -653,7 +652,7 @@ impl Shell {
                 );
         };
         let fmt = state.score_format();
-        let queued = state.services.store.queue_item(id).ok().flatten();
+        let queued = state.queue_item(id).cloned();
         let now = AppState::now();
         let group = row.entry.status.group();
         let status_open = self.select_open == Some("anime-status");

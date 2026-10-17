@@ -591,13 +591,21 @@ async fn rejected_edit_does_not_block_the_pull() {
     h.edit(1, |e| e.progress = 5);
     advance(11).await;
     assert_eq!(saves(&h), ["save:1"]);
-    assert!(h.drain_events().iter().any(|e| matches!(
-        e,
-        SyncEvent::UpdateFailed {
-            anime_id: AnimeId(1),
-            ..
-        }
-    )));
+    let ev = h.drain_events();
+    let failed = ev.iter().position(|e| {
+        matches!(
+            e,
+            SyncEvent::UpdateFailed {
+                anime_id: AnimeId(1),
+                ..
+            }
+        )
+    });
+    // The queue views re-read after the failure is stored (#125 review).
+    let requeued = ev
+        .iter()
+        .rposition(|e| *e == SyncEvent::QueueChanged { len: 1 });
+    assert!(failed.is_some() && requeued > failed, "{ev:?}");
     assert!(
         h.store
             .queue_item(AnimeId(1))

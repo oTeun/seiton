@@ -23,6 +23,7 @@ use seiton_ui::typography::ui_size;
 use crate::keymap::{self, Keymap};
 use crate::nav::Page;
 use crate::shell::Shell;
+use crate::state::OrLog;
 
 /// Results shown at most.
 const LIMIT: usize = 60;
@@ -154,7 +155,7 @@ impl Shell {
         });
         // Cached anime come from SQLite; read them off the UI thread.
         let store = self.state.read(cx).services.store.clone();
-        let read = cx.background_spawn(async move { store.all_anime().unwrap_or_default() });
+        let read = cx.background_spawn(async move { store.all_anime().or_log("the cached anime") });
         cx.spawn(async move |this, cx| {
             let all = read.await;
             let _ = this.update(cx, |this, cx| {

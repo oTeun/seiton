@@ -25,11 +25,7 @@ pub(crate) fn is_next_available(state: &AppState, row: &Row) -> bool {
 
 /// LIST-12: the anime mpv is playing right now (recognized).
 pub(crate) fn is_playing(state: &AppState, id: seiton_core::AnimeId) -> bool {
-    state
-        .now
-        .recognized
-        .as_ref()
-        .is_some_and(|r| r.anime_id == id)
+    state.now.playing().is_some_and(|r| r.anime_id == id)
 }
 
 /// LIST-11: the progress bar's library and airing segments, `None` for the plain bar. Read

@@ -1,4 +1,8 @@
 target/
 
-# Agent worktrees
-/.claude/
+# Agent worktrees and locally installed skills; only the PR review skill is shared
+# (CONTRIBUTING.md, "PR reviews").
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/pr-review/

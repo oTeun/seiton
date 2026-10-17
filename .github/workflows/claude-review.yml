@@ -1,0 +1,102 @@
+name: Claude review
+
+# Reviews every non-draft pull request with Claude Code and posts one review: inline comments on
+# the changed lines plus a summary with a verdict. Runs on the self-hosted VPS runner (label
+# `seiton-review`, CONTRIBUTING.md "PR reviews"), so it uses no Actions minutes, the `claude`
+# login already on that machine (no secret here) and a target dir that stays warm between runs.
+#
+# Set the repository variable CLAUDE_REVIEW to `off` to skip it.
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Claude review
+    # Never for PRs from forks: the review builds the PR's code on the VPS.
+    if: >-
+      vars.CLAUDE_REVIEW != 'off' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, seiton-review]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+      # The skill checks the PR against its linked issue.
+      issues: read
+    env:
+      CARGO_TERM_COLOR: never
+      # Outside the checkout and shared with the builds in ~/seiton; sccache (~/.cargo/config.toml)
+      # covers the rest.
+      CARGO_TARGET_DIR: /home/ubuntu/seiton-target
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # The review method is the pr-review skill in .claude/skills/pr-review (loaded from the
+      # checkout). This prompt only adds what is specific to Seiton and to running unattended.
+      - name: Review
+        run: |
+          claude -p --model sonnet --allowedTools \
+            "Skill" "Read" "Grep" "Glob" \
+            "Bash(gh pr view:*)" "Bash(gh pr diff:*)" "Bash(gh api:*)" \
+            "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" \
+            "Bash(cargo check:*)" "Bash(cargo clippy:*)" "Bash(cargo test:*)" "Bash(cargo fmt:*)" \
+            <<EOF
+          /pr-review $REPO#$PR
+
+          Context for this run:
+
+          - You run unattended in GitHub Actions on a self-hosted VPS. Nobody can answer questions;
+            finish the review and post it. The PR's head commit $HEAD_SHA is checked out in the
+            current directory (shallow: use gh api repos/$REPO/compare/<old>...<new> to diff
+            against an earlier reviewed SHA). Read the PR with gh pr view $PR --json ... and
+            gh pr diff $PR; plain gh pr view fails on this machine.
+          - Posting: inline comments as one review with gh api repos/$REPO/pulls/$PR/reviews,
+            event COMMENT, commit_id $HEAD_SHA (pass the JSON with --input - and a heredoc). The
+            summary is an issue comment; find an earlier one of yours (author github-actions[bot],
+            starting with "## PR review") and PATCH it in place, otherwise create it.
+          - Seiton is an offline-first desktop anime tracker in Rust: GPUI app in app/, library
+            crates under crates/. AGENTS.md holds the repo rules; check docs/ARCHITECTURE.md and
+            docs/FEATURES.md when a change touches crate boundaries or a feature id. Breaking any
+            of these is a finding:
+            - Pure logic only (no IO, no gpui) in seiton-core, seiton-parse, seiton-matching; gpui
+              only in seiton-ui and app; OS-specific code only in seiton-platform.
+            - Every user edit goes through Store::apply_edit and the sync queue; a missing network
+              is a normal state, not an error.
+            - Schema changes are new migrations in seiton-store; an edited existing migration is a
+              Blocker.
+            - The AniList token and client secret never reach disk, logs or the repo.
+            - UI colours come from seiton_ui::theme; text is sized with
+              .text_size(ui_size(layout::TEXT_*)), never px(); no polling timers in the UI.
+            - New pure logic has unit tests next to it; tests that hit the network or a real mpv
+              are #[ignore]d.
+            - The PR description has "Closes #<issue>" and a "How to test" section naming where to
+              try the change in the app (or "Not user-visible: ..."); dependency changes come with
+              a regenerated THIRD_PARTY_NOTICES.md; rust-toolchain.toml is only bumped in its own
+              PR.
+          - To confirm or rule out a finding you may run cargo fmt --all --check,
+            cargo clippy --workspace --all-targets -- -D warnings and cargo test (scoped to the
+            crates the PR touches). This machine has two cores: build only what a finding needs,
+            and say in the summary which checks you ran and their result.
+          EOF
+
+      # Cargo replaces a workspace crate's artifacts in place, but old dependency versions and
+      # toolchains pile up. Past the cap, start over; sccache (capped at 6 GB) makes the next
+      # build cheap.
+      - name: Cap target dir
+        if: always()
+        run: |
+          used=$(du -s --block-size=1G "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1)
+          echo "$CARGO_TARGET_DIR: ${used:-0} GB"
+          if [ "${used:-0}" -gt 6 ]; then rm -rf "$CARGO_TARGET_DIR"; echo "Over 6 GB, removed."; fi

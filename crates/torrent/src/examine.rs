@@ -11,7 +11,7 @@ use seiton_core::{Anime, AnimeUserSettings, FuzzyDate};
 use seiton_matching::{
     EpisodeData, Hydration, Hydrator, LocalFile, MatchMedia, Matcher, MediaContainer,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// Anime types that are never episodes (7.4).
@@ -316,6 +316,7 @@ pub fn refilter(feed: &mut [ExaminedItem], ctx: &ExamineContext<'_>) {
         run_filters(feed, ctx.filters, true, &ectx, ctx.debug_trace);
     }
     filter_archived(feed, ctx.archive, ctx.debug_trace);
+    select_one_per_episode(feed, ctx.debug_trace);
     feed.sort_by_key(|i| i.state.priority());
 }
 
@@ -342,6 +343,49 @@ pub fn filter_archived(feed: &mut [ExaminedItem], archive: &dyn ArchiveLookup, t
                     note: "Archived".into(),
                 });
             }
+        }
+    }
+}
+
+/// Keep one selected release per episode: prefer filters only compare releases of the same
+/// group (8.7), so other groups' releases of an episode stayed selected next to it. The one with
+/// the most seeders stays selected (feed order breaks ties); the others go back to unchecked.
+/// Items without an episode number are left alone.
+pub fn select_one_per_episode(feed: &mut [ExaminedItem], trace: bool) {
+    // (media id, else lowercased parsed title; episode range)
+    type EpisodeKey = (Result<MediaId, String>, (u32, u32));
+    let mut best: HashMap<EpisodeKey, usize> = HashMap::new();
+    for (i, it) in feed.iter().enumerate() {
+        let range = it.episode_range();
+        if it.state != ItemState::Selected || range.1 == 0 {
+            continue;
+        }
+        let ident = match it.media_id {
+            Some(m) if m.0 > 0 => Ok(m),
+            _ => Err(it.parsed.title.to_ascii_lowercase()),
+        };
+        best.entry((ident, range))
+            .and_modify(|b| {
+                if it.item.seeders > feed[*b].item.seeders {
+                    *b = i;
+                }
+            })
+            .or_insert(i);
+    }
+    let keep: HashSet<usize> = best.into_values().collect();
+    for (i, it) in feed.iter_mut().enumerate() {
+        if it.state != ItemState::Selected || it.episode_range().1 == 0 || keep.contains(&i) {
+            continue;
+        }
+        it.state = ItemState::Blank;
+        if trace {
+            it.trace.push(FilterTrace {
+                filter_id: 0,
+                filter_name: String::new(),
+                matched: true,
+                resulting_state: it.state,
+                note: "Another release of this episode is selected".into(),
+            });
         }
     }
 }
@@ -526,8 +570,8 @@ mod tests {
         let feed = run(&S1, &default_filters(), &ArchiveSet::default(), true);
         let expect = [
             (0, Selected),
-            (1, Selected),
             (4, Selected),
+            (1, Blank),
             (7, Blank),
             (2, DiscardedNormal),
             (3, DiscardedNormal),
@@ -539,6 +583,58 @@ mod tests {
             .map(|(i, s)| (S1[*i].to_string(), *s))
             .collect();
         assert_eq!(states(&feed), want);
+    }
+
+    #[test]
+    fn one_release_per_episode() {
+        let titles = [
+            "[ASW] Show A - 04 (1080p)",
+            "[SubsPlease] Show A - 04 (1080p)",
+            "[Judas] Show A - 04 (1080p)",
+            "[SubsPlease] Show B - 01 (1080p)",
+            "[Group] Unknown Show - 02 (1080p)",
+            "[Other] Unknown Show - 02 (1080p)",
+        ];
+        let select_all = [Filter {
+            action: FilterAction::Select,
+            conditions: vec![Condition::new(Element::FileTitle, Operator::NotEquals, "")],
+            match_mode: MatchMode::Any,
+            ..Filter::default()
+        }];
+        let l = lookup();
+        let items: Vec<TorrentItem> = titles
+            .iter()
+            .zip([Some(345), Some(1212), None, None, None, Some(1)])
+            .map(|(t, s)| TorrentItem {
+                seeders: s,
+                ..item(t)
+            })
+            .collect();
+        let ctx = ExamineContext {
+            anime: &l,
+            identifier: &ByTitle,
+            filters: &select_all,
+            filters_enabled: true,
+            archive: &ArchiveSet::default(),
+            debug_trace: true,
+            user: "",
+        };
+        let feed = examine(&items, &ctx);
+        let selected: Vec<&str> = feed
+            .iter()
+            .filter(|i| i.state == ItemState::Selected)
+            .map(|i| i.item.title.as_str())
+            .collect();
+        assert_eq!(
+            selected,
+            [titles[1], titles[3], titles[5]],
+            "most seeders per episode"
+        );
+        assert!(
+            feed.iter()
+                .filter(|i| i.state != ItemState::Selected)
+                .all(|i| i.state == ItemState::Blank)
+        );
     }
 
     #[test]

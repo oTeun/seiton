@@ -736,7 +736,8 @@ for the feed as a whole:
   7. if filters_enabled: run_filters(prefer=false)    // pass 1: discard + select filters, 8.6
   8. if filters_enabled: run_filters(prefer=true)     // pass 2: prefer filters
   9. filter_archived()                           // 7.7
- 10. stable_sort by ItemState::priority()        // Selected, Blank, DiscardedNormal, DiscardedInactive, DiscardedHidden
+ 10. select_one_per_episode()                    // 7.7a (Seiton)
+ 11. stable_sort by ItemState::priority()        // Selected, Blank, DiscardedNormal, DiscardedInactive, DiscardedHidden
 ```
 
 Passes 7-8: "Preferences have lower priority, so we need to handle other filters first in order to avoid discarding items that we actually want" (`T1` comment). When `filters_enabled` is false steps 7 and 8 are skipped entirely, so nothing is ever `Selected`; the archive step still runs.
@@ -792,6 +793,10 @@ When an item is identified and `is_valid_episode_number(high, media.episode_coun
 ### 7.7 Archive filter (`FeedFilterManager::FilterArchived`)
 
 After both filter passes: for each item not discarded, if `archive.contains(item.title)` (exact, case-sensitive title match) OR (`item.info_hash` and `archive.contains_hash(hash)` (D-15)) set `state = DiscardedNormal` (never Hide; archived items stay visible but unchecked). Because this runs after filters, an archived item that a Select filter had marked becomes discarded. Archive-discard bypasses `option` (Deactivate/Hide are filter-only).
+
+### 7.7a One selected release per episode (Seiton, #129)
+
+Taiga's weak prefer filters (8.7) only compare releases of the same group, so several groups' releases of one episode can all stay `Selected`. After the archive step, Selected items are grouped by (media id, else lowercased parsed title; `episode_range()`). Per group the item with the most seeders stays `Selected` (unknown seeders count as fewest, feed order breaks ties); the rest become `Blank` (unchecked, not discarded), with the trace note "Another release of this episode is selected". Items without an episode number (`episode_range().1 == 0`) are not grouped. Session marks (7.8) still apply afterwards, so the user can check a second release by hand.
 
 ### 7.8 Re-examination triggers
 

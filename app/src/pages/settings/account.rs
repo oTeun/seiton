@@ -23,7 +23,7 @@ use seiton_ui::typography::ui_size;
 use super::kit::Section;
 use crate::pages::history::describe_patch;
 use crate::shell::Shell;
-use crate::state::{AppState, OrLog};
+use crate::state::AppState;
 
 /// SET-ACC-01: AniList's sign-up page.
 const SIGNUP_URL: &str = "https://anilist.co/signup";
@@ -50,11 +50,10 @@ pub(super) fn sync_summary(state: &AppState) -> SyncSummary {
         0
     } else {
         state
-            .services
-            .store
-            .queue_list()
-            .map(|q| q.iter().filter(|i| i.last_error.is_some()).count())
-            .unwrap_or(0)
+            .queue
+            .iter()
+            .filter(|i| i.last_error.is_some())
+            .count()
     };
     SyncSummary {
         name: state.viewer.as_ref().map(|v| v.name.clone()),
@@ -74,22 +73,19 @@ fn pending_changes(state: &AppState, limit: usize) -> Vec<(String, String, Optio
     if state.queue_len == 0 {
         return Vec::new();
     }
-    let store = &state.services.store;
     let fmt = state.score_format();
-    store
-        .queue_list()
-        .or_log("the update queue")
-        .into_iter()
+    state
+        .queue
+        .iter()
         .take(limit)
         .map(|q| {
             let title = state
                 .row(q.anime_id)
                 .map(|r| r.title.to_string())
                 .or_else(|| {
-                    store
-                        .get_anime(q.anime_id)
-                        .or_log("the anime")
-                        .map(|a| state.title_of(&a).to_string())
+                    state
+                        .anime(q.anime_id)
+                        .map(|a| state.title_of(a).to_string())
                 })
                 .unwrap_or_else(|| format!("#{}", q.anime_id));
             let what = match q.action {
@@ -97,7 +93,7 @@ fn pending_changes(state: &AppState, limit: usize) -> Vec<(String, String, Optio
                 QueueAction::Add => format!("Add · {}", describe_patch(&q.patch, fmt)),
                 QueueAction::Update => describe_patch(&q.patch, fmt),
             };
-            (title, what, q.last_error)
+            (title, what, q.last_error.clone())
         })
         .collect()
 }
@@ -271,6 +267,16 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
+        let queued: Vec<_> = {
+            let state = self.state.read(cx);
+            state
+                .queue
+                .iter()
+                .take(PENDING_SHOWN)
+                .map(|q| q.anime_id)
+                .collect()
+        };
+        self.want_anime(queued, cx);
         let state = self.state.read(cx);
         let settings = state.settings.clone();
         let auth = state.auth.clone();

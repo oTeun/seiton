@@ -26,7 +26,7 @@ use super::play_menu::Confidence;
 use super::{empty_state, section_title};
 use crate::playing::Recognized;
 use crate::shell::Shell;
-use crate::state::{AppState, OrLog};
+use crate::state::AppState;
 
 /// How many matcher candidates the page lists (NP-12).
 const CANDIDATES: usize = 10;
@@ -172,13 +172,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = r.anime_id;
-        let anime = {
-            let state = self.state.read(cx);
-            state
-                .row(id)
-                .map(|row| row.anime.clone())
-                .or_else(|| state.services.store.get_anime(id).or_log("the anime"))
-        };
+        self.want_anime([id], cx);
+        let anime = self.state.read(cx).anime(id).cloned();
         let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
         let wash = anime.as_ref().and_then(|a| self.np_cover_wash(a, cx));
         let episode_title = self.np_episode_title(id, r.number, &p.name, cx);
@@ -396,11 +391,7 @@ impl Shell {
                 let (queued, next_file) = {
                     let state = self.state.read(cx);
                     (
-                        state
-                            .services
-                            .store
-                            .queue_item(id)
-                            .or_log("the update queue"),
+                        state.queue_item(id).cloned(),
                         state
                             .library
                             .as_ref()
@@ -551,6 +542,7 @@ impl Shell {
                     .child("No similar anime on your list. Try \"Search for more\"."),
             );
         }
+        self.want_anime(candidates.iter().map(|c| c.0), cx);
         for (i, (id, title, score)) in candidates.into_iter().enumerate() {
             let (anime, caption) = {
                 let state = self.state.read(cx);
@@ -567,10 +559,7 @@ impl Shell {
                         );
                         (Some(row.anime.clone()), status)
                     }
-                    None => (
-                        state.services.store.get_anime(id).or_log("the anime"),
-                        "Not on your list".to_string(),
-                    ),
+                    None => (state.anime(id).cloned(), "Not on your list".to_string()),
                 }
             };
             let format = anime

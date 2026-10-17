@@ -27,6 +27,8 @@ mod torrents_filters;
 
 pub(crate) use anime_item::{Collection, Step};
 
+use std::collections::HashSet;
+
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
@@ -80,6 +82,8 @@ pub struct PageState {
     pub views: collection::Views,
     /// The Tags filter's field (#111).
     pub tag_input: Entity<InputState>,
+    /// Off-list anime being read for `AppState::off_list` (#125).
+    pub anime_loading: HashSet<AnimeId>,
 }
 
 impl PageState {
@@ -103,6 +107,7 @@ impl PageState {
             items: Default::default(),
             views: Default::default(),
             tag_input: collection::tag_field(window, cx),
+            anime_loading: HashSet::new(),
         }
     }
 }
@@ -354,6 +359,55 @@ impl Shell {
             Page::Anime(id) => self.anime_page_opened(id, window, cx),
             Page::Settings => self.load_settings_fields(window, cx),
         }
+    }
+
+    /// Make sure `AppState::anime` knows these anime: ids neither on the list nor cached yet
+    /// are read off the UI thread, then the page draws again. Safe to call while rendering
+    /// (#125: no store reads in render paths).
+    pub(crate) fn want_anime(
+        &mut self,
+        ids: impl IntoIterator<Item = AnimeId>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.read(cx);
+        let loading = &mut self.pages.anime_loading;
+        let missing: Vec<AnimeId> = ids
+            .into_iter()
+            .filter(|&id| {
+                state.row(id).is_none() && !state.off_list.contains_key(&id) && loading.insert(id)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let store = state.services.store.clone();
+        let read = cx.background_spawn(async move {
+            // A failed read caches nothing, so the next render asks again.
+            let found = store
+                .get_animes(&missing)
+                .inspect_err(|e| tracing::warn!("could not read the anime: {e}"))
+                .ok();
+            (missing, found)
+        });
+        cx.spawn(async move |this, cx| {
+            let (ids, found) = read.await;
+            let _ = this.update(cx, |this, cx| {
+                for id in &ids {
+                    this.pages.anime_loading.remove(id);
+                }
+                let Some(found) = found else { return };
+                this.state.update(cx, |s, cx| {
+                    for id in ids {
+                        s.off_list.insert(id, None);
+                    }
+                    for a in found {
+                        s.off_list.insert(a.id, Some(a));
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     /// Enter in the global search box: on the Search page run the query (an empty box browses
@@ -774,6 +828,7 @@ impl Shell {
                 if let Err(e) = s.services.store.history_clear() {
                     s.flash(format!("Could not clear history: {e}"), true);
                 }
+                s.refresh_log();
                 s.data_version += 1;
                 cx.notify();
             }),

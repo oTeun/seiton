@@ -652,11 +652,7 @@ impl Shell {
                 );
         };
         let fmt = state.score_format();
-        let queued = state
-            .services
-            .store
-            .queue_item(id)
-            .or_log("the update queue");
+        let queued = state.queue_item(id).cloned();
         let now = AppState::now();
         let group = row.entry.status.group();
         let status_open = self.select_open == Some("anime-status");

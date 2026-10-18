@@ -25,10 +25,9 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      issues: read
-      pull-requests: write
       # The skill checks the PR against its linked issue.
       issues: read
+      pull-requests: write
     env:
       CARGO_TERM_COLOR: never
       # Outside the checkout and shared with the builds in ~/seiton; sccache (~/.cargo/config.toml)

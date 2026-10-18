@@ -1,7 +1,9 @@
 name: Claude review
 
-# Reviews every non-draft pull request with Claude Code and posts one review: inline comments on
-# the changed lines plus a summary with a verdict. Runs on the self-hosted VPS runner (label
+# Reviews every non-draft pull request with Claude Code and posts one GitHub review per run
+# (event COMMENT): a summary with a verdict plus inline comments on the changed lines. Claude only
+# writes the review to a file; the "Post review" step submits it, so no markdown has to pass
+# through Claude's shell permissions. Runs on the self-hosted VPS runner (label
 # `seiton-review`, CONTRIBUTING.md "PR reviews"), so it uses no Actions minutes, the `claude`
 # login already on that machine (no secret here) and a target dir that stays warm between runs.
 #
@@ -44,9 +46,16 @@ jobs:
 
       # The review method is the pr-review skill in .claude/skills/pr-review (loaded from the
       # checkout). This prompt only adds what is specific to Seiton and to running unattended.
+      # acceptEdits lets Claude write files in the throwaway checkout and in the runner's temp dir
+      # (for review.json) without a prompt nobody could answer.
       - name: Review
         run: |
-          claude -p --model sonnet --allowedTools \
+          # The runner context is not available in job-level env, so pass the path on here.
+          REVIEW_FILE="$RUNNER_TEMP/review.json"
+          echo "REVIEW_FILE=$REVIEW_FILE" >> "$GITHUB_ENV"
+          rm -f "$REVIEW_FILE"
+          claude -p --model sonnet --permission-mode acceptEdits --add-dir "$RUNNER_TEMP" \
+            --allowedTools \
             "Skill" "Read" "Grep" "Glob" \
             "Bash(gh pr view:*)" "Bash(gh pr diff:*)" "Bash(gh api:*)" \
             "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" \
@@ -57,14 +66,20 @@ jobs:
           Context for this run:
 
           - You run unattended in GitHub Actions on a self-hosted VPS. Nobody can answer questions;
-            finish the review and post it. The PR's head commit $HEAD_SHA is checked out in the
-            current directory (shallow: use gh api repos/$REPO/compare/<old>...<new> to diff
-            against an earlier reviewed SHA). Read the PR with gh pr view $PR --json ... and
-            gh pr diff $PR; plain gh pr view fails on this machine.
-          - Posting: inline comments as one review with gh api repos/$REPO/pulls/$PR/reviews,
-            event COMMENT, commit_id $HEAD_SHA (pass the JSON with --input - and a heredoc). The
-            summary is an issue comment; find an earlier one of yours (author github-actions[bot],
-            starting with "## PR review") and PATCH it in place, otherwise create it.
+            finish the review. The PR's head commit $HEAD_SHA is checked out in the current
+            directory (shallow: use gh api repos/$REPO/compare/<old>...<new> to diff against an
+            earlier reviewed SHA). Read the PR with gh pr view $PR --json ... and gh pr diff $PR;
+            plain gh pr view fails on this machine. Your earlier reviews are the ones by
+            github-actions[bot] in gh api repos/$REPO/pulls/$PR/reviews (and their inline comments
+            in .../pulls/$PR/comments); their commit_id is the SHA you last reviewed.
+          - Posting: do NOT post anything to GitHub yourself (no POST/PATCH/PUT with gh api). Write
+            the review with the Write tool to $REVIEW_FILE as JSON:
+              {"body": "<the summary, markdown>",
+               "comments": [{"path": "crates/x/src/y.rs", "line": 42, "side": "RIGHT",
+                             "body": "<inline comment, markdown>"}]}
+            Add "start_line" (and "start_side": "RIGHT") for a multi-line range. Every line must be
+            a line of the diff, on the head side. The workflow submits it as one review with event
+            COMMENT on commit $HEAD_SHA. Writing that file is the last thing you do.
           - Seiton is an offline-first desktop anime tracker in Rust: GPUI app in app/, library
             crates under crates/. AGENTS.md holds the repo rules; check docs/ARCHITECTURE.md and
             docs/FEATURES.md when a change touches crate boundaries or a feature id. Breaking any
@@ -89,6 +104,29 @@ jobs:
             crates the PR touches). This machine has two cores: build only what a finding needs,
             and say in the summary which checks you ran and their result.
           EOF
+
+      # One review per run. If GitHub rejects an inline comment (a line outside the diff), post
+      # the summary alone with the inline comments folded into it, so the review is never lost.
+      - name: Post review
+        run: |
+          if [ ! -s "$REVIEW_FILE" ] || ! jq -e '.body | type == "string"' "$REVIEW_FILE" > /dev/null; then
+            echo "::error::Claude did not write a valid $REVIEW_FILE"; exit 1
+          fi
+          payload="$RUNNER_TEMP/review-payload.json"
+          jq --arg sha "$HEAD_SHA" \
+            '{commit_id: $sha, event: "COMMENT", body: .body, comments: (.comments // [])}' \
+            "$REVIEW_FILE" > "$payload"
+          if gh api "repos/$REPO/pulls/$PR/reviews" --input "$payload" --jq .html_url; then
+            exit 0
+          fi
+          echo "::warning::GitHub rejected the inline comments; posting them inside the summary"
+          jq --arg sha "$HEAD_SHA" '{commit_id: $sha, event: "COMMENT", body: (.body +
+              (if (.comments // []) == [] then "" else
+                "\n\n### Inline comments\n\n" + ([.comments[] |
+                  "**`\(.path):\(.start_line // .line)\(if .start_line then "-\(.line)" else "" end)`**\n\n\(.body)"]
+                  | join("\n\n---\n\n"))
+              end))}' "$REVIEW_FILE" > "$payload"
+          gh api "repos/$REPO/pulls/$PR/reviews" --input "$payload" --jq .html_url
 
       # Cargo replaces a workspace crate's artifacts in place, but old dependency versions and
       # toolchains pile up. Past the cap, start over; sccache (capped at 6 GB) makes the next

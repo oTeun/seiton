@@ -871,7 +871,8 @@ fn hero_frame(
     ident: Div,
     panel: Div,
 ) -> Div {
-    let bg = theme.panel();
+    // Opaque scrim for legibility; `faded_out` handles a translucent page (#137).
+    let bg = theme.bg;
     div()
         .relative()
         .flex()

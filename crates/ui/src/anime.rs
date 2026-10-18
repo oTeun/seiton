@@ -245,7 +245,7 @@ pub fn playing_badge(theme: &Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(Icon::Play).size(px(11.0)).text_color(gpui::white()))
+        .child(icon(Icon::Play).size(px(11.0)).text_color(theme.on_accent))
 }
 
 /// LIST-11 progress bar: filled = watched, outlined = in the library, grey = aired (the

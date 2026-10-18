@@ -39,7 +39,6 @@ jobs:
       REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      REVIEW_FILE: ${{ runner.temp }}/review.json
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,6 +50,9 @@ jobs:
       # (for review.json) without a prompt nobody could answer.
       - name: Review
         run: |
+          # The runner context is not available in job-level env, so pass the path on here.
+          REVIEW_FILE="$RUNNER_TEMP/review.json"
+          echo "REVIEW_FILE=$REVIEW_FILE" >> "$GITHUB_ENV"
           rm -f "$REVIEW_FILE"
           claude -p --model sonnet --permission-mode acceptEdits --add-dir "$RUNNER_TEMP" \
             --allowedTools \

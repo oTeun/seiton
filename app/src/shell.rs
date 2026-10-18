@@ -381,7 +381,8 @@ impl Render for Shell {
                 )
             });
 
-        // The content card is inset from the window edge and floats over glass.
+        // The content card is inset from the window edge and floats over glass; frosted, the
+        // glass shows through it too (#137).
         let card = div()
             .flex_1()
             .min_h_0()
@@ -389,7 +390,7 @@ impl Render for Shell {
             .rounded(px(layout::PANEL_RADIUS))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.bg)
+            .bg(theme.panel())
             .child(self.render_page(window, cx));
 
         let main = div()

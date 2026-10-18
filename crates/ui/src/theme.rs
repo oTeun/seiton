@@ -397,16 +397,7 @@ impl Theme {
         1.0
     };
 
-    /// Content-panel translucency over the shell glass: 0.40 where the window is
-    /// blurred (Windows/macOS), opaque on Linux like the shell itself.
-    pub const PANEL_ALPHA: f32 = if cfg!(any(target_os = "macos", target_os = "windows")) {
-        Self::BLURRED_PANEL_ALPHA
-    } else {
-        1.0
-    };
-
     const BLURRED_GLASS_ALPHA: f32 = 0.80;
-    const BLURRED_PANEL_ALPHA: f32 = 0.40;
 
     /// Zeron Dark with the default indigo accent and frost.
     pub fn dark() -> Self {
@@ -572,7 +563,25 @@ impl Theme {
     pub fn panel(&self) -> Hsla {
         match self.surface_style {
             Surface::Opaque => self.bg,
-            Surface::Frosted => self.bg.opacity(Self::PANEL_ALPHA),
+            Surface::Frosted => self.bg.opacity(self.panel_alpha()),
+        }
+    }
+
+    /// Content-panel translucency over the shell glass where the window is blurred
+    /// (Windows/macOS); opaque on Linux like the shell itself.
+    fn panel_alpha(&self) -> f32 {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            self.blurred_panel_alpha()
+        } else {
+            1.0
+        }
+    }
+
+    /// Light keeps a little more coverage so muted text holds 4.5:1 over a dark desktop.
+    fn blurred_panel_alpha(&self) -> f32 {
+        match self.appearance {
+            Appearance::Dark => 0.40,
+            Appearance::Light => 0.45,
         }
     }
 
@@ -1050,22 +1059,24 @@ mod tests {
     fn frosted_panel_stays_legible_over_any_backdrop() {
         // The card composites over the shell glass over the blurred desktop. Uses the
         // Windows/macOS alphas so the check also means something on Linux.
-        for appearance in [Appearance::Dark, Appearance::Light] {
-            for accent in AccentColor::ALL {
-                let t = Theme::new(appearance, accent, Surface::Frosted);
-                for desktop in [hsla(0.0, 0.0, 0.0, 1.0), hsla(0.0, 0.0, 1.0, 1.0)] {
-                    let shell = over(t.surface.opacity(Theme::BLURRED_GLASS_ALPHA), desktop);
-                    let card = over(t.bg.opacity(Theme::BLURRED_PANEL_ALPHA), shell);
-                    let tag = format!("{appearance:?} {accent:?} over {}", desktop.l);
-                    assert!(contrast(t.text, card) >= 7.0, "{tag} text");
-                    assert!(contrast(t.text_muted, card) >= 4.5, "{tag} muted");
-                    assert!(contrast(t.accent, card) >= 3.0, "{tag} accent");
-                    // The card still reads as the content panel against the sidebar.
-                    let lum = |c: Hsla| gpui::Rgba::from(c).r;
-                    match appearance {
-                        Appearance::Dark => assert!(lum(card) <= lum(shell), "{tag} darker"),
-                        Appearance::Light => assert!(lum(card) >= lum(shell), "{tag} whiter"),
-                    }
+        let black = hsla(0.0, 0.0, 0.0, 1.0);
+        // Contrast against black orders colours by luminance.
+        let lum = |c: Hsla| contrast(c, black);
+        for t in all_themes(Surface::Frosted) {
+            for desktop in [black, hsla(0.0, 0.0, 1.0, 1.0)] {
+                let shell = over(t.surface.opacity(Theme::BLURRED_GLASS_ALPHA), desktop);
+                let card = over(t.bg.opacity(t.blurred_panel_alpha()), shell);
+                let id = format!(
+                    "{:?} {:?} {:?} over {}",
+                    t.appearance, t.accent_color, t.tint, desktop.l
+                );
+                assert!(contrast(t.text, card) >= 7.0, "{id} text");
+                assert!(contrast(t.text_muted, card) >= 4.5, "{id} muted");
+                assert!(contrast(t.accent, card) >= 3.0, "{id} accent");
+                // The card still reads as the content panel against the sidebar.
+                match t.appearance {
+                    Appearance::Dark => assert!(lum(card) <= lum(shell), "{id} darker"),
+                    Appearance::Light => assert!(lum(card) >= lum(shell), "{id} whiter"),
                 }
             }
         }

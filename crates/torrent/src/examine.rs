@@ -2,7 +2,7 @@
 //! two filter passes, apply the archive and sort by state. Pure and re-runnable on cached
 //! items.
 
-use crate::filter::{EvalCtx, Filter, run_filters};
+use crate::filter::{EvalCtx, Filter, prefer_score, run_filters};
 use crate::model::{
     AnimeLookup, ArchiveLookup, ExaminedItem, FilterTrace, ItemState, MediaId, ParsedRelease,
     TorrentCategory, TorrentItem,
@@ -11,7 +11,7 @@ use seiton_core::{Anime, AnimeUserSettings, FuzzyDate};
 use seiton_matching::{
     EpisodeData, Hydration, Hydrator, LocalFile, MatchMedia, Matcher, MediaContainer,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// Anime types that are never episodes (7.4).
@@ -307,15 +307,16 @@ pub fn refilter(feed: &mut [ExaminedItem], ctx: &ExamineContext<'_>) {
             .and_then(|id| ctx.anime.anime(id))
             .is_some_and(|a| it.episode_range().1 > a.last_watched);
     }
+    let ectx = EvalCtx {
+        lookup: ctx.anime,
+        user: ctx.user,
+    };
     if ctx.filters_enabled {
-        let ectx = EvalCtx {
-            lookup: ctx.anime,
-            user: ctx.user,
-        };
         run_filters(feed, ctx.filters, false, &ectx, ctx.debug_trace);
         run_filters(feed, ctx.filters, true, &ectx, ctx.debug_trace);
     }
     filter_archived(feed, ctx.archive, ctx.debug_trace);
+    select_one_per_episode(feed, ctx.filters, &ectx, ctx.debug_trace);
     feed.sort_by_key(|i| i.state.priority());
 }
 
@@ -342,6 +343,56 @@ pub fn filter_archived(feed: &mut [ExaminedItem], archive: &dyn ArchiveLookup, t
                     note: "Archived".into(),
                 });
             }
+        }
+    }
+}
+
+/// Keep one selected release per episode (7.7a): prefer filters only compare releases of the
+/// same group (8.7), so other groups' releases of an episode stayed selected next to it. The one
+/// matching the most prefer filters stays selected, then the one with the most seeders (feed
+/// order breaks ties); the others go back to unchecked. Items without an episode number are left
+/// alone, and a batch only groups with releases of the same range.
+pub fn select_one_per_episode(
+    feed: &mut [ExaminedItem],
+    filters: &[Filter],
+    ctx: &EvalCtx<'_>,
+    trace: bool,
+) {
+    // (media id, else lowercased parsed title; episode range)
+    type EpisodeKey = (Result<MediaId, String>, (u32, u32));
+    let mut best: HashMap<EpisodeKey, (usize, (usize, Option<u32>))> = HashMap::new();
+    for (i, it) in feed.iter().enumerate() {
+        let range = it.episode_range();
+        if it.state != ItemState::Selected || range.1 == 0 {
+            continue;
+        }
+        let ident = match it.media_id {
+            Some(m) if m.0 > 0 => Ok(m),
+            _ => Err(it.parsed.title.to_ascii_lowercase()),
+        };
+        let rank = (prefer_score(filters, it, ctx), it.item.seeders);
+        best.entry((ident, range))
+            .and_modify(|b| {
+                if rank > b.1 {
+                    *b = (i, rank);
+                }
+            })
+            .or_insert((i, rank));
+    }
+    let keep: HashSet<usize> = best.into_values().map(|(i, _)| i).collect();
+    for (i, it) in feed.iter_mut().enumerate() {
+        if it.state != ItemState::Selected || it.episode_range().1 == 0 || keep.contains(&i) {
+            continue;
+        }
+        it.state = ItemState::Blank;
+        if trace {
+            it.trace.push(FilterTrace {
+                filter_id: 0,
+                filter_name: String::new(),
+                matched: true,
+                resulting_state: it.state,
+                note: "Another release of this episode is selected".into(),
+            });
         }
     }
 }
@@ -526,8 +577,8 @@ mod tests {
         let feed = run(&S1, &default_filters(), &ArchiveSet::default(), true);
         let expect = [
             (0, Selected),
-            (1, Selected),
             (4, Selected),
+            (1, Blank),
             (7, Blank),
             (2, DiscardedNormal),
             (3, DiscardedNormal),
@@ -539,6 +590,91 @@ mod tests {
             .map(|(i, s)| (S1[*i].to_string(), *s))
             .collect();
         assert_eq!(states(&feed), want);
+    }
+
+    /// Examines `items` (title, seeders) with a Select-everything filter plus `extra`, and
+    /// returns the selected titles.
+    fn selected_with(items: &[(&str, Option<u32>)], extra: Vec<Filter>) -> Vec<String> {
+        let mut filters = vec![Filter {
+            action: FilterAction::Select,
+            conditions: vec![Condition::new(Element::FileTitle, Operator::NotEquals, "")],
+            match_mode: MatchMode::Any,
+            ..Filter::default()
+        }];
+        filters.extend(extra);
+        let l = lookup();
+        let items: Vec<TorrentItem> = items
+            .iter()
+            .map(|&(t, s)| TorrentItem {
+                seeders: s,
+                ..item(t)
+            })
+            .collect();
+        let ctx = ExamineContext {
+            anime: &l,
+            identifier: &ByTitle,
+            filters: &filters,
+            filters_enabled: true,
+            archive: &ArchiveSet::default(),
+            debug_trace: true,
+            user: "",
+        };
+        let feed = examine(&items, &ctx);
+        assert!(
+            feed.iter()
+                .filter(|i| i.state != ItemState::Selected)
+                .all(|i| i.state == ItemState::Blank)
+        );
+        feed.iter()
+            .filter(|i| i.state == ItemState::Selected)
+            .map(|i| i.item.title.clone())
+            .collect()
+    }
+
+    #[test]
+    fn one_release_per_episode() {
+        let items = [
+            ("[ASW] Show A - 04 (1080p)", Some(345)),
+            ("[SubsPlease] Show A - 04 (1080p)", Some(1212)),
+            ("[Judas] Show A - 04 (1080p)", None),
+            ("[SubsPlease] Show B - 01 (1080p)", None),
+            ("[Group] Unknown Show - 02 (1080p)", None),
+            ("[Other] Unknown Show - 02 (1080p)", Some(1)),
+            ("[Group] Show A (1080p)", None),
+            ("[Batch] Show A - 01-12 (1080p)", None),
+        ];
+        let t = |i: usize| items[i].0.to_string();
+        // Most seeders per episode; no episode number and batches are not grouped.
+        assert_eq!(
+            selected_with(&items, vec![]),
+            [t(1), t(3), t(5), t(6), t(7)]
+        );
+    }
+
+    #[test]
+    fn one_release_per_episode_follows_prefer_filters() {
+        let preset = |name: &str| {
+            presets()
+                .into_iter()
+                .find(|p| p.filter.name == name)
+                .unwrap()
+                .filter
+        };
+        let high_res = preset("Prefer high-resolution files");
+        let new_versions = preset("Prefer new versions");
+        let items = [
+            ("[SubsPlease] Show A - 04 (720p)", Some(500)),
+            ("[ASW] Show A - 04 (1080p)", Some(5)),
+            ("[Erai-raws] Show B - 01 (1080p)", Some(500)),
+            ("[Judas] Show B - 01v2 (1080p)", Some(5)),
+        ];
+        let t = |i: usize| items[i].0.to_string();
+        assert_eq!(
+            selected_with(&items, vec![high_res, new_versions]),
+            [t(1), t(3)]
+        );
+        // Without prefer filters, seeders decide.
+        assert_eq!(selected_with(&items, vec![]), [t(0), t(2)]);
     }
 
     #[test]

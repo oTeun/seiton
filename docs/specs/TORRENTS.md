@@ -736,7 +736,8 @@ for the feed as a whole:
   7. if filters_enabled: run_filters(prefer=false)    // pass 1: discard + select filters, 8.6
   8. if filters_enabled: run_filters(prefer=true)     // pass 2: prefer filters
   9. filter_archived()                           // 7.7
- 10. stable_sort by ItemState::priority()        // Selected, Blank, DiscardedNormal, DiscardedInactive, DiscardedHidden
+ 10. select_one_per_episode()                    // 7.7a (Seiton)
+ 11. stable_sort by ItemState::priority()        // Selected, Blank, DiscardedNormal, DiscardedInactive, DiscardedHidden
 ```
 
 Passes 7-8: "Preferences have lower priority, so we need to handle other filters first in order to avoid discarding items that we actually want" (`T1` comment). When `filters_enabled` is false steps 7 and 8 are skipped entirely, so nothing is ever `Selected`; the archive step still runs.
@@ -793,9 +794,13 @@ When an item is identified and `is_valid_episode_number(high, media.episode_coun
 
 After both filter passes: for each item not discarded, if `archive.contains(item.title)` (exact, case-sensitive title match) OR (`item.info_hash` and `archive.contains_hash(hash)` (D-15)) set `state = DiscardedNormal` (never Hide; archived items stay visible but unchecked). Because this runs after filters, an archived item that a Select filter had marked becomes discarded. Archive-discard bypasses `option` (Deactivate/Hide are filter-only).
 
+### 7.7a One selected release per episode (Seiton, #129)
+
+Taiga's weak prefer filters (8.7) only compare releases of the same group, so several groups' releases of one episode can all stay `Selected`. After the archive step, Selected items are grouped by (media id, else lowercased parsed title; `episode_range()`). Per group the item matching the most enabled prefer filters stays `Selected` (`prefer_score`: same scope rule as 8.7, so "Prefer high-resolution files" and "Prefer new versions" keep their intent across groups), then the one with the most seeders (unknown seeders count as fewest), and feed order breaks ties; the rest become `Blank` (unchecked, not discarded), with the trace note "Another release of this episode is selected". Items without an episode number (`episode_range().1 == 0`) are not grouped. The key is the exact range, so a batch (`01-12`) only groups with releases of the same range, never with a single episode it covers. An identified item and an unidentified one never share a key. Session marks (7.8) still apply afterwards, so the user can check a second release by hand.
+
 ### 7.8 Re-examination triggers
 
-Re-run steps 1-10 over the current raw items (no network) when: filters, filter enabled flag or presets change; the anime list or watched progress changes (marks refresh: MarkNewEpisodes, `my_status`, `last_watched`, `is_episode_available`); library index changes (episode availability); archive changes via Clear; identification cache invalidates. Keep user marks: after re-examine, restore session marks (`Mark` overrides) for items whose `ItemKey` survives; new state computed by filters is the default.
+Re-run steps 1-11 over the current raw items (no network) when: filters, filter enabled flag or presets change; the anime list or watched progress changes (marks refresh: MarkNewEpisodes, `my_status`, `last_watched`, `is_episode_available`); library index changes (episode availability); archive changes via Clear; identification cache invalidates. Keep user marks: after re-examine, restore session marks (`Mark` overrides) for items whose `ItemKey` survives; new state computed by filters is the default.
 
 ---
 
@@ -2292,7 +2297,7 @@ Fields: `title=Show A`, `episode=4`, `total=`(empty), `group=SubsPlease`. Rows: 
 |---|---|
 | `base/rss.cpp`: `ParseChannel`, `ParseItem`, `ParseDocument` (item validity, entity decode, namespace elements) | 5.3 |
 | `track/feed.h/.cpp`: `FeedItemState`, `Discard(option)`, `IsDiscarded` | 3.1, 8.2 |
-| `track/feed.cpp`: `operator<` (state priority `{1,2,3,4,0}`) | 7.2 step 10, 9.2 |
+| `track/feed.cpp`: `operator<` (state priority `{1,2,3,4,0}`) | 7.2 step 11, 9.2 |
 | `track/feed.cpp`: `operator==` (guid/link/title) | 5.7, 8.7 |
 | `track/feed.cpp`: `TorrentCategory`, `GetTorrentCategory`, `TranslateTorrentCategory` | 3.1, 7.4, 8.3 |
 | `track/feed.cpp`: `Feed::GetDataPath`, `Load()`, `Load(data)`, `TidyFeedItemDescription` | 6.4, 5.3, 5.5 |

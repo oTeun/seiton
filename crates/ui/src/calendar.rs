@@ -140,7 +140,7 @@ fn cell(theme: &Theme, label: impl Into<SharedString>, selected: bool, current: 
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .when(selected, |el| {
-            el.bg(theme.accent)
+            el.bg(theme.accent_strong)
                 .text_color(theme.on_accent)
                 .font_weight(gpui::FontWeight::MEDIUM)
         })

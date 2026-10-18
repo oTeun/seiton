@@ -123,44 +123,100 @@ impl AccentColor {
         }
     }
 
-    /// (primary, strong) accent pair, authored per appearance in oklch. Light uses the
-    /// 600-level sibling for both so accent text keeps its contrast on white.
+    /// (primary, strong) accent pair for an appearance; see [`AccentColor::tones`].
     pub fn pair(self, appearance: Appearance) -> (Hsla, Hsla) {
-        let (dark, strong, light) = match self {
-            Self::Zeron => (
-                (0.673, 0.182, 276.935),
-                (0.585, 0.233, 277.117),
-                (0.511, 0.262, 276.966),
-            ),
-            Self::Orange => ((0.75, 0.18, 55.0), (0.54, 0.19, 55.0), (0.50, 0.19, 55.0)),
-            Self::Amber => ((0.80, 0.17, 84.0), (0.52, 0.14, 84.0), (0.48, 0.14, 84.0)),
-            Self::Green => (
-                (0.75, 0.17, 150.0),
-                (0.50, 0.15, 150.0),
-                (0.46, 0.14, 150.0),
-            ),
-            Self::Cyan => (
-                (0.76, 0.13, 205.0),
-                (0.49, 0.12, 205.0),
-                (0.45, 0.11, 205.0),
-            ),
-            Self::Blue => (
-                (0.70, 0.17, 255.0),
-                (0.50, 0.20, 255.0),
-                (0.47, 0.21, 255.0),
-            ),
-            Self::Pink => (
-                (0.72, 0.18, 350.0),
-                (0.51, 0.20, 350.0),
-                (0.48, 0.20, 350.0),
-            ),
-        };
-        let c = |(l, c, h): (f32, f32, f32)| oklch(l, c, h);
+        let tones = self.tones(appearance);
+        (tones.text, tones.fill)
+    }
+
+    /// The accent's tones, authored in oklch (#138). Every tone is inside the sRGB gamut
+    /// (clipped tones drift in hue and go muddy), and each one is as saturated as its
+    /// contrast target allows:
+    ///
+    /// - `text` (links, icons, focus ring) keeps 4.5:1 on the shell and panel.
+    /// - `fill` (selected chips, checks, bars) keeps 4.5:1 with `on_fill`. Hues whose
+    ///   gamut cusp is light (orange, amber, green, cyan) are only vivid as light tones,
+    ///   so in dark mode they get a bright fill with dark text, like Radix Colors' step 9.
+    ///   Light mode needs fills that stand off a pale page, so there `fill` is the deep
+    ///   `text` tone with white text.
+    pub fn tones(self, appearance: Appearance) -> AccentTones {
+        let ([dark, strong, light], dark_ink) = self.authored();
+        let c = |(l, c, h): Lch| oklch(l, c, h);
+        let white = neutral(0.985);
         match appearance {
-            Appearance::Dark => (c(dark), c(strong)),
-            Appearance::Light => (c(light), c(light)),
+            Appearance::Dark => AccentTones {
+                text: c(dark),
+                fill: c(strong),
+                on_fill: if dark_ink { neutral(0.18) } else { white },
+            },
+            Appearance::Light => AccentTones {
+                text: c(light),
+                fill: c(light),
+                on_fill: white,
+            },
         }
     }
+
+    /// The authored oklch tones: [dark text, dark fill, light text and fill], and whether
+    /// the dark fill takes dark text.
+    fn authored(self) -> ([Lch; 3], bool) {
+        let (dark, strong, dark_ink, light) = match self {
+            Self::Zeron => (
+                (0.673, 0.172, 276.935),
+                (0.565, 0.235, 277.117),
+                false,
+                (0.511, 0.262, 276.966),
+            ),
+            Self::Orange => (
+                (0.72, 0.17, 48.0),
+                (0.72, 0.17, 48.0),
+                true,
+                (0.49, 0.125, 48.0),
+            ),
+            Self::Amber => (
+                (0.78, 0.15, 78.0),
+                (0.78, 0.15, 78.0),
+                true,
+                (0.49, 0.095, 75.0),
+            ),
+            Self::Green => (
+                (0.74, 0.17, 152.0),
+                (0.74, 0.17, 152.0),
+                true,
+                (0.47, 0.12, 152.0),
+            ),
+            Self::Cyan => (
+                (0.76, 0.125, 212.0),
+                (0.76, 0.125, 212.0),
+                true,
+                (0.475, 0.078, 212.0),
+            ),
+            Self::Blue => (
+                (0.70, 0.15, 258.0),
+                (0.56, 0.19, 258.0),
+                false,
+                (0.49, 0.17, 258.0),
+            ),
+            Self::Pink => (
+                (0.72, 0.175, 352.0),
+                (0.585, 0.22, 352.0),
+                false,
+                (0.51, 0.195, 352.0),
+            ),
+        };
+        ([dark, strong, light], dark_ink)
+    }
+}
+
+/// An oklch triple (L 0..1, C, H degrees).
+type Lch = (f32, f32, f32);
+
+/// An accent's tones for one appearance (see [`AccentColor::tones`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AccentTones {
+    pub text: Hsla,
+    pub fill: Hsla,
+    pub on_fill: Hsla,
 }
 
 /// Frosted glass or opaque surfaces (UI-17).
@@ -171,6 +227,80 @@ pub enum Surface {
     Opaque,
 }
 
+/// Paper tone of the light theme (#138): a low-chroma hue the light neutrals are mixed
+/// with. Dark mode ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Tint {
+    /// Warm cream.
+    #[default]
+    Paper,
+    /// Achromatic.
+    Grey,
+    Indigo,
+    Orange,
+    Amber,
+    Green,
+    Cyan,
+    Blue,
+    Pink,
+}
+
+impl Tint {
+    pub const ALL: [Self; 9] = [
+        Self::Paper,
+        Self::Grey,
+        Self::Indigo,
+        Self::Orange,
+        Self::Amber,
+        Self::Green,
+        Self::Cyan,
+        Self::Blue,
+        Self::Pink,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Paper => "Paper",
+            Self::Grey => "Grey",
+            Self::Indigo => "Indigo",
+            Self::Orange => "Orange",
+            Self::Amber => "Amber",
+            Self::Green => "Green",
+            Self::Cyan => "Cyan",
+            Self::Blue => "Blue",
+            Self::Pink => "Pink",
+        }
+    }
+
+    /// (hue degrees, chroma of the content card). Amber needs more chroma than the
+    /// others to read as butter rather than Paper's cream.
+    fn hue_chroma(self) -> (f32, f32) {
+        match self {
+            Self::Paper => (80.0, 0.014),
+            Self::Grey => (0.0, 0.0),
+            Self::Indigo => (277.0, 0.016),
+            Self::Orange => (48.0, 0.018),
+            Self::Amber => (88.0, 0.026),
+            Self::Green => (150.0, 0.016),
+            Self::Cyan => (212.0, 0.014),
+            Self::Blue => (255.0, 0.016),
+            Self::Pink => (352.0, 0.016),
+        }
+    }
+
+    /// A light-theme neutral at oklch lightness `l`, carrying `chroma_scale` times the
+    /// tint's chroma (the shell takes a little more, text a little less).
+    pub fn tone(self, l: f32, chroma_scale: f32) -> Hsla {
+        let (h, c) = self.hue_chroma();
+        oklch(l, c * chroma_scale, h)
+    }
+
+    /// The tint at swatch strength, for the settings picker.
+    pub fn swatch(self) -> Hsla {
+        self.tone(0.86, 3.0)
+    }
+}
+
 /// The colour tokens. Installed with [`Theme::install`], read anywhere with
 /// [`Theme::of`].
 #[derive(Clone, Debug)]
@@ -178,6 +308,8 @@ pub struct Theme {
     pub appearance: Appearance,
     pub accent_color: AccentColor,
     pub surface_style: Surface,
+    /// Paper tone of the light palette.
+    pub tint: Tint,
     /// Main panel (the content card).
     pub bg: Hsla,
     /// Shell / sidebar tone.
@@ -204,10 +336,13 @@ pub struct Theme {
     pub on_solid: Hsla,
     /// Toggle-switch thumb.
     pub thumb: Hsla,
+    /// Accent text, icons and rings.
     pub accent: Hsla,
+    /// Accent fill; put text on it in `on_accent`.
     pub accent_strong: Hsla,
     pub accent_wash: Hsla,
     pub selection: Hsla,
+    /// Text on `accent_strong` (not on `accent`, which can be lighter in dark mode).
     pub on_accent: Hsla,
     /// Text caret in inputs.
     pub caret: Hsla,
@@ -264,22 +399,43 @@ impl Theme {
 
     /// Zeron Dark with the default indigo accent and frost.
     pub fn dark() -> Self {
-        Self::new(Appearance::Dark, AccentColor::Zeron, Surface::Frosted)
+        Self::new(
+            Appearance::Dark,
+            AccentColor::Zeron,
+            Surface::Frosted,
+            Tint::Paper,
+        )
     }
 
-    /// Zeron Light with the default indigo accent and frost.
+    /// Light with the default indigo accent, frost and paper tint.
     pub fn light() -> Self {
-        Self::new(Appearance::Light, AccentColor::Zeron, Surface::Frosted)
+        Self::new(
+            Appearance::Light,
+            AccentColor::Zeron,
+            Surface::Frosted,
+            Tint::Paper,
+        )
     }
 
-    /// Build the palette for an appearance, accent and surface preference.
-    pub fn new(appearance: Appearance, accent_color: AccentColor, surface_style: Surface) -> Self {
-        let (accent, accent_strong) = accent_color.pair(appearance);
+    /// Build the palette for an appearance, accent, surface preference and (light-only)
+    /// tint.
+    pub fn new(
+        appearance: Appearance,
+        accent_color: AccentColor,
+        surface_style: Surface,
+        tint: Tint,
+    ) -> Self {
+        let AccentTones {
+            text: accent,
+            fill: accent_strong,
+            on_fill: on_accent,
+        } = accent_color.tones(appearance);
         match appearance {
             Appearance::Dark => Self {
                 appearance,
                 accent_color,
                 surface_style,
+                tint,
                 bg: grey(6),
                 surface: grey(13),
                 surface_raised: neutral(0.235),
@@ -304,7 +460,7 @@ impl Theme {
                 accent_strong,
                 accent_wash: accent_strong.opacity(0.45),
                 selection: accent.opacity(0.35),
-                on_accent: neutral(0.985),
+                on_accent,
                 caret: accent,
                 danger: oklch(0.704, 0.191, 22.216),
                 danger_muted: oklch(0.808, 0.114, 19.571),
@@ -314,46 +470,53 @@ impl Theme {
                 success: oklch(0.765, 0.177, 163.223),
                 success_muted: oklch(0.845, 0.143, 164.978),
             },
-            Appearance::Light => Self {
-                appearance,
-                accent_color,
-                surface_style,
-                // Light is designed, not inverted: the content card is white and the
-                // shell recedes by getting greyer.
-                bg: grey(0xff),
-                surface: neutral(0.968),
-                surface_raised: neutral(0.940),
-                surface_raised_hover: neutral(0.900),
-                surface_card: grey(0xff),
-                surface_dialog: grey(0xff),
-                surface_overlay: grey(0xff),
-                element_hover: hsla(0.0, 0.0, 0.10, 0.06),
-                element_active: hsla(0.0, 0.0, 0.10, 0.10),
-                border: hsla(0.0, 0.0, 0.0, 0.10),
-                border_strong: hsla(0.0, 0.0, 0.0, 0.17),
-                input_bg: grey(0xff),
-                band: band_for(appearance),
-                text: neutral(0.25),
-                text_muted: neutral(0.439),
-                text_faint: neutral(0.535),
-                text_dim: neutral(0.50),
-                solid: neutral(0.205),
-                on_solid: neutral(0.985),
-                thumb: grey(0xff),
-                accent,
-                accent_strong,
-                accent_wash: accent.opacity(0.10),
-                selection: accent.opacity(0.24),
-                on_accent: neutral(0.985),
-                caret: accent,
-                danger: oklch(0.577, 0.245, 27.325),
-                danger_muted: oklch(0.505, 0.213, 27.518),
-                danger_strong: oklch(0.51, 0.20, 25.0),
-                warning: oklch(0.555, 0.163, 48.998),
-                warning_muted: oklch(0.473, 0.137, 46.201),
-                success: oklch(0.596, 0.145, 163.225),
-                success_muted: oklch(0.508, 0.118, 165.612),
-            },
+            Appearance::Light => {
+                // Light is designed, not inverted: the content card is the lightest
+                // plane and the shell recedes by getting darker. Nothing is pure white
+                // (#138): the card sits at L 0.925 in the tint's paper tone, floating
+                // cards and fields lift slightly above it, and ink takes the same hue.
+                let paper = |l: f32| tint.tone(l, 1.0);
+                let ink = |l: f32| tint.tone(l, 0.8);
+                Self {
+                    appearance,
+                    accent_color,
+                    surface_style,
+                    tint,
+                    bg: paper(0.925),
+                    surface: tint.tone(0.89, 1.25),
+                    surface_raised: tint.tone(0.865, 1.25),
+                    surface_raised_hover: tint.tone(0.835, 1.25),
+                    surface_card: paper(0.925),
+                    surface_dialog: paper(0.945),
+                    surface_overlay: paper(0.945),
+                    element_hover: hsla(0.0, 0.0, 0.10, 0.06),
+                    element_active: hsla(0.0, 0.0, 0.10, 0.10),
+                    border: hsla(0.0, 0.0, 0.0, 0.10),
+                    border_strong: hsla(0.0, 0.0, 0.0, 0.17),
+                    input_bg: paper(0.945),
+                    band: band_for(appearance),
+                    text: ink(0.25),
+                    text_muted: ink(0.44),
+                    text_faint: ink(0.50),
+                    text_dim: ink(0.48),
+                    solid: ink(0.25),
+                    on_solid: paper(0.97),
+                    thumb: paper(0.985),
+                    accent,
+                    accent_strong,
+                    accent_wash: accent.opacity(0.10),
+                    selection: accent.opacity(0.24),
+                    on_accent,
+                    caret: accent,
+                    danger: oklch(0.577, 0.245, 27.325),
+                    danger_muted: oklch(0.505, 0.213, 27.518),
+                    danger_strong: oklch(0.51, 0.20, 25.0),
+                    warning: oklch(0.555, 0.163, 48.998),
+                    warning_muted: oklch(0.473, 0.137, 46.201),
+                    success: oklch(0.596, 0.145, 163.225),
+                    success_muted: oklch(0.508, 0.118, 165.612),
+                }
+            }
         }
     }
 
@@ -595,6 +758,11 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
 
 /// Björn Ottosson's OKLab to sRGB (the matrices CSS Color 4 uses), gamut-clamped.
 fn oklch_to_srgb(l: f32, c: f32, h_deg: f32) -> [f32; 3] {
+    oklch_to_linear(l, c, h_deg).map(gamma_encode)
+}
+
+/// OKLCh to linear-light sRGB, unclamped (out-of-gamut channels leave 0..1).
+fn oklch_to_linear(l: f32, c: f32, h_deg: f32) -> [f32; 3] {
     let h = h_deg.to_radians();
     let (a, b) = (c * h.cos(), c * h.sin());
     let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
@@ -604,7 +772,7 @@ fn oklch_to_srgb(l: f32, c: f32, h_deg: f32) -> [f32; 3] {
     let r = 4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_93 * s3;
     let g = -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_4 * s3;
     let b = -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3;
-    [gamma_encode(r), gamma_encode(g), gamma_encode(b)]
+    [r, g, b]
 }
 
 fn gamma_encode(x: f32) -> f32 {
@@ -673,36 +841,48 @@ mod tests {
         assert!(c.s > 0.7);
     }
 
+    /// Every appearance, accent and tint combination.
+    fn all_themes(surface: Surface) -> impl Iterator<Item = Theme> {
+        [Appearance::Dark, Appearance::Light]
+            .into_iter()
+            .flat_map(|a| AccentColor::ALL.into_iter().map(move |c| (a, c)))
+            .flat_map(move |(a, c)| {
+                Tint::ALL
+                    .into_iter()
+                    .map(move |t| Theme::new(a, c, surface, t))
+            })
+    }
+
     #[test]
-    fn text_is_legible_in_both_appearances() {
-        for appearance in [Appearance::Dark, Appearance::Light] {
-            for accent in AccentColor::ALL {
-                let t = Theme::new(appearance, accent, Surface::Frosted);
-                assert!(contrast(t.text, t.bg) >= 12.0, "{appearance:?} text");
-                assert!(contrast(t.text_muted, t.bg) >= 4.5, "{appearance:?} muted");
-                assert!(contrast(t.text, t.surface) >= 7.0, "{appearance:?} shell");
-                assert!(contrast(t.on_solid, t.solid) >= 7.0, "{appearance:?} solid");
-                // Accent text (links, checks) stays readable on the page.
-                assert!(
-                    contrast(t.accent, t.bg) >= 3.0,
-                    "{appearance:?} {accent:?} accent {}",
-                    contrast(t.accent, t.bg)
-                );
+    fn text_is_legible_in_every_palette() {
+        for t in all_themes(Surface::Frosted) {
+            let id = format!("{:?} {:?} {:?}", t.appearance, t.accent_color, t.tint);
+            assert!(contrast(t.text, t.bg) >= 12.0, "{id} text");
+            assert!(contrast(t.text_muted, t.bg) >= 4.5, "{id} muted");
+            assert!(contrast(t.text, t.surface) >= 7.0, "{id} shell");
+            assert!(contrast(t.on_solid, t.solid) >= 7.0, "{id} solid");
+            // Accent text (links, checks, the active sidebar row) reads on page and shell.
+            for (plane, bg) in [("panel", t.bg), ("shell", t.surface)] {
+                let c = contrast(t.accent, bg);
+                assert!(c >= 4.5, "{id} accent on {plane} {c}");
             }
+            // Text and icons on accent fills (#138).
+            let c = contrast(t.on_accent, t.accent_strong);
+            assert!(c >= 4.5, "{id} on accent {c}");
         }
     }
 
     #[test]
     fn focus_ring_meets_non_text_contrast() {
         // WCAG 1.4.11: a focus indicator needs 3:1 against what it sits on.
-        for appearance in [Appearance::Dark, Appearance::Light] {
-            for accent in AccentColor::ALL {
-                let t = Theme::new(appearance, accent, Surface::Opaque);
-                assert!(
-                    contrast(t.focus_ring(), t.bg) >= 3.0,
-                    "{appearance:?} {accent:?}"
-                );
-            }
+        for t in all_themes(Surface::Opaque) {
+            assert!(
+                contrast(t.focus_ring(), t.bg) >= 3.0,
+                "{:?} {:?} {:?}",
+                t.appearance,
+                t.accent_color,
+                t.tint
+            );
         }
     }
 
@@ -710,18 +890,79 @@ mod tests {
     fn light_is_designed_not_inverted() {
         let (d, l) = (Theme::dark(), Theme::light());
         assert!(d.bg.l < d.surface.l, "dark: content darker than shell");
-        assert!(l.bg.l > l.surface.l, "light: content whiter than shell");
+        assert!(l.bg.l > l.surface.l, "light: content lighter than shell");
         // Light accents move down the scale.
         assert!(l.accent.l < d.accent.l);
     }
 
     #[test]
+    fn light_has_no_pure_white_surface() {
+        // #138: the light theme was too bright.
+        for tint in Tint::ALL {
+            let t = Theme::new(Appearance::Light, AccentColor::Zeron, Surface::Opaque, tint);
+            for (name, c) in [
+                ("bg", t.bg),
+                ("surface", t.surface),
+                ("card", t.surface_card),
+                ("dialog", t.surface_dialog),
+                ("overlay", t.surface_overlay),
+                ("input", t.input_bg),
+            ] {
+                assert!(c.l < 0.96, "{tint:?} {name} {}", c.l);
+            }
+            // Floating cards and fields lift above the page; the shell recedes.
+            assert!(t.surface_overlay.l > t.bg.l && t.surface.l < t.bg.l);
+        }
+    }
+
+    #[test]
+    fn tints_are_distinct_and_dark_ignores_them() {
+        let dark = |tint| Theme::new(Appearance::Dark, AccentColor::Zeron, Surface::Frosted, tint);
+        assert_eq!(dark(Tint::Paper).bg, dark(Tint::Blue).bg);
+        assert!(Theme::light().bg.s > 0.0, "paper is not grey");
+        let bgs: Vec<Hsla> = Tint::ALL
+            .iter()
+            .map(|&tint| {
+                Theme::new(
+                    Appearance::Light,
+                    AccentColor::Zeron,
+                    Surface::Frosted,
+                    tint,
+                )
+                .bg
+            })
+            .collect();
+        for (i, a) in bgs.iter().enumerate() {
+            for b in &bgs[i + 1..] {
+                assert_ne!(a, b, "tints are distinct");
+            }
+        }
+    }
+
+    #[test]
+    fn accent_tones_are_inside_the_srgb_gamut() {
+        // A clipped tone drifts in hue and loses saturation, which is what made most of
+        // the old presets look muddy (#138).
+        for accent in AccentColor::ALL {
+            let (tones, _) = accent.authored();
+            for (l, c, h) in tones {
+                let rgb = oklch_to_linear(l, c, h);
+                assert!(
+                    rgb.iter().all(|v| (-1e-4..=1.0 + 1e-4).contains(v)),
+                    "{accent:?} ({l}, {c}, {h}) -> {rgb:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn accent_presets_keep_their_hue_across_appearances() {
         for accent in AccentColor::ALL {
-            let (dark, _) = accent.pair(Appearance::Dark);
-            let (light, strong) = accent.pair(Appearance::Light);
-            assert_eq!(light, strong, "light uses one tone");
-            let dh = (dark.h - light.h).abs().min(1.0 - (dark.h - light.h).abs());
+            let dark = accent.tones(Appearance::Dark);
+            let light = accent.tones(Appearance::Light);
+            assert_eq!(light.text, light.fill, "light uses one tone");
+            let dh = (dark.text.h - light.text.h).abs();
+            let dh = dh.min(1.0 - dh);
             assert!(dh < 0.06, "{accent:?} hue drift {dh}");
         }
         let hues: Vec<f32> = AccentColor::ALL
@@ -752,7 +993,12 @@ mod tests {
 
     #[test]
     fn opaque_surface_disables_glass_and_frost() {
-        let t = Theme::new(Appearance::Dark, AccentColor::Zeron, Surface::Opaque);
+        let t = Theme::new(
+            Appearance::Dark,
+            AccentColor::Zeron,
+            Surface::Opaque,
+            Tint::Paper,
+        );
         assert_eq!(t.glass().a, 1.0);
         assert!(!t.is_frost());
         assert_eq!(t.float_bg(), t.surface_overlay);

@@ -366,6 +366,23 @@ pub enum AccentPreset {
     Pink,
 }
 
+/// Paper tone of the light theme (#138); dark mode ignores it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundTint {
+    /// Warm cream.
+    #[default]
+    Paper,
+    Grey,
+    Indigo,
+    Orange,
+    Amber,
+    Green,
+    Cyan,
+    Blue,
+    Pink,
+}
+
 /// Window and popover material (UI-17).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -391,6 +408,8 @@ pub enum ReducedMotion {
 pub struct AppearanceSettings {
     pub color_scheme: ColorScheme,
     pub accent: AccentPreset,
+    /// Light-theme paper tone (#138).
+    pub background_tint: BackgroundTint,
     pub surface: SurfaceStyle,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
@@ -406,6 +425,7 @@ impl Default for AppearanceSettings {
         Self {
             color_scheme: ColorScheme::Dark,
             accent: AccentPreset::Zeron,
+            background_tint: BackgroundTint::Paper,
             surface: SurfaceStyle::Frosted,
             font_family: String::new(),
             font_size: 16,
@@ -753,6 +773,7 @@ mod appearance_tests {
         let s: Settings = serde_json::from_str(r#"{"app":{"close_to_tray":true}}"#).unwrap();
         assert_eq!(s.appearance, AppearanceSettings::default());
         assert_eq!(s.appearance.color_scheme, ColorScheme::Dark);
+        assert_eq!(s.appearance.background_tint, BackgroundTint::Paper);
         assert!(s.shortcuts.is_empty());
     }
 
@@ -761,6 +782,7 @@ mod appearance_tests {
         let mut s = Settings::default();
         s.appearance.color_scheme = ColorScheme::System;
         s.appearance.accent = AccentPreset::Pink;
+        s.appearance.background_tint = BackgroundTint::Cyan;
         s.appearance.surface = SurfaceStyle::Opaque;
         s.appearance.font_size = 18;
         s.appearance.reduced_motion = ReducedMotion::On;
@@ -768,6 +790,7 @@ mod appearance_tests {
             .insert("seiton::PlayNext".into(), vec!["ctrl-p".into()]);
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"color_scheme\":\"system\""));
+        assert!(json.contains("\"background_tint\":\"cyan\""));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
     }

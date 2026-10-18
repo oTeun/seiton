@@ -1,5 +1,5 @@
 //! Appearance preferences applied live (UI-16..19, SET-APP-02): colour scheme
-//! (System/Light/Dark), accent preset, frosted/opaque surfaces, UI font and base size,
+//! (System/Light/Dark), accent preset, light-theme tint, frosted/opaque surfaces, UI font and base size,
 //! and reduced motion (System/On/Off, paused while the window is in the background).
 //!
 //! The persisted choice lives in `settings.appearance`; this module keeps a global with
@@ -8,10 +8,10 @@
 
 use gpui::{App, Entity, Global, Window};
 use seiton_store::settings::{
-    AccentPreset, AppearanceSettings, ColorScheme, ReducedMotion, SurfaceStyle,
+    AccentPreset, AppearanceSettings, BackgroundTint, ColorScheme, ReducedMotion, SurfaceStyle,
 };
 use seiton_ui::motion::{ReduceMotion, resolve_reduced_motion};
-use seiton_ui::theme::{AccentColor, Appearance, Surface, Theme};
+use seiton_ui::theme::{AccentColor, Appearance, Surface, Theme, Tint};
 use seiton_ui::typography::Typography;
 
 use crate::state::AppState;
@@ -34,6 +34,20 @@ pub fn accent(preset: AccentPreset) -> AccentColor {
         AccentPreset::Cyan => AccentColor::Cyan,
         AccentPreset::Blue => AccentColor::Blue,
         AccentPreset::Pink => AccentColor::Pink,
+    }
+}
+
+pub fn tint(tint: BackgroundTint) -> Tint {
+    match tint {
+        BackgroundTint::Paper => Tint::Paper,
+        BackgroundTint::Grey => Tint::Grey,
+        BackgroundTint::Indigo => Tint::Indigo,
+        BackgroundTint::Orange => Tint::Orange,
+        BackgroundTint::Amber => Tint::Amber,
+        BackgroundTint::Green => Tint::Green,
+        BackgroundTint::Cyan => Tint::Cyan,
+        BackgroundTint::Blue => Tint::Blue,
+        BackgroundTint::Pink => Tint::Pink,
     }
 }
 
@@ -153,15 +167,16 @@ fn apply(cx: &mut App) {
         resolve(state.prefs.color_scheme, state.system),
         accent(state.prefs.accent),
         surface(state.prefs.surface),
+        tint(state.prefs.background_tint),
     );
     let typography = Typography::new(&state.prefs.font_family, f32::from(state.prefs.font_size()));
     let mut changed = false;
     let current = cx
         .try_global::<Theme>()
-        .map(|t| (t.appearance, t.accent_color, t.surface_style));
+        .map(|t| (t.appearance, t.accent_color, t.surface_style, t.tint));
     if current != Some(wanted) {
         let old_surface = current.map(|c| c.2);
-        Theme::new(wanted.0, wanted.1, wanted.2).install(cx);
+        Theme::new(wanted.0, wanted.1, wanted.2, wanted.3).install(cx);
         if old_surface != Some(wanted.2) {
             reapply_window_background(cx);
         }
@@ -234,5 +249,23 @@ mod tests {
         ];
         let mapped: Vec<AccentColor> = presets.iter().map(|p| accent(*p)).collect();
         assert_eq!(mapped, AccentColor::ALL);
+    }
+
+    #[test]
+    fn every_background_tint_maps_to_its_theme_tint() {
+        let tints = [
+            BackgroundTint::Paper,
+            BackgroundTint::Grey,
+            BackgroundTint::Indigo,
+            BackgroundTint::Orange,
+            BackgroundTint::Amber,
+            BackgroundTint::Green,
+            BackgroundTint::Cyan,
+            BackgroundTint::Blue,
+            BackgroundTint::Pink,
+        ];
+        let mapped: Vec<Tint> = tints.iter().map(|t| tint(*t)).collect();
+        assert_eq!(mapped, Tint::ALL);
+        assert_eq!(tint(BackgroundTint::default()), Tint::default());
     }
 }

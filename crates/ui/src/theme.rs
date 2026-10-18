@@ -336,10 +336,13 @@ pub struct Theme {
     pub on_solid: Hsla,
     /// Toggle-switch thumb.
     pub thumb: Hsla,
+    /// Accent text, icons and rings.
     pub accent: Hsla,
+    /// Accent fill; put text on it in `on_accent`.
     pub accent_strong: Hsla,
     pub accent_wash: Hsla,
     pub selection: Hsla,
+    /// Text on `accent_strong` (not on `accent`, which can be lighter in dark mode).
     pub on_accent: Hsla,
     /// Text caret in inputs.
     pub caret: Hsla,

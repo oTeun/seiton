@@ -218,7 +218,7 @@ impl Shell {
                         if is_next {
                             el.bg(theme.solid).text_color(theme.on_solid)
                         } else if watched {
-                            el.bg(accent).text_color(theme.on_accent)
+                            el.bg(theme.accent_strong).text_color(theme.on_accent)
                         } else if has_file {
                             el.border_1()
                                 .border_color(accent.opacity(0.6))

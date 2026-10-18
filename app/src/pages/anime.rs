@@ -24,6 +24,7 @@ use seiton_mapping::AnimeMapping;
 use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::dialog::text_tooltip;
+use seiton_ui::frost::faded_out;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
@@ -446,12 +447,13 @@ impl Shell {
                 )
             })
             // Fade into the page over the whole height, so the header reads on any banner
-            // without a hard edge.
+            // without a hard edge; a frosted page is translucent, so fade out too (#137).
             .child(div().absolute().size_full().bg(linear_gradient(
                 180.0,
-                linear_color_stop(theme.bg.opacity(0.0), 0.0),
-                linear_color_stop(theme.bg, 1.0),
+                linear_color_stop(theme.panel().opacity(0.0), 0.0),
+                linear_color_stop(theme.panel(), 1.0),
             )));
+        let banner_el = faded_out(banner_el);
 
         // Play and Find torrents; everything else (trailer, folder, AniList, search and external
         // links, removal) lives in More, the same menu as a right click on the anime anywhere

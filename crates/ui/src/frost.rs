@@ -94,6 +94,86 @@ impl IntoElement for Frosted {
     }
 }
 
+/// Fade a hero banner out to transparent towards its bottom edge over its whole
+/// height, so it melts into a translucent panel instead of ending on an opaque fill.
+/// A no-op unless [`Theme::is_panel_translucent`].
+pub fn faded_out(child: impl IntoElement) -> FadedOut {
+    FadedOut {
+        child: child.into_any_element(),
+    }
+}
+
+/// See [`faded_out`].
+pub struct FadedOut {
+    child: AnyElement,
+}
+
+impl Element for FadedOut {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _state: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let fade = Theme::of(cx).is_panel_translucent().then_some(EdgeFade {
+            bounds,
+            band: bounds.size.height,
+            band_top: None,
+            band_bottom: None,
+            top: false,
+            bottom: true,
+            left: false,
+            right: false,
+        });
+        window.with_edge_fade(fade, |window| self.child.paint(window, cx));
+    }
+}
+
+impl IntoElement for FadedOut {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
 /// Fade a scrolling child into the background at whichever of its top/bottom
 /// edges still have hidden overflow, following `handle`. Text fades per pixel
 /// (a true gradient), unlike whole-row opacity.

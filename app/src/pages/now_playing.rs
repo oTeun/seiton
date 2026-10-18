@@ -17,6 +17,7 @@ use seiton_core::{Anime, AnimeId};
 use seiton_player::{ConfirmReason, DenyReason, Phase};
 use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::frost::faded_out;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
@@ -870,12 +871,13 @@ fn hero_frame(
     ident: Div,
     panel: Div,
 ) -> Div {
-    let bg = theme.bg;
+    let bg = theme.panel();
     div()
         .relative()
         .flex()
         .flex_col()
-        .child(
+        // Frosted, the page is translucent, so the wash fades out as well (#137).
+        .child(faded_out(
             div()
                 .absolute()
                 .top_0()
@@ -897,7 +899,7 @@ fn hero_frame(
                     linear_color_stop(bg.opacity(0.2), 0.0),
                     linear_color_stop(bg, 1.0),
                 ))),
-        )
+        ))
         .child(
             div()
                 .relative()

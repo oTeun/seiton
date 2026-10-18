@@ -310,7 +310,7 @@ pub struct Theme {
     pub surface_style: Surface,
     /// Paper tone of the light palette.
     pub tint: Tint,
-    /// Main panel (the content card).
+    /// Main panel (the content card), opaque; paint panels with [`Theme::panel`].
     pub bg: Hsla,
     /// Shell / sidebar tone.
     pub surface: Hsla,
@@ -392,10 +392,21 @@ impl Theme {
     /// Window translucency over the blurred backdrop: Windows/macOS 0.80 (glass),
     /// Linux opaque because compositor blur is not guaranteed.
     pub const GLASS_ALPHA: f32 = if cfg!(any(target_os = "macos", target_os = "windows")) {
-        0.80
+        Self::BLURRED_GLASS_ALPHA
     } else {
         1.0
     };
+
+    /// Content-panel translucency over the shell glass: 0.40 where the window is
+    /// blurred (Windows/macOS), opaque on Linux like the shell itself.
+    pub const PANEL_ALPHA: f32 = if cfg!(any(target_os = "macos", target_os = "windows")) {
+        Self::BLURRED_PANEL_ALPHA
+    } else {
+        1.0
+    };
+
+    const BLURRED_GLASS_ALPHA: f32 = 0.80;
+    const BLURRED_PANEL_ALPHA: f32 = 0.40;
 
     /// Zeron Dark with the default indigo accent and frost.
     pub fn dark() -> Self {
@@ -554,6 +565,21 @@ impl Theme {
             Surface::Opaque => self.surface,
             Surface::Frosted => self.surface.opacity(Self::GLASS_ALPHA),
         }
+    }
+
+    /// Fill of the content card and the panels beside it (Now Playing bar), so the
+    /// frost shows through the main frame too, darker than the sidebar (light: whiter).
+    pub fn panel(&self) -> Hsla {
+        match self.surface_style {
+            Surface::Opaque => self.bg,
+            Surface::Frosted => self.bg.opacity(Self::PANEL_ALPHA),
+        }
+    }
+
+    /// Whether [`Theme::panel`] lets the backdrop through, so anything fading into
+    /// the panel must fade to transparent rather than to an opaque fill.
+    pub fn is_panel_translucent(&self) -> bool {
+        self.panel().a < 1.0
     }
 
     /// Whether floating cards paint a backdrop blur (scene level, so it works
@@ -1002,7 +1028,47 @@ mod tests {
         assert_eq!(t.glass().a, 1.0);
         assert!(!t.is_frost());
         assert_eq!(t.float_bg(), t.surface_overlay);
+        assert_eq!(t.panel(), t.bg);
+        assert!(!t.is_panel_translucent());
         assert!(Theme::dark().is_frost());
+    }
+
+    /// `top` painted over `under` (sRGB, both treated as grey-agnostic RGB).
+    fn over(top: Hsla, under: Hsla) -> Hsla {
+        let (t, u) = (gpui::Rgba::from(top), gpui::Rgba::from(under));
+        let mix = |a: f32, b: f32| a * top.a + b * (1.0 - top.a);
+        gpui::Rgba {
+            r: mix(t.r, u.r),
+            g: mix(t.g, u.g),
+            b: mix(t.b, u.b),
+            a: 1.0,
+        }
+        .into()
+    }
+
+    #[test]
+    fn frosted_panel_stays_legible_over_any_backdrop() {
+        // The card composites over the shell glass over the blurred desktop. Uses the
+        // Windows/macOS alphas so the check also means something on Linux.
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            for accent in AccentColor::ALL {
+                let t = Theme::new(appearance, accent, Surface::Frosted);
+                for desktop in [hsla(0.0, 0.0, 0.0, 1.0), hsla(0.0, 0.0, 1.0, 1.0)] {
+                    let shell = over(t.surface.opacity(Theme::BLURRED_GLASS_ALPHA), desktop);
+                    let card = over(t.bg.opacity(Theme::BLURRED_PANEL_ALPHA), shell);
+                    let tag = format!("{appearance:?} {accent:?} over {}", desktop.l);
+                    assert!(contrast(t.text, card) >= 7.0, "{tag} text");
+                    assert!(contrast(t.text_muted, card) >= 4.5, "{tag} muted");
+                    assert!(contrast(t.accent, card) >= 3.0, "{tag} accent");
+                    // The card still reads as the content panel against the sidebar.
+                    let lum = |c: Hsla| gpui::Rgba::from(c).r;
+                    match appearance {
+                        Appearance::Dark => assert!(lum(card) <= lum(shell), "{tag} darker"),
+                        Appearance::Light => assert!(lum(card) >= lum(shell), "{tag} whiter"),
+                    }
+                }
+            }
+        }
     }
 
     #[test]

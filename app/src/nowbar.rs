@@ -79,7 +79,7 @@ impl Shell {
                 .rounded(px(layout::PANEL_RADIUS))
                 .border_1()
                 .border_color(theme.border)
-                .bg(theme.bg)
+                .bg(theme.panel())
                 .overflow_hidden()
                 .child(self.candidate_rows(&theme, "np-cand", candidates, cx));
             return Some(
@@ -275,6 +275,6 @@ fn bar(theme: &Theme) -> gpui::Div {
         .rounded(px(layout::PANEL_RADIUS))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.bg)
+        .bg(theme.panel())
         .text_size(ui_size(layout::TEXT_BODY))
 }

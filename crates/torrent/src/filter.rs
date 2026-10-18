@@ -565,6 +565,19 @@ fn trace_note(f: &Filter, item: &ExaminedItem, ctx: &EvalCtx<'_>) -> String {
     c.map(|c| condition_text(c, ctx.lookup)).unwrap_or_default()
 }
 
+/// How many enabled prefer filters `item` satisfies. Ranks the selected releases of one
+/// episode (7.7a), so a 1080p or v2 release wins over one that only has more seeders.
+pub fn prefer_score(filters: &[Filter], item: &ExaminedItem, ctx: &EvalCtx<'_>) -> usize {
+    filters
+        .iter()
+        .filter(|f| f.enabled && f.action == FilterAction::Prefer)
+        .filter(|f| {
+            f.anime_ids.is_empty() || item.media_id.is_some_and(|m| f.anime_ids.contains(&m))
+        })
+        .filter(|f| matches(f, item, ctx))
+        .count()
+}
+
 /// Which identity checks of the weak-prefer sibling scan (8.7) a filter's own conditions
 /// already constrain. A constrained check is skipped by the scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

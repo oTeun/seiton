@@ -34,7 +34,6 @@ use seiton_ui::typography::ui_size;
 
 use super::{empty_state, quiet_label, text_field};
 use crate::nav::Page;
-use crate::shell::Shell;
 use crate::state::AppState;
 use crate::torrents::FeedRow;
 
@@ -140,7 +139,7 @@ pub(crate) fn split_list(s: &str, sep: char) -> Vec<String> {
 }
 
 /// The Feed tab's search field; Enter runs the feed search (an empty field ends it).
-fn feed_search_field(window: &mut Window, cx: &mut Context<Shell>) -> Entity<InputState> {
+fn feed_search_field(window: &mut Window, cx: &mut Context<TorrentsPage>) -> Entity<InputState> {
     let field = text_field(window, cx, "Search the feed for a title");
     cx.subscribe_in(&field, window, |this, field, ev: &InputEvent, _, cx| {
         if let InputEvent::PressEnter { .. } = ev {
@@ -157,11 +156,11 @@ pub(crate) fn read_input(e: &Entity<InputState>, cx: &gpui::App) -> String {
     e.read(cx).value().trim().to_string()
 }
 
-pub(crate) fn set_input(
+pub(crate) fn set_input<V: 'static>(
     e: &Entity<InputState>,
     v: impl Into<SharedString>,
     window: &mut Window,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<V>,
 ) {
     let v: SharedString = v.into();
     e.update(cx, |i, cx| i.set_value(v, window, cx));
@@ -169,38 +168,50 @@ pub(crate) fn set_input(
 
 /// Like `seiton_ui::menu::float`, but above modal dialogs (selects inside the torrent
 /// dialogs). An outside press closes the open popover.
-fn float_top(
+fn float_top<V: SelectHost>(
     id: impl Into<ElementId>,
     card: Div,
     offset_y: f32,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<V>,
 ) -> AnyElement {
     seiton_ui::menu::float_at(
         3,
         id,
         card,
         offset_y,
-        cx.listener(|this, _, _, cx| {
-            this.pages.torrents.open = None;
+        cx.listener(|this: &mut V, _, _, cx| {
+            *this.select_open() = None;
             cx.notify();
         }),
     )
 }
 
-type PickFn<T> = std::rc::Rc<dyn Fn(&mut Shell, T, &mut Window, &mut Context<Shell>)>;
+/// A view that shows [`select_box`] popovers: the key of the open one (#126: the Torrents
+/// page and the Settings page each keep their own).
+pub(crate) trait SelectHost: 'static + Sized {
+    fn select_open(&mut self) -> &mut Option<String>;
+}
+
+impl SelectHost for TorrentsPage {
+    fn select_open(&mut self) -> &mut Option<String> {
+        &mut self.ui.open
+    }
+}
+
+type PickFn<V, T> = std::rc::Rc<dyn Fn(&mut V, T, &mut Window, &mut Context<V>)>;
 
 #[allow(clippy::too_many_arguments)]
 /// A select trigger with its popover. `key` identifies the popover in
 /// `TorrentsUi::open`; picking an option calls `on_pick`.
-pub(crate) fn select_box<T: Clone + PartialEq + 'static>(
+pub(crate) fn select_box<V: SelectHost, T: Clone + PartialEq + 'static>(
     theme: &Theme,
     open_key: Option<&str>,
     key: impl Into<SharedString>,
     width: f32,
     current: &T,
     options: Vec<(T, SharedString)>,
-    on_pick: impl Fn(&mut Shell, T, &mut Window, &mut Context<Shell>) + 'static,
-    cx: &mut Context<Shell>,
+    on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
 ) -> AnyElement {
     select_box_with(
         theme,
@@ -228,17 +239,17 @@ pub(crate) enum MenuAnchor {
 
 #[allow(clippy::too_many_arguments)]
 /// [`select_box`] with its own trigger (`trigger(theme, label, open)`), opening at `anchor`.
-pub(crate) fn select_box_with<T: Clone + PartialEq + 'static>(
+pub(crate) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
     theme: &Theme,
     open_key: Option<&str>,
     key: impl Into<SharedString>,
     width: f32,
     current: &T,
     options: Vec<(T, SharedString)>,
-    on_pick: impl Fn(&mut Shell, T, &mut Window, &mut Context<Shell>) + 'static,
+    on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
     trigger: impl FnOnce(&Theme, SharedString, bool) -> Div,
     anchor: MenuAnchor,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<V>,
 ) -> AnyElement {
     let key: SharedString = key.into();
     let open = open_key == Some(key.as_ref());
@@ -247,14 +258,14 @@ pub(crate) fn select_box_with<T: Clone + PartialEq + 'static>(
         .find(|(v, _)| v == current)
         .map(|(_, l)| l.clone())
         .unwrap_or_else(|| "Select...".into());
-    let on_pick: PickFn<T> = std::rc::Rc::new(on_pick);
+    let on_pick: PickFn<V, T> = std::rc::Rc::new(on_pick);
     let k2 = key.clone();
     let mut el = div().relative().w(px(width)).child(
         trigger(theme, label, open)
             .id(ElementId::from(SharedString::from(format!("sel-{key}"))))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let t = &mut this.pages.torrents;
-                t.open = if t.open.as_deref() == Some(k2.as_ref()) {
+            .on_click(cx.listener(move |this: &mut V, _, _, cx| {
+                let open = this.select_open();
+                *open = if open.as_deref() == Some(k2.as_ref()) {
                     None
                 } else {
                     Some(k2.to_string())
@@ -290,8 +301,8 @@ pub(crate) fn select_box_with<T: Clone + PartialEq + 'static>(
                     .id(ElementId::from(SharedString::from(format!(
                         "selo-{key}-{i}"
                     ))))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pages.torrents.open = None;
+                    .on_click(cx.listener(move |this: &mut V, _, window, cx| {
+                        *this.select_open() = None;
                         f(this, v.clone(), window, cx);
                         cx.notify();
                     }))
@@ -514,11 +525,10 @@ pub struct TorrentsUi {
     pub filters: super::torrents_filters::FilterUi,
     pub autodl: super::autodl::AutoDlUi,
     pub find: Option<super::torrent_find::FindDrawer>,
-    pub settings: super::settings::TorSettingsForm,
 }
 
 impl TorrentsUi {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<TorrentsPage>) -> Self {
         Self {
             tab: TorTab::Feed,
             open: None,
@@ -542,7 +552,6 @@ impl TorrentsUi {
             filters: Default::default(),
             autodl: super::autodl::AutoDlUi::new(window, cx),
             find: None,
-            settings: super::settings::TorSettingsForm::new(window, cx),
         }
     }
 
@@ -577,6 +586,116 @@ impl TorrentsUi {
             || self.explain.is_some()
             || self.confirm.is_some()
             || self.find.is_some()
+    }
+}
+
+/// What the Torrents page asks of the [`Shell`] (#126). Emitted rather than called, so the
+/// page never updates the Shell while the Shell is updating it.
+#[derive(Clone, Debug)]
+pub enum PageEvent {
+    /// Open Settings at this page (the Torrents header's Settings button).
+    OpenSettings(super::settings::SettingsPage),
+    /// Search AniList for this title (feed row menu).
+    SearchAniList(String),
+    /// Open the anime page (feed row menu).
+    OpenDetails(seiton_core::AnimeId),
+}
+
+/// The Torrents page as its own view (#126). Its state, timers and overlays live here, so
+/// the countdown and the transfers poll notify this entity, not the [`Shell`]. The Shell
+/// draws it as a cached view and draws its overlays above every page (`render_overlays`),
+/// because the Find drawer opens from other pages too.
+pub struct TorrentsPage {
+    pub(crate) state: Entity<AppState>,
+    pub(crate) ui: TorrentsUi,
+    scroll: ScrollHandle,
+    /// The filter editor's date pickers.
+    pub(crate) dates: crate::date_picker::DatePickers,
+    /// The Shell's focus, given back when the feed table goes away (#7).
+    shell_focus: FocusHandle,
+}
+
+impl gpui::EventEmitter<PageEvent> for TorrentsPage {}
+
+impl TorrentsPage {
+    pub fn new(
+        state: Entity<AppState>,
+        shell_focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // The torrent caches, settings and list live in `AppState`.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self {
+            state,
+            ui: TorrentsUi::new(window, cx),
+            scroll: ScrollHandle::new(),
+            dates: Default::default(),
+            shell_focus,
+        }
+    }
+
+    /// Esc (#14): the page's date picker, then what [`TorrentsUi::close_on_escape`] closes.
+    pub(crate) fn close_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.dates.close() || self.ui.close_on_escape();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Esc with the Find torrents drawer open: an open select inside it first, then the
+    /// drawer. False when the drawer is not open.
+    pub(crate) fn close_find_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ui.find.is_none() {
+            return false;
+        }
+        if self.ui.open.take().is_none() {
+            self.ui.find = None;
+        }
+        cx.notify();
+        true
+    }
+
+    fn focus_shell(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.shell_focus, cx);
+    }
+
+    pub(crate) fn poster_of(
+        &self,
+        anime: &seiton_core::Anime,
+        cx: &mut gpui::App,
+    ) -> Option<gpui::ImageSource> {
+        crate::posters::poster_for(&self.state, anime, cx)
+    }
+
+    pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
+        &mut self,
+        theme: &Theme,
+        key: &'static str,
+        options: &[(T, &'static str)],
+        current: T,
+        pick: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        super::settings::segmented(theme, key, options, current, pick, cx)
+    }
+}
+
+impl Render for TorrentsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let theme = Theme::of(cx).clone();
+        let body = self.torrents_body(&theme, window, cx);
+        super::page_frame(
+            &theme,
+            Page::Torrents.title(),
+            "New releases from torrent feeds",
+            seiton_ui::scroll::scroll_column(
+                "page-scroll",
+                &self.scroll,
+                div().px(px(24.0)).pb(px(24.0)).child(body),
+            ),
+        )
     }
 }
 
@@ -732,36 +851,42 @@ fn airing_dot(theme: &Theme, s: SeriesStatus) -> Div {
     div().size(px(7.0)).flex_none().rounded_full().bg(color)
 }
 
-impl Shell {
+impl TorrentsPage {
     pub(crate) fn torrents_page_opened(&mut self, cx: &mut Context<Self>) {
-        self.pages.torrents.menu = None;
-        self.pages.torrents.col_menu = None;
+        // Like the Shell's page scroll, the page opens at the top.
+        self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+        self.ui.menu = None;
+        self.ui.col_menu = None;
         // Enter, Shift+F10 and the arrow keys work without clicking a row first (#7).
-        self.pages.torrents.focus_on_show = self.pages.torrents.tab == TorTab::Feed;
-        self.state.update(cx, |s, _| s.refresh_torrents());
+        self.ui.focus_on_show = self.ui.tab == TorTab::Feed;
+        // Notified, so the sidebar's download badge follows too.
+        self.state.update(cx, |s, cx| {
+            s.refresh_torrents();
+            cx.notify();
+        });
     }
 
     /// The feed table is going away (another page or tab): hand keyboard focus back to the
     /// shell so its shortcuts keep working (#7).
     pub(crate) fn release_feed_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pages.torrents.focus_on_show = false;
-        if self.pages.torrents.focus.is_focused(window) {
-            self.focus(window, cx);
+        self.ui.focus_on_show = false;
+        if self.ui.focus.is_focused(window) {
+            self.focus_shell(window, cx);
         }
     }
 
     /// Run a feed search for `query` and show it in the Feed tab's search field.
     pub(crate) fn search_feed(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let field = self.pages.torrents.feed_search.clone();
+        let field = self.ui.feed_search.clone();
         set_input(&field, query.to_string(), window, cx);
-        self.pages.torrents.tab = TorTab::Feed;
+        self.ui.tab = TorTab::Feed;
         self.tor_svc(cx).search(query);
         cx.notify();
     }
 
     /// Clear the search field and go back to the latest feed.
     fn end_feed_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = self.pages.torrents.feed_search.clone();
+        let field = self.ui.feed_search.clone();
         set_input(&field, "", window, cx);
         self.tor_svc(cx).clear_search();
         cx.notify();
@@ -773,14 +898,14 @@ impl Shell {
 
     /// Re-render every second while the countdown is visible.
     fn tick_countdown(&mut self, cx: &mut Context<Self>) {
-        if self.pages.torrents.ticking {
+        if self.ui.ticking {
             return;
         }
-        self.pages.torrents.ticking = true;
+        self.ui.ticking = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let _ = this.update(cx, |this, cx| {
-                this.pages.torrents.ticking = false;
+                this.ui.ticking = false;
                 cx.notify();
             });
         })
@@ -793,7 +918,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let current = self.pages.torrents.tab;
+        let current = self.ui.tab;
         let (pending, queue) = {
             let t = &self.state.read(cx).torrent;
             (t.pending_downloads(), t.items.len())
@@ -805,8 +930,8 @@ impl Shell {
                 tab(theme, "Feed", current == TorTab::Feed)
                     .id("tor-tab-feed")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.torrents.tab = TorTab::Feed;
-                        this.pages.torrents.focus_on_show = true;
+                        this.ui.tab = TorTab::Feed;
+                        this.ui.focus_on_show = true;
                         cx.notify();
                     })),
             )
@@ -822,7 +947,7 @@ impl Shell {
                 )
                 .id("tor-tab-downloads")
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.pages.torrents.tab = TorTab::Downloads;
+                    this.ui.tab = TorTab::Downloads;
                     this.release_feed_focus(window, cx);
                     cx.notify();
                 })),
@@ -839,7 +964,7 @@ impl Shell {
                 )
                 .id("tor-tab-autodl")
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.pages.torrents.tab = TorTab::AutoDownloader;
+                    this.ui.tab = TorTab::AutoDownloader;
                     this.release_feed_focus(window, cx);
                     cx.notify();
                 })),
@@ -848,7 +973,7 @@ impl Shell {
                 tab(theme, "Archive", current == TorTab::Archive)
                     .id("tor-tab-archive")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.pages.torrents.tab = TorTab::Archive;
+                        this.ui.tab = TorTab::Archive;
                         this.release_feed_focus(window, cx);
                         cx.notify();
                     })),
@@ -874,7 +999,7 @@ impl Shell {
     fn torrents_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let svc = self.tor_svc(cx);
         let now = AppState::now();
-        let on_feed = self.pages.torrents.tab == TorTab::Feed;
+        let on_feed = self.ui.tab == TorTab::Feed;
         let (feed, checking, settings, sources, offline) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
@@ -942,11 +1067,11 @@ impl Shell {
                 } else {
                     svc.check_now();
                 }
-                this.pages.torrents.selected = None;
-                this.pages.torrents.tab = TorTab::Feed;
+                this.ui.selected = None;
+                this.ui.tab = TorTab::Feed;
                 this.state.update(cx, |s, _| s.torrent.new_results = false);
                 // Both end a feed search: the field goes back to empty.
-                let field = this.pages.torrents.feed_search.clone();
+                let field = this.ui.feed_search.clone();
                 set_input(&field, "", window, cx);
                 cx.notify();
             }));
@@ -957,7 +1082,7 @@ impl Shell {
             .collect();
         let source = select_box(
             theme,
-            self.pages.torrents.open.as_deref(),
+            self.ui.open.as_deref(),
             "tor-source",
             150.0,
             &settings.discovery.source_id,
@@ -974,8 +1099,10 @@ impl Shell {
             .id("tor-settings")
             .size(px(30.0))
             .tooltip(text_tooltip("Torrent settings"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_settings_at(super::settings::SettingsPage::Torrents, cx);
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(PageEvent::OpenSettings(
+                    super::settings::SettingsPage::Torrents,
+                ));
             }));
         let client = self.downloads_popover_button(theme, cx);
         div()
@@ -1022,7 +1149,7 @@ impl Shell {
 
         // Search field (9.6, #103 item 6), then search results and source errors (9.1).
         // Offline lives in the header.
-        let field_text = !read_input(&self.pages.torrents.feed_search, cx).is_empty();
+        let field_text = !read_input(&self.ui.feed_search, cx).is_empty();
         let mut chips = div()
             .flex()
             .flex_row()
@@ -1031,22 +1158,24 @@ impl Shell {
             .gap(px(8.0))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
-            .child(div().w(px(320.0)).child(
-                search_field(theme, &self.pages.torrents.feed_search).when(
-                    field_text || feed.query.is_some(),
-                    |el| {
-                        el.child(
-                            icon_button(theme, Icon::Close, true)
-                                .size(px(20.0))
-                                .id("tor-search-clear")
-                                .tooltip(text_tooltip("Back to the latest feed"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.end_feed_search(window, cx);
-                                })),
-                        )
-                    },
-                ),
-            ));
+            .child(
+                div()
+                    .w(px(320.0))
+                    .child(search_field(theme, &self.ui.feed_search).when(
+                        field_text || feed.query.is_some(),
+                        |el| {
+                            el.child(
+                                icon_button(theme, Icon::Close, true)
+                                    .size(px(20.0))
+                                    .id("tor-search-clear")
+                                    .tooltip(text_tooltip("Back to the latest feed"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.end_feed_search(window, cx);
+                                    })),
+                            )
+                        },
+                    )),
+            );
         if new_results && feed.query.is_some() {
             chips = chips.child(
                 badge_accent(theme, "New results available")
@@ -1067,13 +1196,11 @@ impl Shell {
         if rows.is_empty() {
             // No table to hold the focus: give it back to the shell. The request stays, so
             // the table takes the focus once a feed check fills it.
-            if self.pages.torrents.focus.is_focused(window) {
-                self.focus(window, cx);
+            if self.ui.focus.is_focused(window) {
+                self.focus_shell(window, cx);
             }
-        } else if std::mem::take(&mut self.pages.torrents.focus_on_show)
-            && self.pages.torrents.find.is_none()
-        {
-            window.focus(&self.pages.torrents.focus, cx);
+        } else if std::mem::take(&mut self.ui.focus_on_show) && self.ui.find.is_none() {
+            window.focus(&self.ui.focus, cx);
         }
         let table = if rows.is_empty() {
             empty_state(
@@ -1244,7 +1371,7 @@ impl Shell {
                 t.downloads.clone(),
             )
         };
-        let open = self.pages.torrents.open.as_deref() == Some(KEY);
+        let open = self.ui.open.as_deref() == Some(KEY);
         let (dot, tip) = match (client, &status) {
             (seiton_torrent::ClientKind::External, _) => (
                 ink(0.25),
@@ -1270,7 +1397,7 @@ impl Shell {
                     .child(SharedString::new_static(client_short(client))),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                let t = &mut this.pages.torrents;
+                let t = &mut this.ui;
                 t.open = if t.open.as_deref() == Some(KEY) {
                     None
                 } else {
@@ -1303,8 +1430,8 @@ impl Shell {
                         btn_ghost(theme, SharedString::new_static("Show all downloads"))
                             .id("tor-dl-pop-all")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.torrents.open = None;
-                                this.pages.torrents.tab = TorTab::Downloads;
+                                this.ui.open = None;
+                                this.ui.tab = TorTab::Downloads;
                                 cx.notify();
                             })),
                     ),
@@ -1320,7 +1447,7 @@ impl Shell {
         rows: &[FeedRow],
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let ui = &self.pages.torrents;
+        let ui = &self.ui;
         let sort = ui.sort;
         let selected = ui.selected.clone();
         let collapsed = ui.collapsed;
@@ -1352,7 +1479,7 @@ impl Shell {
                 .hover(|s| s.text_color(theme.text))
                 .child(SharedString::from(format!("{}{caret}", col.label())))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let ui = &mut this.pages.torrents;
+                    let ui = &mut this.ui;
                     ui.sort = match ui.sort {
                         Some((c, desc)) if c == col => Some((col, !desc)),
                         _ => Some((col, col.first_desc())),
@@ -1376,7 +1503,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    this.pages.torrents.col_menu = Some(ev.position);
+                    this.ui.col_menu = Some(ev.position);
                     cx.notify();
                 }),
             )
@@ -1444,10 +1571,10 @@ impl Shell {
             // open it does nothing; the handler still stops the action, so the shell's
             // library-level OpenDetails does not fire either.
             .on_action(cx.listener(|this, _: &crate::actions::OpenDetails, _, cx| {
-                if this.pages.torrents.overlay_open() {
+                if this.ui.overlay_open() {
                     return;
                 }
-                if let Some(k) = this.pages.torrents.selected.clone() {
+                if let Some(k) = this.ui.selected.clone() {
                     this.tor_svc(cx).download(std::slice::from_ref(&k));
                     cx.notify();
                 }
@@ -1508,7 +1635,7 @@ impl Shell {
                         group.len()
                     )))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let ui = &mut this.pages.torrents;
+                        let ui = &mut this.ui;
                         ui.collapsed[gi] = !ui.collapsed[gi];
                         // Collapsing hides the selected row: drop the selection, so Enter
                         // cannot download a row out of sight and the arrows start again
@@ -1535,13 +1662,13 @@ impl Shell {
             }
         }
         table.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-            if this.pages.torrents.overlay_open() {
+            if this.ui.overlay_open() {
                 return;
             }
             let k = &ev.keystroke;
             // Arrow keys, Home/End and PageUp/PageDown move the selection (#7).
             if let Some(mv) = selection_move(k) {
-                let ui = &mut this.pages.torrents;
+                let ui = &mut this.ui;
                 let current = ui
                     .selected
                     .as_ref()
@@ -1563,8 +1690,8 @@ impl Shell {
             if !menu_key {
                 return;
             }
-            if let Some(key) = this.pages.torrents.selected.clone() {
-                this.pages.torrents.menu = Some((key, window.mouse_position()));
+            if let Some(key) = this.ui.selected.clone() {
+                this.ui.menu = Some((key, window.mouse_position()));
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -1600,7 +1727,7 @@ impl Shell {
                 cx.stop_propagation();
                 let svc = this.tor_svc(cx);
                 let new = !checked;
-                let ui = &mut this.pages.torrents;
+                let ui = &mut this.ui;
                 // Shift+click applies to the range from the last checked row (same group).
                 let keys = match (&ui.last_checked, ev.modifiers().shift) {
                     (Some(last), true) => {
@@ -1651,8 +1778,8 @@ impl Shell {
                     .tooltip(text_tooltip("More (Shift+F10)"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.pages.torrents.selected = Some(k_more.clone());
-                        this.pages.torrents.menu = Some((k_more.clone(), window.mouse_position()));
+                        this.ui.selected = Some(k_more.clone());
+                        this.ui.menu = Some((k_more.clone(), window.mouse_position()));
                         cx.notify();
                     })),
             );
@@ -1712,8 +1839,8 @@ impl Shell {
         // The selected row reports its height (PageUp/PageDown step) and, after a keyboard
         // move, scrolls itself into view (#7).
         if is_selected {
-            let reveal = std::mem::take(&mut self.pages.torrents.reveal);
-            let row_h = self.pages.torrents.row_h.clone();
+            let reveal = std::mem::take(&mut self.ui.reveal);
+            let row_h = self.ui.row_h.clone();
             let scroll = self.scroll.clone();
             row = row.relative().child(
                 canvas(
@@ -1731,8 +1858,8 @@ impl Shell {
         }
         row.child(actions)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                this.pages.torrents.selected = Some(k_click.clone());
-                window.focus(&this.pages.torrents.focus, cx);
+                this.ui.selected = Some(k_click.clone());
+                window.focus(&this.ui.focus, cx);
                 // Double-click downloads whatever the check state (9.4).
                 if ev.click_count() >= 2 {
                     this.tor_svc(cx).download(std::slice::from_ref(&k_click));
@@ -1742,8 +1869,8 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.pages.torrents.selected = Some(k_menu.clone());
-                    this.pages.torrents.menu = Some((k_menu.clone(), ev.position));
+                    this.ui.selected = Some(k_menu.clone());
+                    this.ui.menu = Some((k_menu.clone(), ev.position));
                     cx.notify();
                 }),
             )
@@ -1751,7 +1878,7 @@ impl Shell {
 
     /// Header context menu: show/hide feed columns, reset widths (9.1, P2).
     fn render_feed_column_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let position = self.pages.torrents.col_menu?;
+        let position = self.ui.col_menu?;
         let theme = Theme::of(cx).clone();
         let visible: Vec<Col> = feed_columns(self.state.read(cx))
             .into_iter()
@@ -1783,7 +1910,7 @@ impl Shell {
                 .child(div().w(px(16.0)))
                 .child(SharedString::new_static("Reset to defaults"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.pages.torrents.col_menu = None;
+                    this.ui.col_menu = None;
                     this.state.update(cx, |s, _| {
                         s.session.torrents.columns.clear();
                         s.save_session();
@@ -1801,7 +1928,7 @@ impl Shell {
                             .id("tor-col-menu")
                             .occlude()
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.pages.torrents.col_menu = None;
+                                this.ui.col_menu = None;
                                 cx.notify();
                             }))
                             .child(seiton_ui::motion::menu_in(
@@ -1817,7 +1944,7 @@ impl Shell {
 
     /// The row context menu (9.5).
     fn render_feed_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (key, position) = self.pages.torrents.menu.clone()?;
+        let (key, position) = self.ui.menu.clone()?;
         let theme = Theme::of(cx).clone();
         let row = self
             .state
@@ -1841,7 +1968,7 @@ impl Shell {
                 })
                 .child(SharedString::from(label.to_string()))
         };
-        let close = |this: &mut Shell| this.pages.torrents.menu = None;
+        let close = |this: &mut TorrentsPage| this.ui.menu = None;
         let k = key.clone();
         let mut card = popover_card(&theme).w(px(280.0)).child(
             item("download", Some(Icon::Download), "Download torrent", true)
@@ -1857,7 +1984,7 @@ impl Shell {
                 item("info", Some(Icon::Info), "View anime information", true).on_click(
                     cx.listener(move |this, _, _, cx| {
                         close(this);
-                        this.open_details(id, cx);
+                        cx.emit(PageEvent::OpenDetails(id));
                     }),
                 ),
             );
@@ -1932,7 +2059,7 @@ impl Shell {
                             .find(|r| r.key == k)
                             .map(|r| r.raw_title.to_string())
                             .unwrap_or_default();
-                        this.pages.torrents.explain = Some((title, trace));
+                        this.ui.explain = Some((title, trace));
                         cx.notify();
                     }),
                 ),
@@ -1963,9 +2090,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     close(this);
                     if !title2.is_empty() {
-                        this.page_texts.set(Page::Search, title2.clone());
-                        this.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
-                        this.run_search(title2.clone(), cx);
+                        cx.emit(PageEvent::SearchAniList(title2.clone()));
                     }
                     cx.notify();
                 })),
@@ -2019,7 +2144,7 @@ impl Shell {
                             .id("tor-menu")
                             .occlude()
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.pages.torrents.menu = None;
+                                this.ui.menu = None;
                                 cx.notify();
                             }))
                             .child(seiton_ui::motion::menu_in(
@@ -2230,10 +2355,10 @@ impl Shell {
 
     /// Poll the client's transfers every 5 s while the Downloads tab is visible (15.4).
     fn poll_transfers(&mut self, cx: &mut Context<Self>) {
-        if self.pages.torrents.transfers_polling {
+        if self.ui.transfers_polling {
             return;
         }
-        self.pages.torrents.transfers_polling = true;
+        self.ui.transfers_polling = true;
         cx.spawn(async move |this, cx| {
             loop {
                 let Ok(task) = this.update(cx, |this, cx| {
@@ -2253,10 +2378,10 @@ impl Shell {
                         };
                     });
                     cx.notify();
-                    let visible = this.pages.torrents.tab == TorTab::Downloads
+                    let visible = this.ui.tab == TorTab::Downloads
                         && this.state.read(cx).page() == Page::Torrents;
                     if !visible {
-                        this.pages.torrents.transfers_polling = false;
+                        this.ui.transfers_polling = false;
                     }
                     visible
                 });
@@ -2382,7 +2507,7 @@ impl Shell {
                                 )
                                 .child(btn_ghost(theme, "Remove").id(eid("rm")).on_click(
                                     cx.listener(move |this, _, _, cx| {
-                                        this.pages.torrents.confirm =
+                                        this.ui.confirm =
                                             Some(TorConfirm::RemoveTransfer(h2.clone()));
                                         cx.notify();
                                     }),
@@ -2438,8 +2563,8 @@ impl Shell {
     // ---- archive (16) --------------------------------------------------------------------
 
     fn archive_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let filter = read_input(&self.pages.torrents.archive_filter, cx).to_lowercase();
-        let reason = self.pages.torrents.archive_reason;
+        let filter = read_input(&self.ui.archive_filter, cx).to_lowercase();
+        let reason = self.ui.archive_reason;
         let archive = self.state.read(cx).torrent.archive.clone();
         let offset = chrono::Local::now().offset().local_minus_utc();
         let today = seiton_torrent::util::format_local(AppState::now(), offset);
@@ -2555,7 +2680,7 @@ impl Shell {
                     .when(on, |el| el.bg(theme.surface_card))
                     .child(SharedString::new_static(l))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.torrents.archive_reason = r;
+                        this.ui.archive_reason = r;
                         cx.notify();
                     })),
             );
@@ -2574,7 +2699,7 @@ impl Shell {
                     .child(
                         div()
                             .w(px(260.0))
-                            .child(search_field(theme, &self.pages.torrents.archive_filter)),
+                            .child(search_field(theme, &self.ui.archive_filter)),
                     )
                     .child(seg)
                     .child(div().flex_1())
@@ -2594,7 +2719,7 @@ impl Shell {
                                 .id("arch-clear")
                                 .text_color(theme.danger)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pages.torrents.confirm = Some(TorConfirm::ClearArchive);
+                                    this.ui.confirm = Some(TorConfirm::ClearArchive);
                                     cx.notify();
                                 })),
                         )
@@ -2648,7 +2773,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (title, trace) = self.pages.torrents.explain.clone()?;
+        let (title, trace) = self.ui.explain.clone()?;
         let theme = Theme::of(cx).clone();
         let mut rows = div().flex().flex_col().gap(px(4.0));
         if trace.is_empty() {
@@ -2686,7 +2811,7 @@ impl Shell {
             .w(px(560.0))
             .id("tor-explain")
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.pages.torrents.explain = None;
+                this.ui.explain = None;
                 cx.notify();
             }))
             .child(dialog_title(&theme, "Why is this item selected?"))
@@ -2703,7 +2828,7 @@ impl Shell {
                     btn_primary(&theme, "Close")
                         .id("tor-explain-close")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.torrents.explain = None;
+                            this.ui.explain = None;
                             cx.notify();
                         })),
                 ),
@@ -2720,7 +2845,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let confirm = self.pages.torrents.confirm.clone()?;
+        let confirm = self.ui.confirm.clone()?;
         let theme = Theme::of(cx).clone();
         let (title, body, action) = match &confirm {
             TorConfirm::ClearArchive => (
@@ -2759,7 +2884,7 @@ impl Shell {
             dialog_card(&theme)
                 .id("tor-confirm")
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.pages.torrents.confirm = None;
+                    this.ui.confirm = None;
                     cx.notify();
                 }))
                 .child(dialog_title(&theme, title))
@@ -2774,13 +2899,13 @@ impl Shell {
                             btn_ghost(&theme, "Cancel")
                                 .id("tor-confirm-cancel")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pages.torrents.confirm = None;
+                                    this.ui.confirm = None;
                                     cx.notify();
                                 })),
                         )
                         .child(btn_danger(&theme, action).id("tor-confirm-ok").on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.pages.torrents.confirm = None;
+                                this.ui.confirm = None;
                                 let svc = this.tor_svc(cx);
                                 match confirm.clone() {
                                     TorConfirm::ClearArchive => svc.archive_clear(),
@@ -2798,11 +2923,11 @@ impl Shell {
                                     }
                                     TorConfirm::DeleteRule(id) => {
                                         svc.delete_rule(id);
-                                        this.pages.torrents.autodl.rule = None;
+                                        this.ui.autodl.rule = None;
                                     }
                                     TorConfirm::DeleteProfile(id) => {
                                         svc.delete_profile(id);
-                                        this.pages.torrents.autodl.profile = None;
+                                        this.ui.autodl.profile = None;
                                     }
                                     TorConfirm::RemoveTransfer(hash) => {
                                         this.transfer_action(hash, TransferAction::Remove, cx);

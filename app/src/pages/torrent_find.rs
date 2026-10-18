@@ -32,10 +32,10 @@ use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use super::quiet_label;
+use super::torrents::TorrentsPage;
 use super::torrents::{MenuAnchor, caption, checkbox, read_input, select_box_with, set_input};
 use super::torrents_filters::new_input;
 use crate::nav::Page;
-use crate::shell::Shell;
 use crate::state::AppState;
 
 /// Provider select value that searches every provider (replaces "Search across providers").
@@ -271,7 +271,7 @@ fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
     }
 }
 
-impl Shell {
+impl TorrentsPage {
     /// Open the drawer for an anime (anime page button, anime context menu).
     pub(crate) fn open_find_torrents(
         &mut self,
@@ -345,7 +345,7 @@ impl Shell {
             })
             .detach();
         }
-        self.pages.torrents.find = Some(FindDrawer {
+        self.ui.find = Some(FindDrawer {
             media_id: id,
             title,
             provider,
@@ -378,7 +378,7 @@ impl Shell {
     }
 
     fn debounce_find(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.pages.torrents.find.as_mut() else {
+        let Some(d) = self.ui.find.as_mut() else {
             return;
         };
         d.debounce += 1;
@@ -388,13 +388,7 @@ impl Shell {
                 .timer(std::time::Duration::from_millis(500))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this
-                    .pages
-                    .torrents
-                    .find
-                    .as_ref()
-                    .is_some_and(|d| d.debounce == ticket)
-                {
+                if this.ui.find.as_ref().is_some_and(|d| d.debounce == ticket) {
                     this.run_find(false, cx);
                 }
             });
@@ -405,7 +399,7 @@ impl Shell {
     /// Episode stepper (buttons, Up/Down): move by `delta`, clamped to 1..=episodes (open
     /// ended when the count is unknown), and search like typing does.
     fn step_episode(&mut self, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.pages.torrents.find.as_ref() else {
+        let Some(d) = self.ui.find.as_ref() else {
             return;
         };
         let current: i64 = d.episode.read(cx).value().trim().parse().unwrap_or(0);
@@ -422,7 +416,7 @@ impl Shell {
 
     /// "Select files...": read the file list of the selected result's `.torrent`.
     fn load_find_files(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.pages.torrents.find.as_mut() else {
+        let Some(d) = self.ui.find.as_mut() else {
             return;
         };
         let Some(t) = d.selected.first().map(|p| &p.torrent) else {
@@ -444,8 +438,7 @@ impl Shell {
             };
             let _ = this.update(cx, |this, cx| {
                 if let Some(f) = this
-                    .pages
-                    .torrents
+                    .ui
                     .find
                     .as_mut()
                     .and_then(|d| d.files.as_mut())
@@ -473,7 +466,7 @@ impl Shell {
                 p.can_search.then(|| (s.id.clone(), p.can_smart_search))
             })
             .collect();
-        let Some(d) = self.pages.torrents.find.as_mut() else {
+        let Some(d) = self.ui.find.as_mut() else {
             return;
         };
         if d.provider.is_empty() {
@@ -517,7 +510,7 @@ impl Shell {
                 Err(e) => Err(e.to_string()),
             };
             let _ = this.update(cx, |this, cx| {
-                let Some(d) = this.pages.torrents.find.as_mut() else {
+                let Some(d) = this.ui.find.as_mut() else {
                     return;
                 };
                 if d.generation != generation {
@@ -545,7 +538,7 @@ impl Shell {
     }
 
     fn find_download(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.pages.torrents.find.as_ref() else {
+        let Some(d) = self.ui.find.as_ref() else {
             return;
         };
         let torrents: Vec<_> = d.selected.iter().map(|p| p.torrent.clone()).collect();
@@ -586,7 +579,7 @@ impl Shell {
             );
             cx.notify();
         });
-        self.pages.torrents.find = None;
+        self.ui.find = None;
         cx.notify();
     }
 
@@ -594,7 +587,7 @@ impl Shell {
     /// search title, goes into the Feed tab's search field, where it can be edited and
     /// searched again with Enter.
     fn find_in_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.pages.torrents.find.take() else {
+        let Some(d) = self.ui.find.take() else {
             return;
         };
         let typed = custom_query(&d, cx);
@@ -622,7 +615,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::of(cx).clone();
-        let open = self.pages.torrents.open.clone();
+        let open = self.ui.open.clone();
         let sources: Vec<(String, SharedString, bool)> = self
             .state
             .read(cx)
@@ -636,21 +629,21 @@ impl Shell {
             })
             .collect();
         // Episode | Batch is one choice (#103 item 5).
-        let batch = self.pages.torrents.find.as_ref()?.batch;
+        let batch = self.ui.find.as_ref()?.batch;
         let mode = self.segmented(
             &theme,
             "find-mode",
             &[(false, "Episode"), (true, "Batch")],
             batch,
             |this, batch, cx| {
-                if let Some(d) = this.pages.torrents.find.as_mut() {
+                if let Some(d) = this.ui.find.as_mut() {
                     d.batch = batch;
                 }
                 this.run_find(false, cx);
             },
             cx,
         );
-        let d = self.pages.torrents.find.as_ref()?;
+        let d = self.ui.find.as_ref()?;
         let all = d.provider == ALL_PROVIDERS;
         let can_smart = sources
             .iter()
@@ -705,7 +698,7 @@ impl Shell {
                     } else {
                         smart_ids.contains(&v)
                     };
-                    if let Some(d) = this.pages.torrents.find.as_mut() {
+                    if let Some(d) = this.ui.find.as_mut() {
                         d.provider = v;
                         d.smart = smart;
                     }
@@ -735,7 +728,7 @@ impl Shell {
                             if !enabled {
                                 return;
                             }
-                            if let Some(d) = this.pages.torrents.find.as_mut() {
+                            if let Some(d) = this.ui.find.as_mut() {
                                 f(d);
                             }
                             this.run_find(false, cx);
@@ -798,7 +791,7 @@ impl Shell {
                     .id("find-close")
                     .tooltip(text_tooltip("Close (Esc or click outside)"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.torrents.find = None;
+                        this.ui.find = None;
                         cx.notify();
                     })),
             );
@@ -951,7 +944,7 @@ impl Shell {
                     .child(badges)
                     .child(seeders_badge(&theme, t.seeders))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(d) = this.pages.torrents.find.as_mut() {
+                        if let Some(d) = this.ui.find.as_mut() {
                             toggle_selected(&mut d.selected, &pick);
                             // The file list belongs to a single selected torrent.
                             if d.selected.len() != 1 {
@@ -1142,8 +1135,7 @@ impl Shell {
                                                 ))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if let Some(f) = this
-                                                        .pages
-                                                        .torrents
+                                                        .ui
                                                         .find
                                                         .as_mut()
                                                         .and_then(|d| d.files.as_mut())
@@ -1214,7 +1206,7 @@ impl Shell {
                         if d.selection_open { "Hide" } else { "Show" },
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(d) = this.pages.torrents.find.as_mut() {
+                        if let Some(d) = this.ui.find.as_mut() {
                             d.selection_open = !d.selection_open;
                         }
                         cx.notify();
@@ -1222,7 +1214,7 @@ impl Shell {
                 )
                 .child(
                     link("find-sel-clear", "Clear").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(d) = this.pages.torrents.find.as_mut() {
+                        if let Some(d) = this.ui.find.as_mut() {
                             d.selected.clear();
                             d.selection_open = false;
                             d.files = None;
@@ -1267,7 +1259,7 @@ impl Shell {
                                     ))))
                                     .tooltip(text_tooltip("Remove from the selection"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(d) = this.pages.torrents.find.as_mut() {
+                                        if let Some(d) = this.ui.find.as_mut() {
                                             toggle_selected(&mut d.selected, &pick);
                                             if d.selected.len() != 1 {
                                                 d.files = None;
@@ -1377,7 +1369,7 @@ impl Shell {
                             SharedString::new_static("Add to my list (Planning)"),
                         ))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(d) = this.pages.torrents.find.as_mut() {
+                            if let Some(d) = this.ui.find.as_mut() {
                                 d.add_to_list = !d.add_to_list;
                             }
                             cx.notify();
@@ -1473,7 +1465,7 @@ impl Shell {
             viewport,
             div().child(card),
             cx.listener(|this, _, _, cx| {
-                this.pages.torrents.find = None;
+                this.ui.find = None;
                 cx.notify();
             }),
         ))

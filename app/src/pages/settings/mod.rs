@@ -37,7 +37,7 @@ use seiton_ui::typography::ui_size;
 pub(crate) use appearance::FontPicker;
 pub(crate) use fields::{bind, bind_text_area};
 use kit::{Section, matches, search_words};
-pub(crate) use kit::{setting_row, settings_card};
+pub(crate) use kit::{segmented, setting_row, settings_card};
 pub(crate) use library::LibraryForm;
 pub(crate) use shortcuts::ShortcutsState;
 pub(crate) use torrents::TorSettingsForm;
@@ -510,7 +510,7 @@ impl Shell {
                         this.commit_settings_fields(window, cx);
                         this.pages.settings.torrent_tab = t;
                         this.select_open = None;
-                        this.pages.torrents.open = None;
+                        this.pages.tor_settings.open = None;
                         cx.notify();
                     }))
             }))

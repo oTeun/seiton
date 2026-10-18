@@ -569,40 +569,7 @@ impl Shell {
         pick: impl Fn(&mut Shell, T, &mut Context<Shell>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (text, muted, active_bg) = (theme.text, theme.text_muted, theme.surface_card);
-        div()
-            .flex_none()
-            .flex()
-            .flex_row()
-            .p(px(2.0))
-            .gap(px(2.0))
-            .rounded(px(8.0))
-            .bg(ink(0.06))
-            .border_1()
-            .border_color(theme.border_strong)
-            .children(options.iter().map(|&(v, label)| {
-                let active = v == current;
-                let pick = pick.clone();
-                div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "{key}-seg-{label}"
-                    ))))
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .rounded(px(6.0))
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .cursor_pointer()
-                    .text_color(if active { text } else { muted })
-                    .when(active, |el| el.bg(active_bg).shadow_sm())
-                    .when(!active, |el| el.hover(move |s| s.text_color(text)))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !active {
-                            pick(this, v, cx);
-                        }
-                    }))
-            }))
-            .into_any_element()
+        segmented(theme, key, options, current, pick, cx)
     }
 
     /// [`Shell::segmented`] bound to one `Settings` field; saves on click.
@@ -687,6 +654,52 @@ impl Shell {
             })
             .into_any_element()
     }
+}
+
+/// A segmented control for two or three choices in any view; `pick` runs for a click on
+/// another option.
+pub(crate) fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
+    theme: &Theme,
+    key: &'static str,
+    options: &[(T, &'static str)],
+    current: T,
+    pick: impl Fn(&mut V, T, &mut Context<V>) + Clone + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let (text, muted, active_bg) = (theme.text, theme.text_muted, theme.surface_card);
+    div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .p(px(2.0))
+        .gap(px(2.0))
+        .rounded(px(8.0))
+        .bg(ink(0.06))
+        .border_1()
+        .border_color(theme.border_strong)
+        .children(options.iter().map(|&(v, label)| {
+            let active = v == current;
+            let pick = pick.clone();
+            div()
+                .id(ElementId::from(SharedString::from(format!(
+                    "{key}-seg-{label}"
+                ))))
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .cursor_pointer()
+                .text_color(if active { text } else { muted })
+                .when(active, |el| el.bg(active_bg).shadow_sm())
+                .when(!active, |el| el.hover(move |s| s.text_color(text)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !active {
+                        pick(this, v, cx);
+                    }
+                }))
+        }))
+        .into_any_element()
 }
 
 #[cfg(test)]

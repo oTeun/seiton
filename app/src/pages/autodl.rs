@@ -29,11 +29,11 @@ use seiton_ui::typography::ui_size;
 use super::empty_state;
 use super::settings::{setting_row, settings_card};
 use super::text_field;
+use super::torrents::TorrentsPage;
 use super::torrents::{
     TorConfirm, ago, caption, input_field, labeled, read_input, select_box, set_input, split_list,
 };
 use super::torrents_filters::new_input;
-use crate::shell::Shell;
 use crate::state::AppState;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,7 +170,7 @@ pub struct AutoDlUi {
 }
 
 impl AutoDlUi {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<TorrentsPage>) -> Self {
         Self {
             tab: AdTab::Rules,
             rule: None,
@@ -214,8 +214,8 @@ fn provider_chips(
     key: &str,
     sources: &[(String, String)],
     selected: &[String],
-    on_toggle: impl Fn(&mut Shell, String, &mut Context<Shell>) + Clone + 'static,
-    cx: &mut Context<Shell>,
+    on_toggle: impl Fn(&mut TorrentsPage, String, &mut Context<TorrentsPage>) + Clone + 'static,
+    cx: &mut Context<TorrentsPage>,
 ) -> Div {
     div()
         .flex()
@@ -248,7 +248,7 @@ fn toggle_in(v: &mut Vec<String>, id: String) {
     }
 }
 
-impl Shell {
+impl TorrentsPage {
     fn ad_sources(&self, cx: &gpui::App) -> Vec<(String, String)> {
         self.state
             .read(cx)
@@ -322,8 +322,8 @@ impl Shell {
             error: None,
             batch: None,
         };
-        self.pages.torrents.autodl.rule = Some(ed);
-        self.pages.torrents.tab = super::torrents::TorTab::AutoDownloader;
+        self.ui.autodl.rule = Some(ed);
+        self.ui.tab = super::torrents::TorTab::AutoDownloader;
         cx.notify();
     }
 
@@ -335,7 +335,7 @@ impl Shell {
             ..Default::default()
         };
         self.open_rule(rule, true, window, cx);
-        if let Some(ed) = self.pages.torrents.autodl.rule.as_mut() {
+        if let Some(ed) = self.ui.autodl.rule.as_mut() {
             ed.batch = Some(Vec::new());
         }
     }
@@ -352,7 +352,7 @@ impl Shell {
                 s.row(id).map(|r| r.title.clone()).unwrap_or_default(),
             )
         };
-        let Some(ed) = self.pages.torrents.autodl.rule.as_ref() else {
+        let Some(ed) = self.ui.autodl.rule.as_ref() else {
             return;
         };
         let filter = ed.anime_filter.clone();
@@ -362,13 +362,7 @@ impl Shell {
         if batch {
             let destination = new_input(window, cx, &dest);
             let comparison = new_input(window, cx, &romaji);
-            if let Some(entries) = self
-                .pages
-                .torrents
-                .autodl
-                .rule
-                .as_mut()
-                .and_then(|e| e.batch.as_mut())
+            if let Some(entries) = self.ui.autodl.rule.as_mut().and_then(|e| e.batch.as_mut())
                 && !entries.iter().any(|e| e.media_id == id)
             {
                 entries.push(BatchEntry {
@@ -379,7 +373,7 @@ impl Shell {
                 });
             }
         } else {
-            if let Some(ed) = self.pages.torrents.autodl.rule.as_mut() {
+            if let Some(ed) = self.ui.autodl.rule.as_mut() {
                 ed.rule.media_id = id;
             }
             set_input(&dest_e, dest, window, cx);
@@ -509,7 +503,7 @@ impl Shell {
     }
 
     fn save_rule_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(ed) = self.pages.torrents.autodl.rule.as_ref() else {
+        let Some(ed) = self.ui.autodl.rule.as_ref() else {
             return;
         };
         let r = |e: &Entity<InputState>| read_input(e, cx);
@@ -552,13 +546,8 @@ impl Shell {
                             Err(err) => errors.push(format!("{}: {err}", e.title)),
                         }
                     }
-                    if let Some(entries) = self
-                        .pages
-                        .torrents
-                        .autodl
-                        .rule
-                        .as_mut()
-                        .and_then(|e| e.batch.as_mut())
+                    if let Some(entries) =
+                        self.ui.autodl.rule.as_mut().and_then(|e| e.batch.as_mut())
                     {
                         entries.retain(|e| !saved.contains(&e.media_id));
                     }
@@ -566,9 +555,9 @@ impl Shell {
                 }
             };
             match error {
-                None => self.pages.torrents.autodl.rule = None,
+                None => self.ui.autodl.rule = None,
                 Some(e) => {
-                    if let Some(ed) = self.pages.torrents.autodl.rule.as_mut() {
+                    if let Some(ed) = self.ui.autodl.rule.as_mut() {
                         ed.error = Some(e);
                     }
                 }
@@ -590,9 +579,9 @@ impl Shell {
         })();
         let result = parsed.and_then(|()| self.state.read(cx).services.torrents.save_rule(rule));
         match result {
-            Ok(_) => self.pages.torrents.autodl.rule = None,
+            Ok(_) => self.ui.autodl.rule = None,
             Err(e) => {
-                if let Some(ed) = self.pages.torrents.autodl.rule.as_mut() {
+                if let Some(ed) = self.ui.autodl.rule.as_mut() {
                     ed.error = Some(e);
                 }
             }
@@ -602,13 +591,13 @@ impl Shell {
 
     fn simulate_rule(&mut self, rule_id: i64, title: String, cx: &mut Context<Self>) {
         let svc = self.state.read(cx).services.torrents.clone();
-        self.pages.torrents.autodl.simulating = true;
+        self.ui.autodl.simulating = true;
         let task = gpui_tokio::Tokio::spawn(cx, async move { svc.simulate(rule_id).await });
         cx.spawn(async move |this, cx| {
             let r = task.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                this.pages.torrents.autodl.simulating = false;
-                this.pages.torrents.autodl.simulation = Some((
+                this.ui.autodl.simulating = false;
+                this.ui.autodl.simulation = Some((
                     format!("Simulation results for rule \"{title}\" (ID: {rule_id})"),
                     r,
                 ));
@@ -638,12 +627,12 @@ impl Shell {
             profile: p,
             error: None,
         };
-        self.pages.torrents.autodl.profile = Some(ed);
+        self.ui.autodl.profile = Some(ed);
         cx.notify();
     }
 
     fn save_profile_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(ed) = self.pages.torrents.autodl.profile.as_ref() else {
+        let Some(ed) = self.ui.autodl.profile.as_ref() else {
             return;
         };
         let r = |e: &Entity<InputState>| read_input(e, cx);
@@ -663,9 +652,9 @@ impl Shell {
         })();
         let result = parsed.and_then(|()| self.state.read(cx).services.torrents.save_profile(p));
         match result {
-            Ok(_) => self.pages.torrents.autodl.profile = None,
+            Ok(_) => self.ui.autodl.profile = None,
             Err(e) => {
-                if let Some(ed) = self.pages.torrents.autodl.profile.as_mut() {
+                if let Some(ed) = self.ui.autodl.profile.as_mut() {
                     ed.error = Some(e);
                 }
             }
@@ -681,7 +670,7 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let current = self.pages.torrents.autodl.tab;
+        let current = self.ui.autodl.tab;
         let (queue_len, rules_len, profiles_len) = {
             let t = &self.state.read(cx).torrent;
             (t.items.len(), t.rules.len(), t.profiles.len())
@@ -690,7 +679,7 @@ impl Shell {
             tab(theme, label, current == t)
                 .id(ElementId::from(SharedString::from(format!("ad-tab-{t:?}"))))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pages.torrents.autodl.tab = t;
+                    this.ui.autodl.tab = t;
                     cx.notify();
                 }))
         };
@@ -826,13 +815,13 @@ impl Shell {
     /// New rule, plus the rarer actions in a menu (redesign).
     fn ad_rule_actions(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         const KEY: &str = "ad-rule-more";
-        let open = self.pages.torrents.open.as_deref() == Some(KEY);
+        let open = self.ui.open.as_deref() == Some(KEY);
         let more = icon_button(theme, Icon::More, true)
             .id("ad-rule-more-btn")
             .size(px(30.0))
             .tooltip(text_tooltip("More"))
             .on_click(cx.listener(|this, _, _, cx| {
-                let t = &mut this.pages.torrents;
+                let t = &mut this.ui;
                 t.open = if t.open.as_deref() == Some(KEY) {
                     None
                 } else {
@@ -850,7 +839,7 @@ impl Shell {
                         .id("ad-new-batch")
                         .child(SharedString::new_static("Multiple series at once..."))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.pages.torrents.open = None;
+                            this.ui.open = None;
                             this.open_batch_rule(window, cx)
                         })),
                 )
@@ -859,8 +848,8 @@ impl Shell {
                         .id("ad-rm-finished")
                         .child(SharedString::new_static("Remove no longer airing media"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.torrents.open = None;
-                            this.pages.torrents.confirm = Some(TorConfirm::RemoveFinishedRules);
+                            this.ui.open = None;
+                            this.ui.confirm = Some(TorConfirm::RemoveFinishedRules);
                             cx.notify();
                         })),
                 );
@@ -870,7 +859,7 @@ impl Shell {
                 div().child(card),
                 34.0,
                 cx.listener(|this, _, _, cx| {
-                    this.pages.torrents.open = None;
+                    this.ui.open = None;
                     cx.notify();
                 }),
             ));
@@ -1107,7 +1096,7 @@ impl Shell {
                             ))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.pages.torrents.confirm = Some(TorConfirm::DeleteProfile(id));
+                                this.ui.confirm = Some(TorConfirm::DeleteProfile(id));
                                 cx.notify();
                             })),
                     )
@@ -1270,8 +1259,8 @@ impl Shell {
                 }))
                 .into_any_element()
         };
-        let interval = self.pages.torrents.autodl.interval.clone();
-        let message = self.pages.torrents.autodl.message.clone();
+        let interval = self.ui.autodl.interval.clone();
+        let message = self.ui.autodl.message.clone();
         settings_card(theme)
             .child(setting_row(
                 theme,
@@ -1303,10 +1292,10 @@ impl Shell {
                         btn_ghost(theme, "Save")
                             .id("ad-interval-save")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let v = read_input(&this.pages.torrents.autodl.interval, cx);
+                                let v = read_input(&this.ui.autodl.interval, cx);
                                 match v.parse::<u32>() {
                                     Ok(n) => {
-                                        this.pages.torrents.autodl.message = (n < 15).then(|| {
+                                        this.ui.autodl.message = (n < 15).then(|| {
                                             "Interval changed to be at least 15 minutes".to_string()
                                         });
                                         this.state.update(cx, |s, _| {
@@ -1316,7 +1305,7 @@ impl Shell {
                                         });
                                     }
                                     Err(_) => {
-                                        this.pages.torrents.autodl.message =
+                                        this.ui.autodl.message =
                                             Some("Enter a number of minutes.".into())
                                     }
                                 }
@@ -1371,13 +1360,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.pages.torrents.autodl.simulation.is_some() {
+        if self.ui.autodl.simulation.is_some() {
             return self.render_simulation(window, cx);
         }
-        if self.pages.torrents.autodl.rule.is_some() {
+        if self.ui.autodl.rule.is_some() {
             return self.render_rule_editor(window, cx);
         }
-        if self.pages.torrents.autodl.profile.is_some() {
+        if self.ui.autodl.profile.is_some() {
             return self.render_profile_editor(window, cx);
         }
         None
@@ -1389,11 +1378,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::of(cx).clone();
-        let open = self.pages.torrents.open.clone();
+        let open = self.ui.open.clone();
         let sources = self.ad_sources(cx);
         let profiles = self.state.read(cx).torrent.profiles.clone();
-        let simulating = self.pages.torrents.autodl.simulating;
-        let ed = self.pages.torrents.autodl.rule.as_ref()?;
+        let simulating = self.ui.autodl.simulating;
+        let ed = self.ui.autodl.rule.as_ref()?;
         let rule = ed.rule.clone();
         let is_new = ed.is_new;
         let error = ed.error.clone();
@@ -1467,11 +1456,11 @@ impl Shell {
         let is_batch = batch.is_some();
 
         let edit = |f: Box<dyn Fn(&mut AutoDlRule)>| {
-            move |this: &mut Shell,
+            move |this: &mut TorrentsPage,
                   _: &gpui::ClickEvent,
                   _: &mut Window,
-                  cx: &mut Context<Shell>| {
-                if let Some(ed) = this.pages.torrents.autodl.rule.as_mut() {
+                  cx: &mut Context<TorrentsPage>| {
+                if let Some(ed) = this.ui.autodl.rule.as_mut() {
                     f(&mut ed.rule);
                 }
                 cx.notify();
@@ -1537,8 +1526,7 @@ impl Shell {
                                         ))))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(v) = this
-                                                .pages
-                                                .torrents
+                                                .ui
                                                 .autodl
                                                 .rule
                                                 .as_mut()
@@ -1625,7 +1613,7 @@ impl Shell {
             &rule.profile_id,
             profile_opts,
             |this, v, _, _| {
-                if let Some(ed) = this.pages.torrents.autodl.rule.as_mut() {
+                if let Some(ed) = this.ui.autodl.rule.as_mut() {
                     ed.rule.profile_id = v;
                 }
             },
@@ -1799,7 +1787,7 @@ impl Shell {
                     &sources,
                     &rule.providers,
                     |this, id, _| {
-                        if let Some(ed) = this.pages.torrents.autodl.rule.as_mut() {
+                        if let Some(ed) = this.ui.autodl.rule.as_mut() {
                             toggle_in(&mut ed.rule.providers, id);
                         }
                     },
@@ -1826,7 +1814,7 @@ impl Shell {
                     btn_danger(&theme, "Delete this rule")
                         .id("ad-rule-del")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.torrents.confirm = Some(TorConfirm::DeleteRule(rule_id));
+                            this.ui.confirm = Some(TorConfirm::DeleteRule(rule_id));
                             cx.notify();
                         })),
                 )
@@ -1841,7 +1829,7 @@ impl Shell {
                     )
                     .id("ad-rule-sim")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.pages.torrents.autodl.simulating {
+                        if !this.ui.autodl.simulating {
                             this.simulate_rule(rule_id, sim_title.clone(), cx);
                         }
                     })),
@@ -1852,7 +1840,7 @@ impl Shell {
                 btn_ghost(&theme, "Cancel")
                     .id("ad-rule-cancel")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.torrents.autodl.rule = None;
+                        this.ui.autodl.rule = None;
                         cx.notify();
                     })),
             )
@@ -1897,9 +1885,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::of(cx).clone();
-        let open = self.pages.torrents.open.clone();
+        let open = self.ui.open.clone();
         let sources = self.ad_sources(cx);
-        let ed = self.pages.torrents.autodl.profile.as_ref()?;
+        let ed = self.ui.autodl.profile.as_ref()?;
         let p = ed.profile.clone();
         let error = ed.error.clone();
         let (name, groups, resolutions, min_score, min_seeders, min_size, max_size, delay, skip) = (
@@ -1946,7 +1934,7 @@ impl Shell {
                                 "ad-pc-del-{i}"
                             ))))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(ed) = this.pages.torrents.autodl.profile.as_mut()
+                                if let Some(ed) = this.ui.autodl.profile.as_mut()
                                     && i < ed.profile.conditions.len()
                                 {
                                     ed.profile.conditions.remove(i);
@@ -1971,7 +1959,7 @@ impl Shell {
             .map(|a| (*a, SharedString::from(condition_action_label(*a))))
             .collect(),
             |this, v, _, _| {
-                if let Some(ed) = this.pages.torrents.autodl.profile.as_mut() {
+                if let Some(ed) = this.ui.autodl.profile.as_mut() {
                     ed.cond_action = v;
                 }
             },
@@ -1998,7 +1986,7 @@ impl Shell {
                         toggle_switch(&theme, "ad-pc-regex", regex)
                             .id("ad-pc-regex-sw")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(ed) = this.pages.torrents.autodl.profile.as_mut() {
+                                if let Some(ed) = this.ui.autodl.profile.as_mut() {
                                     ed.cond_regex = !ed.cond_regex;
                                 }
                                 cx.notify();
@@ -2023,7 +2011,7 @@ impl Shell {
                             return;
                         }
                         let sc = read_input(&score2, cx).parse::<i32>().unwrap_or(0);
-                        if let Some(ed) = this.pages.torrents.autodl.profile.as_mut() {
+                        if let Some(ed) = this.ui.autodl.profile.as_mut() {
                             let n = ed.profile.conditions.len();
                             let id = (n..)
                                 .map(|k| format!("c{k}"))
@@ -2057,7 +2045,7 @@ impl Shell {
                         toggle_switch(&theme, "ad-prof-global", p.global)
                             .id("ad-prof-global-sw")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(ed) = this.pages.torrents.autodl.profile.as_mut() {
+                                if let Some(ed) = this.ui.autodl.profile.as_mut() {
                                     ed.profile.global = !ed.profile.global;
                                 }
                                 cx.notify();
@@ -2140,7 +2128,7 @@ impl Shell {
                     &sources,
                     &p.providers,
                     |this, id, _| {
-                        if let Some(ed) = this.pages.torrents.autodl.profile.as_mut() {
+                        if let Some(ed) = this.ui.autodl.profile.as_mut() {
                             toggle_in(&mut ed.profile.providers, id);
                         }
                     },
@@ -2176,7 +2164,7 @@ impl Shell {
                         .child(div().flex_1())
                         .child(btn_ghost(&theme, "Cancel").id("ad-prof-cancel").on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.pages.torrents.autodl.profile = None;
+                                this.ui.autodl.profile = None;
                                 cx.notify();
                             }),
                         ))
@@ -2198,7 +2186,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (title, rows) = self.pages.torrents.autodl.simulation.clone()?;
+        let (title, rows) = self.ui.autodl.simulation.clone()?;
         let theme = Theme::of(cx).clone();
         let json = serde_json_rows(&rows);
         let mut table = div().flex().flex_col();
@@ -2260,7 +2248,7 @@ impl Shell {
                         .child(div().flex_1())
                         .child(btn_primary(&theme, "Close").id("ad-sim-close").on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.pages.torrents.autodl.simulation = None;
+                                this.ui.autodl.simulation = None;
                                 cx.notify();
                             }),
                         )),

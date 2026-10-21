@@ -136,6 +136,12 @@ pub struct AppState {
     pub viewer: Option<Viewer>,
     pub message: Option<Message>,
     pub posters: crate::posters::PosterCache,
+    /// Episode stills and mpv thumbnails of the anime page (#145, #147).
+    pub stills: crate::posters::PosterCache,
+    /// mpv thumbnails per episode file (#147), see `stills.rs`.
+    pub thumbs: crate::stills::Thumbnails,
+    /// Resume positions (#146) by anime and episode. A handful of rows, read at start-up.
+    pub positions: HashMap<(AnimeId, u32), seiton_store::EpisodePosition>,
     /// Bumped when cached data other than the list changes (schedule, metadata).
     pub data_version: u64,
     /// Now playing (M4).
@@ -188,6 +194,9 @@ impl AppState {
             viewer: sync.viewer(),
             message: None,
             posters: Default::default(),
+            stills: crate::posters::PosterCache::new(crate::posters::STILLS),
+            thumbs: Default::default(),
+            positions: HashMap::new(),
             data_version: 0,
             now: crate::playing::NowPlaying::default(),
             recognition_cache: None,
@@ -205,6 +214,14 @@ impl AppState {
             Err(e) => s.report_error("read the anime list", e),
         }
         s.queue_len = s.services.store.queue_len().or_log("the update queue");
+        s.positions = s
+            .services
+            .store
+            .positions_all()
+            .or_log("the resume positions")
+            .into_iter()
+            .map(|(id, p)| ((id, p.episode), p))
+            .collect();
         s.refresh_log();
         // NAV-02: Anime List > Watching when non-empty.
         if s.list_counts[0] > 0 {
@@ -592,10 +609,11 @@ impl AppState {
     /// Start queued poster jobs, newest request first, so the cards on screen load before
     /// the ones scrolled past (those still finish later and land in the disk cache).
     fn pump_posters(&mut self, cx: &mut Context<Self>) {
-        while let Some((url, cached)) = self.posters.next_job() {
+        while let Some(job) = self.posters.next_job() {
             let images = self.services.images.clone();
             let width = self.posters.thumb_width();
-            let key = url.clone();
+            let key = job.key;
+            let (url, cached) = (job.url.unwrap_or_default(), job.cached);
             let fetch = gpui_tokio::Tokio::spawn(cx, async move {
                 let path = match cached {
                     Some(p) => p,

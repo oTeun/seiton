@@ -50,3 +50,12 @@ async fn follows_a_real_mpv() {
         "{seen:?}"
     );
 }
+
+#[test]
+#[ignore = "needs mpv on PATH"]
+fn mpv_saves_a_thumbnail() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = std::path::Path::new("av://lavfi:testsrc=duration=10:rate=10:size=1280x720");
+    let out = seiton_player::thumbnail::make(None, file, dir.path()).expect("a frame");
+    assert!(std::fs::metadata(out).unwrap().len() > 1000);
+}

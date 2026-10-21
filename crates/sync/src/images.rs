@@ -138,6 +138,48 @@ impl ImageCache {
     /// Path of the image, downloading or revalidating it when `online`. `None` when it is not
     /// cached and cannot be fetched now (offline, cooldown, gone).
     pub async fn get(&self, url: &str, online: bool) -> Option<PathBuf> {
+        self.fetch(url, online, true).await
+    }
+
+    /// [`Self::get`] for images that never change at their URL (episode stills, #145): a cached
+    /// file is used as is and never revalidated, so it costs no request after the first.
+    pub async fn get_kept(&self, url: &str, online: bool) -> Option<PathBuf> {
+        self.fetch(url, online, false).await
+    }
+
+    /// Key of a frame grabbed from a local episode file (#147). The size and modification time
+    /// are part of it, so a replaced file gets a new thumbnail.
+    pub fn thumbnail_key(file: &Path, size: u64, mtime: i64) -> String {
+        format!("mpv-thumb:{}|{size}|{mtime}", file.display())
+    }
+
+    /// Whether making the thumbnail for `key` failed before: it is not tried again until the
+    /// file changes or the image cache is cleared.
+    pub fn thumbnail_failed(&self, key: &str) -> bool {
+        self.store
+            .image_get(key)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.path.is_empty() && m.failed_at.is_some())
+    }
+
+    /// Keep the frame mpv wrote at `frame` as the thumbnail for `key`, next to the downloaded
+    /// images (so clearing the image cache removes it too).
+    pub fn put_thumbnail(&self, key: &str, frame: &Path) -> Option<PathBuf> {
+        let bytes = std::fs::read(frame).ok()?;
+        self.save(key, &bytes, None, None, self.clock.now())
+    }
+
+    pub fn mark_thumbnail_failed(&self, key: &str) {
+        let _ = self.store.image_mark_failed(key, self.clock.now());
+    }
+
+    /// A fresh scratch directory for mpv to write a frame into.
+    pub fn scratch_dir(&self, name: &str) -> PathBuf {
+        self.dir.join("tmp").join(name)
+    }
+
+    async fn fetch(&self, url: &str, online: bool, revalidate: bool) -> Option<PathBuf> {
         if url.is_empty() {
             return None;
         }
@@ -146,7 +188,11 @@ impl ImageCache {
         let cached = self.cached(url);
 
         if let (Some(path), Some(m)) = (&cached, &meta) {
-            if !online || !is_stale(m.fetched_at, self.ttl_secs, now) || in_cooldown(m, now) {
+            if !revalidate
+                || !online
+                || !is_stale(m.fetched_at, self.ttl_secs, now)
+                || in_cooldown(m, now)
+            {
                 return Some(path.clone());
             }
             let req = ImageRequest {
@@ -339,5 +385,41 @@ mod tests {
         assert_eq!(cache.get(url, true).await, None);
         assert!(!p.exists());
         assert_eq!(cache.cached(url), None);
+    }
+
+    #[tokio::test]
+    async fn kept_images_are_never_revalidated() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
+        let t = Arc::new(Script::default());
+        let cache = ImageCache::new(store, dir.path(), t.clone(), clock.clone(), 100);
+        let url = "https://img/still.jpg";
+
+        t.responses.lock().unwrap().push(ok(b"jpg"));
+        let p = cache.get_kept(url, true).await.unwrap();
+        // Long past the TTL: still served from disk, no request (#145).
+        clock.0.store(1_000_000, Ordering::SeqCst);
+        assert_eq!(cache.get_kept(url, true).await, Some(p));
+        assert_eq!(t.requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn thumbnails_are_kept_and_failures_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
+        let cache = ImageCache::new(store, dir.path(), Arc::new(Script::default()), clock, 100);
+        let key = ImageCache::thumbnail_key(Path::new("/anime/ep 01.mkv"), 350, 7);
+        assert_eq!(key, "mpv-thumb:/anime/ep 01.mkv|350|7");
+        assert!(!cache.thumbnail_failed(&key));
+        cache.mark_thumbnail_failed(&key);
+        assert!(cache.thumbnail_failed(&key));
+
+        let frame = dir.path().join("00000001.jpg");
+        std::fs::write(&frame, b"jpg").unwrap();
+        let kept = cache.put_thumbnail(&key, &frame).unwrap();
+        assert_eq!(cache.cached(&key), Some(kept));
+        assert!(!cache.thumbnail_failed(&key));
     }
 }

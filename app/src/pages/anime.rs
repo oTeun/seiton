@@ -14,7 +14,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::InputState;
+use gpui_base::input::{InputEvent, InputState};
 use seiton_core::format::{
     airing_status_name, format_date_range, format_duration_minutes, format_name, format_number,
     format_relative_time, format_season,
@@ -65,7 +65,7 @@ struct AnimeForm {
 /// State of the anime page that outlives a visit.
 pub struct AnimePage {
     /// Anime the form was last filled for; opening another refills it.
-    shown: Option<AnimeId>,
+    pub(super) shown: Option<AnimeId>,
     form: AnimeForm,
     /// Anime that are neither on the list nor in the cache (search results, relations), and
     /// what the last refresh returned.
@@ -80,8 +80,16 @@ pub struct AnimePage {
     pub(super) episode_page: Option<usize>,
     /// Episode cube last shaken because it has no file: episode, animation key.
     pub(super) episode_shake: Option<(u32, usize)>,
-    /// Episode cube whose context menu is open, and where (#108).
+    /// Episode card whose context menu is open, and where (#108).
     pub(crate) episode_menu: Option<(u32, gpui::Point<gpui::Pixels>)>,
+    /// Card flashed after "Go to episode": episode, animation key (#144).
+    pub(super) episode_flash: Option<(u32, usize)>,
+    /// "Go to episode" field of long shows.
+    pub(super) episode_goto: Entity<InputState>,
+    /// The episode the field's placeholder suggests.
+    pub(super) episode_goto_hint: std::cell::Cell<u32>,
+    /// Width of the episode grid, measured while painting; columns follow it.
+    pub(super) episode_grid_w: std::rc::Rc<std::cell::Cell<f32>>,
     /// Long synopsis shown in full.
     synopsis_open: bool,
     /// List panel showing dates, rewatches and notes.
@@ -108,6 +116,19 @@ impl AnimePage {
             episode_page: None,
             episode_shake: None,
             episode_menu: None,
+            episode_flash: None,
+            episode_goto: {
+                let field = text_field(window, cx, "");
+                cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| {
+                    if let InputEvent::PressEnter { .. } = ev {
+                        this.go_to_episode(cx);
+                    }
+                })
+                .detach();
+                field
+            },
+            episode_goto_hint: std::cell::Cell::new(0),
+            episode_grid_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             synopsis_open: false,
             entry_open: false,
             recognition_open: false,
@@ -171,6 +192,7 @@ impl Shell {
             self.pages.anime.episode_page = None;
             self.pages.anime.episode_shake = None;
             self.pages.anime.episode_menu = None;
+            self.pages.anime.episode_flash = None;
             self.pages.anime.synopsis_open = false;
             self.pages.anime.entry_open = false;
             self.pages.anime.recognition_open = false;
@@ -374,7 +396,7 @@ impl Shell {
                             .flex_col()
                             .gap(px(36.0))
                             .child(self.anime_synopsis(&theme, &anime, cx))
-                            .child(self.anime_episodes(&theme, &anime, cx)),
+                            .child(self.anime_episodes(&theme, &anime, window, cx)),
                     )
                     .child(
                         div()

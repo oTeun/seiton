@@ -327,15 +327,18 @@ impl AppState {
                     number: ep.watched_number().unwrap_or(0),
                     total,
                 });
-                // #146: only a file holding one episode has a position worth resuming.
+                // #146: only a file holding one episode has a position worth resuming, and
+                // only while it is not watched yet (a rewatch leaves no row behind). The size
+                // comes from the library index, never from the disk on the UI thread.
+                let progress = entry.as_ref().map_or(0, |e| e.progress);
                 self.now.resume = match ep.numbers.as_slice() {
-                    [n] => Some(ResumeTrack {
+                    [n] if *n > progress => Some(ResumeTrack {
                         anime_id: id.media_id,
                         episode: *n,
                         file_size: path
                             .as_deref()
-                            .and_then(|p| std::fs::metadata(p).ok())
-                            .map_or(0, |m| m.len()),
+                            .and_then(|p| self.library.as_ref()?.row(std::path::Path::new(p)))
+                            .map_or(0, |r| r.size),
                         tracker: ResumeTracker::default(),
                     }),
                     _ => None,

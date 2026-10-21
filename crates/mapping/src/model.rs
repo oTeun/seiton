@@ -23,6 +23,36 @@ fn lenient_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::
     })
 }
 
+/// Language code -> title, keeping only strings: AniZip sends `"en": null` for episodes that
+/// have not aired, which would otherwise fail the whole document (#143).
+fn lenient_titles<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, String>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::Object(m) => m
+            .into_iter()
+            .filter_map(|(k, v)| match v {
+                serde_json::Value::String(s) => Some((k, s)),
+                _ => None,
+            })
+            .collect(),
+        _ => HashMap::new(),
+    })
+}
+
+/// Episodes by key, skipping entries that do not parse so one malformed episode keeps the rest.
+fn lenient_episodes<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<HashMap<String, EpisodeMeta>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::Object(m) => m
+            .into_iter()
+            .filter_map(|(k, v)| serde_json::from_value::<EpisodeMeta>(v).ok().map(|e| (k, e)))
+            .collect(),
+        _ => HashMap::new(),
+    })
+}
+
 /// Like [`lenient_u32`] but defaulting to 0 (episode numbers).
 fn lenient_u32_or_zero<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     lenient_u32(d).map(Option::unwrap_or_default)
@@ -76,6 +106,7 @@ pub struct EpisodeMeta {
     #[serde(rename = "seasonNumber", deserialize_with = "lenient_u32_or_zero")]
     pub season_number: u32,
     /// Language code ("en", "x-jat", "ja"...) -> title.
+    #[serde(deserialize_with = "lenient_titles")]
     pub title: HashMap<String, String>,
     /// `YYYY-MM-DD`.
     #[serde(rename = "airdate", deserialize_with = "lenient_string")]
@@ -119,8 +150,10 @@ impl EpisodeMeta {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnimeMapping {
+    #[serde(deserialize_with = "lenient_titles")]
     pub titles: HashMap<String, String>,
     pub mappings: Mappings,
+    #[serde(deserialize_with = "lenient_episodes")]
     pub episodes: HashMap<String, EpisodeMeta>,
     #[serde(rename = "episodeCount", deserialize_with = "lenient_u32_or_zero")]
     pub episode_count: u32,

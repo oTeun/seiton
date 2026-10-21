@@ -212,6 +212,8 @@ pub struct MpvSettings {
     /// Pipe (Windows) or socket (Unix) name.
     pub ipc_name: String,
     pub extra_args: Vec<String>,
+    /// #146: start episodes where playback last stopped.
+    pub resume: bool,
 }
 
 impl Default for MpvSettings {
@@ -220,6 +222,7 @@ impl Default for MpvSettings {
             path: None,
             ipc_name: "seiton-mpv".into(),
             extra_args: Vec::new(),
+            resume: true,
         }
     }
 }
@@ -418,6 +421,12 @@ pub struct AppearanceSettings {
     pub reduced_motion: ReducedMotion,
     /// Stop animations while the window is in the background (UI-19).
     pub pause_in_background: bool,
+    /// #145: AniZip episode stills on the episode cards; off shows the banner fallback.
+    pub episode_stills: bool,
+    /// #145: blur the stills of episodes not watched yet (spoilers).
+    pub blur_unwatched_stills: bool,
+    /// #147: when there is no still, grab a frame from the episode's file with mpv.
+    pub mpv_thumbnails: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -431,6 +440,9 @@ impl Default for AppearanceSettings {
             font_size: 16,
             reduced_motion: ReducedMotion::System,
             pause_in_background: true,
+            episode_stills: true,
+            blur_unwatched_stills: false,
+            mpv_thumbnails: false,
         }
     }
 }

@@ -17,22 +17,27 @@ pub struct LaunchConfig {
     pub extra_args: Vec<String>,
 }
 
-/// Command line for playing `file` (exposed for tests and logging).
-pub fn command_line(cfg: &LaunchConfig, file: &Path) -> (PathBuf, Vec<String>) {
+/// Command line for playing `file`, from `start` seconds when resuming (#146). Exposed for tests
+/// and logging.
+pub fn command_line(cfg: &LaunchConfig, file: &Path, start: Option<f64>) -> (PathBuf, Vec<String>) {
     let exe = cfg
         .executable
         .clone()
         .unwrap_or_else(|| PathBuf::from("mpv"));
     let mut args = vec![format!("--input-ipc-server={}", ipc_path(&cfg.ipc_name))];
     args.extend(cfg.extra_args.iter().cloned());
+    // After the user's arguments, so the resume position wins over a `--start` of theirs.
+    if let Some(s) = start.filter(|s| s.is_finite() && *s > 0.0) {
+        args.push(format!("--start={s:.1}"));
+    }
     args.push("--".into());
     args.push(file.to_string_lossy().into_owned());
     (exe, args)
 }
 
-/// Start mpv on `file` without waiting for it.
-pub fn play(cfg: &LaunchConfig, file: &Path) -> io::Result<()> {
-    let (exe, args) = command_line(cfg, file);
+/// Start mpv on `file` without waiting for it, from `start` seconds when resuming.
+pub fn play(cfg: &LaunchConfig, file: &Path, start: Option<f64>) -> io::Result<()> {
+    let (exe, args) = command_line(cfg, file, start);
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -148,11 +153,25 @@ mod tests {
                 extra_args: vec!["--fs".into()],
             },
             Path::new("E:/Anime/a.mkv"),
+            None,
         );
         assert_eq!(exe, PathBuf::from("mpv"));
         assert!(args[0].starts_with("--input-ipc-server="));
         assert!(args[0].ends_with("seiton-mpv"));
         assert_eq!(&args[1..], ["--fs", "--", "E:/Anime/a.mkv"]);
+    }
+
+    #[test]
+    fn resume_start_follows_the_user_arguments() {
+        let cfg = LaunchConfig {
+            executable: None,
+            ipc_name: "seiton-mpv".into(),
+            extra_args: vec!["--start=10".into()],
+        };
+        let (_, args) = command_line(&cfg, Path::new("a.mkv"), Some(755.04));
+        assert_eq!(&args[1..], ["--start=10", "--start=755.0", "--", "a.mkv"]);
+        let (_, args) = command_line(&cfg, Path::new("a.mkv"), Some(f64::NAN));
+        assert_eq!(&args[1..], ["--start=10", "--", "a.mkv"]);
     }
 
     #[test]

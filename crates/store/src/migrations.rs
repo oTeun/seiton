@@ -32,6 +32,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "queue_failed_permanently",
         sql: include_str!("sql/004_queue_failed_permanently.sql"),
     },
+    Migration {
+        version: 5,
+        name: "episode_position",
+        sql: include_str!("sql/005_episode_position.sql"),
+    },
 ];
 
 pub fn latest_version() -> u32 {

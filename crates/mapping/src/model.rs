@@ -47,7 +47,11 @@ fn lenient_episodes<'de, D: Deserializer<'de>>(
     Ok(match v {
         serde_json::Value::Object(m) => m
             .into_iter()
-            .filter_map(|(k, v)| serde_json::from_value::<EpisodeMeta>(v).ok().map(|e| (k, e)))
+            .filter_map(|(k, v)| {
+                serde_json::from_value::<EpisodeMeta>(v)
+                    .ok()
+                    .map(|e| (k, e))
+            })
             .collect(),
         _ => HashMap::new(),
     })

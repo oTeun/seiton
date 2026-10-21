@@ -89,10 +89,9 @@ fn null_titles_keep_the_rest_of_the_document() {
 
 #[test]
 fn one_malformed_episode_keeps_the_others() {
-    let m = AnimeMapping::from_json(
-        r#"{"episodes":{"1":{"title":{"en":"Fine"}},"2":"bad","3":7}}"#,
-    )
-    .unwrap();
+    let m =
+        AnimeMapping::from_json(r#"{"episodes":{"1":{"title":{"en":"Fine"}},"2":"bad","3":7}}"#)
+            .unwrap();
     assert_eq!(m.episode(1).unwrap().best_title(), Some("Fine"));
     assert!(m.episode(2).is_none());
     assert!(m.episode(3).is_none());

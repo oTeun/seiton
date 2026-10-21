@@ -3,11 +3,15 @@
 //! * [`session`]: the pure now-playing update session (decision + phases + triggers).
 //! * [`mpv`]: JSON IPC client with reconnect polling, folded into [`mpv::PlayerEvent`]s.
 //! * [`launch`]: start mpv with `--input-ipc-server`, and the `mpv.conf` helper.
+//! * [`resume`]: when to save resume positions and where to start again (#146).
+//! * [`thumbnail`]: one frame of a file as an episode thumbnail (#147).
 
 pub mod launch;
 pub mod mpv;
 pub mod notify;
+pub mod resume;
 pub mod session;
+pub mod thumbnail;
 
 pub use launch::{ConfResult, LaunchConfig};
 pub use mpv::{MpvState, PlayerEvent, ipc_path};

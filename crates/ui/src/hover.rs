@@ -1,6 +1,6 @@
 //! Hover fades: Zeron's `hover_blend` / `hover_listener` pair. Instead of gpui's
 //! instant `.hover()` style swap, each keyed element eases its wash in and out
-//! over [`HOVER_FADE`] (320 ms, CSS `ease`), CSS `transition-colors` style.
+//! over [`HOVER_FADE`] (150 ms, Tailwind curve), CSS `transition-colors` style.
 //!
 //! The element reports hover changes through [`hover_listener`]; the view reads
 //! the eased amount with [`hover_amount`] while rendering and mixes its rest and

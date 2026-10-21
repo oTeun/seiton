@@ -44,8 +44,9 @@ const REFRESH_AFTER: Duration = Duration::from_secs(5 * 60);
 const MAX_HINTS: usize = 200;
 const POSTER_W: f32 = crate::posters::MAX_POSTER_W;
 const BANNER_H: f32 = 250.0;
-/// How far the poster reaches up into the banner.
-const POSTER_OVERLAP: f32 = 140.0;
+/// How far the poster reaches up into the banner: almost to its top, so the title block lies
+/// over the banner and the episodes start higher.
+const POSTER_OVERLAP: f32 = BANNER_H - 24.0;
 /// Width of the list panel and the most the side column grows.
 const PANEL_W: f32 = 300.0;
 /// Page width from which the list panel heads the side column: unfolding it then pushes the

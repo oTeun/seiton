@@ -46,7 +46,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-03 [CORE] [done] Zeron Dark token set (oklch neutrals, indigo accent, danger/warning/success, ink/hairline/wash helpers, layout constants).
 - UI-04 [CORE] [done] Typography: bundled Geist + Geist Mono (16 TTF, OFL), optional bundled Libron (OFL), rem-based sizes, fallback fonts per OS.
 - UI-05 [CORE] [done] Solar icon set (CC BY 4.0, tinted SVG), replaces Taiga Material Symbols; only icons Seiton needs.
-- UI-06 [CORE] [partial] Motion: cubic-bezier evaluator, presets (hover fade 320 ms, menu, dialog, collapse, tab slide), animated sidebar width. Audit: the hover fade runs on the titlebar, sidebar toggle and caption buttons (#21, PR #86); card, row, menu and other button hovers still use plain gpui hover.
+- UI-06 [CORE] [partial] Motion: cubic-bezier evaluator, presets (hover fade 150 ms, menu, dialog, collapse, tab slide), animated sidebar width. Audit: the 150 ms hover fade runs on the titlebar, sidebar toggle and caption buttons (#21, PR #86); card, row, menu and other button hovers still use plain gpui hover.
 - UI-07 [CORE] [done] Component recipes as free fns over Theme: buttons (ghost/primary/danger), inputs, toggle switch, select/dropdown, menu rows, popover card, modal + scrim, tooltip, tabs, badges.
 - UI-08 [CORE] [done] Thin auto-fading scrollbars, edge-fade scroll bands, virtualized lists (`list()`/ListState) for big lists.
 - UI-09 [CORE] [done] Loaders: spinner, poster-loading spinner, skeleton rows/bars.

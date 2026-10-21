@@ -157,7 +157,7 @@ pub const COLLAPSE: MotionSpec = MotionSpec::new(180, EASE_OUT);
 /// Toggle-switch thumb travel.
 pub const TOGGLE: MotionSpec = MotionSpec::new(180, EASE_OUT);
 /// Every hover wash rides this (CSS `transition-colors`).
-pub const HOVER_FADE: MotionSpec = MotionSpec::new(150, EASE_TAILWIND);
+pub const HOVER_FADE: MotionSpec = MotionSpec::new(320, EASE);
 
 /// The user's reduced-motion preference (UI-19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

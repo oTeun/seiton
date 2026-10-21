@@ -1,4 +1,4 @@
-//! Episodes of the anime page (issue #2, cards #144): one grid of episode cards, 24 per page.
+//! Episodes of the anime page (issue #2, cards #144): one grid of episode cards, 15 per page.
 //! A click plays the file (resuming it, #146), finds torrents for an aired episode without one
 //! or shakes an episode not aired yet (#108); right click for the rest, progress included.
 //! Cards show the AniZip still (#145), an mpv thumbnail (#147) or the banner backdrop, the
@@ -38,9 +38,9 @@ use crate::shell::Shell;
 use crate::state::AppState;
 use crate::stills::{EpisodeImage, episode_image};
 
-/// Episodes per page: long shows stay fast to draw and easy to scan; 24 fills whole rows of
-/// 3, 4, 6 or 8 cards.
-const PAGE_SIZE: u32 = 24;
+/// Episodes per page: three rows of five cards (or five of three) fit on screen without
+/// scrolling through the grid.
+const PAGE_SIZE: u32 = 15;
 /// The shake of a card whose episode has not aired.
 const SHAKE: Duration = Duration::from_millis(360);
 /// The ring flashed on the card "Go to episode" jumped to.
@@ -1079,16 +1079,16 @@ mod tests {
     #[test]
     fn the_next_episode_picks_the_page() {
         assert_eq!(default_page(0, 1184), 0);
-        assert_eq!(default_page(23, 1184), 0);
-        assert_eq!(default_page(24, 1184), 1);
-        // One Piece at episode 1120: the next one, 1121, is on the page of 1105-1128.
-        assert_eq!(default_page(1120, 1184), 46);
-        assert_eq!(episode_pages(1184, PAGE_SIZE)[46], (1105, 1128));
-        assert_eq!(default_page(1184, 1184), 49);
+        assert_eq!(default_page(14, 1184), 0);
+        assert_eq!(default_page(15, 1184), 1);
+        // One Piece at episode 1120: the next one, 1121, is on the page of 1111-1125.
+        assert_eq!(default_page(1120, 1184), 74);
+        assert_eq!(episode_pages(1184, PAGE_SIZE)[74], (1111, 1125));
+        assert_eq!(default_page(1184, 1184), 78);
         assert_eq!(default_page(5, 0), 0);
-        assert_eq!(page_of(1121), 46);
-        assert_eq!(page_of(24), 0);
-        assert_eq!(page_of(25), 1);
+        assert_eq!(page_of(1121), 74);
+        assert_eq!(page_of(15), 0);
+        assert_eq!(page_of(16), 1);
     }
 
     #[test]
@@ -1125,30 +1125,30 @@ mod tests {
 
     #[test]
     fn page_stats_count_watched_files_and_downloads() {
-        let pages = episode_pages(60, PAGE_SIZE);
-        // Watched to 30, files 1-5 and 31-33, aired to 50.
-        let files: Vec<u32> = (1..=5).chain(31..=33).collect();
-        let s = page_stats(&pages, true, 30, &files, 50);
+        let pages = episode_pages(40, PAGE_SIZE);
+        // Watched to 18, files 1-5 and 19-21, aired to 32.
+        let files: Vec<u32> = (1..=5).chain(19..=21).collect();
+        let s = page_stats(&pages, true, 18, &files, 32);
         assert_eq!(s.len(), 3);
-        assert_eq!((s[0].watched, s[0].files, s[0].to_download), (24, 5, 0));
-        // 25-48: 25-30 watched; 31-33 on disk; 34-48 aired without a file.
-        assert_eq!((s[1].watched, s[1].files, s[1].to_download), (6, 3, 15));
-        // 49-60: 49-50 aired, the rest not yet.
+        assert_eq!((s[0].watched, s[0].files, s[0].to_download), (15, 5, 0));
+        // 16-30: 16-18 watched; 19-21 on disk; 22-30 aired without a file.
+        assert_eq!((s[1].watched, s[1].files, s[1].to_download), (3, 3, 9));
+        // 31-40: 31-32 aired, the rest not yet.
         assert_eq!((s[2].watched, s[2].to_download, s[2].aired), (0, 2, true));
-        assert!((s[1].watched_share() - 0.25).abs() < 1e-6);
+        assert!((s[1].watched_share() - 0.2).abs() < 1e-6);
         // Not in the list: nothing watched, nothing to download.
         let s = page_stats(&pages, false, 30, &files, 50);
         assert_eq!((s[1].watched, s[1].to_download, s[1].files), (0, 0, 3));
         // A page that has not aired.
-        let s = page_stats(&pages, true, 0, &[], 40);
+        let s = page_stats(&pages, true, 0, &[], 30);
         assert!(!s[2].aired);
     }
 
     #[test]
     fn chips_up_to_eight_pages_then_the_minimap() {
-        // 8 pages of 24 = 192 episodes still get chips.
-        assert_eq!(episode_pages(192, PAGE_SIZE).len(), PAGE_CHIPS_MAX);
-        assert_eq!(episode_pages(193, PAGE_SIZE).len(), PAGE_CHIPS_MAX + 1);
+        // 8 pages of 15 = 120 episodes still get chips.
+        assert_eq!(episode_pages(120, PAGE_SIZE).len(), PAGE_CHIPS_MAX);
+        assert_eq!(episode_pages(121, PAGE_SIZE).len(), PAGE_CHIPS_MAX + 1);
     }
 
     #[test]

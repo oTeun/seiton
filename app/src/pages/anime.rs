@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
     MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
@@ -48,6 +48,9 @@ const BANNER_H: f32 = 250.0;
 const POSTER_OVERLAP: f32 = 140.0;
 /// Width of the list panel and the most the side column grows.
 const PANEL_W: f32 = 300.0;
+/// Page width from which the list panel heads the side column: unfolding it then pushes the
+/// details down instead of the synopsis. Narrower pages stack it under the title.
+const SIDE_COLUMN_MIN_W: f32 = 64.0 + 480.0 + 48.0 + PANEL_W;
 /// Synopses longer than this start collapsed to [`SYNOPSIS_LINES`] lines.
 const SYNOPSIS_COLLAPSE_CHARS: usize = 240;
 const SYNOPSIS_LINES: usize = 3;
@@ -90,6 +93,8 @@ pub struct AnimePage {
     pub(super) episode_goto_hint: std::cell::Cell<u32>,
     /// Width of the episode grid, measured while painting; columns follow it.
     pub(super) episode_grid_w: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Width of the page, measured the same way; picks the layout.
+    page_w: std::rc::Rc<std::cell::Cell<f32>>,
     /// Long synopsis shown in full.
     synopsis_open: bool,
     /// List panel showing dates, rewatches and notes.
@@ -129,6 +134,7 @@ impl AnimePage {
             },
             episode_goto_hint: std::cell::Cell::new(0),
             episode_grid_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            page_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             synopsis_open: false,
             entry_open: false,
             recognition_open: false,
@@ -372,58 +378,113 @@ impl Shell {
                 .child(body)
                 .into_any_element();
         };
+        let (banner, title, panel) = self.anime_hero(&theme, &anime, window, cx);
+        let measured = self.pages.anime.page_w.get();
+        let stack = div()
+            .flex()
+            .flex_col()
+            .gap(px(36.0))
+            .child(self.anime_synopsis(&theme, &anime, cx))
+            .child(self.anime_episodes(&theme, &anime, window, cx));
+        let main = div().flex_grow(2.0).flex_basis(px(420.0)).min_w_0();
+        let side = div()
+            .flex_grow(1.0)
+            .flex_basis(px(280.0))
+            .max_w(px(PANEL_W))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(36.0));
+        let details = div()
+            .flex()
+            .flex_col()
+            .gap(px(36.0))
+            .child(self.anime_details(&theme, &anime, cx))
+            .children(anime_tags(&theme, &anime))
+            .children(self.anime_relations(&theme, &anime, cx))
+            .child(self.anime_recognition(&theme, id, cx));
+        let content = if measured <= 0.0 || measured >= SIDE_COLUMN_MIN_W {
+            // Title, synopsis and episodes on the left; the list panel heads the side column,
+            // both reaching up into the banner.
+            div()
+                .relative()
+                .px(px(32.0))
+                .mt(px(-POSTER_OVERLAP))
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(48.0))
+                .child(
+                    main.flex()
+                        .flex_col()
+                        .gap(px(36.0))
+                        .child(title)
+                        .child(stack),
+                )
+                .child(side.flex_none().w(px(PANEL_W)).child(panel).child(details))
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .relative()
+                        .px(px(32.0))
+                        .mt(px(-POSTER_OVERLAP))
+                        .flex()
+                        .flex_col()
+                        .gap(px(32.0))
+                        .child(title)
+                        .child(panel),
+                )
+                .child(
+                    div()
+                        .px(px(32.0))
+                        .pt(px(36.0))
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_start()
+                        .gap(px(48.0))
+                        .child(main.child(stack))
+                        .child(side.child(details)),
+                )
+        };
+        // Measure the page while painting; crossing the breakpoint re-renders.
+        let width_cell = self.pages.anime.page_w.clone();
         let body = div()
+            .relative()
             .flex()
             .flex_col()
             .pb(px(24.0))
-            .child(self.anime_hero(&theme, &anime, window, cx))
+            .child(banner)
+            .child(content)
             .child(
-                div()
-                    .px(px(32.0))
-                    .pt(px(36.0))
-                    .pb(px(16.0))
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_start()
-                    .gap(px(48.0))
-                    .child(
-                        div()
-                            .flex_grow(2.0)
-                            .flex_basis(px(420.0))
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(36.0))
-                            .child(self.anime_synopsis(&theme, &anime, cx))
-                            .child(self.anime_episodes(&theme, &anime, window, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex_grow(1.0)
-                            .flex_basis(px(280.0))
-                            .max_w(px(PANEL_W))
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(36.0))
-                            .child(self.anime_details(&theme, &anime, cx))
-                            .children(anime_tags(&theme, &anime))
-                            .children(self.anime_relations(&theme, &anime, cx))
-                            .child(self.anime_recognition(&theme, id, cx)),
-                    ),
+                canvas(
+                    move |bounds, window, _| {
+                        let w = f32::from(bounds.size.width);
+                        if (w - width_cell.get()).abs() > 0.5 {
+                            width_cell.set(w);
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             );
         seiton_ui::scroll::scroll_column("anime-scroll", &self.scroll, body).into_any_element()
     }
 
-    /// Banner with the poster, the title block with its actions, and the list panel.
+    /// The banner, the poster with the title block and its actions, and the list panel; the
+    /// page places the last two over the banner's foot.
     fn anime_hero(
         &mut self,
         theme: &Theme,
         anime: &Anime,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> (AnyElement, Div, Div) {
         let id = anime.id;
         let banner = self.banner_of(anime, cx);
         let source = self.poster_of(anime, cx);
@@ -570,8 +631,7 @@ impl Shell {
             .child(div().pt(px(4.0)).child(actions));
 
         let panel = self.anime_entry(theme, anime, window, cx);
-        // Poster and title sit on the banner's bottom edge; the panel hangs from the top of the
-        // row, so unfolding it grows downward instead of pushing the title down.
+        // Poster and title sit on the banner's bottom edge.
         let poster_el = div()
             .id("anime-poster")
             .flex_none()
@@ -585,31 +645,16 @@ impl Shell {
                 POSTER_W,
             ))
             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&id.anilist_url())));
-        div().flex().flex_col().child(banner_el).child(
-            div()
-                .relative()
-                .px(px(32.0))
-                .mt(px(-POSTER_OVERLAP))
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_start()
-                .gap(px(32.0))
-                .child(
-                    div()
-                        .flex_grow(1.0)
-                        .flex_basis(px(480.0))
-                        .min_w_0()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_end()
-                        .gap(px(32.0))
-                        .child(poster_el)
-                        .child(ident),
-                )
-                .child(panel),
-        )
+        let title = div()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_end()
+            .gap(px(32.0))
+            .child(poster_el)
+            .child(ident);
+        (banner_el.into_any_element(), title, panel)
     }
 
     /// MEDIA-10: the list panel. Status, score and progress up front; dates, rewatches, notes

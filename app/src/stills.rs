@@ -127,8 +127,9 @@ impl AppState {
                 cached,
                 blur,
             } = job;
-            // Blurred stills are decoded small; the upscale does most of the blurring.
-            let width = if blur { width / 4 } else { width };
+            // Blurred stills are decoded tiny; the upscale does most of the blurring, so only
+            // colours and rough shapes are left of a spoiler.
+            let width = if blur { (width / 8).max(16) } else { width };
             let fetch = gpui_tokio::Tokio::spawn(cx, async move {
                 let path = match (cached, url) {
                     (Some(p), _) => p,

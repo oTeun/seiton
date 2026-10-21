@@ -1,7 +1,8 @@
 //! Decoded poster thumbnails. AniList covers are ~460x650; gpui would keep every decoded
 //! full-size image for the life of the process (1000 covers is over 1 GB). Posters are
 //! decoded off the UI thread, downscaled to the largest size the UI draws them at, and kept
-//! in a byte-bounded LRU whose evictions also free the GPU atlas.
+//! in a byte-bounded LRU whose evictions also free the GPU atlas. Episode stills (#145) use a
+//! second, smaller LRU of the same kind.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -21,13 +22,55 @@ const BANNER_W: f32 = 1400.0;
 /// The blurred cover standing in for a missing banner is decoded this small and stretched:
 /// the upscale does most of the blurring.
 const BLUR_W: u32 = 48;
-/// Decoded thumbnails kept in memory: 24 MB, but never fewer than `MIN_POSTERS` so a large
-/// high-DPI window never evicts cards it is still showing. At 1x a poster is ~135 KB
-/// (~180 fit), at 2x ~540 KB (100 kept, 54 MB).
-const BUDGET_BYTES: usize = 24 * 1024 * 1024;
-const MIN_POSTERS: usize = 100;
-/// Posters fetched and decoded at once.
-const WORKERS: usize = 6;
+/// Banners are also decoded this small and blurred, as the backdrop of episode cards without a
+/// still (#144): one wide image spread over a row of cards.
+const BACKDROP_W: u32 = 320;
+
+/// Sizes of one decoded-image LRU.
+#[derive(Clone, Copy, Debug)]
+pub struct CacheSpec {
+    /// Widest the UI draws an image, in logical pixels.
+    pub width: f32,
+    /// Height over width, for the budget's minimum.
+    pub aspect: f32,
+    /// Bytes kept, but never fewer than `min_items` images so a large high-DPI window never
+    /// evicts what it is still showing.
+    pub budget: usize,
+    pub min_items: usize,
+    /// Images fetched and decoded at once.
+    pub workers: usize,
+}
+
+/// Posters: 24 MB. At 1x a poster is ~135 KB (~180 fit), at 2x ~540 KB (100 kept, 54 MB).
+pub const POSTERS: CacheSpec = CacheSpec {
+    width: MAX_POSTER_W,
+    aspect: 1.5,
+    budget: 24 * 1024 * 1024,
+    min_items: 100,
+    workers: 6,
+};
+
+/// Episode stills (#145): 8 MB. A 280 px still is ~175 KB at 1x (~45 fit), ~700 KB at 2x; one
+/// page of cards (24) is always kept.
+pub const STILLS: CacheSpec = CacheSpec {
+    width: 280.0,
+    aspect: 9.0 / 16.0,
+    budget: 8 * 1024 * 1024,
+    min_items: 24,
+    workers: 4,
+};
+
+/// How a queued image is decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    pub key: String,
+    /// Where to download it from; `None` for local files (mpv thumbnails).
+    pub url: Option<String>,
+    /// The file on disk, when it is there already.
+    pub cached: Option<PathBuf>,
+    /// Decoded small and blurred (stills of unwatched episodes, #145).
+    pub blur: bool,
+}
 
 enum Entry {
     Loading,
@@ -41,10 +84,10 @@ enum Entry {
 }
 
 pub struct PosterCache {
+    spec: CacheSpec,
     entries: HashMap<String, Entry>,
-    /// Requested but not started: url and the cached file if there is one. Taken newest
-    /// first.
-    queue: Vec<(String, Option<PathBuf>)>,
+    /// Requested but not started. Taken newest first.
+    queue: Vec<Job>,
     running: usize,
     bytes: usize,
     tick: Cell<u64>,
@@ -53,7 +96,14 @@ pub struct PosterCache {
 
 impl Default for PosterCache {
     fn default() -> Self {
+        Self::new(POSTERS)
+    }
+}
+
+impl PosterCache {
+    pub fn new(spec: CacheSpec) -> Self {
         Self {
+            spec,
             entries: HashMap::new(),
             queue: Vec::new(),
             running: 0,
@@ -62,9 +112,7 @@ impl Default for PosterCache {
             scale: 1.0,
         }
     }
-}
 
-impl PosterCache {
     /// The decoded image for `url`, marking it recently used.
     pub fn get(&self, url: &str) -> Option<ImageSource> {
         match self.entries.get(url) {
@@ -83,6 +131,11 @@ impl PosterCache {
         !self.entries.contains_key(url)
     }
 
+    /// Whether `url` failed (or was offline) since the last [`Self::forget_missing`].
+    pub fn is_missing(&self, url: &str) -> bool {
+        matches!(self.entries.get(url), Some(Entry::Missing))
+    }
+
     /// Whether `url` is decoded or on its way.
     pub fn is_pending_or_ready(&self, url: &str) -> bool {
         matches!(
@@ -93,13 +146,31 @@ impl PosterCache {
 
     /// Mark `url` loading and queue its fetch/decode.
     pub fn enqueue(&mut self, url: String, cached: Option<PathBuf>) {
-        self.entries.insert(url.clone(), Entry::Loading);
-        self.queue.push((url, cached));
+        self.enqueue_job(Job {
+            key: url.clone(),
+            url: Some(url),
+            cached,
+            blur: false,
+        });
+    }
+
+    /// Mark the job's key loading and queue it.
+    pub fn enqueue_job(&mut self, job: Job) {
+        self.entries.insert(job.key.clone(), Entry::Loading);
+        self.queue.push(job);
+    }
+
+    /// Forget queued jobs that have not started (the page they were for was left), so their
+    /// keys can be requested again.
+    pub fn cancel_queued(&mut self) {
+        for job in self.queue.drain(..) {
+            self.entries.remove(&job.key);
+        }
     }
 
     /// The newest queued job when a worker is free.
-    pub fn next_job(&mut self) -> Option<(String, Option<PathBuf>)> {
-        if self.running >= WORKERS {
+    pub fn next_job(&mut self) -> Option<Job> {
+        if self.running >= self.spec.workers {
             return None;
         }
         let job = self.queue.pop()?;
@@ -178,13 +249,13 @@ impl PosterCache {
 
     fn budget(&self) -> usize {
         let w = self.thumb_width() as usize;
-        let poster = w * (w * 3 / 2) * 4;
-        BUDGET_BYTES.max(MIN_POSTERS * poster)
+        let image = w * (w as f32 * self.spec.aspect) as usize * 4;
+        self.spec.budget.max(self.spec.min_items * image)
     }
 
     /// Thumbnail width in device pixels for the current display scale.
     pub fn thumb_width(&self) -> u32 {
-        (MAX_POSTER_W * self.scale).ceil() as u32
+        (self.spec.width * self.scale).ceil() as u32
     }
 
     /// Follow the window's scale factor; returns true when the cache was reset.
@@ -232,6 +303,9 @@ pub struct Banner {
     /// Image url, and whether it is the blurred-cover fallback.
     key: Option<(String, bool)>,
     image: Option<Arc<RenderImage>>,
+    /// Small blurred copy for episode cards without a still (#144); the blurred cover is its
+    /// own backdrop.
+    backdrop: Option<Arc<RenderImage>>,
 }
 
 impl Banner {
@@ -243,12 +317,36 @@ impl Banner {
             .flatten()
     }
 
-    fn set(&mut self, key: Option<(String, bool)>, image: Option<Arc<RenderImage>>, cx: &mut App) {
-        if let Some(old) = self.image.take() {
+    /// The episode card backdrop (#144) of the banner `url` (`blur`: the blurred cover), and
+    /// its width over height, once decoded.
+    pub fn backdrop(&self, url: &str, blur: bool) -> Option<(ImageSource, f32)> {
+        let (u, b) = self.key.as_ref()?;
+        if u != url || *b != blur {
+            return None;
+        }
+        let image = self.backdrop.as_ref().or(self.image.as_ref())?;
+        let size = image.size(0);
+        let aspect = size.width.0 as f32 / size.height.0.max(1) as f32;
+        Some((ImageSource::Render(image.clone()), aspect))
+    }
+
+    fn set(
+        &mut self,
+        key: Option<(String, bool)>,
+        images: Option<(Arc<RenderImage>, Option<Arc<RenderImage>>)>,
+        cx: &mut App,
+    ) {
+        for old in [self.image.take(), self.backdrop.take()]
+            .into_iter()
+            .flatten()
+        {
             cx.drop_image(old, None);
         }
         self.key = key;
-        self.image = image;
+        if let Some((image, backdrop)) = images {
+            self.image = Some(image);
+            self.backdrop = backdrop;
+        }
     }
 }
 
@@ -277,10 +375,14 @@ impl AppState {
                 Some(p) => p,
                 None => images.get(&url, true).await?,
             };
-            tokio::task::spawn_blocking(move || decode_scaled(&path, width, blur))
-                .await
-                .ok()
-                .flatten()
+            tokio::task::spawn_blocking(move || {
+                let img = load(&path)?;
+                let backdrop = (!blur).then(|| render_image(&img, BACKDROP_W, true));
+                Some((render_image(&img, width, blur), backdrop))
+            })
+            .await
+            .ok()
+            .flatten()
         });
         cx.spawn(async move |this, cx| {
             let image = fetch.await.ok().flatten();
@@ -308,23 +410,30 @@ pub fn decode_thumbnail(path: &Path, width: u32) -> Option<Arc<RenderImage>> {
     decode_scaled(path, width, false)
 }
 
-/// [`decode_thumbnail`], optionally blurred (the banner fallback).
-fn decode_scaled(path: &Path, width: u32, blur: bool) -> Option<Arc<RenderImage>> {
+/// [`decode_thumbnail`], optionally blurred (the banner fallback, spoiler-free stills).
+pub fn decode_scaled(path: &Path, width: u32, blur: bool) -> Option<Arc<RenderImage>> {
+    Some(render_image(&load(path)?, width, blur))
+}
+
+fn load(path: &Path) -> Option<image::DynamicImage> {
     let bytes = std::fs::read(path).ok()?;
-    let img = image::load_from_memory(&bytes)
+    image::load_from_memory(&bytes)
         .inspect_err(|e| tracing::debug!("image {} undecodable: {e}", path.display()))
-        .ok()?;
+        .ok()
+}
+
+fn render_image(img: &image::DynamicImage, width: u32, blur: bool) -> Arc<RenderImage> {
     let img = if img.width() > width {
         img.resize(width, u32::MAX, image::imageops::FilterType::Triangle)
     } else {
-        img
+        img.clone()
     };
     let img = if blur { img.blur(1.5) } else { img };
     let mut rgba = img.into_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+    Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
 }
 
 #[cfg(test)]
@@ -338,12 +447,36 @@ mod tests {
             c.enqueue(format!("u{i}"), None);
         }
         assert!(c.is_pending_or_ready("u0"));
-        let started: Vec<String> = std::iter::from_fn(|| c.next_job().map(|j| j.0)).collect();
+        let started: Vec<String> = std::iter::from_fn(|| c.next_job().map(|j| j.key)).collect();
         assert_eq!(started, ["u9", "u8", "u7", "u6", "u5", "u4"]);
         c.job_done();
         c.enqueue("fresh".into(), None);
-        assert_eq!(c.next_job().unwrap().0, "fresh");
+        assert_eq!(c.next_job().unwrap().key, "fresh");
         assert!(c.next_job().is_none());
+    }
+
+    #[test]
+    fn leaving_a_page_cancels_its_queued_stills() {
+        let mut c = PosterCache::new(STILLS);
+        for i in 0..6 {
+            c.enqueue(format!("s{i}"), None);
+        }
+        let running: Vec<String> = std::iter::from_fn(|| c.next_job().map(|j| j.key)).collect();
+        assert_eq!(running.len(), STILLS.workers);
+        c.cancel_queued();
+        // Started jobs still land; the rest can be asked for again.
+        assert!(c.is_pending_or_ready(&running[0]));
+        assert!(c.is_unknown("s0") && c.is_unknown("s1"));
+        assert!(c.next_job().is_none());
+    }
+
+    #[test]
+    fn the_stills_budget_keeps_a_page_at_any_scale() {
+        let mut c = PosterCache::new(STILLS);
+        assert_eq!(c.budget(), STILLS.budget);
+        c.scale = 2.0;
+        // 560 px wide stills are ~700 KB; 24 of them are over 8 MB.
+        assert_eq!(c.budget(), 24 * 560 * 315 * 4);
     }
 
     #[test]

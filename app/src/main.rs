@@ -25,6 +25,7 @@ mod shell;
 mod sidebar;
 mod state;
 mod status;
+mod stills;
 mod system;
 mod torrents;
 

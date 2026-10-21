@@ -364,6 +364,8 @@ impl Shell {
             self.torrents
                 .update(cx, |t, cx| t.release_feed_focus(window, cx));
         }
+        // Episode stills and thumbnails not started yet are for a page no longer shown.
+        self.state.update(cx, |s, _| s.cancel_episode_images());
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),

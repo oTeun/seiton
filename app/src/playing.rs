@@ -11,6 +11,7 @@ use seiton_library::StoreEpisodeData;
 use seiton_matching::{
     FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify,
 };
+use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
     AheadPolicy, Decision, NowPlayingSession, Output, Phase, PlayerEvent, PlayingEpisode,
     SessionConfig, decide,
@@ -40,6 +41,17 @@ pub struct NowPlaying {
     pub position: Option<(f64, f64)>,
     pub connected: bool,
     ticking: bool,
+    /// The single episode playing from a file, whose position is saved for resuming (#146).
+    resume: Option<ResumeTrack>,
+}
+
+/// Where the position of the playing episode is saved.
+#[derive(Clone, Copy, Debug)]
+struct ResumeTrack {
+    anime_id: AnimeId,
+    episode: u32,
+    file_size: u64,
+    tracker: ResumeTracker,
 }
 
 impl Default for NowPlaying {
@@ -52,6 +64,7 @@ impl Default for NowPlaying {
             position: None,
             connected: false,
             ticking: false,
+            resume: None,
         }
     }
 }
@@ -78,6 +91,7 @@ impl NowPlaying {
         self.unrecognized = None;
         self.media = None;
         self.position = None;
+        self.resume = None;
         out
     }
 }
@@ -148,9 +162,12 @@ impl AppState {
             PlayerEvent::Connected => self.now.connected = true,
             PlayerEvent::Disconnected => {
                 self.now.connected = false;
+                self.save_position(true);
                 self.media_closed(cx);
             }
             PlayerEvent::MediaChanged { path, title } => {
+                self.save_position(true);
+                self.now.resume = None;
                 self.now.position = None;
                 if self.settings.recognition.detection_enabled {
                     self.now.media = Some((path.clone(), title.clone()));
@@ -159,14 +176,70 @@ impl AppState {
             }
             PlayerEvent::Position { time_pos, duration } => {
                 self.now.position = Some((time_pos, duration));
+                self.save_position(false);
                 let out = self.now.session.position(time_pos, duration);
                 self.handle_outputs(out, cx);
             }
-            PlayerEvent::Paused(p) => self.now.session.set_paused(p),
-            PlayerEvent::Stopped => self.media_closed(cx),
+            PlayerEvent::Paused(p) => {
+                if p {
+                    self.save_position(true);
+                }
+                self.now.session.set_paused(p);
+            }
+            PlayerEvent::Stopped => {
+                self.save_position(true);
+                self.media_closed(cx);
+            }
         }
         self.update_tray();
         cx.notify();
+    }
+
+    /// #146: save (or forget) where the playing episode is, throttled unless `force` (pause,
+    /// close). Local state: no list edit, no sync.
+    fn save_position(&mut self, force: bool) {
+        let (Some(t), Some((pos, duration))) = (self.now.resume.as_mut(), self.now.position) else {
+            return;
+        };
+        if !self.settings.mpv.resume {
+            return;
+        }
+        let key = (t.anime_id, t.episode);
+        let store = &self.services.store;
+        match t
+            .tracker
+            .update(pos, duration, force, self.settings.recognition.percent())
+        {
+            Save::Keep => {}
+            Save::Write => {
+                let p = seiton_store::EpisodePosition {
+                    episode: t.episode,
+                    position_secs: pos,
+                    duration_secs: duration,
+                    file_size: t.file_size,
+                    updated_at: Self::now(),
+                };
+                store
+                    .position_put(t.anime_id, &p)
+                    .or_log("the resume position");
+                self.positions.insert(key, p);
+            }
+            Save::Forget => {
+                store
+                    .position_delete(t.anime_id, t.episode)
+                    .or_log("the resume position");
+                self.positions.remove(&key);
+            }
+        }
+    }
+
+    /// The resume setting was turned off: forget every saved position.
+    pub fn clear_positions(&mut self) {
+        self.services
+            .store
+            .positions_clear()
+            .or_log("the resume positions");
+        self.positions.clear();
     }
 
     fn media_closed(&mut self, cx: &mut Context<Self>) {
@@ -254,6 +327,19 @@ impl AppState {
                     number: ep.watched_number().unwrap_or(0),
                     total,
                 });
+                // #146: only a file holding one episode has a position worth resuming.
+                self.now.resume = match ep.numbers.as_slice() {
+                    [n] => Some(ResumeTrack {
+                        anime_id: id.media_id,
+                        episode: *n,
+                        file_size: path
+                            .as_deref()
+                            .and_then(|p| std::fs::metadata(p).ok())
+                            .map_or(0, |m| m.len()),
+                        tracker: ResumeTracker::default(),
+                    }),
+                    _ => None,
+                };
                 // NP-13: recognition notification.
                 let vars = seiton_player::notify::NotifyVars {
                     title: self
@@ -371,6 +457,13 @@ impl AppState {
 
     /// NP-06: write the episode; anime not on the list are added first (Watching).
     fn commit_episode(&mut self, anime_id: AnimeId, number: u32, cx: &mut Context<Self>) {
+        // #146: a watched episode has nothing left to resume.
+        if self.positions.remove(&(anime_id, number)).is_some() {
+            let store = &self.services.store;
+            store
+                .position_delete(anime_id, number)
+                .or_log("the resume position");
+        }
         if self.is_unlisted(anime_id) {
             let anime = self.services.store.get_anime(anime_id).or_log("the anime");
             if let Some(a) = anime {

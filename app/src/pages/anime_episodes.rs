@@ -1,8 +1,9 @@
-//! Episodes of the anime page (issue #2, layout #58): a grid of numbered cubes, one row per page,
-//! that play the file, find torrents for an aired episode without one or shake when it has not
-//! aired yet (#108; right click for the rest), then the current page with each episode's
-//! title and air date (AniZip mapping cache), watched and aired state, the library file with a
-//! play button, and whether the change that set it has reached AniList.
+//! Episodes of the anime page (issue #2, cards #144): one grid of episode cards, 24 per page.
+//! A click plays the file (resuming it, #146), finds torrents for an aired episode without one
+//! or shakes an episode not aired yet (#108); right click for the rest, progress included.
+//! Cards show the AniZip still (#145), an mpv thumbnail (#147) or the banner backdrop, the
+//! title and air date, watched, up next and not downloaded, and whether the change that set
+//! them reached AniList. Long shows page with range chips, or a minimap and pager.
 
 use std::f32::consts::PI;
 use std::time::Duration;
@@ -10,38 +11,47 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, Div, InteractiveElement as _,
     IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
-    prelude::FluentBuilder as _, px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Transformation, Window, anchored,
+    canvas, deferred, div, percentage, prelude::FluentBuilder as _, px,
 };
 use seiton_core::episodes::{Airing, airing, episode_count, episode_pages};
-use seiton_core::format::{format_duration_minutes, format_relative_time};
+use seiton_core::format::format_relative_time;
 use seiton_core::{Anime, AnimeId, FuzzyDate};
+use seiton_player::resume::clock;
 use seiton_store::QueueItem;
 use seiton_ui::button::icon_button;
 use seiton_ui::dialog::text_tooltip;
+use seiton_ui::episode::{
+    EpisodeAction, EpisodeArt, EpisodeCardModel, EpisodeCardSlots, GAP_X, GAP_Y, card_width,
+    columns_for, episode_card, flash_ring, sync_color,
+};
 use seiton_ui::frost::frosted;
+use seiton_ui::hover::{hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::input::text_input;
 use seiton_ui::menu::{menu_row, menu_separator, popover_card};
-use seiton_ui::theme::{Theme, hairline, ink, layout};
+use seiton_ui::theme::{Theme, grey, ink, layout};
 use seiton_ui::typography::ui_size;
 
 use super::anime::section_with;
 use crate::shell::Shell;
 use crate::state::AppState;
+use crate::stills::{EpisodeImage, episode_image};
 
-/// Episodes per page: long shows stay fast to draw and easy to scan. Also the columns of the
-/// strip, so each grid row is one page.
-const PAGE_SIZE: u32 = 15;
-/// Pages (grid rows) the strip shows at once: the block holding the current page.
-const STRIP_ROWS: usize = 4;
-/// Height of an episode cube; its width is the grid column.
-const CUBE: f32 = 40.0;
-/// The shake of a cube whose episode has no file.
+/// Episodes per page: long shows stay fast to draw and easy to scan; 24 fills whole rows of
+/// 3, 4, 6 or 8 cards.
+const PAGE_SIZE: u32 = 24;
+/// The shake of a card whose episode has not aired.
 const SHAKE: Duration = Duration::from_millis(360);
+/// The ring flashed on the card "Go to episode" jumped to.
+const FLASH: Duration = Duration::from_millis(1200);
 /// Height of the pager row: fits the "Go to next episode" button whether it shows or not.
 const PAGER_H: f32 = 32.0;
-/// Up to this many pages the pager is a row of ranges; more get the arrow pager.
+/// Up to this many pages the pager is a row of ranges; more get the minimap and arrows.
 const PAGE_CHIPS_MAX: usize = 8;
+/// Grid width before the first paint measured it.
+const GRID_W_GUESS: f32 = 700.0;
+const MINIMAP_H: f32 = 22.0;
 
 /// Sync state of one episode's watched mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,38 +77,39 @@ fn episode_sync(queued: Option<&QueueItem>, n: u32) -> EpisodeSync {
     }
 }
 
-/// The pages the strip draws as grid rows: the block of `STRIP_ROWS` pages holding `current`,
-/// so paging past the block's last row moves the grid on to the next block.
-fn strip_pages(page_count: usize, current: usize) -> std::ops::Range<usize> {
-    let start = current.min(page_count.saturating_sub(1)) / STRIP_ROWS * STRIP_ROWS;
-    start..(start + STRIP_ROWS).min(page_count)
-}
-
-/// Horizontal offset of a shaking cube at `t` (0..1): three damped swings of up to 4 px.
+/// Horizontal offset of a shaking card at `t` (0..1): three damped swings of up to 4 px.
 fn shake_offset(t: f32) -> f32 {
     4.0 * (1.0 - t) * (t * 6.0 * PI).sin()
 }
 
-/// What clicking an episode cube does, for its tooltip (#108).
-fn cube_hint(has_file: bool, upcoming: bool) -> &'static str {
-    if has_file {
-        "Click to play · right click for more"
-    } else if upcoming {
-        "Not aired yet · right click for more"
-    } else {
-        "Click to find torrents · right click for more"
-    }
+/// What clicking an episode card does, for its tooltip (#108, #146).
+fn card_hint(has_file: bool, upcoming: bool, resume_at: Option<f64>) -> String {
+    let click = match (has_file, upcoming, resume_at) {
+        (true, _, Some(at)) => format!("Click to resume at {}", clock(at)),
+        (true, _, None) => "Click to play".into(),
+        (false, true, _) => "Not aired yet".into(),
+        (false, false, _) => "Click to find torrents".into(),
+    };
+    format!("{click} · right click for more")
 }
 
-/// What the episode menu offers for one cube.
+/// The episode needs downloading: in the list, aired, not watched and no file (#144). Kept
+/// narrow on purpose: people who stream or delete after watching see no flags.
+fn not_downloaded(in_list: bool, watched: bool, aired: bool, has_file: bool) -> bool {
+    in_list && aired && !watched && !has_file
+}
+
+/// What the episode menu offers for one card.
 #[derive(Clone, Copy)]
-struct CubeMenu {
+struct CardMenu {
     id: AnimeId,
     n: u32,
     in_list: bool,
     progress: u32,
     has_file: bool,
     aired: bool,
+    /// Saved position to resume at (#146).
+    resume_at: Option<f64>,
 }
 
 /// The page showing the next episode to watch.
@@ -107,11 +118,86 @@ fn default_page(progress: u32, count: u32) -> usize {
     ((next - 1) / PAGE_SIZE) as usize
 }
 
+/// The page of episode `n`.
+fn page_of(n: u32) -> usize {
+    (n.max(1) - 1) as usize / PAGE_SIZE as usize
+}
+
+/// What the chips and the minimap show for one page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PageStats {
+    first: u32,
+    last: u32,
+    watched: u32,
+    files: u32,
+    to_download: u32,
+    /// The page's first episode has aired.
+    aired: bool,
+}
+
+impl PageStats {
+    fn watched_share(&self) -> f32 {
+        self.watched as f32 / (self.last + 1 - self.first).max(1) as f32
+    }
+}
+
+/// Per-page counts from the progress (0 when not in the list), the library's episodes (sorted)
+/// and the last aired episode: one pass over memory, no queries (#125).
+fn page_stats(
+    pages: &[(u32, u32)],
+    in_list: bool,
+    progress: u32,
+    files: &[u32],
+    aired_upto: u32,
+) -> Vec<PageStats> {
+    let has = |n: u32| files.binary_search(&n).is_ok();
+    pages
+        .iter()
+        .map(|&(first, last)| {
+            let mut s = PageStats {
+                first,
+                last,
+                aired: first <= aired_upto,
+                ..Default::default()
+            };
+            for n in first..=last {
+                let watched = in_list && n <= progress;
+                let file = has(n);
+                s.watched += u32::from(watched);
+                s.files += u32::from(file);
+                s.to_download += u32::from(not_downloaded(in_list, watched, n <= aired_upto, file));
+            }
+            s
+        })
+        .collect()
+}
+
+/// Labelled episodes under the minimap: 1, then every `step` (at most about a dozen labels).
+fn minimap_ticks(count: u32) -> Vec<u32> {
+    let step = [100, 200, 500, 1000]
+        .into_iter()
+        .find(|s| count / s <= 12)
+        .unwrap_or(1000);
+    std::iter::once(1)
+        .chain((step..=count).step_by(step as usize))
+        .collect()
+}
+
+/// The episode a "Go to episode" entry names, when it is one of the show's.
+fn parse_episode(text: &str, count: u32) -> Option<u32> {
+    text.trim()
+        .trim_start_matches('#')
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=count).contains(n))
+}
+
 impl Shell {
     pub(super) fn anime_episodes(
         &mut self,
         theme: &Theme,
         anime: &Anime,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = anime.id;
@@ -119,23 +205,53 @@ impl Shell {
         let row = state.row(id).cloned();
         let in_list = row.is_some();
         let progress = row.as_ref().map_or(0, |r| r.entry.progress);
-        let available: Vec<u32> = state
+        let mut available: Vec<u32> = state
             .library
             .as_ref()
             .map(|l| l.episodes(id).to_vec())
             .unwrap_or_default();
+        available.sort_unstable();
+        available.dedup();
         let queued = in_list.then(|| state.queue_item(id).cloned()).flatten();
-        let mapping = self.pages.anime.mapping_for(id);
+        let look = state.settings.appearance.clone();
+        let reduced = cx.reduce_motion();
+        let mapping = self
+            .pages
+            .anime
+            .mapping
+            .as_ref()
+            .filter(|(m, _)| *m == id)
+            .map(|(_, m)| m.clone());
+        let mapping = mapping.as_deref();
         let known = mapping
             .map_or(0, |m| m.main_episode_count())
-            .max(available.iter().copied().max().unwrap_or(0));
+            .max(available.last().copied().unwrap_or(0));
         let count = episode_count(anime, progress, known);
         let now = AppState::now();
         let today = AppState::today();
+        let has_file = |n: u32| available.binary_search(&n).is_ok();
+        let air_date = |n: u32| {
+            mapping
+                .and_then(|m| m.episode(n))
+                .and_then(|m| m.air_date.as_deref())
+                .map(FuzzyDate::parse)
+        };
+        let aired_at = |n: u32| airing(anime, n, air_date(n), today);
+        // Episodes air in order: the last aired one bounds the page counts.
+        let aired_upto = (1..=count)
+            .rev()
+            .find(|&n| !matches!(aired_at(n), Airing::Upcoming { .. }))
+            .unwrap_or(0);
 
+        let pages = episode_pages(count, PAGE_SIZE);
+        let stats = page_stats(&pages, in_list, progress, &available, aired_upto);
+        let to_download: u32 = stats.iter().map(|s| s.to_download).sum();
         let mut summary = vec![format!("{progress} of {count} watched")];
         if !available.is_empty() {
             summary.push(format!("{} in your library", available.len()));
+        }
+        if to_download > 0 {
+            summary.push(format!("{to_download} to download"));
         }
         let summary = div()
             .text_size(ui_size(layout::TEXT_SMALL))
@@ -149,7 +265,6 @@ impl Shell {
             );
         }
 
-        let pages = episode_pages(count, PAGE_SIZE);
         let up_next = default_page(progress, count);
         let current = self
             .pages
@@ -158,371 +273,341 @@ impl Shell {
             .unwrap_or(up_next)
             .min(pages.len() - 1);
         let (first, last) = pages[current];
-        let pager = (pages.len() > 1).then(|| {
-            if pages.len() <= PAGE_CHIPS_MAX {
-                self.episode_page_chips(theme, current, &pages, up_next, cx)
-            } else {
-                self.episode_pager(theme, current, &pages, up_next, cx)
-            }
-        });
         let next_episode = (in_list && progress < count).then_some(progress + 1);
-        let air_date = |n: u32| {
-            mapping
-                .and_then(|m| m.episode(n))
-                .and_then(|m| m.air_date.as_deref())
-                .map(FuzzyDate::parse)
+        let nav = match pages.len() {
+            1 => None,
+            n if n <= PAGE_CHIPS_MAX => {
+                Some(self.episode_page_chips(theme, current, &stats, up_next, cx))
+            }
+            _ => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(self.episode_minimap(theme, current, &stats, count, cx))
+                    .child(self.episode_pager(
+                        theme,
+                        current,
+                        &pages,
+                        up_next,
+                        next_episode.unwrap_or(1),
+                        window,
+                        cx,
+                    )),
+            ),
         };
 
-        // One cube per episode and one grid row per page, the current page's row marked: up
-        // next, watched, in the library, aired or upcoming by colour. Clicking plays the file,
-        // finds torrents for an aired episode without one, or shakes an episode not aired yet.
-        let accent = theme.accent;
+        // The grid follows its measured width: 3, 4, 6 or 8 columns.
+        let measured = self.pages.anime.episode_grid_w.get();
+        let grid_w = if measured > 0.0 {
+            measured
+        } else {
+            GRID_W_GUESS
+        };
+        let cols = columns_for(grid_w);
+        let card_w = card_width(grid_w, cols);
+        let backdrop = {
+            let (url, blur) = match (&anime.banner_url, &anime.cover_url) {
+                (Some(b), _) => (Some(b.as_str()), false),
+                (None, Some(c)) => (Some(c.as_str()), true),
+                (None, None) => (None, false),
+            };
+            url.and_then(|u| self.state.read(cx).banner.backdrop(u, blur))
+                .map(|(image, aspect)| (image, aspect, blur))
+        };
         let shake = self.pages.anime.episode_shake;
-        let mut strip = div().flex().flex_col();
-        for p in strip_pages(pages.len(), current) {
-            let mut row = div()
-                .grid()
-                .grid_cols(PAGE_SIZE as u16)
-                .gap(px(6.0))
-                .p(px(3.0))
-                .rounded(px(9.0))
-                .when(p == current, |el| el.bg(ink(0.06)));
-            for a in pages[p].0..=pages[p].1 {
-                let watched = in_list && a <= progress;
-                let is_next = next_episode == Some(a);
-                let has_file = available.contains(&a);
-                let upcoming = matches!(
-                    airing(anime, a, air_date(a), today),
-                    Airing::Upcoming { .. }
-                );
-                let tip = match mapping
-                    .and_then(|m| m.episode(a))
-                    .and_then(|m| m.best_title())
-                {
-                    Some(title) => format!("Episode {a}: {title}"),
-                    None => format!("Episode {a}"),
-                };
-                let cube = div()
-                    .id(("anime-ep-cube", a as usize))
-                    .h(px(CUBE))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .text_size(ui_size(layout::TEXT_FIELD))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .map(|el| {
-                        if is_next {
-                            el.bg(theme.solid).text_color(theme.on_solid)
-                        } else if watched {
-                            el.bg(theme.accent_strong).text_color(theme.on_accent)
-                        } else if has_file {
-                            el.border_1()
-                                .border_color(accent.opacity(0.6))
-                                .text_color(theme.text)
-                        } else if upcoming {
-                            el.bg(ink(0.04)).text_color(theme.text_faint)
-                        } else {
-                            el.bg(ink(0.14)).text_color(theme.text_muted)
-                        }
-                    })
-                    .hover(|s| s.opacity(0.8))
-                    .child(a.to_string())
-                    .tooltip(text_tooltip(format!(
-                        "{tip}\n{}",
-                        cube_hint(has_file, upcoming)
-                    )))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pages.anime.episode_menu = None;
-                        if has_file {
-                            this.state.update(cx, |s, cx| s.play_episode(id, a, cx));
-                        } else if !upcoming {
-                            this.open_find_torrents(id, Some(a), window, cx);
-                        } else {
-                            // A new key per click restarts the animation.
-                            let key = this.pages.anime.episode_shake.map_or(0, |(_, k)| k + 1);
-                            this.pages.anime.episode_shake = Some((a, key));
-                        }
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.pages.anime.episode_menu = Some((a, ev.position));
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    );
-                // The last shaken cube keeps its wrapper after the shake settles: dropping it would
-                // change the cube's element id between mouse down and up and lose the click.
-                row = row.child(match shake {
-                    Some((n, key)) if n == a => cube
-                        .with_animation(("anime-ep-shake", key), Animation::new(SHAKE), |el, t| {
-                            el.relative().left(px(shake_offset(t)))
-                        })
-                        .into_any_element(),
-                    _ => cube.into_any_element(),
-                });
-            }
-            strip = strip.child(row);
-        }
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card)
-            .overflow_hidden();
-        for n in first..=last {
+        let menu_closed = self.pages.anime.episode_menu.is_none();
+        let flash = self.pages.anime.episode_flash;
+        let mut grid = div()
+            .grid()
+            .grid_cols(cols as u16)
+            .gap_x(px(GAP_X))
+            .gap_y(px(GAP_Y));
+        for (i, n) in (first..=last).enumerate() {
             let meta = mapping.and_then(|m| m.episode(n));
-            let air_date = air_date(n);
-            let aired = airing(anime, n, air_date, today);
-            let watched = n <= progress;
-            let is_next = next_episode == Some(n);
+            let date = air_date(n);
+            let aired = aired_at(n);
+            let upcoming = matches!(aired, Airing::Upcoming { .. });
+            let watched = in_list && n <= progress;
+            let file = has_file(n);
+            let resume = self.state.read(cx).resume_position(id, n);
+            let resume_at = resume.filter(|_| file).and_then(resume_from);
             let sync = if in_list {
                 episode_sync(queued.as_ref(), n)
             } else {
                 EpisodeSync::Synced
             };
-            let title = meta
-                .and_then(|m| m.best_title())
-                .map_or_else(|| format!("Episode {n}"), str::to_owned);
-            let mut caption: Vec<String> = Vec::new();
-            match aired {
+            let title = meta.and_then(|m| m.best_title());
+            let caption = match aired {
                 Airing::Upcoming { at: Some(at) } => {
-                    caption.push(format!("Airs {}", format_relative_time(at, now, "")));
+                    format!("Airs {}", format_relative_time(at, now, ""))
                 }
-                Airing::Upcoming { at: None } => caption.push("Not aired yet".into()),
-                Airing::Aired | Airing::Unknown => {
-                    if let Some(d) = air_date.filter(|d| !d.is_empty()) {
-                        caption.push(d.display(""));
-                    }
-                }
-            }
-            if let Some(len) = meta.map(|m| m.length).filter(|l| *l > 0) {
-                caption.push(format_duration_minutes(len, ""));
-            }
-            let has_file = available.contains(&n);
-
-            // The number tile is the watched toggle: watched up to here / not watched from
-            // here (Taiga's episode semantics).
-            let tile = div()
-                .id(("anime-ep-mark", n as usize))
-                .flex_none()
-                .size(px(30.0))
-                .rounded(px(7.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_1()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .map(|el| {
-                    if watched {
-                        el.bg(theme.accent_strong)
-                            .border_color(theme.accent_strong)
-                            .text_color(theme.on_accent)
-                    } else {
-                        el.bg(ink(0.04))
-                            .border_color(hairline(0.08))
-                            .text_color(theme.text_muted)
-                    }
-                })
-                .child(SharedString::from(n.to_string()))
-                .when(in_list, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.border_color(accent))
-                        .tooltip(text_tooltip(if watched {
-                            "Mark as not watched"
-                        } else {
-                            "Watched up to here"
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            // Stay on this page even when the next episode moves off it.
-                            this.pages.anime.episode_page = Some(current);
-                            let to = if watched { n - 1 } else { n };
-                            this.state.update(cx, |s, cx| s.set_episode(id, to, cx));
-                        }))
-                });
-
-            let sync_badge = match sync {
-                EpisodeSync::Synced => None,
-                EpisodeSync::Waiting => Some((Icon::Cloud, theme.text_muted, "Not on AniList yet")),
-                EpisodeSync::Sending => Some((Icon::Sync, theme.text_muted, "Sending to AniList")),
-                EpisodeSync::Failed => {
-                    Some((Icon::Warning, theme.warning, "AniList update failed"))
-                }
+                Airing::Upcoming { at: None } => "Not aired yet".into(),
+                Airing::Aired | Airing::Unknown => date
+                    .filter(|d| !d.is_empty())
+                    .map_or_else(String::new, |d| d.display("")),
             };
-            let sync_el = sync_badge.map(|(glyph, color, label)| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .text_color(color)
-                    .child(icon(glyph).size(px(12.0)).text_color(color))
-                    .child(label)
-            });
-            let next_chip = is_next.then(|| {
-                div()
-                    .text_size(ui_size(layout::TEXT_TINY))
-                    .text_color(theme.accent)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(SharedString::from(seiton_ui::menu::tracked_upper(
-                        "Up next",
-                    )))
-            });
-
-            let upcoming = matches!(aired, Airing::Upcoming { .. });
-            list = list.child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .pl(px(12.0))
-                    .pr(px(14.0))
-                    .py(px(10.0))
-                    .when(n != first, |el| el.border_t_1().border_color(theme.border))
-                    .when(is_next, |el| el.bg(accent.opacity(0.08)))
-                    .hover(|s| s.bg(ink(0.04)))
-                    .when(upcoming, |el| el.opacity(0.55))
-                    .when(is_next, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(px(2.0))
-                                .bg(accent),
-                        )
-                    })
-                    .child(tile)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.0))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(ui_size(layout::TEXT_BODY))
-                                    .font_weight(if is_next {
-                                        gpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui::FontWeight::MEDIUM
-                                    })
-                                    .text_color(if watched && !is_next {
-                                        theme.text_muted
-                                    } else {
-                                        theme.text
-                                    })
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .text_size(ui_size(layout::TEXT_SMALL))
-                                    .text_color(theme.text_faint)
-                                    .children(next_chip)
-                                    .when(!caption.is_empty(), |el| el.child(caption.join(" · ")))
-                                    .children(sync_el),
-                            ),
-                    )
-                    .when(sync == EpisodeSync::Failed, |el| {
-                        el.child(
-                            seiton_ui::button::btn_ghost(theme, "Retry")
-                                .id(("anime-ep-retry", n as usize))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.state.read(cx).services.sync.retry_now(id);
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(has_file, |el| {
-                        el.child(
-                            div()
-                                .id(("anime-ep-play", n as usize))
-                                .flex_none()
-                                .size(px(28.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .border_1()
-                                .cursor_pointer()
-                                .map(|el| {
-                                    if is_next {
-                                        el.bg(theme.solid).border_color(theme.solid)
-                                    } else {
-                                        el.border_color(theme.border_strong)
-                                    }
-                                })
-                                .hover(|s| s.opacity(0.85))
-                                .child(icon(Icon::Play).size(px(12.0)).text_color(if is_next {
-                                    theme.on_solid
-                                } else {
-                                    theme.text_muted
-                                }))
-                                .tooltip(text_tooltip("Play from your library"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
-                                })),
-                        )
+            let still = episode_image(
+                &self.state,
+                EpisodeImage {
+                    id,
+                    n,
+                    still_url: meta
+                        .and_then(|m| m.image.as_deref())
+                        .filter(|u| !u.is_empty()),
+                    has_file: file,
+                    blur: look.blur_unwatched_stills && !watched,
+                },
+                cx,
+            );
+            let art = match (still, &backdrop) {
+                (Some(s), _) => EpisodeArt::Still(s),
+                (None, Some((image, aspect, blur))) => EpisodeArt::Backdrop {
+                    image: image.clone(),
+                    aspect: *aspect,
+                    // The banner spreads over the row; the blurred cover is centred per card.
+                    slice: if *blur || cols < 2 {
+                        0.5
+                    } else {
+                        (i % cols) as f32 / (cols - 1) as f32
+                    },
+                    span: if *blur { 1.0 } else { cols as f32 },
+                },
+                (None, None) => EpisodeArt::Empty,
+            };
+            let key = SharedString::from(format!("anime-ep-card-{n}"));
+            let model = EpisodeCardModel {
+                number: n,
+                title: title
+                    .map_or_else(|| format!("Episode {n}"), str::to_owned)
+                    .into(),
+                caption: caption.into(),
+                art,
+                watched,
+                up_next: next_episode == Some(n),
+                not_downloaded: not_downloaded(in_list, watched, !upcoming, file),
+                action: if file {
+                    EpisodeAction::Play
+                } else if upcoming {
+                    EpisodeAction::NotAired
+                } else {
+                    EpisodeAction::Download
+                },
+                progress: if watched {
+                    Some(1.0)
+                } else {
+                    resume.map(|p| p.fraction())
+                },
+                width: card_w,
+                hover: hover_amount(&key, window, cx),
+            };
+            let overlay = match flash {
+                Some((f, k)) if f == n => Some(if reduced {
+                    flash_ring(theme).into_any_element()
+                } else {
+                    flash_ring(theme)
+                        .with_animation(("anime-ep-flash", k), Animation::new(FLASH), |el, t| {
+                            // Hold, then fade.
+                            el.opacity(1.0 - ((t - 0.4) / 0.6).clamp(0.0, 1.0))
+                        })
+                        .into_any_element()
+                }),
+                _ => None,
+            };
+            let slots = EpisodeCardSlots {
+                sync: self.episode_sync_icon(theme, id, n, sync, cx),
+                overlay,
+            };
+            let tip = match title {
+                Some(t) => format!("Episode {n}: {t}"),
+                None => format!("Episode {n}"),
+            };
+            let tip = format!("{tip}\n{}", card_hint(file, upcoming, resume_at));
+            let card = div()
+                .id(("anime-ep-card", n as usize))
+                .min_w_0()
+                .on_hover(hover_listener(key))
+                // No tooltip over the open menu.
+                .when(menu_closed, |el| el.tooltip(text_tooltip(tip)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pages.anime.episode_menu = None;
+                    this.pages.anime.episode_flash = None;
+                    if file {
+                        this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
+                    } else if !upcoming {
+                        this.open_find_torrents(id, Some(n), window, cx);
+                    } else {
+                        // A new key per click restarts the animation.
+                        let key = this.pages.anime.episode_shake.map_or(0, |(_, k)| k + 1);
+                        this.pages.anime.episode_shake = Some((n, key));
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.pages.anime.episode_menu = Some((n, ev.position));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(episode_card(theme, &model, slots));
+            // The last shaken card keeps its wrapper after the shake settles: dropping it would
+            // change the card's element id between mouse down and up and lose the click.
+            grid = grid.child(match shake {
+                Some((s, key)) if s == n => card
+                    .with_animation(("anime-ep-shake", key), Animation::new(SHAKE), |el, t| {
+                        el.relative().left(px(shake_offset(t)))
                     })
                     .into_any_element(),
-            );
+                _ => card.into_any_element(),
+            });
         }
+        // Measure the grid while painting; a new width re-renders with the right columns.
+        let width_cell = self.pages.anime.episode_grid_w.clone();
+        let grid = div().relative().w_full().child(grid).child(
+            canvas(
+                move |bounds, window, _| {
+                    let w = f32::from(bounds.size.width);
+                    if (w - width_cell.get()).abs() > 0.5 {
+                        width_cell.set(w);
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+
         let menu = self.pages.anime.episode_menu.map(|(n, position)| {
-            let aired = !matches!(
-                airing(anime, n, air_date(n), today),
-                Airing::Upcoming { .. }
-            );
-            let spec = CubeMenu {
+            let state = self.state.read(cx);
+            let spec = CardMenu {
                 id,
                 n,
                 in_list,
                 progress,
-                has_file: available.contains(&n),
-                aired,
+                has_file: has_file(n),
+                aired: !matches!(aired_at(n), Airing::Upcoming { .. }),
+                resume_at: state.resume_position(id, n).and_then(resume_from),
             };
             self.episode_menu(theme, spec, position, cx)
         });
         section_with(theme, "Episodes", summary)
-            .child(strip)
-            .children(pager)
-            .child(list)
+            .children(nav)
+            .child(grid)
             .children(menu)
     }
 
-    /// The right-click menu of an episode cube (#108): play, mark watched up to it or
+    /// The sync state of a card's watched mark (#144): an icon with the words in its tooltip.
+    /// A failed update's icon is the Retry button.
+    fn episode_sync_icon(
+        &self,
+        theme: &Theme,
+        id: AnimeId,
+        n: u32,
+        sync: EpisodeSync,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let muted = sync_color(theme, false);
+        let el = match sync {
+            EpisodeSync::Synced => return None,
+            EpisodeSync::Waiting => div()
+                .id(("anime-ep-sync", n as usize))
+                .child(icon(Icon::Cloud).size(px(12.0)).text_color(muted))
+                .tooltip(text_tooltip("Not on AniList yet"))
+                .into_any_element(),
+            EpisodeSync::Sending => div()
+                .id(("anime-ep-sync", n as usize))
+                .child(
+                    icon(Icon::Sync)
+                        .size(px(12.0))
+                        .text_color(muted)
+                        .with_animation(
+                            ("anime-ep-sending", n as usize),
+                            Animation::new(Duration::from_millis(900)).repeat(),
+                            |svg, t| svg.with_transformation(Transformation::rotate(percentage(t))),
+                        ),
+                )
+                .tooltip(text_tooltip("Sending to AniList"))
+                .into_any_element(),
+            EpisodeSync::Failed => {
+                let warn = sync_color(theme, true);
+                div()
+                    .id(("anime-ep-retry", n as usize))
+                    .p(px(2.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ink(0.10)))
+                    .child(icon(Icon::Warning).size(px(12.0)).text_color(warn))
+                    .tooltip(text_tooltip("AniList update failed · click to retry"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // The card under it must not play or search too.
+                        cx.stop_propagation();
+                        this.state.read(cx).services.sync.retry_now(id);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+        };
+        Some(el)
+    }
+
+    /// "Go to episode" (#144): jump to the page of the typed episode and flash its card.
+    pub(super) fn go_to_episode(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.pages.anime.shown else {
+            return;
+        };
+        let Some(anime) = self
+            .state
+            .read(cx)
+            .row(id)
+            .map(|r| r.anime.clone())
+            .or_else(|| self.pages.anime.anime(id))
+        else {
+            return;
+        };
+        let state = self.state.read(cx);
+        let progress = state.row(id).map_or(0, |r| r.entry.progress);
+        let known = self
+            .pages
+            .anime
+            .mapping_for(id)
+            .map_or(0, |m| m.main_episode_count())
+            .max(
+                state
+                    .library
+                    .as_ref()
+                    .map_or(0, |l| l.episodes(id).iter().copied().max().unwrap_or(0)),
+            );
+        let count = episode_count(&anime, progress, known);
+        let field = self.pages.anime.episode_goto.clone();
+        let Some(n) = parse_episode(&field.read(cx).value(), count) else {
+            return;
+        };
+        self.pages.anime.episode_page = Some(page_of(n));
+        let key = self.pages.anime.episode_flash.map_or(0, |(_, k)| k + 1);
+        self.pages.anime.episode_flash = Some((n, key));
+        cx.notify();
+    }
+
+    /// The right-click menu of an episode card (#108): play or resume, mark watched up to it or
     /// unwatched from it, find torrents for it and open the anime's folder.
     fn episode_menu(
         &self,
         theme: &Theme,
-        spec: CubeMenu,
+        spec: CardMenu,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let CubeMenu {
+        let CardMenu {
             id,
             n,
             in_list,
             progress,
             has_file,
             aired,
+            resume_at,
         } = spec;
         let item = |key: &'static str, glyph: Icon, label: String| {
             menu_row(theme, false)
@@ -531,17 +616,42 @@ impl Shell {
                 .child(label)
         };
         let close = |this: &mut Shell| this.pages.anime.episode_menu = None;
-        let mut card = popover_card(theme).w(px(230.0));
+        let mut card = popover_card(theme).w(px(250.0));
         if has_file {
+            let label = match resume_at {
+                Some(at) => format!("Resume episode {n} at {}", clock(at)),
+                None => format!("Play episode {n}"),
+            };
             card = card.child(
-                item("ep-menu-play", Icon::Play, format!("Play episode {n}")).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                item("ep-menu-play", Icon::Play, label).on_click(cx.listener(
+                    move |this, _, _, cx| {
                         close(this);
                         this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
-                    }),
-                ),
+                    },
+                )),
             );
+            if resume_at.is_some() {
+                card = card.child(
+                    item(
+                        "ep-menu-play-start",
+                        Icon::Play,
+                        format!("Play episode {n} from the start"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state
+                            .update(cx, |s, cx| s.play_episode_from(id, n, false, cx));
+                    })),
+                );
+            }
         }
+        // Progress edits keep the page where it is, even when the next episode moves off it.
+        let current = self.pages.anime.episode_page;
+        let stay = move |this: &mut Shell| {
+            if current.is_none() {
+                this.pages.anime.episode_page = Some(page_of(n));
+            }
+        };
         if in_list {
             if n > progress {
                 card = card.child(
@@ -552,6 +662,7 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
+                        stay(this);
                         this.state.update(cx, |s, cx| s.set_episode(id, n, cx));
                     })),
                 );
@@ -564,6 +675,7 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
+                        stay(this);
                         this.state.update(cx, |s, cx| s.set_episode(id, n - 1, cx));
                     })),
                 );
@@ -606,21 +718,28 @@ impl Shell {
         .into_any_element()
     }
 
-    /// Short shows: a row of page ranges, and back to the next episode.
+    /// Short shows: a row of page ranges, each underlined by the share watched and dotted when
+    /// it has episodes to download, and back to the next episode.
     fn episode_page_chips(
         &self,
         theme: &Theme,
         current: usize,
-        pages: &[(u32, u32)],
+        stats: &[PageStats],
         up_next: usize,
         cx: &mut Context<Self>,
     ) -> Div {
         let (muted, text) = (theme.text_muted, theme.text);
-        let mut chips = Vec::with_capacity(pages.len());
-        for (i, &(a, b)) in pages.iter().enumerate() {
+        let mut chips = Vec::with_capacity(stats.len());
+        for (i, s) in stats.iter().enumerate() {
+            let watched = s.watched_share();
             chips.push(
                 div()
                     .id(("anime-ep-page", i))
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(layout::CONTROL_RADIUS))
@@ -634,7 +753,28 @@ impl Shell {
                         }
                     })
                     .hover(move |s| s.bg(ink(0.06)).text_color(text))
-                    .child(format!("{a}-{b}"))
+                    .child(format!("{}–{}", s.first, s.last))
+                    .when(s.to_download > 0, |el| {
+                        el.child(div().size(px(4.0)).rounded_full().bg(text))
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(8.0))
+                            .right(px(8.0))
+                            .bottom_0()
+                            .h(px(2.0))
+                            .rounded_full()
+                            .bg(ink(0.08))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(gpui::relative(watched))
+                                    .bg(theme.accent),
+                            ),
+                    )
+                    .tooltip(text_tooltip(page_tip(s)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pages.anime.episode_page = Some(i);
                         cx.notify();
@@ -647,7 +787,7 @@ impl Shell {
             .flex_wrap()
             .items_center()
             .gap(px(4.0))
-            // Tall enough for the button, so the list below stays put when it appears.
+            // Tall enough for the button, so the grid below stays put when it appears.
             .min_h(px(PAGER_H))
             .children(chips)
             .child(div().flex_1())
@@ -656,13 +796,110 @@ impl Shell {
             })
     }
 
-    /// Page through long shows: first/previous/next/last, and back to the next episode.
+    /// Long shows: one segment per page showing what was watched, what is on disk and what is
+    /// left to download, with episode ticks under it (#144).
+    fn episode_minimap(
+        &self,
+        theme: &Theme,
+        current: usize,
+        stats: &[PageStats],
+        count: u32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut bar = div()
+            .h(px(MINIMAP_H))
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(px(2.0));
+        for (i, s) in stats.iter().enumerate() {
+            bar = bar.child(
+                div()
+                    .id(("anime-ep-map", i))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .rounded(px(3.0))
+                    .overflow_hidden()
+                    .bg(ink(0.08))
+                    .cursor_pointer()
+                    .when(!s.aired, |el| el.opacity(0.4))
+                    .hover(|el| el.bg(ink(0.18)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .h_full()
+                            .w(gpui::relative(s.watched_share()))
+                            .bg(theme.accent_strong),
+                    )
+                    .when(s.files > 0, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(3.0))
+                                .bg(theme.warning),
+                        )
+                    })
+                    .when(s.to_download > 0, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(2.0))
+                                .right(px(2.0))
+                                .size(px(4.0))
+                                .rounded_full()
+                                .bg(grey(255)),
+                        )
+                    })
+                    .when(i == current, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(3.0))
+                                .border_2()
+                                .border_color(theme.solid),
+                        )
+                    })
+                    .tooltip(text_tooltip(page_tip(s)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pages.anime.episode_page = Some(i);
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut ticks = div().relative().w_full().h(ui_size(14.0));
+        for n in minimap_ticks(count) {
+            ticks = ticks.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(gpui::relative((n - 1) as f32 / count as f32))
+                    .text_size(ui_size(layout::TEXT_TINY))
+                    .text_color(theme.text_faint)
+                    .child(n.to_string()),
+            );
+        }
+        div().flex().flex_col().gap(px(3.0)).child(bar).child(ticks)
+    }
+
+    /// Page through long shows: first/previous/next/last, then "Go to episode" and back to the
+    /// next episode.
+    #[allow(clippy::too_many_arguments)]
     fn episode_pager(
         &self,
         theme: &Theme,
         current: usize,
         pages: &[(u32, u32)],
         up_next: usize,
+        next: u32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let last_page = pages.len() - 1;
@@ -701,7 +938,7 @@ impl Shell {
                     .child(
                         div()
                             .text_size(ui_size(layout::TEXT_BODY))
-                            .child(format!("Episodes {first}-{last}")),
+                            .child(format!("Episodes {first}–{last}")),
                     )
                     .child(
                         div()
@@ -724,25 +961,35 @@ impl Shell {
                 current < last_page,
                 cx,
             ));
-        // The arrows sit between two equal sides, so the button appearing on the right side
-        // never moves them.
-        div()
+        // The placeholder suggests the next episode.
+        let field = self.pages.anime.episode_goto.clone();
+        if self.pages.anime.episode_goto_hint.replace(next) != next {
+            let hint = SharedString::from(next.to_string());
+            field.update(cx, |f, cx| f.set_placeholder(hint, window, cx));
+        }
+        let goto = div()
             .flex()
             .flex_row()
             .items_center()
+            .gap(px(8.0))
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(theme.text_muted)
+            .child("Go to episode")
+            .child(div().w(px(80.0)).child(text_input(theme, &field)));
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0))
             .min_h(px(PAGER_H))
             .pt(px(4.0))
-            .child(div().flex_1())
             .child(arrows)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_end()
-                    .when(current != up_next, |el| {
-                        el.child(self.up_next_button(theme, up_next, cx))
-                    }),
-            )
+            .child(div().flex_1())
+            .child(goto)
+            .when(current != up_next, |el| {
+                el.child(self.up_next_button(theme, up_next, cx))
+            })
     }
 
     /// Back to the page of the next episode to watch.
@@ -759,6 +1006,26 @@ impl Shell {
                 cx.notify();
             }))
     }
+}
+
+/// Where a click resumes a saved position (the file check happens when it plays).
+fn resume_from(p: seiton_store::EpisodePosition) -> Option<f64> {
+    seiton_player::resume::start_at(p.position_secs, 0, 0)
+}
+
+/// "Episodes 1105–1128" and its counts, for a chip or minimap segment.
+fn page_tip(s: &PageStats) -> String {
+    let mut parts = vec![format!("{} watched", s.watched)];
+    if s.files > 0 {
+        parts.push(format!("{} in library", s.files));
+    }
+    if s.to_download > 0 {
+        parts.push(format!("{} to download", s.to_download));
+    }
+    if !s.aired {
+        parts = vec!["Not aired yet".into()];
+    }
+    format!("Episodes {}–{}\n{}", s.first, s.last, parts.join(" · "))
 }
 
 #[cfg(test)]
@@ -803,23 +1070,6 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_shows_the_block_of_pages_holding_the_current_one() {
-        assert_eq!(strip_pages(0, 0), 0..0);
-        assert_eq!(strip_pages(1, 0), 0..1);
-        // Pages 0-3 share a block; page 4 starts the next one.
-        assert_eq!(strip_pages(74, 0), 0..4);
-        assert_eq!(strip_pages(74, 3), 0..4);
-        assert_eq!(strip_pages(74, 4), 4..8);
-        // One Piece on page 391-405 (26): rows 361-375 to 406-420 (pages 24-27).
-        assert_eq!(strip_pages(74, 26), 24..28);
-        let pages = episode_pages(1100, PAGE_SIZE);
-        assert_eq!((pages[24].0, pages[27].1), (361, 420));
-        // The last block is short, and a page past the end clamps to it.
-        assert_eq!(strip_pages(74, 73), 72..74);
-        assert_eq!(strip_pages(74, 99), 72..74);
-    }
-
-    #[test]
     fn the_shake_settles() {
         assert_eq!(shake_offset(0.0), 0.0);
         assert!(shake_offset(1.0 / 12.0) > 3.0);
@@ -828,13 +1078,91 @@ mod tests {
 
     #[test]
     fn the_next_episode_picks_the_page() {
-        assert_eq!(default_page(0, 1100), 0);
-        assert_eq!(default_page(14, 1100), 0);
-        assert_eq!(default_page(15, 1100), 1);
-        // One Piece at episode 400: the next one, 401, is on the page of 391-405.
-        assert_eq!(default_page(400, 1100), 26);
-        assert_eq!(episode_pages(1100, PAGE_SIZE)[26], (391, 405));
-        assert_eq!(default_page(1100, 1100), 73);
+        assert_eq!(default_page(0, 1184), 0);
+        assert_eq!(default_page(23, 1184), 0);
+        assert_eq!(default_page(24, 1184), 1);
+        // One Piece at episode 1120: the next one, 1121, is on the page of 1105-1128.
+        assert_eq!(default_page(1120, 1184), 46);
+        assert_eq!(episode_pages(1184, PAGE_SIZE)[46], (1105, 1128));
+        assert_eq!(default_page(1184, 1184), 49);
         assert_eq!(default_page(5, 0), 0);
+        assert_eq!(page_of(1121), 46);
+        assert_eq!(page_of(24), 0);
+        assert_eq!(page_of(25), 1);
+    }
+
+    #[test]
+    fn only_unwatched_aired_episodes_in_the_list_need_downloading() {
+        assert!(not_downloaded(true, false, true, false));
+        // Watched and deleted afterwards: normal, not flagged.
+        assert!(!not_downloaded(true, true, true, false));
+        // Not aired, or already on disk.
+        assert!(!not_downloaded(true, false, false, false));
+        assert!(!not_downloaded(true, false, true, true));
+        // Not in the list: no marks at all.
+        assert!(!not_downloaded(false, false, true, false));
+    }
+
+    #[test]
+    fn the_hint_says_what_a_click_does() {
+        assert_eq!(
+            card_hint(true, false, None),
+            "Click to play · right click for more"
+        );
+        assert_eq!(
+            card_hint(true, false, Some(755.0)),
+            "Click to resume at 12:35 · right click for more"
+        );
+        assert_eq!(
+            card_hint(false, false, None),
+            "Click to find torrents · right click for more"
+        );
+        assert_eq!(
+            card_hint(false, true, None),
+            "Not aired yet · right click for more"
+        );
+    }
+
+    #[test]
+    fn page_stats_count_watched_files_and_downloads() {
+        let pages = episode_pages(60, PAGE_SIZE);
+        // Watched to 30, files 1-5 and 31-33, aired to 50.
+        let files: Vec<u32> = (1..=5).chain(31..=33).collect();
+        let s = page_stats(&pages, true, 30, &files, 50);
+        assert_eq!(s.len(), 3);
+        assert_eq!((s[0].watched, s[0].files, s[0].to_download), (24, 5, 0));
+        // 25-48: 25-30 watched; 31-33 on disk; 34-48 aired without a file.
+        assert_eq!((s[1].watched, s[1].files, s[1].to_download), (6, 3, 15));
+        // 49-60: 49-50 aired, the rest not yet.
+        assert_eq!((s[2].watched, s[2].to_download, s[2].aired), (0, 2, true));
+        assert!((s[1].watched_share() - 0.25).abs() < 1e-6);
+        // Not in the list: nothing watched, nothing to download.
+        let s = page_stats(&pages, false, 30, &files, 50);
+        assert_eq!((s[1].watched, s[1].to_download, s[1].files), (0, 0, 3));
+        // A page that has not aired.
+        let s = page_stats(&pages, true, 0, &[], 40);
+        assert!(!s[2].aired);
+    }
+
+    #[test]
+    fn chips_up_to_eight_pages_then_the_minimap() {
+        // 8 pages of 24 = 192 episodes still get chips.
+        assert_eq!(episode_pages(192, PAGE_SIZE).len(), PAGE_CHIPS_MAX);
+        assert_eq!(episode_pages(193, PAGE_SIZE).len(), PAGE_CHIPS_MAX + 1);
+    }
+
+    #[test]
+    fn minimap_ticks_and_go_to_episode() {
+        assert_eq!(minimap_ticks(250), [1, 100, 200]);
+        assert_eq!(
+            minimap_ticks(1184),
+            [1, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100]
+        );
+        assert_eq!(minimap_ticks(3000), [1, 500, 1000, 1500, 2000, 2500, 3000]);
+        assert_eq!(parse_episode(" 1121 ", 1184), Some(1121));
+        assert_eq!(parse_episode("#5", 1184), Some(5));
+        assert_eq!(parse_episode("0", 1184), None);
+        assert_eq!(parse_episode("1185", 1184), None);
+        assert_eq!(parse_episode("abc", 1184), None);
     }
 }

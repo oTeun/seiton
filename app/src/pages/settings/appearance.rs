@@ -428,6 +428,27 @@ impl Shell {
                 this.set_appearance(cx, |a| a.pause_in_background = !a.pause_in_background);
             }))
             .into_any_element();
+        let stills = self.setting_toggle(
+            theme,
+            "episode-stills",
+            a.episode_stills,
+            |s, v| s.appearance.episode_stills = v,
+            cx,
+        );
+        let blur = self.setting_toggle(
+            theme,
+            "blur-stills",
+            a.blur_unwatched_stills,
+            |s, v| s.appearance.blur_unwatched_stills = v,
+            cx,
+        );
+        let thumbs = self.setting_toggle(
+            theme,
+            "mpv-thumbnails",
+            a.mpv_thumbnails,
+            |s, v| s.appearance.mpv_thumbnails = v,
+            cx,
+        );
         let os = if crate::appearance::system_appearance(cx).is_dark() {
             "dark"
         } else {
@@ -506,7 +527,28 @@ impl Shell {
                     None => "The command palette can switch between light and dark.".into(),
                 },
             );
-        vec![colours.footer(preview), text, motion]
+        // #145, #147
+        let episodes = Section::new("Episodes")
+            .keywords("stills pictures images thumbnails spoilers blur mpv")
+            .row(
+                theme,
+                "Episode stills",
+                "Pictures on the episode cards, from AniZip. Each is downloaded once.",
+                stills,
+            )
+            .row(
+                theme,
+                "Blur until watched",
+                "Hide what happens in episodes you have not seen yet.",
+                blur,
+            )
+            .row(
+                theme,
+                "Make thumbnails from my files with mpv",
+                "For episodes without a still. mpv saves one frame per file; needs mpv.",
+                thumbs,
+            );
+        vec![colours.footer(preview), text, motion, episodes]
     }
 }
 

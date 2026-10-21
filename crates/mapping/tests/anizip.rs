@@ -69,6 +69,34 @@ fn offset_and_lenient_ids() {
     assert_eq!(z.offset(), 0);
 }
 
+#[test]
+fn null_titles_keep_the_rest_of_the_document() {
+    // AniZip sends `"en": null` for episodes that have not aired (#143).
+    let m = AnimeMapping::from_json(
+        r#"{"titles":{"en":"Show","ja":null},"episodeCount":2,"episodes":{
+            "1":{"title":{"en":"First","ja":null},"airdate":"2024-01-05","airDate":"2024-01-05","length":24},
+            "2":{"title":{"en":null},"length":24}}}"#,
+    )
+    .unwrap();
+    assert_eq!(m.titles.get("en").map(String::as_str), Some("Show"));
+    assert!(!m.titles.contains_key("ja"));
+    let e1 = m.episode(1).unwrap();
+    assert_eq!(e1.best_title(), Some("First"));
+    assert_eq!(e1.air_date.as_deref(), Some("2024-01-05"));
+    assert_eq!(e1.length, 24);
+    assert_eq!(m.episode(2).unwrap().best_title(), None);
+}
+
+#[test]
+fn one_malformed_episode_keeps_the_others() {
+    let m =
+        AnimeMapping::from_json(r#"{"episodes":{"1":{"title":{"en":"Fine"}},"2":"bad","3":7}}"#)
+            .unwrap();
+    assert_eq!(m.episode(1).unwrap().best_title(), Some("Fine"));
+    assert!(m.episode(2).is_none());
+    assert!(m.episode(3).is_none());
+}
+
 #[tokio::test]
 async fn provider_fetches_and_keeps_raw() {
     let (base, req) = serve("200 OK", FRIEREN).await;
@@ -100,4 +128,14 @@ async fn provider_errors() {
     // Nothing listening: offline.
     let p = AniZipProvider::new(client(), "http://127.0.0.1:1");
     assert!(matches!(p.fetch(1).await, Err(MappingError::Offline(_))));
+}
+
+/// Live AniZip: One Piece has unaired episodes with `null` titles (#143).
+#[tokio::test]
+#[ignore = "network"]
+async fn anizip_alive() {
+    let p = AniZipProvider::with_client(reqwest::Client::new());
+    let f = p.fetch(21).await.unwrap();
+    assert!(f.mapping.main_episode_count() > 1000);
+    assert!(f.mapping.episode(1).and_then(|e| e.best_title()).is_some());
 }

@@ -275,6 +275,8 @@ impl Shell {
                     }
                     if kind == CacheKind::Images {
                         s.posters.clear(cx);
+                        s.stills.clear(cx);
+                        s.thumbs.clear();
                     }
                     s.refresh_log();
                     s.off_list.clear();

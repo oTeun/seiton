@@ -222,6 +222,8 @@ impl AppState {
                         s.report(saved, "save the library folders", cx);
                         s.lib.summary = Some(summary);
                         s.library = Some(Arc::new(index));
+                        // Files may have moved or changed: look their thumbnails up again.
+                        s.thumbs.clear();
                         s.recognition_cache = None;
                         s.data_version += 1;
                     }
@@ -309,27 +311,66 @@ impl AppState {
         None
     }
 
-    /// Play episode `n` of `id` with mpv.
+    /// Play episode `n` of `id` with mpv, where it stopped last time (#146).
     pub fn play_episode(&mut self, id: AnimeId, n: u32, cx: &mut Context<Self>) {
+        self.play_episode_from(id, n, true, cx);
+    }
+
+    /// Play episode `n` of `id`; `resume`: from its saved position when there is one.
+    pub fn play_episode_from(&mut self, id: AnimeId, n: u32, resume: bool, cx: &mut Context<Self>) {
         let Some(index) = self.index_or_scan(cx) else {
             return;
         };
         match index.find_episode(id, n) {
             Some(path) => {
+                // The size the last scan saw: no disk access on the UI thread (a share can hang).
+                let size = index.row(path).map_or(0, |r| r.size);
+                let start = if resume {
+                    self.resume_start(id, n, size)
+                } else {
+                    None
+                };
                 let m = &self.settings.mpv;
                 let cfg = seiton_player::LaunchConfig {
                     executable: m.path.clone(),
                     ipc_name: m.ipc_name.clone(),
                     extra_args: m.extra_args.clone(),
                 };
-                match seiton_player::launch::play(&cfg, path) {
-                    Ok(()) => self.flash(format!("Playing episode {n}"), false),
+                match seiton_player::launch::play(&cfg, path, start) {
+                    Ok(()) => match start {
+                        Some(at) => self.flash(
+                            format!(
+                                "Resuming episode {n} at {}",
+                                seiton_player::resume::clock(at)
+                            ),
+                            false,
+                        ),
+                        None => self.flash(format!("Playing episode {n}"), false),
+                    },
                     Err(e) => self.flash(format!("Could not start mpv: {e}"), true),
                 }
             }
             None => self.flash(format!("Could not find episode #{n}"), true),
         }
         cx.notify();
+    }
+
+    /// The saved position of episode `n` (#146), while it is not watched yet.
+    pub fn resume_position(&self, id: AnimeId, n: u32) -> Option<seiton_store::EpisodePosition> {
+        if !self.settings.mpv.resume {
+            return None;
+        }
+        let progress = self.row(id).map_or(0, |r| r.entry.progress);
+        self.positions
+            .get(&(id, n))
+            .filter(|_| n > progress)
+            .copied()
+    }
+
+    /// Where to start episode `n`, a file of `size` bytes (0 = unknown), to resume it.
+    fn resume_start(&self, id: AnimeId, n: u32, size: u64) -> Option<f64> {
+        let p = self.resume_position(id, n)?;
+        seiton_player::resume::start_at(p.position_secs, p.file_size, size)
     }
 
     /// Episodes of `id` in the library.

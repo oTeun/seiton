@@ -6,6 +6,7 @@ use gpui::{Context, InteractiveElement as _, IntoElement as _, StatefulInteracti
 use seiton_store::settings::EpisodeAhead;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::Theme;
+use seiton_ui::toggle::toggle_switch;
 
 use super::kit::Section;
 use crate::shell::Shell;
@@ -57,6 +58,17 @@ impl Shell {
         let format = self.pages.library_settings.notify_format.clone();
 
         // ---- mpv ----
+        // #146: turning resume off also forgets the saved positions.
+        let resume_on = s.mpv.resume;
+        let resume = toggle_switch(theme, "mpv-resume", resume_on)
+            .id("mpv-resume-switch")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.update_settings(cx, |s| s.mpv.resume = !resume_on);
+                if resume_on {
+                    this.state.update(cx, |s, _| s.clear_positions());
+                }
+            }))
+            .into_any_element();
         let (advanced_open, advanced) = self.fold_trigger("playback-mpv-advanced", cx);
         let mpv = Section::new("mpv")
             .keywords("player video")
@@ -72,6 +84,12 @@ impl Shell {
                 "Extra arguments",
                 "Passed to mpv when Seiton starts playback.",
                 self.field(theme, &mpv_args, None).into_any_element(),
+            )
+            .row(
+                theme,
+                "Resume episodes where I stopped",
+                "Seiton starts an unwatched episode where you left it. Off forgets every spot.",
+                resume,
             )
             .row(
                 theme,

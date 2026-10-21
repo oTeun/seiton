@@ -1112,3 +1112,35 @@ fn settings_upgrade_moves_old_update_defaults_only() {
     assert_eq!(s.recognition.update_delay_secs, Some(120));
     assert_eq!(s.recognition.percent_threshold, 80);
 }
+
+#[test]
+fn episode_positions_round_trip_and_clear() {
+    let s = store();
+    assert_eq!(s.position_get(A, 3).unwrap(), None);
+    let p = EpisodePosition {
+        episode: 3,
+        position_secs: 760.5,
+        duration_secs: 1440.0,
+        file_size: 350_000_000,
+        updated_at: 10,
+    };
+    s.position_put(A, &p).unwrap();
+    assert_eq!(s.position_get(A, 3).unwrap(), Some(p));
+    assert!((p.fraction() - 0.528).abs() < 0.001);
+    // Saving again replaces the row.
+    let later = EpisodePosition {
+        position_secs: 800.0,
+        updated_at: 20,
+        ..p
+    };
+    s.position_put(A, &later).unwrap();
+    s.position_put(AnimeId(2), &p).unwrap();
+    assert_eq!(
+        s.positions_all().unwrap(),
+        vec![(A, later), (AnimeId(2), p)]
+    );
+    s.position_delete(A, 3).unwrap();
+    assert_eq!(s.positions_all().unwrap(), vec![(AnimeId(2), p)]);
+    s.positions_clear().unwrap();
+    assert!(s.positions_all().unwrap().is_empty());
+}

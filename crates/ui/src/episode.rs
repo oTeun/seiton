@@ -3,10 +3,13 @@
 //! [`crate::anime`]: the app attaches the click rules, the menu, the tooltip, the shake and
 //! the sync icon's Retry. No app logic here.
 
+use std::sync::Arc;
+
 use gpui::{
-    AnyElement, Div, Hsla, ImageSource, ObjectFit, ParentElement as _, SharedString, Styled as _,
-    StyledImage as _, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder as _,
-    px,
+    AnyElement, App, Bounds, Corners, Div, Element, ElementId, GlobalElementId, Hsla, ImageSource,
+    InspectorElementId, IntoElement, LayoutId, ObjectFit, ParentElement as _, Pixels, RenderImage,
+    SharedString, Styled as _, StyledImage as _, Window, div, img, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::hover::blend;
@@ -18,16 +21,18 @@ use crate::typography::ui_size;
 /// Art height over width.
 pub const ART_ASPECT: f32 = 9.0 / 16.0;
 /// Narrowest card; the page picks its columns from this.
-pub const MIN_CARD_W: f32 = 180.0;
+pub const MIN_CARD_W: f32 = 200.0;
 /// Space between columns and between rows of cards.
 pub const GAP_X: f32 = 14.0;
 pub const GAP_Y: f32 = 18.0;
-/// Column counts that divide a page of 24 into whole rows.
-pub const COLUMNS: [usize; 4] = [3, 4, 6, 8];
+/// Column counts that divide a page of 15 into whole rows.
+pub const COLUMNS: [usize; 2] = [3, 5];
 const ART_RADIUS: f32 = 8.0;
 const RING: f32 = 46.0;
 /// How much the art grows on hover.
-const ZOOM: f32 = 0.03;
+const ZOOM: f32 = 0.07;
+/// Height of the watched / resume bar along the art's foot.
+const BAR_H: f32 = 3.0;
 
 /// What a click on the card does, shown by the ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +112,7 @@ pub fn rest_dim(m: &EpisodeCardModel) -> f32 {
 }
 
 /// Columns for a grid `width` px wide: as many as fit at [`MIN_CARD_W`], rounded down to one of
-/// [`COLUMNS`] so a page of 24 fills whole rows.
+/// [`COLUMNS`] so a page of 15 fills whole rows.
 pub fn columns_for(width: f32) -> usize {
     let fit = ((width + GAP_X) / (MIN_CARD_W + GAP_X)).floor().max(0.0) as usize;
     COLUMNS
@@ -148,16 +153,24 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
     let zoom = if not_aired { 0.0 } else { ZOOM * t };
     let white = grey(255);
 
+    // Every layer over the art is rounded itself: gpui clips to rectangles, so the art's
+    // `overflow_hidden` alone leaves square corners.
+    let layer = || div().absolute().inset_0().rounded(px(ART_RADIUS));
     let picture = match &m.art {
         EpisodeArt::Still(source) => {
-            let inset = -(w * zoom / 2.0);
-            div()
-                .absolute()
-                .top(px(inset * ART_ASPECT))
-                .left(px(inset))
-                .w(px(w * (1.0 + zoom)))
-                .h(px(h * (1.0 + zoom)))
-                .child(img(source.clone()).size_full().object_fit(ObjectFit::Cover))
+            // A still is the backdrop of a single card: covered and centred.
+            let aspect = match source {
+                ImageSource::Render(data) => {
+                    let s = data.size(0);
+                    s.width.0 as f32 / s.height.0.max(1) as f32
+                }
+                _ => 1.0 / ART_ASPECT,
+            };
+            art_image(
+                source,
+                backdrop_rect(w, h, aspect, 0.5, 1.0, zoom),
+                ObjectFit::Cover,
+            )
         }
         EpisodeArt::Backdrop {
             image,
@@ -165,18 +178,12 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
             slice,
             span,
         } => {
-            let [left, top, iw, ih] = backdrop_rect(w, h, *aspect, *slice, *span, zoom);
-            div()
-                .absolute()
-                .top(px(top))
-                .left(px(left))
-                .w(px(iw))
-                .h(px(ih))
-                .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
+            let rect = backdrop_rect(w, h, *aspect, *slice, *span, zoom);
+            art_image(image, rect, ObjectFit::Fill)
                 // A backdrop, not a still: about 60% brightness.
-                .child(div().absolute().inset_0().bg(grey(0).opacity(0.4)))
+                .child(layer().bg(grey(0).opacity(0.4)))
         }
-        EpisodeArt::Empty => div().absolute().inset_0().bg(theme.surface_raised),
+        EpisodeArt::Empty => layer().bg(theme.surface_raised),
     };
 
     let at_rest = ring_at_rest(m);
@@ -188,9 +195,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
     };
     let ring_opacity = if at_rest { 1.0 } else { t };
     let fill = if not_aired { 0.0 } else { t };
-    let ring = div()
-        .absolute()
-        .inset_0()
+    let ring = layer()
         .flex()
         .items_center()
         .justify_center()
@@ -254,20 +259,30 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(SharedString::from(tracked_upper("Up next")))
     });
+    // The bar is the bottom border of a rounded box the size of the art, so it bends with the
+    // art's corners; the filled part is that box cut off at the progress.
     let bar = m.progress.filter(|p| *p > 0.0).map(|p| {
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .h(px(3.0))
-            .bg(grey(255).opacity(0.18))
-            .child(
-                div()
-                    .h_full()
-                    .w(gpui::relative(p.min(1.0)))
-                    .bg(theme.accent),
-            )
+        let edge = |color: Hsla| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(ART_RADIUS))
+                .border_b(px(BAR_H))
+                .border_color(color)
+        };
+        layer().child(edge(grey(255).opacity(0.18))).child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .bottom_0()
+                .w(px(w * p.min(1.0)))
+                .overflow_hidden()
+                .child(edge(theme.accent)),
+        )
     });
 
     let art = div()
@@ -279,7 +294,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .bg(theme.surface_raised)
         .child(picture)
         // Keeps the badges readable on any picture.
-        .child(div().absolute().inset_0().bg(linear_gradient(
+        .child(layer().bg(linear_gradient(
             180.0,
             linear_color_stop(grey(0).opacity(0.0), 0.55),
             linear_color_stop(grey(0).opacity(0.6), 1.0),
@@ -288,14 +303,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .child(badge)
         .children(up_next)
         .children(bar)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(ART_RADIUS))
-                .border_1()
-                .border_color(theme.border),
-        );
+        .child(layer().border_1().border_color(theme.border));
     // The outline of the next episode sits 2 px outside the art, so it is not clipped.
     let frame = div()
         .relative()
@@ -315,22 +323,17 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         })
         .children(slots.overlay);
 
-    div()
-        .w(px(w))
-        .min_w_0()
+    // The meta line follows the title directly: one-line titles leave no gap above it.
+    let text = div()
         .flex()
         .flex_col()
-        .gap(px(7.0))
-        .cursor_pointer()
-        .when(not_aired, |el| el.opacity(0.5))
-        .child(frame)
+        .gap(px(2.0))
         .child(
             div()
                 .text_size(ui_size(layout::TEXT_BODY))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .line_height(ui_size(17.0))
-                // Two lines, always, so the meta lines of a row line up.
-                .h(ui_size(34.0))
+                .max_h(ui_size(34.0))
                 .overflow_hidden()
                 .line_clamp(2)
                 .text_ellipsis()
@@ -352,7 +355,117 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
                 .text_color(theme.text_faint)
                 .child(div().truncate().child(m.caption.clone()))
                 .children(slots.sync),
-        )
+        );
+    div()
+        .w(px(w))
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .when(not_aired, |el| el.opacity(0.5))
+        .child(frame)
+        .child(text)
+}
+
+/// The art's picture: `rect` (left, top, width, height from [`backdrop_rect`]) is the whole
+/// image, which may reach past the art; only the part inside the art is painted, with its
+/// rounded corners. Decoded images go through [`ArtImage`]; anything else falls back to a
+/// plain `img` with square corners.
+fn art_image(source: &ImageSource, rect: [f32; 4], fit: ObjectFit) -> Div {
+    let [left, top, w, h] = rect;
+    match source {
+        ImageSource::Render(data) => div().absolute().inset_0().child(ArtImage {
+            data: data.clone(),
+            rect,
+        }),
+        _ => div().absolute().inset_0().child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(w))
+                .h(px(h))
+                .child(img(source.clone()).size_full().object_fit(fit)),
+        ),
+    }
+}
+
+/// Paints a decoded image cropped to its element with rounded corners (the zui fork's
+/// `paint_image_fitted` crops through the atlas tile, so the zoom never needs a clip).
+struct ArtImage {
+    data: Arc<RenderImage>,
+    rect: [f32; 4],
+}
+
+impl Element for ArtImage {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = gpui::Style {
+            size: size(gpui::relative(1.0).into(), gpui::relative(1.0).into()),
+            ..Default::default()
+        };
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _state: &mut (),
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let [left, top, w, h] = self.rect;
+        let fitted = Bounds {
+            origin: point(bounds.origin.x + px(left), bounds.origin.y + px(top)),
+            size: size(px(w), px(h)),
+        };
+        // The crop must stay inside the image.
+        let visible = bounds.intersect(&fitted);
+        if visible.size.width <= px(0.0) || visible.size.height <= px(0.0) {
+            return;
+        }
+        let radii = Corners::all(px(ART_RADIUS)).clamp_radii_for_quad_size(visible.size);
+        let _ = window.paint_image_fitted(visible, fitted, radii, self.data.clone(), 0, false);
+    }
+}
+
+impl IntoElement for ArtImage {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
 }
 
 /// The ring flashed around a card after "Go to episode": 3 px accent, 2 px outside the art.
@@ -422,18 +535,13 @@ mod tests {
     #[test]
     fn columns_divide_a_page_into_whole_rows() {
         assert_eq!(columns_for(0.0), 3);
-        assert_eq!(columns_for(400.0), 3);
-        // 4 x 180 + 3 x 14 = 762.
-        assert_eq!(columns_for(761.0), 3);
-        assert_eq!(columns_for(762.0), 4);
-        // 5 fit, but 5 would leave a short row: 4.
-        assert_eq!(columns_for(960.0), 4);
-        assert_eq!(columns_for(1200.0), 6);
-        // 8 x 180 + 7 x 14 = 1538.
-        assert_eq!(columns_for(1537.0), 6);
-        assert_eq!(columns_for(1538.0), 8);
-        assert_eq!(columns_for(5000.0), 8);
-        assert!((card_width(762.0, 4) - 180.0).abs() < 1e-3);
+        // 5 x 200 + 4 x 14 = 1056.
+        assert_eq!(columns_for(1055.0), 3);
+        assert_eq!(columns_for(1056.0), 5);
+        // 6 fit, but 6 would leave a short row of 15: 5.
+        assert_eq!(columns_for(1500.0), 5);
+        assert_eq!(columns_for(5000.0), 5);
+        assert!((card_width(1056.0, 5) - 200.0).abs() < 1e-3);
     }
 
     #[test]

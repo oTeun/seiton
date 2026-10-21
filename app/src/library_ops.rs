@@ -323,8 +323,10 @@ impl AppState {
         };
         match index.find_episode(id, n) {
             Some(path) => {
+                // The size the last scan saw: no disk access on the UI thread (a share can hang).
+                let size = index.row(path).map_or(0, |r| r.size);
                 let start = if resume {
-                    self.resume_start(id, n, path)
+                    self.resume_start(id, n, size)
                 } else {
                     None
                 };
@@ -365,10 +367,9 @@ impl AppState {
             .copied()
     }
 
-    /// Where to start `path` (episode `n`) to resume it, if anywhere.
-    fn resume_start(&self, id: AnimeId, n: u32, path: &Path) -> Option<f64> {
+    /// Where to start episode `n`, a file of `size` bytes (0 = unknown), to resume it.
+    fn resume_start(&self, id: AnimeId, n: u32, size: u64) -> Option<f64> {
         let p = self.resume_position(id, n)?;
-        let size = std::fs::metadata(path).map_or(0, |m| m.len());
         seiton_player::resume::start_at(p.position_secs, p.file_size, size)
     }
 

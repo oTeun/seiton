@@ -88,6 +88,8 @@ pub struct PageState {
     pub anime_loading: HashSet<AnimeId>,
     /// Home's Continue watching shelf, for its arrows.
     pub home_shelf: gpui::ScrollHandle,
+    /// Ctrl+wheel / pinch travel not yet turned into a card size step (MOTION.md G2).
+    pub zoom_travel: f32,
 }
 
 impl PageState {
@@ -113,6 +115,7 @@ impl PageState {
             tag_input: collection::tag_field(window, cx),
             anime_loading: HashSet::new(),
             home_shelf: gpui::ScrollHandle::new(),
+            zoom_travel: 0.0,
         }
     }
 }

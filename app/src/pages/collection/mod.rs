@@ -17,9 +17,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, list, point,
+    AnyElement, Context, DispatchPhase, Div, ElementId, HitboxBehavior, InteractiveElement as _,
+    IntoElement as _, ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement as _,
+    PinchEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, list, point,
     prelude::FluentBuilder as _, px,
 };
 use seiton_core::format::format_name;
@@ -49,12 +50,30 @@ use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
 
+/// Base card widths for the small, medium and large card sizes (MOTION.md G2).
+const CARD_SIZES: [(f32, &str); 3] = [(132.0, "Small"), (CARD_W, "Medium"), (200.0, "Large")];
+
+/// The base width of card size `size` (1, medium, for anything unknown).
+fn card_base(size: u8) -> f32 {
+    CARD_SIZES.get(usize::from(size)).map_or(CARD_W, |s| s.0)
+}
+
 /// Cards stretch to share a line's width so the grid has no ragged right edge (UX.md D5),
-/// up to a third larger than the base width so posters stay sharp.
-fn grid_card_width(width: f32, per_line: usize) -> u32 {
+/// up to a third larger than the `base` width so posters stay sharp.
+fn grid_card_width(width: f32, per_line: usize, base: f32) -> u32 {
     let n = per_line.max(1) as f32;
     let w = (width - CARD_GAP * (n - 1.0)) / n;
-    w.clamp(CARD_W, CARD_W * 1.33).floor() as u32
+    w.clamp(base, base * 1.33).floor() as u32
+}
+
+/// Ctrl+wheel or pinch travel `travel` (one wheel notch is 1) applied to card size `size`:
+/// the new size once the travel reaches a whole step, and the travel left over.
+fn zoom_step(size: u8, travel: f32) -> (u8, f32) {
+    if travel.abs() < 1.0 {
+        return (size, travel);
+    }
+    let next = (i16::from(size) + travel.signum() as i16).clamp(0, CARD_SIZES.len() as i16 - 1);
+    (next as u8, 0.0)
 }
 
 /// The glide key of the collection lists (one shows at a time).
@@ -714,14 +733,81 @@ impl Shell {
     }
 
     /// Cards (or details tiles) per line in the content width.
-    fn per_line(&self, view: ViewMode, window: &Window, cx: &Context<Self>) -> usize {
+    fn per_line(
+        &self,
+        c: Collection,
+        view: ViewMode,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> usize {
         let (w, gap) = match view {
-            ViewMode::Cards => (CARD_W, CARD_GAP),
+            ViewMode::Cards => (card_base(self.card_size(c, cx)), CARD_GAP),
             ViewMode::Details => (DETAILS_W, DETAILS_GAP_X),
             ViewMode::Table => return 1,
         };
         let width = self.content_width(window, cx);
         ((width + gap) / (w + gap)).floor().max(1.0) as usize
+    }
+
+    /// The card size of `c` (MOTION.md G2).
+    fn card_size(&self, c: Collection, cx: &Context<Self>) -> u8 {
+        let sizes = &self.state.read(cx).session.card_sizes;
+        sizes.get(c.surface()).copied().unwrap_or(1)
+    }
+
+    /// Ctrl+wheel or pinch travel over `c`'s card grid: a whole step changes the card size,
+    /// saves it and names it in a toast.
+    fn zoom_cards(&mut self, c: Collection, travel: f32, cx: &mut Context<Self>) {
+        let size = self.card_size(c, cx);
+        let (next, left) = zoom_step(size, self.pages.zoom_travel + travel);
+        self.pages.zoom_travel = left;
+        if next == size {
+            return;
+        }
+        self.state.update(cx, |s, _| {
+            s.session.card_sizes.insert(c.surface().to_string(), next);
+            s.save_session();
+            s.flash(format!("Cards: {}", CARD_SIZES[usize::from(next)].1), false);
+        });
+        cx.notify();
+    }
+
+    /// G2 (MOTION.md 5): Ctrl+wheel with a mouse or a pinch on a touchpad over a card grid
+    /// steps its card size. Ctrl+= / Ctrl+- stay the episode keys.
+    fn density_gesture(&self, c: Collection, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.weak_entity();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let (wheel_weak, wheel_hitbox) = (weak.clone(), hitbox.clone());
+                window.on_mouse_event(move |ev: &ScrollWheelEvent, phase, window, cx| {
+                    let m = ev.modifiers;
+                    if phase != DispatchPhase::Capture
+                        || !(m.control || m.platform)
+                        || !wheel_hitbox.is_hovered(window)
+                    {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let travel = match ev.delta {
+                        ScrollDelta::Lines(l) => l.y,
+                        ScrollDelta::Pixels(p) => f32::from(p.y) / 60.0,
+                    };
+                    let _ = wheel_weak.update(cx, |this, cx| this.zoom_cards(c, travel, cx));
+                });
+                window.on_mouse_event(move |ev: &PinchEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || !hitbox.is_hovered(window) {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    // A 20 % pinch is one step.
+                    let _ = weak.update(cx, |this, cx| this.zoom_cards(c, ev.delta * 5.0, cx));
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
 
     /// The width inside the page gutters.
@@ -810,10 +896,11 @@ impl Shell {
         };
         let layout = Layout {
             view,
-            per_line: self.per_line(view, window, cx),
+            per_line: self.per_line(c, view, window, cx),
             card_w: grid_card_width(
                 self.content_width(window, cx),
-                self.per_line(view, window, cx),
+                self.per_line(c, view, window, cx),
+                card_base(self.card_size(c, cx)),
             ),
             // Every collection's header scrolls away with the items (UX.md D1).
             top_scrolls: true,
@@ -908,6 +995,9 @@ impl Shell {
                     .size_full(),
                 )
                 .child(seiton_ui::scroll::smooth_wheel(LIST_SCROLL, state))
+                .when(layout.view == ViewMode::Cards, |el| {
+                    el.child(self.density_gesture(c, cx))
+                })
                 .into_any_element()
         };
 
@@ -1584,10 +1674,24 @@ mod tests {
     #[test]
     fn cards_share_the_line() {
         // Five cards in 1000 px: (1000 - 4 * 26) / 5 = 179.
-        assert_eq!(grid_card_width(1000.0, 5), 179);
+        assert_eq!(grid_card_width(1000.0, 5, CARD_W), 179);
         // Never narrower than the base width, never more than a third wider.
-        assert_eq!(grid_card_width(100.0, 1), CARD_W as u32);
-        assert_eq!(grid_card_width(2000.0, 1), (CARD_W * 1.33).floor() as u32);
+        assert_eq!(grid_card_width(100.0, 1, CARD_W), CARD_W as u32);
+        assert_eq!(
+            grid_card_width(2000.0, 1, CARD_W),
+            (CARD_W * 1.33).floor() as u32
+        );
+        assert_eq!(grid_card_width(100.0, 1, card_base(2)), 200);
+    }
+
+    #[test]
+    fn zoom_steps_one_size_per_notch_within_bounds() {
+        assert_eq!(zoom_step(1, 0.4), (1, 0.4));
+        assert_eq!(zoom_step(1, 1.0), (2, 0.0));
+        assert_eq!(zoom_step(1, -1.2), (0, 0.0));
+        assert_eq!(zoom_step(2, 3.0), (2, 0.0));
+        assert_eq!(zoom_step(0, -1.0), (0, 0.0));
+        assert_eq!(card_base(9), CARD_W);
     }
 
     #[test]

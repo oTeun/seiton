@@ -697,6 +697,9 @@ pub struct Session {
     /// The last AniList searches, newest first (UX.md 4.4: Search's empty state).
     #[serde(default)]
     pub recent_searches: Vec<String>,
+    /// Card size per collection (MOTION.md G2): 0 small, 1 medium (missing), 2 large.
+    #[serde(default)]
+    pub card_sizes: std::collections::BTreeMap<String, u8>,
 }
 
 /// TOR-05: Torrents page state. Column ids are owned by the app.

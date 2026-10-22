@@ -13,7 +13,7 @@ use gpui_base::input::{Input, InputState};
 use seiton_core::{AnimeId, ListGroup};
 use seiton_store::settings::ColorScheme;
 use seiton_ui::frost::frosted;
-use seiton_ui::fuzzy::{best_of, fuzzy_match};
+use seiton_ui::fuzzy::fuzzy_match;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::menu_row;
 use seiton_ui::palette::{key_combo, key_hint, palette_band, palette_card};
@@ -109,6 +109,67 @@ fn action_glyph(name: &str) -> Icon {
         "OpenHelp" => Icon::Info,
         _ => Icon::ChevronRight,
     }
+}
+
+/// How well `query` matches `name` (UX.md A2): 4 prefix, 3 the start of a word, 2 anywhere
+/// inside, 1 a loose subsequence (only for queries of three characters or more), 0 no match.
+pub fn match_tier(query: &str, name: &str) -> u8 {
+    let q = query.trim().to_lowercase();
+    let n = name.to_lowercase();
+    if q.is_empty() {
+        return 0;
+    }
+    if n.starts_with(&q) {
+        return 4;
+    }
+    let mut inside = false;
+    for (at, _) in n.match_indices(&q) {
+        inside = true;
+        if n[..at].chars().next_back().is_some_and(|c| !c.is_alphanumeric()) {
+            return 3;
+        }
+    }
+    if inside {
+        return 2;
+    }
+    if q.chars().count() >= 3 && fuzzy_match(&q, name).is_some() {
+        return 1;
+    }
+    0
+}
+
+/// The best of `names` against `query`: the tier decides, then the kind (anime and pages
+/// before commands), then the fuzzy score. `i32::MIN` when nothing matches or a
+/// destructive command matches less than a word.
+fn tiered(query: &str, names: &[&str], kind: Kind) -> i32 {
+    let mut best = i32::MIN;
+    for name in names {
+        let tier = match_tier(query, name);
+        if tier == 0 || (kind == Kind::Destructive && tier < 3) {
+            continue;
+        }
+        let fuzzy = fuzzy_match(query.trim(), name).map_or(0, |m| m.score.clamp(0, 999));
+        let bonus = if kind == Kind::Content { 1_000 } else { 0 };
+        best = best.max(i32::from(tier) * 10_000 + bonus + fuzzy);
+    }
+    best
+}
+
+/// What a row is, for [`tiered`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// An anime or a page.
+    Content,
+    Command,
+    /// A command that removes or quits: never from a loose match.
+    Destructive,
+}
+
+fn destructive(name: &str) -> bool {
+    matches!(
+        name.strip_prefix(keymap::NAMESPACE).unwrap_or(name),
+        "RemoveSelected" | "Quit"
+    )
 }
 
 /// Rank everything against `query`. Empty query: pages and actions only, in order.
@@ -209,12 +270,19 @@ impl Shell {
             return Vec::new();
         };
         let query = p.input.read(cx).value().to_string();
-        let q = query.trim();
-        let score = |names: &[&str]| -> i32 {
+        // ">" lists commands only (the VS Code convention).
+        let (q, commands_only) = match query.trim().strip_prefix('>') {
+            Some(rest) => (rest.trim(), true),
+            None => (query.trim(), false),
+        };
+        let score = |names: &[&str], kind: Kind| -> i32 {
             if q.is_empty() {
                 return 0;
             }
-            best_of(q, names.iter().copied()).map_or(i32::MIN, |(_, m)| m.score)
+            if commands_only && kind == Kind::Content {
+                return i32::MIN;
+            }
+            tiered(q, names, kind)
         };
         let mut items = Vec::new();
         for (page, name, glyph) in pages() {
@@ -230,7 +298,7 @@ impl Shell {
                 caption: caption.into(),
                 keys: None,
                 glyph,
-                score: score(&[name, &keys_page]),
+                score: score(&[name, &keys_page], Kind::Content),
             });
         }
         if cx.has_global::<Keymap>() {
@@ -240,10 +308,15 @@ impl Shell {
                     continue;
                 }
                 let (label, group) = keymap::describe(&name);
+                let kind = if destructive(&name) {
+                    Kind::Destructive
+                } else {
+                    Kind::Command
+                };
                 items.push(Item {
                     glyph: action_glyph(&name),
                     target: Target::Action(name),
-                    score: score(&[&label]),
+                    score: score(&[&label], kind),
                     label: label.into(),
                     caption: group.into(),
                     keys: keys.first().cloned(),
@@ -261,11 +334,11 @@ impl Shell {
                 caption: "Appearance".into(),
                 keys: None,
                 glyph: Icon::Settings,
-                score: score(&[label, "appearance theme"]),
+                score: score(&[label, "appearance theme"], Kind::Command),
             });
         }
         let mut anime = Vec::new();
-        if !q.is_empty() {
+        if !q.is_empty() && !commands_only {
             let state = self.state.read(cx);
             for row in &state.rows {
                 let t = &row.anime.titles;
@@ -275,11 +348,9 @@ impl Shell {
                     t.english.as_str(),
                     t.native.as_str(),
                 ];
-                let mut s = score(&names);
+                let mut s = score(&names, Kind::Content);
                 for syn in &row.anime.synonyms {
-                    if let Some(m) = fuzzy_match(q, syn) {
-                        s = s.max(m.score);
-                    }
+                    s = s.max(score(&[syn.as_str()], Kind::Content));
                 }
                 if s > i32::MIN {
                     anime.push(Item {
@@ -295,7 +366,7 @@ impl Shell {
             }
             for (id, title, names) in &p.cached {
                 let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                let s = score(&refs);
+                let s = score(&refs, Kind::Content);
                 if s > i32::MIN {
                     anime.push(Item {
                         target: Target::Anime(*id),
@@ -567,6 +638,30 @@ mod tests {
         );
         let labels: Vec<_> = got.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(labels, ["anime", "low"]);
+    }
+
+    #[test]
+    fn tiers_prefer_prefix_then_word_start_then_substring() {
+        assert_eq!(match_tier("fri", "Frieren"), 4);
+        assert_eq!(match_tier("fri", "Sousou no Frieren"), 3);
+        assert_eq!(match_tier("rier", "Frieren"), 2);
+        assert_eq!(match_tier("fri", "Focus previous anime"), 1);
+        assert_eq!(match_tier("frn", "Frieren"), 1);
+        assert_eq!(match_tier("fr", "Far river"), 0);
+    }
+
+    #[test]
+    fn titles_beat_commands_and_destructive_needs_a_word() {
+        let anime = tiered("fri", &["Sousou no Frieren"], Kind::Content);
+        let command = tiered("fri", &["Focus previous anime"], Kind::Command);
+        assert!(anime > command);
+        assert_eq!(tiered("rmv", &["Remove from list"], Kind::Destructive), i32::MIN);
+        assert!(tiered("remove", &["Remove from list"], Kind::Destructive) > i32::MIN);
+        // A command matching better than a title still comes first.
+        assert!(
+            tiered("sync", &["Synchronize"], Kind::Command)
+                > tiered("sync", &["Some year cinema"], Kind::Content)
+        );
     }
 
     #[test]

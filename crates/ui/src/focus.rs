@@ -41,15 +41,16 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("enter", NoAction, Some(CONTROL))]);
 }
 
-/// The ring drawn around a control that has keyboard focus: 2 px of the accent outside
-/// the element, or 1.5 px inside it for rows that sit edge to edge (`inset`).
-pub fn ring(theme: &Theme, inset: bool) -> Vec<BoxShadow> {
+/// The ring drawn inside a control that has keyboard focus: 2 px of the accent, or 1.5 px
+/// for rows that sit edge to edge (`thin`). Always inset: gpui paints an outer shadow under
+/// the whole element, so a control without a fill would turn solid accent (UX.md A1).
+pub fn ring(theme: &Theme, thin: bool) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: theme.focus_ring(),
         offset: point(px(0.0), px(0.0)),
         blur_radius: px(0.0),
-        spread_radius: px(if inset { 1.5 } else { 2.0 }),
-        inset,
+        spread_radius: px(if thin { 1.5 } else { 2.0 }),
+        inset: true,
     }]
 }
 

@@ -422,6 +422,8 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
         .children(new_badge)
         .children(play)
         .children(check)
+        // Selected: the check (shown while selecting), an accent hairline and a light wash;
+        // never a fill the title has to fight (UX.md R2).
         .when(m.state.selected, |el| {
             el.child(
                 div()
@@ -430,14 +432,28 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                     .left_0()
                     .size_full()
                     .rounded(px((w * 0.06).clamp(4.0, 10.0)))
-                    .border_2()
-                    .border_color(theme.accent),
+                    .border_1()
+                    .border_color(theme.accent)
+                    .bg(theme.accent.opacity(0.14)),
             )
         });
-    let focus = ring(theme, false);
+    let radius = (w * 0.06).clamp(4.0, 10.0);
+    // Keyboard focus: a 2 px accent outline 2 px outside the cover (the cover clips).
+    let focus = m.state.focused.then(|| {
+        div()
+            .absolute()
+            .top(px(-4.0))
+            .left(px(-4.0))
+            .w(px(w + 8.0))
+            .h(px(w / crate::poster::ASPECT + 8.0))
+            .rounded(px(radius + 4.0))
+            .border_2()
+            .border_color(theme.focus_ring())
+    });
     let card = div()
         .id(item_id(m.key, m.id))
         .group(group)
+        .relative()
         .w(px(w))
         .flex_none()
         .flex()
@@ -445,7 +461,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
         .gap(px(7.0))
         .rounded(px(10.0))
         .cursor_pointer()
-        .when(m.state.focused, |el| el.shadow(focus))
+        .children(focus)
         .child(cover)
         .child(
             div()

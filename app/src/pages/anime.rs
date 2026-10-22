@@ -436,19 +436,19 @@ impl Shell {
                         .flex_col()
                         .gap(px(32.0))
                         .child(title)
-                        .child(panel),
+                        // Narrow (W1): the list panel and the details take the full width
+                        // instead of a fixed column with an empty row beside it.
+                        .child(panel.w_full()),
                 )
                 .child(
                     div()
                         .px(px(32.0))
                         .pt(px(36.0))
                         .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_start()
-                        .gap(px(48.0))
-                        .child(main.child(stack))
-                        .child(side.child(details)),
+                        .flex_col()
+                        .gap(px(36.0))
+                        .child(stack)
+                        .child(details),
                 )
         };
         // Measure the page while painting; crossing the breakpoint re-renders.
@@ -530,9 +530,11 @@ impl Shell {
                         .opacity(if anime.banner_url.is_some() { 1.0 } else { 0.6 }),
                 )
             })
-            // Fade into the page over the whole height, so the header reads on any banner
-            // without a hard edge. The scrim stays opaque for legibility; on a translucent
-            // frosted page `faded_out` takes the bottom edge to transparent (#137).
+            // The scrim under the title block keeps its text at 4.5:1 on any banner (R1),
+            // then the banner fades into the page over its whole height without a hard edge.
+            // On a translucent frosted page `faded_out` takes the bottom edge to transparent
+            // (#137).
+            .child(div().absolute().size_full().bg(theme.banner_scrim()))
             .child(div().absolute().size_full().bg(linear_gradient(
                 180.0,
                 linear_color_stop(theme.bg.opacity(0.0), 0.0),
@@ -592,7 +594,9 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| this.refresh_anime(id, cx))),
             );
 
-        let muted = theme.text_muted;
+        // Over the banner, secondary lines use the full text colour: the scrim guarantees
+        // contrast for that one, not for muted text (R1).
+        let secondary = theme.text;
         let ident = div()
             .flex_grow(1.0)
             .flex_basis(px(320.0))
@@ -605,7 +609,7 @@ impl Shell {
                 el.child(
                     div()
                         .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(muted)
+                        .text_color(secondary)
                         .child(eyebrow),
                 )
             })
@@ -621,7 +625,7 @@ impl Shell {
                     div()
                         .mt(px(-4.0))
                         .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(muted)
+                        .text_color(secondary)
                         .truncate()
                         .child(alt.join("  /  ")),
                 )
@@ -775,7 +779,7 @@ impl Shell {
             .flex_none()
             .w(px(96.0))
             .child(
-                select_trigger(theme, fmt.format_or(current_score, "-"), score_open)
+                select_trigger(theme, fmt.format_or(current_score, "Not scored"), score_open)
                     .id("anime-score")
                     .on_click(cx.listener(toggle("anime-score"))),
             )
@@ -787,7 +791,7 @@ impl Shell {
                             fmt.steps().into_iter().map(|(v, l)| {
                                 select_row(
                                     theme,
-                                    if v == 0 { "-".to_string() } else { l },
+                                    if v == 0 { "Not scored".to_string() } else { l },
                                     v == current_score,
                                 )
                                 .id(ElementId::from(SharedString::from(format!(

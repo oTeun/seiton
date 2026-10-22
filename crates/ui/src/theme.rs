@@ -660,6 +660,12 @@ impl Theme {
         }
     }
 
+    /// The wash over banner art that text sits on (UX.md R1): strong enough that body text
+    /// keeps 4.5:1 over a pure white or pure black banner (see `banner_text_is_legible`).
+    pub fn banner_scrim(&self) -> Hsla {
+        self.bg.opacity(BANNER_SCRIM)
+    }
+
     /// Keyboard focus ring (issue #14): the accent, which keeps 3:1 against the
     /// panel in every appearance (see the `accent` contrast test).
     pub fn focus_ring(&self) -> Hsla {
@@ -781,6 +787,9 @@ pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
 }
 
 /// WCAG contrast ratio between two opaque colours (alpha ignored).
+/// Opacity of [`Theme::banner_scrim`].
+pub const BANNER_SCRIM: f32 = 0.6;
+
 pub fn contrast(a: Hsla, b: Hsla) -> f32 {
     let lum = |c: Hsla| {
         let [r, g, b] = hsl_to_rgb(c.h, c.s, c.l);
@@ -937,6 +946,28 @@ mod tests {
             // Text and icons on accent fills (#138).
             let c = contrast(t.on_accent, t.accent_strong);
             assert!(c >= 4.5, "{id} on accent {c}");
+        }
+    }
+
+    #[test]
+    fn banner_text_is_legible() {
+        // The scrim is composited in sRGB over the worst banner pixels: white and black.
+        let over = |top: Hsla, alpha: f32, under: [f32; 3]| -> Hsla {
+            let [r, g, b] = hsl_to_rgb(top.h, top.s, top.l);
+            gpui::Rgba {
+                r: r * alpha + under[0] * (1.0 - alpha),
+                g: g * alpha + under[1] * (1.0 - alpha),
+                b: b * alpha + under[2] * (1.0 - alpha),
+                a: 1.0,
+            }
+            .into()
+        };
+        for t in all_themes(Surface::Opaque) {
+            for pixel in [[1.0, 1.0, 1.0], [0.0, 0.0, 0.0]] {
+                let plate = over(t.bg, BANNER_SCRIM, pixel);
+                let c = contrast(t.text, plate);
+                assert!(c >= 4.5, "{:?} {pixel:?} {c}", t.appearance);
+            }
         }
     }
 

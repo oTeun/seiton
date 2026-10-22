@@ -603,7 +603,16 @@ impl Render for Shell {
             .pr(px(8.0))
             .when(collapsed, |el| el.pl(px(8.0)))
             .child(card)
-            .children(self.render_now_playing(cx))
+            // The bar slides up into place when playback is recognized (MOTION.md 4.9).
+            .children(self.render_now_playing(cx).map(|bar| {
+                use gpui::AnimationExt as _;
+                div()
+                    .child(bar)
+                    .with_animation("nowbar-in", seiton_ui::motion::SLOW.animation(), |el, t| {
+                        el.relative().opacity(t).top(px(12.0 * (1.0 - t)))
+                    })
+                    .into_any_element()
+            }))
             .child(crate::status::status_strip(&theme, self.state.read(cx)));
 
         div()

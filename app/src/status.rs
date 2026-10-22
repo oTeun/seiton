@@ -3,8 +3,8 @@
 //! anything. Only ambient state lives here; results of actions are toasts (UX.md 4.2).
 
 use gpui::{
-    IntoElement, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    AnimationExt as _, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::badge::badge_accent;
@@ -64,6 +64,16 @@ pub fn status_line(s: &AppState) -> (Icon, SharedString, bool) {
     }
 }
 
+/// Identity of a status message for its fade: the text without its digits.
+fn message_key(text: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.chars()
+        .filter(|c| !c.is_ascii_digit())
+        .for_each(|c| c.hash(&mut h));
+    h.finish()
+}
+
 pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
     let (glyph, text, problem) = status_line(s);
     let color = if problem {
@@ -83,6 +93,8 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
         .text_size(ui_size(seiton_ui::theme::layout::TEXT_TINY))
         .text_color(color)
         .child(
+            // A new message fades in over the old one's place (MOTION.md 4.9); counters
+            // inside the same message ("3 of 10") update without fading.
             div()
                 .flex_1()
                 .min_w_0()
@@ -91,7 +103,12 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
                 .items_center()
                 .gap(px(6.0))
                 .child(icon(glyph).size(px(12.0)).text_color(color))
-                .child(div().truncate().child(text)),
+                .child(div().truncate().child(text.clone()))
+                .with_animation(
+                    gpui::ElementId::NamedInteger("status-msg".into(), message_key(&text)),
+                    seiton_ui::motion::FAST.animation(),
+                    |el, t| el.opacity(t),
+                ),
         )
         .child(
             div()
@@ -116,4 +133,18 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
                     })
                 }),
         )
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::message_key;
+
+    #[test]
+    fn counters_keep_the_message_key() {
+        assert_eq!(
+            message_key("Sending 3 of 10"),
+            message_key("Sending 4 of 10")
+        );
+        assert_ne!(message_key("Sending 3 of 10"), message_key("Offline"));
+    }
 }

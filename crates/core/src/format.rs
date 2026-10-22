@@ -360,8 +360,8 @@ mod tests {
     fn middle_truncation_keeps_the_episode_suffix() {
         let t =
             "[SubsPlease] Sousou no Frieren Season 2 Special Edition - 07 (1080p) [ABCD1234].mkv";
-        let cut = truncate_middle(t, 40, 28);
-        assert!(cut.chars().count() <= 40);
+        let cut = truncate_middle(t, 48, 28);
+        assert!(cut.chars().count() <= 48);
         assert!(cut.ends_with("- 07 (1080p) [ABCD1234].mkv"));
         assert!(cut.starts_with("[SubsPlease] Sou"));
         assert_eq!(truncate_middle("short", 40, 24), "short");

@@ -1036,12 +1036,12 @@ impl TorrentsPage {
                 parts.push("checking for new torrents...".into());
             } else if let Some(at) = feed.fetched_at {
                 parts.push(if feed.from_cache {
-                    format!("cached, checked {}", ago(now - at))
+                    format!("updated {} (saved)", ago(now - at))
                 } else {
-                    format!("checked {}", ago(now - at))
+                    format!("updated {}", ago(now - at))
                 });
             } else {
-                parts.push("not checked yet".into());
+                parts.push("not updated yet".into());
             }
             // The countdown ticks only while the feed is shown, as before.
             if on_feed

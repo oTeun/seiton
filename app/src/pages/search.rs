@@ -15,6 +15,7 @@ use seiton_core::query::{AnimeQuery, Sort, SortKey};
 use seiton_core::{Anime, AnimeId, MediaFormat, SeasonName};
 use seiton_sync::{SearchOutcome, SearchSource};
 use seiton_ui::badge::notice_chip;
+use seiton_ui::notice::{Severity, notice};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::Icon;
 use seiton_ui::menu::tracked_upper;
@@ -155,6 +156,8 @@ pub struct SearchState {
     pub all_airing_week: Option<i32>,
     pub all_airing: Vec<seiton_anilist::AiringEntry>,
     pub all_airing_busy: bool,
+    /// Why the schedule or All airing could not load; the page says so (UX.md C4).
+    pub schedule_error: Option<String>,
     /// Schedule statuses switched off: Watching, Planning, Rewatching (AIR-01).
     pub schedule_hidden: [bool; 3],
     generation: u64,
@@ -367,6 +370,9 @@ impl Shell {
         let blank = source.is_none() && !busy && !error;
         let sub = if blank {
             "Type a title in the search box, or pick a filter".to_string()
+        } else if error && shown == 0 {
+            // The notice says what failed; "0 results" would read as "nothing exists" (C4).
+            "Search didn't finish".to_string()
         } else if busy {
             format!("Searching... \u{b7} {}", sort_caption(sort))
         } else {
@@ -484,8 +490,7 @@ impl Shell {
             });
         };
         Some(
-            notice_chip(theme, false, e)
-                .child(div().flex_1())
+            notice(theme, Severity::Error, "Couldn't search AniList", Some(e.into()))
                 .child(
                     btn_ghost(theme, "Try again")
                         .id("search-retry")

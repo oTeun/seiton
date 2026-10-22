@@ -124,6 +124,15 @@ pub fn format_relative_time(time: i64, now: i64, placeholder: &str) -> String {
     }
 }
 
+/// The one freshness wording for downloaded data (UX.md C5): "Updated 2 hours ago", or
+/// "Not updated yet" before the first download.
+pub fn freshness(fetched_at: Option<i64>, now: i64) -> String {
+    match fetched_at {
+        Some(at) if at != 0 => format!("Updated {}", format_relative_time(at, now, "earlier")),
+        _ => "Not updated yet".to_owned(),
+    }
+}
+
 /// Episode number list to "a-b" (leading zeros stripped, "0" kept); single value when first ==
 /// last; `placeholder` for none. Taiga `formatEpisodeNumbers`.
 pub fn format_episode_numbers(numbers: &[impl AsRef<str>], placeholder: &str) -> String {
@@ -183,6 +192,12 @@ pub fn format_timestamp(time: i64, placeholder: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn freshness_wording() {
+        assert_eq!(freshness(None, 10_000), "Not updated yet");
+        assert_eq!(freshness(Some(10_000 - 7_200), 10_000), "Updated 2 hours ago");
+    }
+
     use super::*;
 
     #[test]

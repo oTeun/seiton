@@ -16,7 +16,7 @@ use seiton_core::format::{format_relative_time, format_season};
 use seiton_core::{Anime, AnimeId, FuzzyDate, Season};
 use seiton_sync::Connectivity;
 use seiton_ui::anime::CARD_W;
-use seiton_ui::badge::notice_chip;
+use seiton_ui::notice::{Severity, notice};
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -455,13 +455,11 @@ impl Shell {
         // Only a failed download while online is a warning; offline is the grey pill.
         if let Some(e) = &self.pages.seasons.error {
             header = header.child(
-                notice_chip(
+                notice(
                     theme,
-                    true,
-                    format!(
-                        "Couldn't download {}: {e}",
-                        format_season(&shown, "this season")
-                    ),
+                    Severity::Warning,
+                    format!("Couldn't download {}", format_season(&shown, "this season")),
+                    Some(e.clone().into()),
                 )
                 .child(
                     btn_ghost(theme, "Try again")
@@ -492,9 +490,11 @@ impl Shell {
             (true, _, None) => (Icon::Offline, "Offline · not downloaded".to_string()),
             (false, true, None) => (Icon::Spinner, "Downloading from AniList".to_string()),
             (false, true, Some(_)) => (Icon::Spinner, "Updating from AniList".to_string()),
-            (false, false, Some(w)) if failed => (Icon::Sync, format!("Saved {w}")),
-            (false, false, Some(w)) => (Icon::Sync, format!("Updated from AniList {w}")),
-            (false, false, None) => (Icon::Sync, "Not downloaded yet".to_string()),
+            (false, false, Some(w)) if failed => (Icon::Sync, format!("Saved {w} \u{b7} Refresh")),
+            (false, false, _) => (
+                Icon::Sync,
+                format!("{} \u{b7} Refresh", seiton_core::format::freshness(fetched_at, now)),
+            ),
         };
         let (text, strong) = (theme.text, theme.border_strong);
         let glyph_el = if glyph == Icon::Spinner {
@@ -629,11 +629,8 @@ impl Shell {
                     .to_string(),
             )
         } else if failed {
-            (
-                Icon::Warning,
-                format!("{season_label} couldn't be downloaded"),
-                "Try again in a moment.".to_string(),
-            )
+            // The notice in the header holds the error and Try again (C4).
+            return Some(div().into_any_element());
         } else {
             (
                 Icon::Grid,

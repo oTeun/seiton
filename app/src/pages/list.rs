@@ -6,16 +6,17 @@ use seiton_ui::typography::ui_size;
 
 use gpui::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use seiton_core::ListGroup;
 use seiton_sync::Connectivity;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::theme::{Theme, hairline, layout};
+use seiton_ui::page::page_header;
+use seiton_ui::tabs::{underline_bar, underline_tab};
+use seiton_ui::theme::{Theme, layout};
 
 use super::anime_item::Collection;
-use super::collection::{Item, PAGE_X, Shown, evaluate, fallback_sort};
+use super::collection::{Item, Shown, evaluate, fallback_sort};
 use super::empty_state;
 use crate::nav::Page;
 use crate::shell::Shell;
@@ -83,8 +84,14 @@ impl Shell {
         )
     }
 
-    /// Title, entry count, sync state, then the group tabs (LIST-01).
-    pub(crate) fn list_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// Title, entry count and sync state; the status tabs only while the sidebar does not
+    /// show the statuses (LIST-01, UX.md N1).
+    pub(crate) fn list_header(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let group = current_group(self.state.read(cx));
         let (counts, sync) = {
             let state = self.state.read(cx);
@@ -100,84 +107,39 @@ impl Shell {
         };
         let n = counts[group as usize];
         let sync = Self::sync_status(theme, sync, cx);
-        let mut tabs = div()
-            .flex()
-            .flex_row()
-            .items_end()
-            .gap(px(8.0))
-            .border_b_1()
-            .border_color(hairline(0.08));
-        for g in ListGroup::ALL {
-            let active = g == group;
-            let text = theme.text;
+        let header = page_header(if self.sidebar_shows_statuses(window, cx) {
+            group.name()
+        } else {
+            "Anime list"
+        })
+        .summary(plural(n, "entry", "entries"))
+        .action(sync)
+        .bottom(layout::SPACE_MD);
+        if self.sidebar_shows_statuses(window, cx) {
+            return header.eyebrow("Anime list").into_any_element();
+        }
+        let mut tabs = underline_bar(theme, "list-tabs");
+        for (ix, g) in ListGroup::ALL.into_iter().enumerate() {
             tabs = tabs.child(
-                div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "list-tab-{}",
-                        g.name()
-                    ))))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(7.0))
-                    .px(px(4.0))
-                    .pt(px(8.0))
-                    .pb(px(10.0))
-                    .mb(px(-1.0))
-                    .border_b_2()
-                    .border_color(if active {
-                        text
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .cursor_pointer()
-                    .text_color(if active { text } else { theme.text_muted })
-                    .when(active, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                    .hover(move |s| s.text_color(text))
-                    .child(g.name())
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(counts[g as usize].to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state
-                            .update(cx, |s, cx| s.navigate(Page::AnimeList(g), cx));
-                    })),
+                underline_tab(
+                    theme,
+                    "list-tabs",
+                    ix,
+                    g.name(),
+                    Some(counts[g as usize]),
+                    g == group,
+                )
+                .id(ElementId::from(SharedString::from(format!(
+                    "list-tab-{}",
+                    g.name()
+                ))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state
+                        .update(cx, |s, cx| s.navigate(Page::AnimeList(g), cx));
+                })),
             );
         }
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(20.0))
-            .px(px(PAGE_X))
-            .pt(px(32.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Anime list"),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .text_color(theme.text_muted)
-                            .child(plural(n, "entry", "entries")),
-                    )
-                    .child(div().flex_1())
-                    .child(sync),
-            )
-            .child(tabs)
-            .into_any_element()
+        header.tabs(tabs).into_any_element()
     }
 
     /// Header sync state: grey while changes wait (offline is normal), warning only when

@@ -752,7 +752,9 @@ impl Shell {
         if let Some(el) = self.render_batch_dialog(window, cx) {
             return Some(el);
         }
-        let (shown, moving) = self.confirm_fx.sync(self.confirm.as_ref(), cx.reduce_motion());
+        let (shown, moving) = self
+            .confirm_fx
+            .sync(self.confirm.as_ref(), cx.reduce_motion());
         if moving {
             window.request_animation_frame();
         }

@@ -337,7 +337,11 @@ impl<T: Clone> Presence<T> {
 
     /// What to draw this frame for the owner's `current` value, and whether a frame must
     /// follow (the exit is still running).
-    pub fn sync(&mut self, current: Option<&T>, reduced_motion: bool) -> (Option<(T, Phase)>, bool) {
+    pub fn sync(
+        &mut self,
+        current: Option<&T>,
+        reduced_motion: bool,
+    ) -> (Option<(T, Phase)>, bool) {
         if let Some(v) = current {
             self.shown = Some(v.clone());
             self.exiting = None;
@@ -356,7 +360,10 @@ impl<T: Clone> Presence<T> {
             self.exiting = None;
             return (None, false);
         }
-        (Some((value.clone(), Phase::Closing(self.spec.progress(raw)))), true)
+        (
+            Some((value.clone(), Phase::Closing(self.spec.progress(raw)))),
+            true,
+        )
     }
 }
 
@@ -536,7 +543,9 @@ pub fn shake_offset(t: f32) -> f32 {
 /// Stagger delay for the `index`th item of a first-load entrance (MOTION.md 4.11): 12 ms
 /// apart, only the first 24 items move at all.
 pub fn stagger(index: usize) -> Option<MotionSpec> {
-    (index < 24).then(|| MotionSpec::new(FADE_IN.duration_ms.min(320), EASE_OUT_EXPO).with_delay(index as u64 * 12))
+    (index < 24).then(|| {
+        MotionSpec::new(FADE_IN.duration_ms.min(320), EASE_OUT_EXPO).with_delay(index as u64 * 12)
+    })
 }
 
 /// Standard entrance: opacity 0 to 1 plus a 4 px rise over [`FADE_IN`].

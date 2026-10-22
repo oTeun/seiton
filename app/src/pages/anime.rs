@@ -779,9 +779,13 @@ impl Shell {
             .flex_none()
             .w(px(96.0))
             .child(
-                select_trigger(theme, fmt.format_or(current_score, "Not scored"), score_open)
-                    .id("anime-score")
-                    .on_click(cx.listener(toggle("anime-score"))),
+                select_trigger(
+                    theme,
+                    fmt.format_or(current_score, "Not scored"),
+                    score_open,
+                )
+                .id("anime-score")
+                .on_click(cx.listener(toggle("anime-score"))),
             )
             .when(score_open, |el| {
                 let menu =

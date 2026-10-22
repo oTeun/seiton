@@ -125,7 +125,11 @@ pub fn match_tier(query: &str, name: &str) -> u8 {
     let mut inside = false;
     for (at, _) in n.match_indices(&q) {
         inside = true;
-        if n[..at].chars().next_back().is_some_and(|c| !c.is_alphanumeric()) {
+        if n[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_alphanumeric())
+        {
             return 3;
         }
     }
@@ -655,7 +659,10 @@ mod tests {
         let anime = tiered("fri", &["Sousou no Frieren"], Kind::Content);
         let command = tiered("fri", &["Focus previous anime"], Kind::Command);
         assert!(anime > command);
-        assert_eq!(tiered("rmv", &["Remove from list"], Kind::Destructive), i32::MIN);
+        assert_eq!(
+            tiered("rmv", &["Remove from list"], Kind::Destructive),
+            i32::MIN
+        );
         assert!(tiered("remove", &["Remove from list"], Kind::Destructive) > i32::MIN);
         // A command matching better than a title still comes first.
         assert!(

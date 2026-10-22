@@ -15,10 +15,10 @@ use seiton_core::query::{AnimeQuery, Sort, SortKey};
 use seiton_core::{Anime, AnimeId, MediaFormat, SeasonName};
 use seiton_sync::{SearchOutcome, SearchSource};
 use seiton_ui::badge::notice_chip;
-use seiton_ui::notice::{Severity, notice};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::Icon;
 use seiton_ui::menu::tracked_upper;
+use seiton_ui::notice::{Severity, notice};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
@@ -490,13 +490,18 @@ impl Shell {
             });
         };
         Some(
-            notice(theme, Severity::Error, "Couldn't search AniList", Some(e.into()))
-                .child(
-                    btn_ghost(theme, "Try again")
-                        .id("search-retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.search_filters_changed(cx))),
-                )
-                .into_any_element(),
+            notice(
+                theme,
+                Severity::Error,
+                "Couldn't search AniList",
+                Some(e.into()),
+            )
+            .child(
+                btn_ghost(theme, "Try again")
+                    .id("search-retry")
+                    .on_click(cx.listener(|this, _, _, cx| this.search_filters_changed(cx))),
+            )
+            .into_any_element(),
         )
     }
 

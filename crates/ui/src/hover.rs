@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Global, Hitbox,
+    App, Bounds, DispatchPhase, Element, ElementId, Global, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Position, Rgba, SharedString, Style, Window, fill, px,
 };
@@ -174,10 +174,11 @@ impl Element for WashLayer {
         style.inset.bottom = px(0.0).into();
         style.inset.left = px(0.0).into();
         if let Some(id) = global_id {
-            let state = window.with_element_state(id, |state: Option<Rc<RefCell<WashState>>>, _| {
-                let state = state.unwrap_or_default();
-                (state.clone(), state)
-            });
+            let state =
+                window.with_element_state(id, |state: Option<Rc<RefCell<WashState>>>, _| {
+                    let state = state.unwrap_or_default();
+                    (state.clone(), state)
+                });
             self.state = Some(state);
         }
         (window.request_layout(style, [], cx), ())

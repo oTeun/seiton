@@ -21,6 +21,7 @@ pub mod loader;
 pub mod menu;
 pub mod motion;
 pub mod notice;
+pub mod page;
 pub mod palette;
 pub mod poster;
 pub mod scroll;

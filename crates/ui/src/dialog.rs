@@ -79,7 +79,13 @@ pub fn modal_dismissable(
     card: Div,
     on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    modal_inner(id.into(), viewport, card, Some(Box::new(on_dismiss)), Phase::Open)
+    modal_inner(
+        id.into(),
+        viewport,
+        card,
+        Some(Box::new(on_dismiss)),
+        Phase::Open,
+    )
 }
 
 type DismissFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;

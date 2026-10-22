@@ -195,7 +195,10 @@ mod tests {
     #[test]
     fn freshness_wording() {
         assert_eq!(freshness(None, 10_000), "Not updated yet");
-        assert_eq!(freshness(Some(10_000 - 7_200), 10_000), "Updated 2 hours ago");
+        assert_eq!(
+            freshness(Some(10_000 - 7_200), 10_000),
+            "Updated 2 hours ago"
+        );
     }
 
     use super::*;

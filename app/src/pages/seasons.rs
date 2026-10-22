@@ -16,12 +16,12 @@ use seiton_core::format::{format_relative_time, format_season};
 use seiton_core::{Anime, AnimeId, FuzzyDate, Season};
 use seiton_sync::Connectivity;
 use seiton_ui::anime::CARD_W;
-use seiton_ui::notice::{Severity, notice};
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::{float, menu_heading, menu_row, popover_card, select_row};
+use seiton_ui::notice::{Severity, notice};
 use seiton_ui::tabs::tab;
 use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -493,7 +493,10 @@ impl Shell {
             (false, false, Some(w)) if failed => (Icon::Sync, format!("Saved {w} \u{b7} Refresh")),
             (false, false, _) => (
                 Icon::Sync,
-                format!("{} \u{b7} Refresh", seiton_core::format::freshness(fetched_at, now)),
+                format!(
+                    "{} \u{b7} Refresh",
+                    seiton_core::format::freshness(fetched_at, now)
+                ),
             ),
         };
         let (text, strong) = (theme.text, theme.border_strong);

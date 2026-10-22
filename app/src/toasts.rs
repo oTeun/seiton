@@ -3,9 +3,9 @@
 //! A toast arrives with a short rise, holds while the pointer is over it, and fades out.
 
 use gpui::{
-    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred,
-    div, point, prelude::FluentBuilder as _, px,
+    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::frost::frosted;
@@ -21,7 +21,11 @@ const MARGIN: f32 = 12.0;
 const WIDTH: f32 = 360.0;
 
 impl Shell {
-    pub(crate) fn render_toasts(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_toasts(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let state = self.state.read(cx);
         if state.toasts.is_empty() {
             return None;
@@ -29,11 +33,19 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let reduced = cx.reduce_motion();
         let viewport = window.viewport_size();
-        let mut stack = div().flex().flex_col().items_end().gap(px(layout::SPACE_SM));
+        let mut stack = div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(layout::SPACE_SM));
         for t in state.toasts.iter() {
             let id = t.id;
             let leaving = (-t.left() / TOAST_EXIT_SECS).clamp(0.0, 1.0);
-            let opacity = if reduced && leaving > 0.0 { 0.0 } else { 1.0 - leaving };
+            let opacity = if reduced && leaving > 0.0 {
+                0.0
+            } else {
+                1.0 - leaving
+            };
             let card = toast_card(&theme, t.error, t.text.clone())
                 .when_some(t.undo.as_ref(), |el, _| {
                     el.child(

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use gpui::{
     App, DispatchPhase, Div, Global, HitboxBehavior, InteractiveElement as _, IntoElement,
-    ParentElement as _, ListState, ScrollDelta, ScrollHandle, ScrollWheelEvent,
+    ListState, ParentElement as _, ScrollDelta, ScrollHandle, ScrollWheelEvent,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use gpui_base::Scrollbar;

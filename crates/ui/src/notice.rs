@@ -7,7 +7,9 @@
 //!   optional action (Undo). The app stacks them in the bottom-right corner.
 
 use crate::typography::ui_size;
-use gpui::{Div, Hsla, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, px};
+use gpui::{
+    Div, Hsla, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, px,
+};
 
 use crate::icons::{Icon, icon};
 use crate::theme::{Theme, layout};
@@ -81,7 +83,11 @@ pub fn notice(
 /// A toast: icon, message and (from the caller) an action and a close button. Frosted
 /// like the other floating cards when the app mounts it.
 pub fn toast_card(theme: &Theme, error: bool, message: impl Into<SharedString>) -> Div {
-    let tone = if error { theme.danger } else { theme.text_muted };
+    let tone = if error {
+        theme.danger
+    } else {
+        theme.text_muted
+    };
     div()
         .w(px(360.0))
         .flex()

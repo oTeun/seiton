@@ -155,6 +155,8 @@ impl Toast {
 pub struct AppState {
     nav: NavHistory<Page>,
     pub sidebar_collapsed: bool,
+    /// The expanded sidebar's width (G4), within the layout's min and max.
+    pub sidebar_width: f32,
     /// Whether the "Anime List" group shows its status children.
     pub list_expanded: bool,
     pub services: Services,
@@ -234,6 +236,7 @@ impl AppState {
         let mut s = Self {
             nav: NavHistory::new(Page::Home),
             sidebar_collapsed: session.sidebar_collapsed,
+            sidebar_width: clamp_sidebar_width(session.sidebar_width),
             list_expanded: true,
             services,
             settings,
@@ -531,7 +534,13 @@ impl AppState {
         };
         let title = self.display_title(id);
         e.pending_delete = true;
-        self.save_undoable(id, e, UndoKind::Remove, format!("Removed {title} from your list"), cx);
+        self.save_undoable(
+            id,
+            e,
+            UndoKind::Remove,
+            format!("Removed {title} from your list"),
+            cx,
+        );
     }
 
     /// Remove several entries with one Undo.
@@ -690,7 +699,12 @@ impl AppState {
 
     /// A toast with Undo for an edit of `ids`. Another episode step on the same single anime
     /// updates the toast already shown and keeps its original "before".
-    fn toast_undo(&mut self, text: String, kind: UndoKind, before: Vec<(AnimeId, Option<ListEntry>)>) {
+    fn toast_undo(
+        &mut self,
+        text: String,
+        kind: UndoKind,
+        before: Vec<(AnimeId, Option<ListEntry>)>,
+    ) {
         if kind == UndoKind::Episode
             && let [(id, _)] = before.as_slice()
             && let Some(t) = self.toasts.iter_mut().rev().find(|t| {
@@ -730,7 +744,11 @@ impl AppState {
 
     /// Undo the edit of toast `id`: every entry goes back to how it was.
     pub fn undo(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(undo) = self.toasts.iter().find(|t| t.id == id).and_then(|t| t.undo.clone())
+        let Some(undo) = self
+            .toasts
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.undo.clone())
         else {
             return;
         };
@@ -950,6 +968,23 @@ impl AppState {
         cx.notify();
     }
 
+    /// Open the sidebar, or close it (a drag past the snap point, G4).
+    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.sidebar_collapsed != collapsed {
+            self.toggle_sidebar(cx);
+        }
+    }
+
+    /// Resize the expanded sidebar (G4); `save` at the end of a drag.
+    pub fn set_sidebar_width(&mut self, width: f32, save: bool, cx: &mut Context<Self>) {
+        self.sidebar_width = clamp_sidebar_width(width);
+        if save {
+            self.session.sidebar_width = self.sidebar_width;
+            self.save_session();
+        }
+        cx.notify();
+    }
+
     pub fn toggle_list_expanded(&mut self, cx: &mut Context<Self>) {
         self.list_expanded = !self.list_expanded;
         cx.notify();
@@ -987,6 +1022,15 @@ pub fn pump_events(
         }
     })
     .detach();
+}
+
+/// A stored sidebar width within the allowed range; 0 (never dragged) is the default.
+pub fn clamp_sidebar_width(width: f32) -> f32 {
+    use seiton_ui::theme::layout;
+    if width <= 0.0 || !width.is_finite() {
+        return layout::SIDEBAR_WIDTH;
+    }
+    width.clamp(layout::SIDEBAR_MIN_WIDTH, layout::SIDEBAR_MAX_WIDTH)
 }
 
 #[cfg(test)]

@@ -48,7 +48,11 @@ enum Style {
 fn marker(bar: SharedString, ix: usize, active: bool) -> impl IntoElement {
     canvas(
         move |bounds, _window, cx: &mut App| {
-            let state = cx.default_global::<Indicators>().bars.entry(bar).or_default();
+            let state = cx
+                .default_global::<Indicators>()
+                .bars
+                .entry(bar)
+                .or_default();
             state.rects.insert(ix, bounds);
             if active {
                 state.active = Some(ix);
@@ -101,7 +105,10 @@ fn indicator(theme: &Theme, bar: SharedString, style: Style) -> impl IntoElement
                 ),
                 Style::Segment => window.paint_quad(
                     fill(
-                        Bounds::new(point(origin_x, rect.origin.y), size(px(w), rect.size.height)),
+                        Bounds::new(
+                            point(origin_x, rect.origin.y),
+                            size(px(w), rect.size.height),
+                        ),
                         plate,
                     )
                     .corner_radii(px(layout::CONTROL_RADIUS))

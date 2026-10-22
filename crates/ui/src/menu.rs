@@ -197,7 +197,12 @@ fn field_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool, glyp
         })
         .bg(crate::theme::ink(0.04))
         .relative()
-        .child(crate::hover::wash_layer("wash", wash(0.04), wash(0.08), 8.0))
+        .child(crate::hover::wash_layer(
+            "wash",
+            wash(0.04),
+            wash(0.08),
+            8.0,
+        ))
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .cursor_pointer()

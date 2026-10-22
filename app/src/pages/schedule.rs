@@ -627,7 +627,10 @@ impl Shell {
         } else if busy {
             "Updating…".to_string()
         } else {
-            format!("{} \u{b7} Refresh", seiton_core::format::freshness(fetched, now))
+            format!(
+                "{} \u{b7} Refresh",
+                seiton_core::format::freshness(fetched, now)
+            )
         };
         let stamp = div()
             .id("schedule-refresh")

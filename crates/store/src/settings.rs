@@ -678,13 +678,16 @@ impl Default for SeasonsViewState {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     pub window: WindowState,
     pub list: ListViewState,
     pub last_page: String,
     pub sidebar_collapsed: bool,
+    /// Sidebar width dragged by the user (G4); 0 is the default width.
+    #[serde(default)]
+    pub sidebar_width: f32,
     #[serde(default)]
     pub seasons: SeasonsViewState,
     /// `None` until the search page is first changed (see [`SearchViewState`]).

@@ -57,7 +57,7 @@ pub mod layout {
     pub const RADIUS_SM: f32 = 4.0;
     pub const RADIUS_LG: f32 = 8.0;
     /// Left and right gutter of every page body, and the top of its header.
-    pub const PAGE_GUTTER: f32 = 32.0;
+    pub const PAGE_GUTTER: f32 = 36.0;
     pub const PAGE_TOP: f32 = 28.0;
     /// Sidebar width when expanded, and the range a drag can resize it to (G4).
     pub const SIDEBAR_WIDTH: f32 = 236.0;

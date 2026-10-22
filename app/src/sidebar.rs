@@ -85,9 +85,8 @@ impl Shell {
                       label: &'static str,
                       target: Page,
                       cx: &mut Context<Self>| {
-            nav_row(&theme, id, Some(glyph), label, page == target).on_click(cx.listener(
-                move |this, _, _, cx| this.go_to(target, cx),
-            ))
+            nav_row(&theme, id, Some(glyph), label, page == target)
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         };
 
         let list_children = ListGroup::ALL.map(|group| {
@@ -126,7 +125,7 @@ impl Shell {
         }));
 
         div()
-            .w(px(layout::SIDEBAR_WIDTH))
+            .w(px(self.state.read(cx).sidebar_width))
             .h_full()
             .flex_none()
             .flex()
@@ -206,6 +205,171 @@ impl Shell {
                 Icon::Settings,
                 "Settings",
                 Page::Settings,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// The icon rail on narrow windows (UX.md N3): one icon per page with its name as a
+    /// tooltip; the list statuses fold into the Anime List icon and badges become dots.
+    pub(crate) fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let state = self.state.read(cx);
+        let page = state.page();
+        let queue_len = state.queue_len;
+        let torrent_badge = state.torrent.pending_downloads();
+        let rail_row = |id: &'static str,
+                        glyph: Icon,
+                        label: &'static str,
+                        target: Page,
+                        active: bool,
+                        dot: bool,
+                        cx: &mut Context<Self>| {
+            let text = theme.text;
+            seiton_ui::focus::control(div().id(id), &theme)
+                .role(gpui::Role::Button)
+                .aria_label(SharedString::from(label))
+                .aria_selected(active)
+                .relative()
+                .size(px(36.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .text_color(if active { text } else { theme.text_muted })
+                .when(active, |el| el.bg(theme.selected_bg()))
+                .when(!active, |el| {
+                    el.hover(move |s| s.bg(wash(0.06)).text_color(text))
+                })
+                .child(icon(glyph))
+                .when(dot, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(7.0))
+                            .right(px(7.0))
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(theme.accent),
+                    )
+                })
+                .tooltip(seiton_ui::dialog::text_tooltip(label))
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
+        };
+        let in_list = matches!(page, Page::AnimeList(_));
+        let list_target = match page {
+            Page::AnimeList(g) => Page::AnimeList(g),
+            _ => Page::AnimeList(ListGroup::Watching),
+        };
+        div()
+            .w(px(layout::RAIL_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(ROW_GAP + 2.0))
+            .pb(px(8.0))
+            .child(rail_row(
+                "rail-home",
+                Icon::Home,
+                "Home",
+                Page::Home,
+                page == Page::Home,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-now-playing",
+                Icon::Play,
+                "Now Playing",
+                Page::NowPlaying,
+                page == Page::NowPlaying,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-list",
+                Icon::List,
+                "Anime List",
+                list_target,
+                in_list,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-schedule",
+                Icon::Calendar,
+                "Schedule",
+                Page::Schedule,
+                page == Page::Schedule,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-search",
+                Icon::Search,
+                "Search",
+                Page::Search,
+                page == Page::Search,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-seasons",
+                Icon::Grid,
+                "Seasons",
+                Page::Seasons,
+                page == Page::Seasons,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-history",
+                Icon::History,
+                "History",
+                Page::History,
+                page == Page::History,
+                queue_len > 0,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-statistics",
+                Icon::Star,
+                "Statistics",
+                Page::Statistics,
+                page == Page::Statistics,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-library",
+                Icon::Folder,
+                "Library",
+                Page::Library,
+                page == Page::Library,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-torrents",
+                Icon::Magnet,
+                "Torrents",
+                Page::Torrents,
+                page == Page::Torrents,
+                torrent_badge > 0,
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(rail_row(
+                "rail-settings",
+                Icon::Settings,
+                "Settings",
+                Page::Settings,
+                page == Page::Settings,
+                false,
                 cx,
             ))
             .into_any_element()

@@ -51,7 +51,7 @@ use crate::state::{AppState, Row};
 const LIST_SCROLL: &str = "list-scroll";
 
 /// Page margin left and right of the header, toolbar and cards.
-pub(crate) const PAGE_X: f32 = 36.0;
+pub(crate) const PAGE_X: f32 = layout::PAGE_GUTTER;
 /// Table rows: the checkbox column sits a little left of the page margin.
 const ROW_PL: f32 = 30.0;
 const CARD_GAP: f32 = 26.0;
@@ -693,11 +693,7 @@ impl Shell {
 
     /// Cards (or details tiles) per line in the content width.
     fn per_line(&self, view: ViewMode, window: &Window, cx: &Context<Self>) -> usize {
-        let sidebar = if self.state.read(cx).sidebar_collapsed {
-            8.0
-        } else {
-            layout::SIDEBAR_WIDTH
-        };
+        let sidebar = self.sidebar_rest_width(window, cx).max(8.0);
         let width = f32::from(window.viewport_size().width) - sidebar - 10.0 - 2.0 * PAGE_X;
         let (w, gap) = match view {
             ViewMode::Cards => (CARD_W, CARD_GAP),
@@ -1348,7 +1344,7 @@ impl Shell {
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
         match c {
-            Collection::List => self.list_header(&theme, cx),
+            Collection::List => self.list_header(&theme, _window, cx),
             Collection::Search => self.search_header(&theme, cx),
             Collection::Seasons | Collection::Library => self.seasons_header(&theme, cx),
         }

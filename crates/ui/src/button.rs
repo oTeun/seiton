@@ -8,8 +8,8 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::icons::{Icon, icon};
 use crate::hover::wash_layer;
+use crate::icons::{Icon, icon};
 use crate::theme::{Theme, layout, wash, wash_level};
 
 /// A button's frame with its hover and press wash (MOTION.md 4.1): `hover` and `press` are
@@ -68,11 +68,15 @@ pub fn btn_primary_enabled(theme: &Theme, label: impl Into<SharedString>, enable
 
 /// Destructive action: muted red plate.
 pub fn btn_danger(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    base_button(theme, gpui::white().opacity(0.10), gpui::white().opacity(0.18))
-        .bg(theme.danger_strong)
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(gpui::white())
-        .child(label.into())
+    base_button(
+        theme,
+        gpui::white().opacity(0.10),
+        gpui::white().opacity(0.18),
+    )
+    .bg(theme.danger_strong)
+    .font_weight(gpui::FontWeight::MEDIUM)
+    .text_color(gpui::white())
+    .child(label.into())
 }
 
 /// Square icon button (24 px by default) with a hover wash; `enabled = false`

@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ListOffset, MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render, ScrollHandle,
-    SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ListOffset, MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render,
+    ScrollHandle, SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
@@ -58,6 +58,10 @@ pub struct Shell {
     sidebar_body: Option<Entity<ChromeSlot>>,
     /// The sidebar's list height for this frame, read by its [`ChromeSlot`].
     sidebar_list_height: f32,
+    /// The sidebar is the icon rail this frame (narrow window, UX.md N3).
+    pub(crate) sidebar_rail: bool,
+    /// A sidebar resize in progress (G4): where the pointer went down and the width then.
+    sidebar_drag: Option<(f32, f32)>,
     /// Search box text per page (NAV-05).
     pub(crate) page_texts: crate::searchbox::PageTexts,
     /// A re-render is scheduled for when the next toast is due to leave.
@@ -108,9 +112,9 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        let (collapsed, expanded) = {
+        let (collapsed, expanded, sidebar_full) = {
             let s = state.read(cx);
-            (s.sidebar_collapsed, s.list_expanded)
+            (s.sidebar_collapsed, s.list_expanded, s.sidebar_width)
         };
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter your list or search AniList")
@@ -179,7 +183,7 @@ impl Shell {
         Self {
             state,
             focus,
-            sidebar_width: Animated::new(sidebar_target(collapsed), RESIZE),
+            sidebar_width: Animated::new(if collapsed { 0.0 } else { sidebar_full }, RESIZE),
             list_height: Animated::new(list_target(expanded), COLLAPSE),
             last_page: None,
             scroll: ScrollHandle::new(),
@@ -202,6 +206,8 @@ impl Shell {
             torrents,
             sidebar_body: None,
             sidebar_list_height: 0.0,
+            sidebar_rail: false,
+            sidebar_drag: None,
             page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,
@@ -288,11 +294,120 @@ impl Render for ChromeSlot {
     }
 }
 
-fn sidebar_target(collapsed: bool) -> f32 {
-    if collapsed {
-        0.0
-    } else {
-        layout::SIDEBAR_WIDTH
+impl Shell {
+    /// Whether the window is narrow enough for the icon rail (UX.md N3).
+    pub(crate) fn narrow_window(window: &Window) -> bool {
+        window.viewport_size().width < px(layout::RAIL_BELOW_WIDTH)
+    }
+
+    /// The sidebar's width at rest: 0 collapsed, the rail on a narrow window, else the
+    /// width the user gave it.
+    pub(crate) fn sidebar_rest_width(&self, window: &Window, cx: &gpui::App) -> f32 {
+        let s = self.state.read(cx);
+        if s.sidebar_collapsed {
+            0.0
+        } else if Self::narrow_window(window) {
+            layout::RAIL_WIDTH
+        } else {
+            s.sidebar_width
+        }
+    }
+
+    /// The sidebar lists the statuses with their counts, so the Anime List needs no tabs
+    /// (UX.md N1).
+    pub(crate) fn sidebar_shows_statuses(&self, window: &Window, cx: &gpui::App) -> bool {
+        let s = self.state.read(cx);
+        !s.sidebar_collapsed && s.list_expanded && !Self::narrow_window(window)
+    }
+
+    /// The resize handle on the sidebar's right edge (G4): drag to resize, past the snap
+    /// point to close; double-click for the default width.
+    fn sidebar_handle(&self, x: f32, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let line = theme.border_strong;
+        div()
+            .id("sidebar-resize")
+            .absolute()
+            .top(px(layout::TITLEBAR_HEIGHT))
+            .bottom_0()
+            .left(px(x - 3.0))
+            .w(px(6.0))
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .child(
+                div()
+                    .mx_auto()
+                    .w(px(2.0))
+                    .h_full()
+                    .rounded_full()
+                    .when(self.sidebar_drag.is_some(), |el| el.bg(line))
+                    .hover(move |s| s.bg(line)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        this.sidebar_drag = None;
+                        this.state.update(cx, |s, cx| {
+                            s.set_sidebar_width(layout::SIDEBAR_WIDTH, true, cx)
+                        });
+                        return;
+                    }
+                    let w = this.state.read(cx).sidebar_width;
+                    this.sidebar_drag = Some((f32::from(ev.position.x), w));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// While resizing: a cover that follows the pointer anywhere in the window.
+    fn sidebar_drag_cover(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        self.sidebar_drag?;
+        Some(
+            div()
+                .id("sidebar-drag")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    let Some((x0, w0)) = this.sidebar_drag else {
+                        return;
+                    };
+                    let w = w0 + f32::from(ev.position.x) - x0;
+                    let reduced = cx.reduce_motion();
+                    if w < layout::SIDEBAR_SNAP_CLOSED {
+                        // Past the snap point the sidebar shows it will close.
+                        this.sidebar_width.set_target(0.0, reduced);
+                    } else {
+                        let w = crate::state::clamp_sidebar_width(w);
+                        this.sidebar_width = Animated::new(w, RESIZE);
+                        this.state
+                            .update(cx, |s, cx| s.set_sidebar_width(w, false, cx));
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                        let Some((x0, w0)) = this.sidebar_drag.take() else {
+                            return;
+                        };
+                        let w = w0 + f32::from(ev.position.x) - x0;
+                        this.state.update(cx, |s, cx| {
+                            if w < layout::SIDEBAR_SNAP_CLOSED {
+                                // Closing keeps the old width for when it opens again.
+                                s.set_sidebar_width(w0, true, cx);
+                                s.set_sidebar_collapsed(true, cx);
+                            } else {
+                                s.set_sidebar_width(w, true, cx);
+                            }
+                        });
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -324,8 +439,11 @@ impl Render for Shell {
             let s = self.state.read(cx);
             (s.sidebar_collapsed, s.list_expanded, s.page())
         };
-        self.sidebar_width
-            .set_target(sidebar_target(collapsed), reduced);
+        let rest = self.sidebar_rest_width(window, cx);
+        self.sidebar_rail = !collapsed && Self::narrow_window(window);
+        if self.sidebar_drag.is_none() {
+            self.sidebar_width.set_target(rest, reduced);
+        }
         self.list_height.set_target(list_target(expanded), reduced);
         // Toasts (UX.md 4.2): drop the ones that faded out, redraw when the next one is due
         // to leave, and keep frames coming while one fades.
@@ -367,7 +485,13 @@ impl Render for Shell {
                 cx.new(|cx| {
                     ChromeSlot::new(
                         &shell,
-                        |shell, _, cx| shell.render_sidebar_body(shell.sidebar_list_height, cx),
+                        |shell, _, cx| {
+                            if shell.sidebar_rail {
+                                shell.render_sidebar_rail(cx)
+                            } else {
+                                shell.render_sidebar_body(shell.sidebar_list_height, cx)
+                            }
+                        },
                         cx,
                     )
                 })
@@ -415,11 +539,17 @@ impl Render for Shell {
                 el.child(
                     sidebar_body.cached(
                         gpui::StyleRefinement::default()
-                            .w(px(layout::SIDEBAR_WIDTH))
+                            .w(px(if self.sidebar_rail {
+                                layout::RAIL_WIDTH
+                            } else {
+                                self.state.read(cx).sidebar_width
+                            }))
                             .h_full(),
                     ),
                 )
             });
+        let handle = (!self.sidebar_rail && sidebar_w > 0.0)
+            .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
 
         // The content card is inset from the window edge and floats over glass; frosted, the
         // glass shows through it too (#137).
@@ -620,6 +750,7 @@ impl Render for Shell {
             )
             .child(sidebar)
             .child(main)
+            .children(handle)
             .child(self.render_titlebar(frame, window, cx))
             .children(self.render_menu(window, cx))
             .children(self.render_column_menu(cx))
@@ -632,5 +763,6 @@ impl Render for Shell {
             .children(self.render_about(window, cx))
             .children(self.render_toasts(window, cx))
             .children(Self::render_resize_borders(frame))
+            .children(self.sidebar_drag_cover(cx))
     }
 }

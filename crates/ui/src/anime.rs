@@ -3,13 +3,15 @@
 //! returns a styled element; the app attaches the click rules (#104) and fills the slots
 //! (Play pill, checkbox, steppers, row cells) with its own listeners. No app logic here.
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, EmptyView, Hsla,
-    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, EmptyView, Hsla,
+    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas,
+    div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
 };
 use seiton_core::preview::Preview;
 use seiton_core::{AnimeId, ListGroup};
@@ -300,18 +302,46 @@ fn item_id(key: &'static str, id: AnimeId) -> ElementId {
     ElementId::NamedInteger(key.into(), id.0 as u64)
 }
 
-/// Attach the lazily built preview to `el`.
-/// Show the hover preview built by `preview` (#110) over `el`.
-pub fn with_preview<E: gpui::StatefulInteractiveElement>(el: E, preview: Option<PreviewFn>) -> E {
-    match preview {
-        Some(build) => el.tooltip(move |_, cx| preview_view(&build, cx)),
-        None => el,
-    }
+/// Show the hover preview built by `preview` (#110) beside `el` (UX.md N5): right of it,
+/// or left when there is no room, aligned to its top; never over it. Moving from one item
+/// to the next while a preview shows opens the next one at once (MOTION.md 4.8).
+pub fn with_preview(el: Stateful<Div>, preview: Option<PreviewFn>) -> Stateful<Div> {
+    let Some(build) = preview else {
+        return el;
+    };
+    // Where `el` was laid out this frame, for the preview to sit beside.
+    let at: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let record = at.clone();
+    let warm = PREVIEW_SEEN.with(|seen| {
+        seen.get()
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(WARM_MS))
+    });
+    el.child(
+        canvas(
+            move |bounds, _, _| record.set(Some(bounds)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+    .tooltip(move |_, cx| preview_view(&build, at.get(), cx))
+    .when(warm, |el| el.tooltip_show_delay(Duration::from_millis(40)))
 }
 
-fn preview_view(build: &PreviewFn, cx: &mut App) -> AnyView {
+/// How long after a preview was last drawn the next one opens without the delay.
+const WARM_MS: u64 = 450;
+/// Gap between an item and its preview.
+const PREVIEW_GAP: f32 = 10.0;
+const PREVIEW_W: f32 = 280.0;
+
+thread_local! {
+    /// When a preview was last drawn (the warm handoff).
+    static PREVIEW_SEEN: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+fn preview_view(build: &PreviewFn, anchor: Option<Bounds<Pixels>>, cx: &mut App) -> AnyView {
     match build(cx) {
-        Some(p) => cx.new(|_| AnimePreview(p)).into(),
+        Some(p) => cx.new(|_| AnimePreview(p, anchor)).into(),
         None => cx.new(|_| EmptyView).into(),
     }
 }
@@ -732,10 +762,11 @@ pub fn anime_details(
 }
 
 /// The hover preview of an anime (#110): title, alternative title and labelled rows.
-pub struct AnimePreview(pub Preview);
+pub struct AnimePreview(pub Preview, pub Option<Bounds<Pixels>>);
 
 impl Render for AnimePreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        PREVIEW_SEEN.with(|seen| seen.set(Some(Instant::now())));
         let theme = Theme::of(cx);
         let p = &self.0;
         let mut rows = div().flex().flex_col().gap(px(3.0));
@@ -762,7 +793,7 @@ impl Render for AnimePreview {
             );
         }
         let card = div()
-            .w(px(280.0))
+            .w(px(PREVIEW_W))
             .p(px(12.0))
             .flex()
             .flex_col()
@@ -790,7 +821,25 @@ impl Render for AnimePreview {
                 )
             })
             .child(rows);
-        frosted(layout::CARD_RADIUS, card)
+        let card = crate::motion::fade_base(
+            "anime-preview-in",
+            div().child(frosted(layout::CARD_RADIUS, card)),
+        );
+        let Some(item) = self.1 else {
+            return card.into_any_element();
+        };
+        // Beside the item, aligned to its top; flipped left when the right has no room.
+        let right = item.right() + px(PREVIEW_GAP);
+        let x = if right + px(PREVIEW_W) > window.viewport_size().width {
+            item.left() - px(PREVIEW_GAP + PREVIEW_W)
+        } else {
+            right
+        };
+        anchored()
+            .position(point(x, item.top()))
+            .snap_to_window_with_margin(px(8.0))
+            .child(card)
+            .into_any_element()
     }
 }
 

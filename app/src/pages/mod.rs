@@ -85,6 +85,9 @@ pub struct PageState {
     pub tag_input: Entity<InputState>,
     /// Off-list anime being read for `AppState::off_list` (#125).
     pub anime_loading: HashSet<AnimeId>,
+    /// First run: "Continue without" was picked for the AniList step (#155). Not kept, so a
+    /// restart before the flow is finished asks again.
+    pub onboarding_skipped_account: bool,
 }
 
 impl PageState {
@@ -109,6 +112,7 @@ impl PageState {
             views: Default::default(),
             tag_input: collection::tag_field(window, cx),
             anime_loading: HashSet::new(),
+            onboarding_skipped_account: false,
         }
     }
 }

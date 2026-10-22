@@ -80,7 +80,7 @@ pub mod layout {
     pub const TEXT_BODY: f32 = 13.0;
     pub const TEXT_SMALL: f32 = 12.0;
     /// The floor: nothing in the app is smaller (UX.md A3).
-    pub const TEXT_TINY: f32 = 11.5;
+    pub const TEXT_TINY: f32 = 12.0;
     pub const TEXT_FIELD: f32 = 14.0;
     pub const TEXT_TITLE: f32 = 15.0;
     pub const TEXT_SECTION: f32 = 17.0;

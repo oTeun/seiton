@@ -140,7 +140,7 @@ pub fn menu_heading(theme: &Theme, label: &str) -> Div {
         .px(px(8.0))
         .pb(px(4.0))
         .pt(px(6.0))
-        .text_size(ui_size(10.0))
+        .text_size(ui_size(layout::TEXT_TINY))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.text_muted)
         .child(SharedString::from(tracked_upper(label)))

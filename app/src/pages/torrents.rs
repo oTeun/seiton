@@ -1376,17 +1376,32 @@ impl TorrentsPage {
             )
         };
         let open = self.ui.open.as_deref() == Some(KEY);
-        let (dot, tip) = match (client, &status) {
+        // The dot gets words too (UX.md 4.4): "qBittorrent · not running".
+        let (dot, tip, word) = match (client, &status) {
             (seiton_torrent::ClientKind::External, _) => (
                 ink(0.25),
                 "Torrents open in the default or a custom application.".to_string(),
+                None,
             ),
             (_, Some((true, v, _))) => (
                 theme.success,
                 format!("{}: connected ({v})", client.label()),
+                Some("connected"),
             ),
-            (_, Some((false, e, _))) => (theme.danger, format!("{}: {e}", client.label())),
-            (_, None) => (ink(0.25), format!("{}: checking...", client.label())),
+            (_, Some((false, e, _))) => (
+                theme.danger,
+                format!("{}: {e}", client.label()),
+                Some("not running"),
+            ),
+            (_, None) => (
+                ink(0.25),
+                format!("{}: checking...", client.label()),
+                Some("checking"),
+            ),
+        };
+        let label = match word {
+            Some(w) => SharedString::from(format!("{} \u{b7} {w}", client_short(client))),
+            None => SharedString::new_static(client_short(client)),
         };
         let button = btn_ghost(theme, "")
             .id("tor-dl-btn")
@@ -1398,7 +1413,7 @@ impl TorrentsPage {
                     .items_center()
                     .gap(px(6.0))
                     .child(div().size(px(7.0)).rounded_full().bg(dot))
-                    .child(SharedString::new_static(client_short(client))),
+                    .child(label),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let t = &mut this.ui;
@@ -1818,7 +1833,8 @@ impl TorrentsPage {
                             .min_w_0()
                             .truncate()
                             .tooltip(text_tooltip(tooltip))
-                            .child(r.title.clone()),
+                            // Long names lose their middle, not the episode at the end.
+                            .child(seiton_core::format::truncate_middle(&r.title, 90, 32)),
                     ),
             );
         for &(col, w) in columns {

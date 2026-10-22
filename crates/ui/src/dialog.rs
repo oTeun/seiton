@@ -147,7 +147,7 @@ impl Render for TextTooltip {
             .border_color(theme.border)
             .bg(theme.float_bg())
             .when(!theme.is_frost(), |el| el.shadow_lg())
-            .text_size(ui_size(11.0))
+            .text_size(ui_size(layout::TEXT_TINY))
             .text_color(theme.text_muted)
             .child(self.0.clone());
         frosted(layout::CONTROL_RADIUS, card)

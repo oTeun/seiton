@@ -124,6 +124,24 @@ pub fn format_relative_time(time: i64, now: i64, placeholder: &str) -> String {
     }
 }
 
+/// `text` cut in the middle to at most `max` characters, keeping its last `tail` (UX.md 4.4:
+/// a torrent title keeps its episode suffix visible). Shorter text is unchanged.
+pub fn truncate_middle(text: &str, max: usize, tail: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max || max <= tail + 1 {
+        return text.to_string();
+    }
+    let head = max - tail - 1;
+    let mut out: String = chars[..head]
+        .iter()
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    out.push('\u{2026}');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
 /// The one freshness wording for downloaded data (UX.md C5): "Updated 2 hours ago", or
 /// "Not updated yet" before the first download.
 pub fn freshness(fetched_at: Option<i64>, now: i64) -> String {
@@ -336,5 +354,16 @@ mod tests {
         assert_eq!(format_number(0, "-"), "-");
         assert_eq!(format_number(12, "-"), "12");
         assert_eq!(season_name(None), "Unknown");
+    }
+
+    #[test]
+    fn middle_truncation_keeps_the_episode_suffix() {
+        let t =
+            "[SubsPlease] Sousou no Frieren Season 2 Special Edition - 07 (1080p) [ABCD1234].mkv";
+        let cut = truncate_middle(t, 40, 28);
+        assert!(cut.chars().count() <= 40);
+        assert!(cut.ends_with("- 07 (1080p) [ABCD1234].mkv"));
+        assert!(cut.starts_with("[SubsPlease] Sou"));
+        assert_eq!(truncate_middle("short", 40, 24), "short");
     }
 }

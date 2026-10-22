@@ -16,7 +16,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 - SHELL-01 [CORE] [done] Single instance: second launch focuses the running window (Qt: shared memory + local socket) -> repl: interprocess/single-instance crate.
 - SHELL-02 [CORE] [done] Main window: default size, minimum size, geometry + maximized state persisted, centered first run (v1 960x640, Qt 1024x700, ZER 1320x880 min 900x600).
-- SHELL-03 [CORE] [done] First-run flow: no account -> "Welcome, set up your account now?" opens Settings > Accounts (v1).
+- SHELL-03 [CORE] [done] First-run flow on Home: 1. log in with AniList or continue without, 2. add a library folder or later. Shows once on a new install (`settings.onboarded`, #155).
 - SHELL-04 [CORE] [done] Native OS notifications (replace v1 balloons/Qt tray balloon): confirm-update, unrecognized media, update failed, new torrents; click focuses window/page.
 - SHELL-05 [CORE] [done] File logging to daily log in data dir; warn threshold, debug with `--debug`.
 - SHELL-06 [LATER] [done] CLI flags `--debug`, `--verbose` (v1 also `allowmultipleinstances`) — diagnostics only, not MVP.
@@ -27,7 +27,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-11 [LATER] [done] About dialog: version, links, author, contributors, third-party licenses (Seiton-specific credits + required OFL/CC BY/Apache notices).
 - SHELL-12 [LATER] [partial] Update check via GitHub releases API (v1 `update.php`) — not needed for MVP. Audit: the unauthenticated releases call fails while the repo is private (#16).
 - SHELL-13 [SKIP] Localization: Seiton is English only. The unused catalog plumbing and the Language setting were removed (#25).
-- SHELL-14 [LATER] [done] Import existing Taiga data (v1 `settings.xml`/`history.xml`/`anime.xml`, Qt JSON `compat`) — onboarding nicety.
+- SHELL-14 [SKIP] Import existing Taiga data — importing is not a thing; AniList sync brings the list over. The import was removed (#153).
 - SHELL-15 [SKIP] Windows Mica backdrop + dark titlebar, window snapping (`win::Snappable`) — ZER custom titlebar/glass replaces.
 - SHELL-16 [SKIP] Self-updater running NSIS installer, Update/Software Update dialogs (IDD_UPDATE*) — Windows-only mechanism; per-OS packaging instead.
 - SHELL-17 [SKIP] `update.php` call that sends username/service to taiga.moe — privacy leak.
@@ -288,7 +288,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - TOR-01 [LATER] [done] Feed fetching + RSS 2.0 parse (namespace elements), per-source extraction (size, seeders, magnet, info link) for Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Checked against the live sites (#5).
 - TOR-02 [LATER] [done] Examine pipeline: habari parse, matcher identify, category Anime/Batch/Other, mark new episodes (episode > watched), then filters, archive filter, state sort.
 - TOR-03 [LATER] [done] Filter engine: elements (meta, user, episode, file), operators, actions discard/select/prefer, match all/any, discard options, anime scope, weak/strong prefer, two passes.
-- TOR-04 [LATER] [done] Filter presets (fansub, bad video keywords, new versions, select watching, airing planned, discard dropped, deactivate not-in-list, discard watched, prefer 1080p), wizard UI, import/export, quick filters from context menu.
+- TOR-04 [LATER] [done] Filter presets (fansub, bad video keywords, new versions, select watching, airing planned, discard dropped, deactivate not-in-list, discard watched, prefer 1080p), wizard UI, export (no import, #153), quick filters from context menu.
 - TOR-05 [LATER] [done] Torrents page: grouped checkable list, columns, mark/discard/download-marked, countdown, status messages, alt-row tints, context menu.
 - TOR-06 [LATER] [done] Auto-check interval 10-3600 min, new-item action (notify / download immediately), notification.
 - TOR-07 [LATER] [done] Download: queued, magnet-or-.torrent validation, sort by episode/date, save path, archive of downloaded titles (cap 1000).
@@ -336,7 +336,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-SHARE-02 [SKIP] mIRC page (service name, channels, /me, multiserver) and Twitter keys.
 - SET-TOR-01 [LATER] [done] Discovery: feed picker/presets, search feed, auto-check, interval, new-item action.
 - SET-TOR-02 [LATER] [done] Downloads: sort, use anime folder, fallback folder, subfolder, open client (default/custom), magnet.
-- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/import/export/reset.
+- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/export/reset (no import, #153).
 - SET-ADV-01 [CORE] [done] Proxy: type (HTTP/SOCKS5), host, port, username, password (masked).
 - SET-ADV-02 [LATER] [done] Advanced list: episode notification format, library file-size threshold, torrent archive limit, download path, use magnet links.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.

@@ -2,14 +2,14 @@
 
 Status: implementation-ready draft v1. Owner crate: `seiton-torrent` (LATER milestone). Feature IDs covered: TOR-01..TOR-15, SET-TOR-01..03, SET-ADV-02 (torrent part), MEDIA-13, DATA-07 (torrent part), STAT-03, SHELL-04 (torrent notifications). Master index: `docs/FEATURES.md`. Architecture: `docs/ARCHITECTURE.md`. Matching port: `docs/recon/seanime_matching.md`.
 
-Source path abbreviations used throughout (all under the scratchpad clones):
+Source path abbreviations used throughout (paths inside the upstream repositories; clone commands in CONTRIBUTING.md, "Reference sources"):
 
 | Abbrev | Root |
 |---|---|
-| `T1` | `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/taiga/src/v1` (legacy Win32 Taiga, the only complete torrent implementation; the Qt tree `taiga/src/{gui,track,...}` has no torrent code, only `base/rss.hpp` structs and a disabled "Torrents" sidebar stub in `gui/main/navigation_widget.cpp:108`) |
-| `SEA` | `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/seanime/internal` (Go) |
-| `SEAWEB` | `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/seanime/seanime-web/src/app/(main)` (React UI, used only to recover UI field names/labels) |
-| `HAB` | `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/habari` (filename parser) |
+| `T1` | [erengy/taiga](https://github.com/erengy/taiga) `src/v1` (legacy Win32 Taiga, the only complete torrent implementation; the Qt tree `taiga/src/{gui,track,...}` has no torrent code, only `base/rss.hpp` structs and a disabled "Torrents" sidebar stub in `gui/main/navigation_widget.cpp:108`) |
+| `SEA` | [5rahim/seanime](https://github.com/5rahim/seanime) `internal` (Go) |
+| `SEAWEB` | [5rahim/seanime](https://github.com/5rahim/seanime) `seanime-web/src/app/(main)` (React UI, used only to recover UI field names/labels) |
+| `HAB` | [5rahim/habari](https://github.com/5rahim/habari) at v0.1.12 (filename parser) |
 
 Priority tiers used in this document (they map to implementation order inside the LATER milestone):
 
@@ -1014,6 +1014,8 @@ fn apply_preference_filter(f, feed, i) -> bool {
 Worked example ("Prefer high-resolution files": Prefer/Any, `resolution = 1080p`): feed has same-show same-episode same-group items A (1080p), B (720p), C (480p). Pass 2 visits A: matches -> scan siblings B, C (same anime, episode, group): `apply_filter(f, B, recursive=false)`: B does not match -> discard(Default). Same for C. Visiting B (already discarded) and C are no-ops. If only B and C exist (no 1080p): visiting B -> not matched -> `return false` (no effect); nothing is discarded. Weak prefer therefore never removes the *last* candidate.
 
 ### 8.8 Serialization, import and export
+
+> **Seiton does not import filters (#153).** Only the export half of this section is implemented: Seiton XML, Seiton JSON and the share string. The import rules below are kept as reference only.
 
 **Storage** is relational (4.1). **Shortcodes** for element/operator/action/match/option are the strings in the tables above (`GetShortcodeFromIndex`/`GetIndexFromShortcode`, case-insensitive on read; unknown shortcode = `-1` cast to enum: Seiton MUST reject the filter with a warning instead of storing an invalid enum, D-19).
 

@@ -272,7 +272,7 @@ impl ProxySettings {
 }
 
 /// Version written by this build; older files are upgraded by [`Settings::load`].
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -281,6 +281,9 @@ pub struct Settings {
     /// the struct default).
     #[serde(default)]
     pub version: u32,
+    /// SHELL-03: the first-run steps (connect AniList, add a library folder) were finished or
+    /// skipped. Not a preference, so no Reset touches it.
+    pub onboarded: bool,
     pub account: AccountSettings,
     pub app: AppSettings,
     pub library: LibrarySettings,
@@ -305,6 +308,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            onboarded: false,
             account: Default::default(),
             app: Default::default(),
             library: Default::default(),
@@ -768,6 +772,11 @@ impl Settings {
             if r.percent_threshold == 80 {
                 r.percent_threshold = DEFAULT_PERCENT;
             }
+        }
+        if self.version < 2 {
+            // #155: a file from an older build means Seiton has been set up before; only a new
+            // install sees the first-run steps.
+            self.onboarded = true;
         }
         self.version = SETTINGS_VERSION;
     }

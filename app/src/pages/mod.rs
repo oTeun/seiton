@@ -91,6 +91,9 @@ pub struct PageState {
     pub home_shelf: gpui::ScrollHandle,
     /// Ctrl+wheel / pinch travel not yet turned into a card size step (MOTION.md G2).
     pub zoom_travel: f32,
+    /// First run: "Continue without" was picked for the AniList step (#155). Not kept, so a
+    /// restart before the flow is finished asks again.
+    pub onboarding_skipped_account: bool,
 }
 
 impl PageState {
@@ -117,6 +120,7 @@ impl PageState {
             anime_loading: HashSet::new(),
             home_shelf: gpui::ScrollHandle::new(),
             zoom_travel: 0.0,
+            onboarding_skipped_account: false,
         }
     }
 }

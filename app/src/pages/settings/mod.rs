@@ -7,7 +7,6 @@ mod account;
 mod appearance;
 mod fields;
 mod general;
-mod import;
 mod kit;
 mod library;
 mod list;
@@ -66,20 +65,18 @@ pub enum SettingsPage {
     Playback,
     Torrents,
     Network,
-    Import,
     Shortcuts,
     About,
 }
 
 impl SettingsPage {
     /// In the order of the page list (and of search results).
-    pub const ALL: [SettingsPage; 11] = [
+    pub const ALL: [SettingsPage; 10] = [
         SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::Shortcuts,
         SettingsPage::Account,
         SettingsPage::List,
-        SettingsPage::Import,
         SettingsPage::Library,
         SettingsPage::Playback,
         SettingsPage::Torrents,
@@ -91,7 +88,7 @@ impl SettingsPage {
     fn group(self) -> &'static str {
         match self {
             SettingsPage::General | SettingsPage::Appearance | SettingsPage::Shortcuts => "App",
-            SettingsPage::Account | SettingsPage::List | SettingsPage::Import => "Your list",
+            SettingsPage::Account | SettingsPage::List => "Your list",
             SettingsPage::Library | SettingsPage::Playback | SettingsPage::Torrents => "Watching",
             SettingsPage::Network | SettingsPage::About => "System",
         }
@@ -108,7 +105,6 @@ impl SettingsPage {
             SettingsPage::Playback => "mpv, and how watching updates your list.",
             SettingsPage::Torrents => "Feeds, downloads, torrent clients and filters.",
             SettingsPage::Network => "Connection, proxy, storage and history.",
-            SettingsPage::Import => "Bring your list and settings over from Taiga.",
             SettingsPage::Shortcuts => "Every action and its keys. Changes apply at once.",
             SettingsPage::About => "",
         }
@@ -124,7 +120,6 @@ impl SettingsPage {
             SettingsPage::Playback => "Playback",
             SettingsPage::Torrents => "Torrents",
             SettingsPage::Network => "Network & Storage",
-            SettingsPage::Import => "Import",
             SettingsPage::Shortcuts => "Shortcuts",
             SettingsPage::About => "About",
         }
@@ -140,7 +135,6 @@ impl SettingsPage {
             SettingsPage::Playback => Icon::Play,
             SettingsPage::Torrents => Icon::Magnet,
             SettingsPage::Network => Icon::Sync,
-            SettingsPage::Import => Icon::ArrowLeft,
             SettingsPage::Shortcuts => Icon::Grid,
             SettingsPage::About => Icon::Info,
         }
@@ -490,7 +484,6 @@ impl Shell {
                     .collect()
             }
             SettingsPage::Network => self.settings_network(theme, cx),
-            SettingsPage::Import => self.settings_import(theme, cx),
             SettingsPage::Shortcuts => self.settings_shortcuts(theme, cx),
             SettingsPage::About => self.settings_about(theme, cx),
         }

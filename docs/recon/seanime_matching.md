@@ -1,8 +1,8 @@
 # Seanime matching algorithms: recon for a Rust port
 
 Sources
-- Seanime clone: `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/seanime` (commit 2da73d9, 2026-09-20). Abbreviated `SEA/` below. Paths are relative to `SEA/internal/` unless they start with `SEA/`.
-- Habari (the filename parser) is NOT vendored in the repo. `go.mod` pins `github.com/5rahim/habari v0.1.12`. I cloned it (HEAD == tag v0.1.12, commit 2626d57) to `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/habari` (abbrev `HAB/`). `internal/vendor_habari/vendor_habari.go` is only a copy of the `Metadata` struct (used for codegen).
+- Seanime: [5rahim/seanime](https://github.com/5rahim/seanime) (commit 2da73d9, 2026-09-20). Abbreviated `SEA/` below. Paths are relative to `SEA/internal/` unless they start with `SEA/`.
+- Habari (the filename parser) is NOT vendored in the repo. `go.mod` pins `github.com/5rahim/habari v0.1.12`. Read at [5rahim/habari](https://github.com/5rahim/habari) tag v0.1.12, commit 2626d57 (abbrev `HAB/`). `internal/vendor_habari/vendor_habari.go` is only a copy of the `Metadata` struct (used for codegen).
 - Fixtures: Seanime's Go test cases are inline tables (listed in section 8). The AniList JSON fixtures used by `anilist.NewTestAnilistClient()` are gitignored (`test/testdata/**/*.json`), so they are NOT in the clone. Habari ships `HAB/test/data.json` (218 golden cases) that IS available.
 
 Contents

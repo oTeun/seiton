@@ -173,7 +173,7 @@ impl Shell {
     }
 
     /// SYNC-02: loopback redirect login with Seiton's AniList client.
-    fn login_in_browser(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn login_in_browser(&mut self, cx: &mut Context<Self>) {
         let http = HttpConfig {
             proxy: crate::services::proxy_config(&self.state.read(cx).settings.proxy),
             ..HttpConfig::default()

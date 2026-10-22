@@ -39,7 +39,6 @@ crates/
   sync/       seiton-sync      sync engine: queue drain, pull/merge, staleness, connectivity (SYNC-03/04/06/09, DATA-09/10)
   library/    seiton-library   folder discovery, local-file index, play next/random (LIBR-*)
   player/     seiton-player    mpv IPC client + launcher, now-playing session state machine (DET-*, NP-*)
-  import/     seiton-import    Taiga v1/v2 data import: parse, merge plan, apply via the store (SHELL-14)
   platform/   seiton-platform  tray, notifications, single instance, keyring, autostart, open path,
                                network-change hint (SHELL-*, DATA-09)
   torrent/    seiton-torrent   feeds, filters, auto-downloader, torrent clients (docs/specs/TORRENTS.md)

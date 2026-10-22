@@ -1,6 +1,7 @@
 //! Home dashboard (NAV-10, NP-11): a greeting with the sync state, an "Up next" hero for the
 //! Watching entry changed last, Continue watching as one scrolling shelf, and recently completed.
-//! Renders offline from the store. Airing times live on the Schedule page.
+//! A new install sees the first-run steps here instead (SHELL-03, #155). Renders offline from
+//! the store. Airing times live on the Schedule page.
 
 use seiton_ui::typography::ui_size;
 use std::cmp::Reverse;
@@ -14,6 +15,7 @@ use gpui::{
 };
 use seiton_core::format::format_relative_time;
 use seiton_core::{Anime, AnimeId, ListGroup, ListStatus};
+use seiton_sync::AuthState;
 use seiton_ui::button::icon_button;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
@@ -106,12 +108,13 @@ impl Shell {
 
     fn home_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let state = self.state.read(cx);
-        if state.rows.is_empty() {
-            // SHELL-03: first run offers the account setup.
-            let no_account = state.viewer.is_none() && state.settings.account.username.is_empty();
-            return self.home_welcome(theme, no_account, cx);
+        if !state.settings.onboarded {
+            return self.onboarding(theme, cx);
         }
         let has_account = state.viewer.is_some() || !state.settings.account.username.is_empty();
+        if state.rows.is_empty() {
+            return self.home_empty(theme, has_account, cx);
+        }
         let now = AppState::now();
         let week_ago = now - 7 * 86_400;
         let history = state.history.clone();
@@ -624,57 +627,34 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Empty list and first run (SHELL-03): what Home will hold, and how to get there.
-    fn home_welcome(&mut self, theme: &Theme, no_account: bool, cx: &mut Context<Self>) -> Div {
-        let (title, hint) = if no_account {
-            (
-                "Welcome to Seiton",
-                "Set up your AniList account now? You can also add anime from Search and sync later.",
-            )
+    /// Empty list: what Home will hold, and how to get there.
+    fn home_empty(&mut self, theme: &Theme, has_account: bool, cx: &mut Context<Self>) -> Div {
+        let hint = if has_account {
+            "Add anime from Search; they are saved locally and synced to AniList."
         } else {
-            (
-                "Your list is empty",
-                "Add anime from Search; they are saved locally and synced to AniList.",
-            )
+            "Add anime from Search; they are saved on this computer."
         };
         let go = |page: Page| {
             cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
                 this.state.update(cx, |s, cx| s.navigate(page, cx));
             })
         };
-        let mut actions = div()
+        let actions = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .gap(px(6.0))
-            .mt(px(16.0));
-        actions = if no_account {
-            actions
-                .child(
-                    action_button(theme, Icon::User, "Set up account", true)
-                        .id("first-run-setup")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings_at(super::settings::SettingsPage::Account, cx)
-                        })),
-                )
-                .child(
-                    action_button(theme, Icon::Search, "Search anime", false)
-                        .id("first-run-search")
-                        .on_click(go(Page::Search)),
-                )
-        } else {
-            actions
-                .child(
-                    action_button(theme, Icon::Search, "Search anime", true)
-                        .id("empty-search")
-                        .on_click(go(Page::Search)),
-                )
-                .child(
-                    action_button(theme, Icon::Calendar, "Browse this season", false)
-                        .id("empty-seasons")
-                        .on_click(go(Page::Seasons)),
-                )
-        };
+            .mt(px(16.0))
+            .child(
+                action_button(theme, Icon::Search, "Search anime", true)
+                    .id("empty-search")
+                    .on_click(go(Page::Search)),
+            )
+            .child(
+                action_button(theme, Icon::Calendar, "Browse this season", false)
+                    .id("empty-seasons")
+                    .on_click(go(Page::Seasons)),
+            );
         let text = div()
             .flex_1()
             .min_w(px(280.0))
@@ -685,7 +665,7 @@ impl Shell {
                 div()
                     .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
+                    .child("Your list is empty"),
             )
             .child(
                 div()
@@ -695,11 +675,6 @@ impl Shell {
                     .child(hint),
             )
             .child(actions);
-        let side = if no_account {
-            self.setup_steps(theme, cx)
-        } else {
-            empty_shelf(theme)
-        };
         div()
             .flex()
             .flex_row()
@@ -708,7 +683,162 @@ impl Shell {
             .gap(px(28.0))
             .py(px(40.0))
             .child(text)
-            .child(side)
+            .child(empty_shelf(theme))
+    }
+
+    /// First run (SHELL-03, #155): connect AniList or go on without it, then add a library
+    /// folder or leave it for later. Shows until both steps are settled, whatever the list holds.
+    fn onboarding(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let state = self.state.read(cx);
+        let logged_in = matches!(state.auth, AuthState::LoggedIn);
+        let name = state.viewer.as_ref().map(|v| v.name.clone());
+        let folders = state.settings.library.folders.clone();
+        let (busy, error) = (
+            self.pages.settings.login_busy,
+            self.pages.settings.login_error.clone(),
+        );
+        let skipped = self.pages.onboarding_skipped_account;
+        let account_done = logged_in || skipped;
+
+        let account = if account_done {
+            let hint = match (logged_in, name) {
+                (true, Some(n)) => format!("Logged in as {n}."),
+                (true, None) => "Logged in.".to_string(),
+                _ => "Skipped. Connect any time in Settings > Account & Sync.".to_string(),
+            };
+            onboarding_step(theme, 1, "Connect AniList", Step::Done, hint)
+        } else {
+            let login = if busy {
+                action_button(theme, Icon::User, "Waiting for the browser...", true)
+                    .opacity(0.6)
+                    .id("onboard-login")
+                    .cursor_default()
+            } else {
+                action_button(theme, Icon::User, "Log in with AniList", true)
+                    .id("onboard-login")
+                    .on_click(cx.listener(|this, _, _, cx| this.login_in_browser(cx)))
+            };
+            let actions = step_actions()
+                .child(login)
+                .child(
+                    action_button(theme, Icon::ArrowRight, "Continue without", false)
+                        .id("onboard-skip-account")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pages.onboarding_skipped_account = true;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    action_button(theme, Icon::Settings, "Other ways", false)
+                        .id("onboard-account-settings")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings_at(super::settings::SettingsPage::Account, cx)
+                        })),
+                );
+            onboarding_step(
+                theme,
+                1,
+                "Connect AniList",
+                Step::Active,
+                "Syncs your list both ways. Optional; Seiton works fine without an account.".into(),
+            )
+            .child(actions)
+            .when_some(error, |d, e| {
+                d.child(
+                    div()
+                        .ml(px(38.0))
+                        .mt(px(6.0))
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.danger)
+                        .child(e),
+                )
+            })
+        };
+
+        let library = if let Some(first) = folders.first() {
+            let hint = match folders.len() {
+                1 => first.display().to_string(),
+                n => format!("{} and {} more", first.display(), n - 1),
+            };
+            onboarding_step(theme, 2, "Add a library folder", Step::Done, hint)
+        } else if account_done {
+            onboarding_step(
+                theme,
+                2,
+                "Add a library folder",
+                Step::Active,
+                "Where your episodes are. Lets Home play the next one in one click.".into(),
+            )
+            .child(
+                step_actions()
+                    .child(
+                        action_button(theme, Icon::Folder, "Add folder...", true)
+                            .id("onboard-add-folder")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.pick_library_folders(true, cx)),
+                            ),
+                    )
+                    .child(
+                        action_button(theme, Icon::ArrowRight, "Later", false)
+                            .id("onboard-skip-library")
+                            .on_click(cx.listener(|this, _, _, cx| this.finish_onboarding(cx))),
+                    ),
+            )
+        } else {
+            onboarding_step(
+                theme,
+                2,
+                "Add a library folder",
+                Step::Waiting,
+                "Where your episodes are. Lets Home play the next one in one click.".into(),
+            )
+        };
+
+        let mut steps = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .mt(px(20.0))
+            .child(account)
+            .child(library);
+        // Both steps were done elsewhere (Settings), so nothing above finishes the flow.
+        if account_done && !folders.is_empty() {
+            steps = steps.child(
+                step_actions().ml_0().child(
+                    action_button(theme, Icon::Check, "Start using Seiton", true)
+                        .id("onboard-finish")
+                        .on_click(cx.listener(|this, _, _, cx| this.finish_onboarding(cx))),
+                ),
+            );
+        }
+        div()
+            .max_w(px(560.0))
+            .py(px(40.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Welcome to Seiton"),
+            )
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child("Two steps and you are ready. Both can be changed later in Settings."),
+            )
+            .child(steps)
+    }
+
+    /// Onboarding is settled for good (#155); Home shows the list from now on.
+    pub(crate) fn finish_onboarding(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.settings.onboarded = true;
+            s.save_settings();
+            cx.notify();
+        });
     }
 }
 
@@ -866,66 +996,59 @@ fn action_button(theme: &Theme, glyph: Icon, label: &'static str, primary: bool)
         .child(label)
 }
 
-/// First run: the three steps that fill Home.
-/// What a setup step's button does.
-type StepAction = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
+/// Where a first-run step stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Waiting,
+    Active,
+    Done,
+}
 
-impl Shell {
-    /// First run: the three setup steps as buttons that go where the step is done; a done
-    /// step shows a check (UX.md 4.4, Home).
-    fn setup_steps(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (account, folder) = {
-            let s = self.state.read(cx);
-            (
-                s.viewer.is_some() || !s.settings.account.username.is_empty(),
-                !s.settings.library.folders.is_empty(),
-            )
-        };
-        let next = [account, folder, false].iter().position(|done| !done);
-        let step = |n: usize,
-                    done: bool,
-                    title: &'static str,
-                    hint: &'static str,
-                    go: StepAction,
-                    cx: &mut Context<Self>| {
-            let on = next == Some(n - 1);
-            let strong = theme.border_strong;
-            seiton_ui::focus::control(div().id(("setup-step", n)), theme)
+/// One onboarding step card: number (a tick when done), title and hint. Callers add buttons.
+fn onboarding_step(theme: &Theme, n: usize, title: &'static str, step: Step, hint: String) -> Div {
+    let badge = div()
+        .flex_none()
+        .size(px(26.0))
+        .rounded(px(7.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::SEMIBOLD);
+    let badge = match step {
+        Step::Active => badge
+            .bg(theme.accent_strong)
+            .text_color(theme.on_accent)
+            .child(n.to_string()),
+        Step::Done => badge
+            .bg(ink(0.06))
+            .text_color(theme.accent)
+            .child(icon(Icon::Check).size(px(14.0))),
+        Step::Waiting => badge
+            .bg(ink(0.06))
+            .text_color(theme.text_muted)
+            .child(n.to_string()),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .p(px(12.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(if step == Step::Active {
+            theme.border_strong
+        } else {
+            theme.border
+        })
+        .bg(theme.surface_card)
+        .when(step == Step::Waiting, |d| d.opacity(0.6))
+        .child(
+            div()
                 .flex()
                 .flex_row()
                 .items_start()
                 .gap(px(12.0))
-                .p(px(12.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface_card)
-                .cursor_pointer()
-                .hover(move |s| s.border_color(strong))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(26.0))
-                        .rounded(px(7.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .bg(if on { theme.accent_strong } else { ink(0.06) })
-                        .text_color(if on {
-                            theme.on_accent
-                        } else {
-                            theme.text_muted
-                        })
-                        .map(|el| {
-                            if done {
-                                el.child(icon(Icon::Check).size(px(14.0)).text_color(theme.success))
-                            } else {
-                                el.child(n.to_string())
-                            }
-                        }),
-                )
+                .child(badge)
                 .child(
                     div()
                         .flex_1()
@@ -936,7 +1059,6 @@ impl Shell {
                             div()
                                 .text_size(ui_size(layout::TEXT_BODY))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .when(done, |el| el.text_color(theme.text_muted))
                                 .child(title),
                         )
                         .child(
@@ -945,50 +1067,19 @@ impl Shell {
                                 .text_color(theme.text_faint)
                                 .child(hint),
                         ),
-                )
-                .child(
-                    icon(Icon::ChevronRight)
-                        .size(px(14.0))
-                        .flex_none()
-                        .self_center()
-                        .text_color(theme.text_faint),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| go(this, cx)))
-        };
-        use super::settings::SettingsPage;
-        div()
-            .flex_1()
-            .min_w(px(280.0))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(step(
-                1,
-                account,
-                "Connect AniList",
-                "Imports your list. Optional; Seiton works without an account.",
-                Box::new(|this, cx| this.open_settings_at(SettingsPage::Account, cx)),
-                cx,
-            ))
-            .child(step(
-                2,
-                folder,
-                "Add a library folder",
-                "Lets Home play the next episode in one click.",
-                Box::new(|this, cx| this.open_settings_at(SettingsPage::Library, cx)),
-                cx,
-            ))
-            .child(step(
-                3,
-                false,
-                "Add something to watch",
-                "Find anime in Search; Continue watching fills in from your list.",
-                Box::new(|this, cx| {
-                    this.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
-                }),
-                cx,
-            ))
-    }
+                ),
+        )
+}
+
+/// The button row of an active step, lined up with the step's title.
+fn step_actions() -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(6.0))
+        .mt(px(10.0))
+        .ml(px(38.0))
 }
 
 /// Empty list: the outline of the shelf that will fill in.

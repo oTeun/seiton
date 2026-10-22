@@ -1,9 +1,11 @@
 //! The animated collapsible sidebar (NAV-01).
 
+use std::cell::Cell;
+
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    canvas, div, prelude::FluentBuilder as _, px,
 };
 use seiton_ui::badge::{badge, badge_accent};
 use seiton_ui::icons::{Icon, icon};
@@ -53,6 +55,35 @@ fn sel_y(row: f32, list_h: f32) -> f32 {
     let lo = row.floor();
     let t = row - lo;
     at(lo) + (at(lo + 1.0) - at(lo)) * t
+}
+
+/// Where the sidebar body and its selected row were laid out on the last frame (window
+/// coordinates). [`sel_y`] counts whole logical pixels, but at fractional display scales gpui
+/// rounds each row and gap to device pixels (a 30 px row is 37 px at 125 %, not 37.5), so
+/// lower rows sit a little above their computed spot. The indicator snaps to the measured row.
+#[derive(Default)]
+pub(crate) struct SidebarMeasure {
+    body_top: Cell<Option<f32>>,
+    active: Cell<Option<(Page, f32)>>,
+}
+
+impl SidebarMeasure {
+    /// How far `page`'s row really sits from [`sel_y`]'s answer; `None` until it was measured.
+    fn correction(&self, page: Page, row: f32, list_h: f32) -> Option<f32> {
+        let body = self.body_top.get()?;
+        let (measured, top) = self.active.get()?;
+        (measured == page).then(|| top - body - sel_y(row, list_h))
+    }
+}
+
+/// A layer that records the top of the element it fills.
+fn record_top(slot: impl Fn(f32) + 'static) -> impl gpui::IntoElement {
+    canvas(
+        move |bounds, _, _| slot(f32::from(bounds.top())),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// Full height of the expanded status-children block.
@@ -129,14 +160,30 @@ impl Shell {
 
     /// The selected wash as one element that slides from row to row when the page changes
     /// (MOTION.md 4.4). `None` when the page has no slidable row: its row draws the wash.
-    fn sidebar_indicator(&self, list_height: f32, cx: &Context<Self>) -> Option<AnyElement> {
+    fn sidebar_indicator(
+        &self,
+        page: Page,
+        list_height: f32,
+        window: &mut gpui::Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let (at, _) = self.sidebar_sel?.value(cx.reduce_motion());
+        let row = sel_row(page)?;
+        // Snap onto where the row really is; the first frame on a new row has no measurement
+        // yet, so ask for one more.
+        let fix = self
+            .sidebar_measure
+            .correction(page, row, list_height)
+            .unwrap_or_else(|| {
+                window.request_animation_frame();
+                0.0
+            });
         Some(
             div()
                 .absolute()
                 .left(px(8.0))
                 .right(px(8.0))
-                .top(px(sel_y(at, list_height)))
+                .top(px(sel_y(at, list_height) + fix))
                 .h(px(ROW_HEIGHT))
                 .rounded(px(8.0))
                 .bg(Theme::of(cx).selected_bg())
@@ -153,34 +200,50 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let indicator = self.sidebar_indicator(list_height, cx);
+        let page = self.state.read(cx).page();
+        let indicator = self.sidebar_indicator(page, list_height, window, cx);
         let slide = indicator.is_some();
         let state = self.state.read(cx);
-        let page = state.page();
         let counts = state.list_counts;
         let queue_len = state.queue_len;
         let torrent_badge = state.torrent.pending_downloads();
         let in_list = matches!(page, Page::AnimeList(_));
         let list_expanded = state.list_expanded;
+        let measure = self.sidebar_measure.clone();
+        // The selected row reports where it was laid out (see [`SidebarMeasure`]).
+        let measured = |el: Stateful<Div>, target: Page| {
+            let measure = measure.clone();
+            el.when(slide && page == target, move |el| {
+                el.relative().child(record_top(move |top| {
+                    measure.active.set(Some((target, top)))
+                }))
+            })
+        };
 
         let simple = |id: &'static str,
                       glyph: Icon,
                       label: &'static str,
                       target: Page,
                       cx: &mut Context<Self>| {
-            nav_row(&theme, id, Some(glyph), label, page == target, slide)
-                .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
+            measured(
+                nav_row(&theme, id, Some(glyph), label, page == target, slide),
+                target,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         };
 
         let list_children = ListGroup::ALL.map(|group| {
             let target = Page::AnimeList(group);
-            nav_row(
-                &theme,
-                group.name(),
-                None,
-                group.name(),
-                page == target,
-                slide,
+            measured(
+                nav_row(
+                    &theme,
+                    group.name(),
+                    None,
+                    group.name(),
+                    page == target,
+                    slide,
+                ),
+                target,
             )
             .child({
                 // A count that changed flashes the accent (MOTION.md 4.7).
@@ -238,6 +301,10 @@ impl Shell {
             .gap(px(ROW_GAP))
             .px(px(8.0))
             .pb(px(8.0))
+            .child({
+                let measure = self.sidebar_measure.clone();
+                record_top(move |top| measure.body_top.set(Some(top)))
+            })
             .children(indicator)
             .child(simple("nav-home", Icon::Home, "Home", Page::Home, cx))
             .child(simple(

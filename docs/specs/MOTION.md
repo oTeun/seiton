@@ -442,8 +442,9 @@ Landed with UX.md in one PR. Differences from the catalogue above:
   change redraws only its own view instead of the whole window.
 - **4.8 warm handoff** waits 160 ms instead of opening at once, so sweeping across a grid
   doesn't open a preview on every card it crosses.
-- **4.4 sidebar indicator** is driven from the Shell's render, like the sidebar width, so a
-  slide can't stop between two rows.
+- **4.4 sidebar indicator** snaps to where the selected row was really laid out. At
+  fractional display scales (125 %, 150 %) gpui rounds each row and gap to device pixels, so
+  computed positions drifted a pixel per row below the top.
 - **Not done:** menus opening from their anchor side (4.2), the sliding highlight in selects
   and the palette (4.2), grouped table headers collapsing (4.11), and the torrent row fades and
   column drop indicator (4.12).

@@ -71,6 +71,8 @@ pub struct Shell {
     pub(crate) marquee: Option<crate::pages::Marquee>,
     /// The sidebar's sliding selection, in rows (MOTION.md 4.4).
     pub(crate) sidebar_sel: Option<seiton_ui::motion::Animated>,
+    /// Where the sidebar's selected row was really laid out (MOTION.md 4.4).
+    pub(crate) sidebar_measure: std::rc::Rc<crate::sidebar::SidebarMeasure>,
     /// Search box text per page (NAV-05).
     pub(crate) page_texts: crate::searchbox::PageTexts,
     /// A re-render is scheduled for when the next toast is due to leave.
@@ -216,6 +218,7 @@ impl Shell {
             sidebar_rail: false,
             sidebar_drag: None,
             sidebar_sel: None,
+            sidebar_measure: Default::default(),
             first_paint: HashMap::new(),
             swipe: None,
             marquee: None,

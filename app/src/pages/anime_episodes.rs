@@ -465,9 +465,17 @@ impl Shell {
         }
         // Measure the grid while painting; a new width re-renders with the right columns.
         let width_cell = self.pages.anime.episode_grid_w.clone();
+        let (y_cell, page_scroll) = (self.pages.anime.episode_grid_y.clone(), self.scroll.clone());
         let grid = div().relative().w_full().child(grid).child(
             canvas(
                 move |bounds, window, _| {
+                    // The grid's top in content coordinates: window y, minus the viewport's
+                    // top, plus how far the page is scrolled.
+                    y_cell.set(
+                        f32::from(bounds.origin.y)
+                            - f32::from(page_scroll.bounds().origin.y)
+                            - f32::from(page_scroll.offset().y),
+                    );
                     let w = f32::from(bounds.size.width);
                     if (w - width_cell.get()).abs() > 0.5 {
                         width_cell.set(w);
@@ -479,6 +487,30 @@ impl Shell {
             .absolute()
             .inset_0(),
         );
+
+        // Paging slides the new grid in from the side it came from (MOTION.md 4.10); the
+        // first draw of an anime's grid doesn't move.
+        let (last_page, mut dir, mut changes) = self.pages.anime.episode_page_shown.get();
+        if last_page != current {
+            if last_page != usize::MAX {
+                dir = if current > last_page { 1.0 } else { -1.0 };
+                changes += 1;
+            }
+            self.pages
+                .anime
+                .episode_page_shown
+                .set((current, dir, changes));
+        }
+        let grid = if changes > 0 {
+            grid.with_animation(
+                gpui::ElementId::NamedInteger("episode-page".into(), changes),
+                seiton_ui::motion::BASE.animation(),
+                move |el, t| el.opacity(t).left(px(12.0 * dir * (1.0 - t))),
+            )
+            .into_any_element()
+        } else {
+            grid.into_any_element()
+        };
 
         let menu = self.pages.anime.episode_menu.map(|(n, position)| {
             let state = self.state.read(cx);
@@ -588,6 +620,11 @@ impl Shell {
         self.pages.anime.episode_page = Some(page_of(n));
         let key = self.pages.anime.episode_flash.map_or(0, |(_, k)| k + 1);
         self.pages.anime.episode_flash = Some((n, key));
+        // Bring the grid into view smoothly; the card then flashes (MOTION.md 4.10).
+        let top = self.pages.anime.episode_grid_y.get();
+        if top > 0.0 {
+            seiton_ui::scroll::glide_to("anime-scroll", &self.scroll, -(top - 96.0).max(0.0), cx);
+        }
         cx.notify();
     }
 

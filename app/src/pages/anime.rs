@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
+    AnimationExt as _, AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _,
+    IntoElement as _, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
@@ -82,6 +82,9 @@ pub struct AnimePage {
     pub(super) mapping: Option<(AnimeId, Arc<AnimeMapping>)>,
     /// Episode page; `None` shows the one with the next episode to watch.
     pub(super) episode_page: Option<usize>,
+    /// The episode page last drawn, the direction of the last page change and how many
+    /// changes there were: the grid slides in from that side (MOTION.md 4.10).
+    pub(super) episode_page_shown: std::cell::Cell<(usize, f32, u64)>,
     /// Episode cube last shaken because it has no file: episode, animation key.
     pub(super) episode_shake: Option<(u32, usize)>,
     /// Episode card whose context menu is open, and where (#108).
@@ -94,6 +97,9 @@ pub struct AnimePage {
     pub(super) episode_goto_hint: std::cell::Cell<u32>,
     /// Width of the episode grid, measured while painting; columns follow it.
     pub(super) episode_grid_w: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Where the episode grid starts in the page's scrolled content, from the last paint:
+    /// Go to episode glides there (MOTION.md 4.10).
+    pub(super) episode_grid_y: std::rc::Rc<std::cell::Cell<f32>>,
     /// Width of the page, measured the same way; picks the layout.
     page_w: std::rc::Rc<std::cell::Cell<f32>>,
     /// Long synopsis shown in full.
@@ -120,6 +126,7 @@ impl AnimePage {
             refreshing: None,
             mapping: None,
             episode_page: None,
+            episode_page_shown: std::cell::Cell::new((usize::MAX, 0.0, 0)),
             episode_shake: None,
             episode_menu: None,
             episode_flash: None,
@@ -135,6 +142,7 @@ impl AnimePage {
             },
             episode_goto_hint: std::cell::Cell::new(0),
             episode_grid_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            episode_grid_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             page_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             synopsis_open: false,
             entry_open: false,
@@ -197,6 +205,10 @@ impl Shell {
         if self.pages.anime.shown != Some(id) {
             self.pages.anime.shown = Some(id);
             self.pages.anime.episode_page = None;
+            self.pages
+                .anime
+                .episode_page_shown
+                .set((usize::MAX, 0.0, 0));
             self.pages.anime.episode_shake = None;
             self.pages.anime.episode_menu = None;
             self.pages.anime.episode_flash = None;
@@ -515,6 +527,15 @@ impl Shell {
         .collect::<Vec<_>>()
         .join("  ·  ");
 
+        // Parallax (MOTION.md 4.10): the banner scrolls at 0.6x and dims as the page scrolls
+        // past it, gone by the time it leaves. Scrolling re-renders the page anyway; off with
+        // reduced motion.
+        let scrolled = (-f32::from(self.scroll.offset().y)).clamp(0.0, BANNER_H);
+        let (parallax, dim) = if cx.reduce_motion() {
+            (0.0, 0.0)
+        } else {
+            (scrolled * 0.4, scrolled / BANNER_H)
+        };
         let banner_el = div()
             .relative()
             .w_full()
@@ -525,9 +546,12 @@ impl Shell {
                 el.child(
                     img(source)
                         .absolute()
-                        .size_full()
+                        .left_0()
+                        .top(px(parallax))
+                        .w_full()
+                        .h(px(BANNER_H))
                         .object_fit(ObjectFit::Cover)
-                        .opacity(if anime.banner_url.is_some() { 1.0 } else { 0.6 }),
+                        .opacity(if anime.banner_url.is_some() { 1.0 } else { 0.6 } * (1.0 - dim)),
                 )
             })
             // The scrim under the title block keeps its text at 4.5:1 on any banner (R1),
@@ -1165,53 +1189,61 @@ impl Shell {
         let long = synopsis.chars().count() > SYNOPSIS_COLLAPSE_CHARS
             || synopsis.lines().count() > SYNOPSIS_LINES;
         let open = self.pages.anime.synopsis_open;
-        section(theme, "Synopsis")
-            .child(
-                div()
-                    .max_w(px(SYNOPSIS_MAX_W))
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .line_height(ui_size(21.0))
-                    .text_color(theme.text_muted)
-                    .when(long && !open, |el| {
-                        el.line_clamp(SYNOPSIS_LINES).text_ellipsis()
-                    })
-                    .child(if synopsis.is_empty() {
-                        "No synopsis.".to_string()
-                    } else if long && !open {
-                        // Collapsed: one paragraph, so the clamp counts wrapped lines only.
-                        synopsis.split_whitespace().collect::<Vec<_>>().join(" ")
-                    } else {
-                        synopsis
-                    }),
-            )
-            .when(long, |el| {
-                el.child(
-                    div()
-                        .id("anime-synopsis-toggle")
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.accent)
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.8))
-                        .child(if open { "Show less" } else { "Show more" })
-                        .child(
-                            icon(if open {
-                                Icon::ChevronUp
-                            } else {
-                                Icon::ChevronDown
-                            })
-                            .size(px(12.0))
-                            .text_color(theme.accent),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.anime.synopsis_open = !this.pages.anime.synopsis_open;
-                            cx.notify();
-                        })),
-                )
+        let text = div()
+            .max_w(px(SYNOPSIS_MAX_W))
+            .text_size(ui_size(layout::TEXT_BODY))
+            .line_height(ui_size(21.0))
+            .text_color(theme.text_muted)
+            .when(long && !open, |el| {
+                el.line_clamp(SYNOPSIS_LINES).text_ellipsis()
             })
+            .child(if synopsis.is_empty() {
+                "No synopsis.".to_string()
+            } else if long && !open {
+                // Collapsed: one paragraph, so the clamp counts wrapped lines only.
+                synopsis.split_whitespace().collect::<Vec<_>>().join(" ")
+            } else {
+                synopsis
+            });
+        // Show more / less: the new text fades in instead of snapping (MOTION.md 4.10).
+        let text = if long {
+            text.with_animation(
+                ElementId::NamedInteger("synopsis".into(), u64::from(open)),
+                seiton_ui::motion::FAST.animation(),
+                |el, t| el.opacity(0.4 + 0.6 * t),
+            )
+            .into_any_element()
+        } else {
+            text.into_any_element()
+        };
+        section(theme, "Synopsis").child(text).when(long, |el| {
+            el.child(
+                div()
+                    .id("anime-synopsis-toggle")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .child(if open { "Show less" } else { "Show more" })
+                    .child(
+                        icon(if open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        })
+                        .size(px(12.0))
+                        .text_color(theme.accent),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.anime.synopsis_open = !this.pages.anime.synopsis_open;
+                        cx.notify();
+                    })),
+            )
+        })
     }
 
     /// MEDIA-09: format, episodes, dates, studios, scores, producers, synonyms and AniList's own

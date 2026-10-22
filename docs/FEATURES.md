@@ -27,7 +27,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-11 [LATER] [done] About dialog: version, links, author, contributors, third-party licenses (Seiton-specific credits + required OFL/CC BY/Apache notices).
 - SHELL-12 [LATER] [partial] Update check via GitHub releases API (v1 `update.php`) — not needed for MVP. Audit: the unauthenticated releases call fails while the repo is private (#16).
 - SHELL-13 [SKIP] Localization: Seiton is English only. The unused catalog plumbing and the Language setting were removed (#25).
-- SHELL-14 [LATER] [done] Import existing Taiga data (v1 `settings.xml`/`history.xml`/`anime.xml`, Qt JSON `compat`) — onboarding nicety.
+- SHELL-14 [SKIP] Import existing Taiga data — importing is not a thing; AniList sync brings the list over. The import was removed (#153).
 - SHELL-15 [SKIP] Windows Mica backdrop + dark titlebar, window snapping (`win::Snappable`) — ZER custom titlebar/glass replaces.
 - SHELL-16 [SKIP] Self-updater running NSIS installer, Update/Software Update dialogs (IDD_UPDATE*) — Windows-only mechanism; per-OS packaging instead.
 - SHELL-17 [SKIP] `update.php` call that sends username/service to taiga.moe — privacy leak.

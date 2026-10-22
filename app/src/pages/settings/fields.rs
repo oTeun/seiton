@@ -2,7 +2,7 @@
 //! settings page and leaving Settings all commit the text; there are no Save buttons. Text
 //! that does not parse is not saved and its message shows under the field until it is fixed.
 //! Only text the user changed since the field was loaded is committed, so leaving the page
-//! never writes old text over settings changed elsewhere (a Taiga import, a reset).
+//! never writes old text over settings changed elsewhere (a reset).
 
 use std::collections::HashMap;
 use std::rc::Rc;

@@ -20,7 +20,6 @@ seiton-platform.workspace = true
 seiton-player.workspace = true
 seiton-library.workspace = true
 seiton-matching.workspace = true
-seiton-import.workspace = true
 seiton-torrent.workspace = true
 raw-window-handle = "0.6"
 async-channel = "2"

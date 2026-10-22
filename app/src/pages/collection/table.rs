@@ -63,6 +63,9 @@ impl Render for DragGhost {
 }
 
 /// Local date and time of a unix timestamp (LIST-17 tooltip).
+/// Width of the Play column in table rows.
+const PLAY_COL_W: f32 = 76.0;
+
 fn absolute_time(t: i64) -> String {
     if t <= 0 {
         return "Never updated".into();
@@ -409,7 +412,16 @@ impl Shell {
         let slots = RowSlots {
             check: Some(Self::check_slot(theme, id, c, m.state.checked, false, cx)),
             subline: Some(subline.into_any_element()),
-            trailing: ready.then(|| Self::play_slot(theme, "row-play", id, next, cx)),
+            // Play gets a column of its own, so the pills line up row to row (D6).
+            trailing: Some(
+                div()
+                    .w(px(PLAY_COL_W))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .children(ready.then(|| Self::play_slot(theme, "row-play", id, next, cx)))
+                    .into_any_element(),
+            ),
             cells,
             preview: Some(preview),
             title_tip: Some(tip.into()),
@@ -593,10 +605,11 @@ impl Shell {
         let score_open = self.pages.score_open == Some(id);
         let fmt = self.state.read(cx).score_format();
         let current = row.entry.score;
+        // Unscored is a quiet dash; the outline shows on row hover (D2).
         let label: SharedString = if current > 0 {
             fmt.format_or(current, "-").into()
         } else {
-            "Score".into()
+            "\u{2013}".into()
         };
         div()
             .w(px(w))
@@ -615,13 +628,13 @@ impl Shell {
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
-                    // An unscored cell is outlined at rest so "Score" reads as a control (#116).
                     .border_1()
-                    .border_color(if current > 0 {
-                        gpui::transparent_black()
+                    .border_color(gpui::transparent_black())
+                    .tooltip(text_tooltip(if current > 0 {
+                        "Change the score"
                     } else {
-                        theme.border
-                    })
+                        "Score"
+                    }))
                     .group_hover("anime-row", |s| s.border_color(theme.border_strong))
                     .hover(|s| s.bg(wash(0.06)))
                     .cursor_pointer()

@@ -686,7 +686,7 @@ impl Shell {
             )
             .child(actions);
         let side = if no_account {
-            setup_steps(theme)
+            self.setup_steps(theme, cx)
         } else {
             empty_shelf(theme)
         };
@@ -857,78 +857,128 @@ fn action_button(theme: &Theme, glyph: Icon, label: &'static str, primary: bool)
 }
 
 /// First run: the three steps that fill Home.
-fn setup_steps(theme: &Theme) -> Div {
-    let step = |n: usize, title: &'static str, hint: &'static str| {
-        let on = n == 1;
+/// What a setup step's button does.
+type StepAction = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
+
+impl Shell {
+    /// First run: the three setup steps as buttons that go where the step is done; a done
+    /// step shows a check (UX.md 4.4, Home).
+    fn setup_steps(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (account, folder) = {
+            let s = self.state.read(cx);
+            (
+                s.viewer.is_some() || !s.settings.account.username.is_empty(),
+                !s.settings.library.folders.is_empty(),
+            )
+        };
+        let next = [account, folder, false].iter().position(|done| !done);
+        let step = |n: usize,
+                    done: bool,
+                    title: &'static str,
+                    hint: &'static str,
+                    go: StepAction,
+                    cx: &mut Context<Self>| {
+            let on = next == Some(n - 1);
+            let strong = theme.border_strong;
+            seiton_ui::focus::control(div().id(("setup-step", n)), theme)
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(12.0))
+                .p(px(12.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface_card)
+                .cursor_pointer()
+                .hover(move |s| s.border_color(strong))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(26.0))
+                        .rounded(px(7.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .bg(if on { theme.accent_strong } else { ink(0.06) })
+                        .text_color(if on {
+                            theme.on_accent
+                        } else {
+                            theme.text_muted
+                        })
+                        .map(|el| {
+                            if done {
+                                el.child(icon(Icon::Check).size(px(14.0)).text_color(theme.success))
+                            } else {
+                                el.child(n.to_string())
+                            }
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_BODY))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .when(done, |el| el.text_color(theme.text_muted))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_faint)
+                                .child(hint),
+                        ),
+                )
+                .child(
+                    icon(Icon::ChevronRight)
+                        .size(px(14.0))
+                        .flex_none()
+                        .self_center()
+                        .text_color(theme.text_faint),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| go(this, cx)))
+        };
+        use super::settings::SettingsPage;
         div()
+            .flex_1()
+            .min_w(px(280.0))
             .flex()
-            .flex_row()
-            .items_start()
-            .gap(px(12.0))
-            .p(px(12.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card)
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(26.0))
-                    .rounded(px(7.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .bg(if on { theme.accent_strong } else { ink(0.06) })
-                    .text_color(if on {
-                        theme.on_accent
-                    } else {
-                        theme.text_muted
-                    })
-                    .child(n.to_string()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(hint),
-                    ),
-            )
-    };
-    div()
-        .flex_1()
-        .min_w(px(280.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(step(
-            1,
-            "Connect AniList",
-            "Imports your list. Optional; Seiton works without an account.",
-        ))
-        .child(step(
-            2,
-            "Add a library folder",
-            "Settings > Library. Lets Home play the next episode in one click.",
-        ))
-        .child(step(
-            3,
-            "Add something to watch",
-            "Continue watching fills in from your list.",
-        ))
+            .flex_col()
+            .gap(px(8.0))
+            .child(step(
+                1,
+                account,
+                "Connect AniList",
+                "Imports your list. Optional; Seiton works without an account.",
+                Box::new(|this, cx| this.open_settings_at(SettingsPage::Account, cx)),
+                cx,
+            ))
+            .child(step(
+                2,
+                folder,
+                "Add a library folder",
+                "Lets Home play the next episode in one click.",
+                Box::new(|this, cx| this.open_settings_at(SettingsPage::Library, cx)),
+                cx,
+            ))
+            .child(step(
+                3,
+                false,
+                "Add something to watch",
+                "Find anime in Search; Continue watching fills in from your list.",
+                Box::new(|this, cx| {
+                    this.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+                }),
+                cx,
+            ))
+    }
 }
 
 /// Empty list: the outline of the shelf that will fill in.

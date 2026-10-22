@@ -786,10 +786,11 @@ pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
     )
 }
 
-/// WCAG contrast ratio between two opaque colours (alpha ignored).
-/// Opacity of [`Theme::banner_scrim`].
-pub const BANNER_SCRIM: f32 = 0.6;
+/// Opacity of [`Theme::banner_scrim`]: enough for 4.5:1 text over a white banner pixel with
+/// the lightest tinted background.
+pub const BANNER_SCRIM: f32 = 0.65;
 
+/// WCAG contrast ratio between two opaque colours (alpha ignored).
 pub fn contrast(a: Hsla, b: Hsla) -> f32 {
     let lum = |c: Hsla| {
         let [r, g, b] = hsl_to_rgb(c.h, c.s, c.l);

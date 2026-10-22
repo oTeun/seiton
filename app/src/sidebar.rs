@@ -103,33 +103,34 @@ fn nav_row(
 }
 
 impl Shell {
-    /// The selected wash as one element that slides from row to row when the page changes
-    /// (MOTION.md 4.4). `None` when the page has no slidable row: its row draws the wash.
-    fn sidebar_indicator(
+    /// Advance the sliding selection (MOTION.md 4.4) towards `page`'s row; true while it
+    /// moves. Called from `Shell::render` like the width and list-height tweens, so its
+    /// frames come from the Shell and the cached sidebar body redraws with them (a frame
+    /// requested from inside the cached body could leave the slide parked between rows).
+    pub(crate) fn tick_sidebar_selection(
         &mut self,
+        page: Page,
         list_height: f32,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let page = self.state.read(cx).page();
-        let reduced = cx.reduce_motion();
-        let Some(row) = sel_row(page) else {
+        reduced: bool,
+    ) -> bool {
+        let row = sel_row(page)
+            // A status row inside a closed block: nothing to point at.
+            .filter(|_| !(matches!(page, Page::AnimeList(_)) && list_height < ROW_HEIGHT));
+        let Some(row) = row else {
             self.sidebar_sel = None;
-            return None;
+            return false;
         };
-        // A status row inside a closed block: nothing to point at.
-        if matches!(page, Page::AnimeList(_)) && list_height < ROW_HEIGHT {
-            self.sidebar_sel = None;
-            return None;
-        }
         let sel = self
             .sidebar_sel
             .get_or_insert_with(|| seiton_ui::motion::Animated::new(row, seiton_ui::motion::BASE));
         sel.set_target(row, reduced);
-        let (at, moving) = sel.value(reduced);
-        if moving {
-            window.request_animation_frame();
-        }
+        sel.value(reduced).1
+    }
+
+    /// The selected wash as one element that slides from row to row when the page changes
+    /// (MOTION.md 4.4). `None` when the page has no slidable row: its row draws the wash.
+    fn sidebar_indicator(&self, list_height: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        let (at, _) = self.sidebar_sel?.value(cx.reduce_motion());
         Some(
             div()
                 .absolute()
@@ -152,7 +153,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let indicator = self.sidebar_indicator(list_height, window, cx);
+        let indicator = self.sidebar_indicator(list_height, cx);
         let slide = indicator.is_some();
         let state = self.state.read(cx);
         let page = state.page();

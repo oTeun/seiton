@@ -269,14 +269,6 @@ impl Shell {
         let id = anime.id;
         let poster = self.poster_of(anime, cx);
         let item = self.item_state(id, scope);
-        // The reveals fade with the card's hover; keep frames coming while it eases.
-        let hover_key = SharedString::from(format!("{}-hover-{}", spec.key, id.0));
-        let (hover, moving) = cx
-            .try_global::<seiton_ui::hover::HoverFades>()
-            .map_or((0.0, false), |f| f.amount(&hover_key, cx.reduce_motion()));
-        if moving {
-            cx.notify();
-        }
         let state = self.state.read(cx);
         let row = state.row(id);
         let title = row.map_or_else(|| state.title_of(anime), |r| r.title.clone());
@@ -297,8 +289,6 @@ impl Shell {
             playing: is_playing(state, id),
             waiting: state.queued.contains(&id),
             flash: state.edit_flash(id),
-            hover,
-            hover_key,
             state: item,
             width: spec.width,
         }

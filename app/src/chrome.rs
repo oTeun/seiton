@@ -265,9 +265,8 @@ impl Shell {
             if side == CaptionSide::Left {
                 return None;
             }
-            let button = |id, glyph, area, close| {
-                windows_button(id, glyph, area, close, theme, hover_amount(id, window, cx))
-            };
+            let button =
+                |id, glyph, area, close| windows_button(id, glyph, area, close, theme, window, cx);
             return Some(
                 div()
                     .flex()
@@ -321,7 +320,7 @@ impl Shell {
                     WindowButton::Maximize => "linux-max",
                     WindowButton::Close => "linux-close",
                 };
-                let hover = hover_amount(id, window, cx);
+                let hover = (hover_amount(id, window, cx), hover_listener(id, window));
                 match button {
                     WindowButton::Minimize => {
                         linux_button(id, Icon::WindowMinimize, false, theme, hover, |window| {
@@ -493,7 +492,7 @@ pub(crate) fn titlebar_button(
 ) -> gpui::Stateful<gpui::Div> {
     icon_button_faded(theme, glyph, enabled, hover_amount(id, window, cx))
         .id(id)
-        .on_hover(hover_listener(id))
+        .on_hover(hover_listener(id, window))
 }
 
 /// A Windows caption target. `WindowControlArea` maps to HTMINBUTTON etc., so
@@ -504,8 +503,10 @@ fn windows_button(
     area: WindowControlArea,
     close: bool,
     theme: &Theme,
-    hover: f32,
+    window: &Window,
+    cx: &gpui::App,
 ) -> impl gpui::IntoElement {
+    let hover = hover_amount(id, window, cx);
     let (hover_bg, hover_fg) = caption_hover_colors(close, theme);
     div()
         .id(id)
@@ -516,7 +517,7 @@ fn windows_button(
         .items_center()
         .justify_center()
         .bg(fade_wash(hover_bg, hover))
-        .on_hover(hover_listener(id))
+        .on_hover(hover_listener(id, window))
         .occlude()
         .window_control_area(area)
         .child(
@@ -541,7 +542,7 @@ fn linux_button(
     glyph: Icon,
     close: bool,
     theme: &Theme,
-    hover: f32,
+    (hover, listener): (f32, impl Fn(&bool, &mut Window, &mut gpui::App) + 'static),
     action: impl Fn(&mut Window) + 'static,
 ) -> gpui::AnyElement {
     let (hover_bg, hover_fg) = caption_hover_colors(close, theme);
@@ -555,7 +556,7 @@ fn linux_button(
         .rounded(px(layout::CONTROL_RADIUS))
         .cursor_pointer()
         .bg(fade_wash(hover_bg, hover))
-        .on_hover(hover_listener(id))
+        .on_hover(listener)
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {

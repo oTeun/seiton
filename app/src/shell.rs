@@ -499,7 +499,8 @@ impl Render for Shell {
         }
         let (sidebar_w, sidebar_moving) = self.sidebar_width.value(reduced);
         let (list_h, list_moving) = self.list_height.value(reduced);
-        if sidebar_moving || list_moving {
+        let sel_moving = self.tick_sidebar_selection(page, list_h, reduced);
+        if sidebar_moving || list_moving || sel_moving {
             window.request_animation_frame();
         }
         self.sidebar_list_height = list_h;

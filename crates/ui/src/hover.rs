@@ -45,16 +45,20 @@ impl HoverFades {
     }
 }
 
-/// The `on_hover` listener for the element keyed `key`.
+/// The `on_hover` listener for the element keyed `key`. Call from the owning view's render:
+/// a hover change redraws only that view, not the whole window (a `refresh` would also
+/// throw away every cached view, the sidebar and Torrents included).
 pub fn hover_listener(
     key: impl Into<SharedString>,
+    window: &Window,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     let key = key.into();
-    move |hovered, window, cx| {
+    let view = window.current_view();
+    move |hovered, _window, cx| {
         let reduced = cx.reduce_motion();
         cx.default_global::<HoverFades>()
             .set(key.clone(), *hovered, reduced);
-        window.refresh();
+        cx.notify(view);
     }
 }
 

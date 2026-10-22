@@ -436,6 +436,14 @@ Landed with UX.md in one PR. Differences from the catalogue above:
 - **G2 card size**: three steps (small, medium, large) that snap per wheel notch or 20 % of a
   pinch, without a live scale preview.
 - **G5 marquee**: no auto-scroll when the rectangle reaches the list's edge.
+- **4.1 card reveals** (Play pill, checkbox, steppers, New) pop on hover again. A fade
+  re-renders the whole page every frame for each card the pointer crosses, which made sweeping
+  over a grid stutter. Hover fades stay on buttons, menu rows and episode cards, and a hover
+  change redraws only its own view instead of the whole window.
+- **4.8 warm handoff** waits 160 ms instead of opening at once, so sweeping across a grid
+  doesn't open a preview on every card it crosses.
+- **4.4 sidebar indicator** is driven from the Shell's render, like the sidebar width, so a
+  slide can't stop between two rows.
 - **Not done:** menus opening from their anchor side (4.2), the sliding highlight in selects
   and the palette (4.2), grouped table headers collapsing (4.11), and the torrent row fades and
   column drop indicator (4.12).

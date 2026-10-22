@@ -92,10 +92,6 @@ pub struct AnimeCardModel {
     pub waiting: bool,
     /// 0..1: the progress number shows the accent right after an edit (MOTION.md 4.7).
     pub flash: f32,
-    /// 0..1: the eased hover of the card, which fades its reveals in and out (MOTION.md
-    /// 4.1), and the [`crate::hover::HoverFades`] key it reports to.
-    pub hover: f32,
-    pub hover_key: SharedString,
     pub state: ItemState,
     /// Cover width; the card is as wide.
     pub width: f32,
@@ -303,7 +299,7 @@ fn item_id(key: &'static str, id: AnimeId) -> ElementId {
 
 /// Show the hover preview built by `preview` (#110) beside `el` (UX.md N5): right of it,
 /// or left when there is no room, aligned to its top; never over it. Moving from one item
-/// to the next while a preview shows opens the next one at once (MOTION.md 4.8).
+/// to the next while a preview shows opens the next one after a short pause (MOTION.md 4.8).
 pub fn with_preview(el: Stateful<Div>, preview: Option<PreviewFn>) -> Stateful<Div> {
     let Some(build) = preview else {
         return el;
@@ -324,11 +320,17 @@ pub fn with_preview(el: Stateful<Div>, preview: Option<PreviewFn>) -> Stateful<D
         .inset_0(),
     )
     .tooltip(move |_, cx| preview_view(&build, at.get(), cx))
-    .when(warm, |el| el.tooltip_show_delay(Duration::from_millis(40)))
+    .when(warm, |el| {
+        el.tooltip_show_delay(Duration::from_millis(WARM_DELAY_MS))
+    })
 }
 
-/// How long after a preview was last drawn the next one opens without the delay.
+/// How long after a preview was last drawn the next one opens with the short delay.
 const WARM_MS: u64 = 450;
+/// The short delay: long enough that sweeping the pointer across a grid does not open (and
+/// redraw the window for) a preview on every card it crosses, short enough to feel instant
+/// when you stop on one.
+const WARM_DELAY_MS: u64 = 160;
 /// Gap between an item and its preview.
 const PREVIEW_GAP: f32 = 10.0;
 const PREVIEW_W: f32 = 280.0;
@@ -409,7 +411,8 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                                 .flex_row()
                                 .flex_none()
                                 .gap(px(2.0))
-                                .opacity(m.hover)
+                                .opacity(0.0)
+                                .group_hover(group.clone(), |s| s.opacity(1.0))
                                 .child(steps),
                         )
                     }),
@@ -433,7 +436,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
             .text_color(theme.on_accent)
             .text_size(ui_size(layout::TEXT_TINY))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .opacity(1.0 - m.hover)
+            .group_hover(group.clone(), |s| s.opacity(0.0))
             .child("New")
     });
     // LIST-12: the Play pill shows on hover wherever the next episode is on disk.
@@ -444,7 +447,8 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
             .left(px(6.0))
             .rounded_full()
             .bg(theme.float_bg())
-            .opacity(m.hover)
+            .opacity(0.0)
+            .group_hover(group.clone(), |s| s.opacity(1.0))
             .child(p)
     });
     let check = slots.check.map(|c| {
@@ -452,7 +456,8 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
             .absolute()
             .top(px(8.0))
             .right(px(8.0))
-            .opacity(if m.state.selecting { 1.0 } else { m.hover })
+            .opacity(if m.state.selecting { 1.0 } else { 0.0 })
+            .group_hover(group.clone(), |s| s.opacity(1.0))
             .child(c)
     });
     let cover = poster(theme, item_id("poster", m.id), m.poster.clone(), w)
@@ -492,7 +497,6 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
     let card = div()
         .id(item_id(m.key, m.id))
         .group(group)
-        .on_hover(crate::hover::hover_listener(m.hover_key.clone()))
         .relative()
         .w(px(w))
         .flex_none()

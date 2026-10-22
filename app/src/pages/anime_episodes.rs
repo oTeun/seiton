@@ -426,7 +426,7 @@ impl Shell {
             let card = div()
                 .id(("anime-ep-card", n as usize))
                 .min_w_0()
-                .on_hover(hover_listener(key))
+                .on_hover(hover_listener(key, window))
                 // No tooltip over the open menu.
                 .when(menu_closed, |el| el.tooltip(text_tooltip(tip)))
                 .on_click(cx.listener(move |this, _, window, cx| {

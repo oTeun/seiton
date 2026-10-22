@@ -23,6 +23,7 @@ pub mod motion;
 pub mod palette;
 pub mod poster;
 pub mod scroll;
+pub mod slider;
 pub mod tabs;
 pub mod theme;
 pub mod toggle;

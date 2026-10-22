@@ -11,11 +11,10 @@ use crate::theme::{Theme, layout};
 /// Wrap a floating card so its whole subtree paints inside one scene layer with
 /// a backdrop blur painted first. One layer keeps the blur/content order
 /// structural: a hover repaint elsewhere can never slip a border under the blur.
-/// `corner_radius` must match the card's own rounding.
+/// `corner_radius` must match the card's own rounding; the blur is the theme's.
 pub fn frosted(corner_radius: f32, child: impl IntoElement) -> Frosted {
     Frosted {
         corner_radius,
-        blur_radius: layout::MENU_BLUR,
         child: child.into_any_element(),
     }
 }
@@ -23,7 +22,6 @@ pub fn frosted(corner_radius: f32, child: impl IntoElement) -> Frosted {
 /// See [`frosted`].
 pub struct Frosted {
     corner_radius: f32,
-    blur_radius: f32,
     child: AnyElement,
 }
 
@@ -71,13 +69,11 @@ impl Element for Frosted {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if Theme::of(cx).is_frost() {
+        let theme = Theme::of(cx);
+        if theme.is_frost() {
+            let blur = theme.blur_radius();
             window.paint_layer(bounds, |window| {
-                window.paint_backdrop_blur(
-                    bounds,
-                    Corners::all(px(self.corner_radius)),
-                    px(self.blur_radius),
-                );
+                window.paint_backdrop_blur(bounds, Corners::all(px(self.corner_radius)), px(blur));
                 self.child.paint(window, cx);
             });
         } else {

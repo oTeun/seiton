@@ -57,7 +57,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-14 [CORE] [done] Formatting rules: list status names, airing status, type, "Winter 2024", durations "Nm", relative times, episode ranges, HTML synopsis stripping.
 - UI-15 [CORE] [done] Third-party notices: Geist OFL, Solar CC BY attribution, Apache (gpui), MIT (Symbols) — licence compliance.
 - UI-16 [LATER] [done] Light theme + follow OS appearance (Appearance::from_window) — brief is dark-first. Light is a dimmed paper palette (no pure white) with a background tint (Paper default, Grey, or an accent hue; #138).
-- UI-17 [LATER] [done] Accent presets (Zeron indigo, Orange, Amber, Green, Cyan, Blue, Pink) and Frosted/Opaque preference — theming polish. Tones are in-gamut oklch with contrast-checked text and fill (on_accent) per appearance (#138).
+- UI-17 [LATER] [done] Accent presets (Zeron indigo, Orange, Amber, Green, Cyan, Blue, Pink) and Frosted/Opaque preference — theming polish. Tones are in-gamut oklch with contrast-checked text and fill (on_accent) per appearance (#138). The theme is a recipe (`ThemeSpec`, #159): any accent colour (hue + vividness), light and dark tints (preset or any hue + strength), dark depth (OLED black to charcoal), glass transparency and blur, and a wallpaper under the glass (blur, dim). Text and accent tones are solved for their contrast targets on every plane, so no combination is unreadable.
 - UI-18 [LATER] [done] User font choice (System UI or installed family) and UI base size (12-20) — polish.
 - UI-19 [LATER] [done] Reduced-motion option (System/On/Off), pause animations when backgrounded — accessibility polish.
 - UI-20 [LATER] [done] Command palette (Ctrl/Cmd-K): jump to anime/page/action — ZER feature; not in Taiga.
@@ -318,7 +318,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-ACC-02 [CORE] [done] Enable automatic synchronization; sync at startup.
 - SET-ACC-03 [SKIP] Service selector plus Kitsu (email, username, password, tokens) and MAL (username, tokens) groups.
 - SET-APP-01 [CORE] [done] Title language (Romaji default / English / Native).
-- SET-APP-02 [LATER] [done] Appearance: colour scheme (System/Light/Dark), accent, background tint, surface, font — maps UI-16..19.
+- SET-APP-02 [LATER] [done] Appearance: colour scheme (System/Light/Dark), accent (preset or custom), light and dark backgrounds, dark depth, surface with transparency and blur, wallpaper, font — maps UI-16..19.
 - SET-APP-03 [SKIP] List actions: double-click and middle-click (nothing, edit, open folder, play next, info, page) — removed with the shared click rules (Decisions 14, #104).
 - SET-APP-04 [LATER] [done] List appearance: highlight next-episode-available, float highlighted on top; progress shows aired estimate and library-available.
 - SET-APP-05 [CORE] [done] Tray: close-to-tray, minimize-to-tray, start minimized (SHELL-07/08).

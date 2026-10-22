@@ -371,9 +371,11 @@ pub enum AccentPreset {
     Cyan,
     Blue,
     Pink,
+    /// Any colour: [`AppearanceSettings::custom_accent`].
+    Custom,
 }
 
-/// Paper tone of the light theme (#138); dark mode ignores it.
+/// Background tone of the light or dark theme (#138).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundTint {
@@ -388,6 +390,62 @@ pub enum BackgroundTint {
     Cyan,
     Blue,
     Pink,
+    /// Any hue and strength: [`AppearanceSettings::custom_light_tint`] or
+    /// [`AppearanceSettings::custom_dark_tint`].
+    Custom,
+}
+
+/// A user-picked colour for a custom accent or tint (UI-17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomColor {
+    /// Hue in degrees, 0-359.
+    pub hue: u16,
+    /// Percent, 0-100: an accent's vividness or a tint's strength.
+    pub strength: u8,
+}
+
+impl Default for CustomColor {
+    fn default() -> Self {
+        Self {
+            hue: 277,
+            strength: 50,
+        }
+    }
+}
+
+impl CustomColor {
+    pub fn hue(&self) -> u16 {
+        self.hue % 360
+    }
+
+    /// Strength as 0..1.
+    pub fn fraction(&self) -> f32 {
+        f32::from(self.strength.min(100)) / 100.0
+    }
+}
+
+/// An image painted under the frosted glass (UI-17). The file is a copy in the data
+/// folder's `wallpaper` directory, so moving or deleting the original keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WallpaperSettings {
+    /// File name inside the wallpaper directory; empty = no wallpaper.
+    pub file: String,
+    /// Percent, 0-100.
+    pub blur: u8,
+    /// How much of the shell tone veils it, percent 0-100.
+    pub dim: u8,
+}
+
+impl Default for WallpaperSettings {
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            blur: 40,
+            dim: 35,
+        }
+    }
 }
 
 /// Window and popover material (UI-17).
@@ -415,9 +473,23 @@ pub enum ReducedMotion {
 pub struct AppearanceSettings {
     pub color_scheme: ColorScheme,
     pub accent: AccentPreset,
+    /// Used when `accent` is [`AccentPreset::Custom`].
+    pub custom_accent: CustomColor,
     /// Light-theme paper tone (#138).
     pub background_tint: BackgroundTint,
+    pub custom_light_tint: CustomColor,
+    /// Dark-theme tone; Grey is Zeron's neutral greys.
+    pub dark_tint: BackgroundTint,
+    pub custom_dark_tint: CustomColor,
+    /// Dark-theme depth, percent: 0 is OLED black, 50 Zeron, 100 soft charcoal.
+    pub dark_depth: u8,
     pub surface: SurfaceStyle,
+    /// Frosted see-through, percent of [`AppearanceSettings::MAX_TRANSPARENCY`]'s range;
+    /// 60 is the designed default.
+    pub transparency: u8,
+    /// Backdrop blur of floating cards in px, 0-40.
+    pub frost_blur: u8,
+    pub wallpaper: WallpaperSettings,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
     /// UI base size in px (rem), 12-20; 16 is the design size (UI-18).
@@ -438,8 +510,19 @@ impl Default for AppearanceSettings {
         Self {
             color_scheme: ColorScheme::Dark,
             accent: AccentPreset::Zeron,
+            custom_accent: CustomColor {
+                hue: 277,
+                strength: 80,
+            },
             background_tint: BackgroundTint::Paper,
+            custom_light_tint: CustomColor::default(),
+            dark_tint: BackgroundTint::Grey,
+            custom_dark_tint: CustomColor::default(),
+            dark_depth: 50,
             surface: SurfaceStyle::Frosted,
+            transparency: 60,
+            frost_blur: 16,
+            wallpaper: WallpaperSettings::default(),
             font_family: String::new(),
             font_size: 16,
             reduced_motion: ReducedMotion::System,
@@ -517,6 +600,24 @@ impl AppearanceSettings {
     pub fn font_size(&self) -> u8 {
         self.font_size
             .clamp(Self::MIN_FONT_SIZE, Self::MAX_FONT_SIZE)
+    }
+
+    /// The see-through multiplier at 100 % transparency.
+    pub const MAX_TRANSPARENCY: f32 = 2.5;
+    pub const MAX_FROST_BLUR: u8 = 40;
+
+    /// Frosted see-through multiplier, 0 (opaque glass) to [`Self::MAX_TRANSPARENCY`].
+    pub fn see_through(&self) -> f32 {
+        f32::from(self.transparency.min(100)) * Self::MAX_TRANSPARENCY / 100.0
+    }
+
+    /// Dark depth as 0..1.
+    pub fn dark_depth(&self) -> f32 {
+        f32::from(self.dark_depth.min(100)) / 100.0
+    }
+
+    pub fn frost_blur(&self) -> f32 {
+        f32::from(self.frost_blur.min(Self::MAX_FROST_BLUR))
     }
 }
 
@@ -814,6 +915,33 @@ mod appearance_tests {
         assert!(json.contains("\"background_tint\":\"cyan\""));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn theme_knobs_round_trip_and_clamp() {
+        let mut s = Settings::default();
+        s.appearance.accent = AccentPreset::Custom;
+        s.appearance.custom_accent = CustomColor {
+            hue: 400,
+            strength: 250,
+        };
+        s.appearance.dark_tint = BackgroundTint::Custom;
+        s.appearance.transparency = 100;
+        s.appearance.wallpaper.file = "wallpaper.png".into();
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"accent\":\"custom\""));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+        let a = &back.appearance;
+        assert_eq!(a.custom_accent.hue(), 40);
+        assert_eq!(a.custom_accent.fraction(), 1.0);
+        assert_eq!(a.see_through(), AppearanceSettings::MAX_TRANSPARENCY);
+        // The defaults reproduce the designed theme.
+        let d = AppearanceSettings::default();
+        assert_eq!(d.see_through(), 1.5);
+        assert_eq!(d.dark_depth(), 0.5);
+        assert_eq!(d.dark_tint, BackgroundTint::Grey);
+        assert!(d.wallpaper.file.is_empty());
     }
 
     #[test]

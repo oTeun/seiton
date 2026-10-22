@@ -1,17 +1,25 @@
 //! Appearance preferences applied live (UI-16..19, SET-APP-02): colour scheme
-//! (System/Light/Dark), accent preset, light-theme tint, frosted/opaque surfaces, UI font and base size,
-//! and reduced motion (System/On/Off, paused while the window is in the background).
+//! (System/Light/Dark), accent (preset or any colour), light and dark tints, dark depth,
+//! frosted/opaque surfaces with their transparency and blur, the wallpaper, UI font and
+//! base size, and reduced motion (System/On/Off, paused while the window is in the
+//! background).
 //!
 //! The persisted choice lives in `settings.appearance`; this module keeps a global with
-//! that choice plus what the OS last reported, and re-installs the theme, typography
-//! and gpui's reduce-motion flag whenever either side changes.
+//! that choice plus what the OS last reported, turns it into a [`ThemeSpec`] and
+//! re-installs the theme, typography and gpui's reduce-motion flag whenever either side
+//! changes.
+
+use std::path::PathBuf;
 
 use gpui::{App, Entity, Global, Window};
 use seiton_store::settings::{
-    AccentPreset, AppearanceSettings, BackgroundTint, ColorScheme, ReducedMotion, SurfaceStyle,
+    AccentPreset, AppearanceSettings, BackgroundTint, ColorScheme, CustomColor, ReducedMotion,
+    SurfaceStyle,
 };
 use seiton_ui::motion::{ReduceMotion, resolve_reduced_motion};
-use seiton_ui::theme::{AccentColor, Appearance, Surface, Theme, Tint};
+use seiton_ui::theme::{
+    Accent, AccentColor, Appearance, Surface, Theme, ThemeSpec, Tint, TintColor,
+};
 use seiton_ui::typography::Typography;
 
 use crate::state::AppState;
@@ -25,8 +33,24 @@ pub fn resolve(scheme: ColorScheme, system: Appearance) -> Appearance {
     }
 }
 
-pub fn accent(preset: AccentPreset) -> AccentColor {
-    match preset {
+/// The theme recipe for these preferences. `wallpaper`: the wallpaper image has loaded.
+pub fn spec(prefs: &AppearanceSettings, system: Appearance, wallpaper: bool) -> ThemeSpec {
+    ThemeSpec {
+        appearance: resolve(prefs.color_scheme, system),
+        accent: accent(prefs.accent, prefs.custom_accent),
+        light_tint: tint(prefs.background_tint, prefs.custom_light_tint),
+        dark_tint: tint(prefs.dark_tint, prefs.custom_dark_tint),
+        dark_depth: prefs.dark_depth(),
+        surface: surface(prefs.surface),
+        see_through: prefs.see_through(),
+        blur: prefs.frost_blur(),
+        wallpaper_dim: wallpaper.then(|| f32::from(prefs.wallpaper.dim.min(100)) / 100.0),
+    }
+}
+
+/// The preset's palette accent; `None` for Custom.
+pub fn accent_color(preset: AccentPreset) -> Option<AccentColor> {
+    Some(match preset {
         AccentPreset::Zeron => AccentColor::Zeron,
         AccentPreset::Orange => AccentColor::Orange,
         AccentPreset::Amber => AccentColor::Amber,
@@ -34,11 +58,23 @@ pub fn accent(preset: AccentPreset) -> AccentColor {
         AccentPreset::Cyan => AccentColor::Cyan,
         AccentPreset::Blue => AccentColor::Blue,
         AccentPreset::Pink => AccentColor::Pink,
+        AccentPreset::Custom => return None,
+    })
+}
+
+pub fn accent(preset: AccentPreset, custom: CustomColor) -> Accent {
+    match accent_color(preset) {
+        Some(color) => Accent::Preset(color),
+        None => Accent::Custom {
+            hue: f32::from(custom.hue()),
+            vividness: custom.fraction(),
+        },
     }
 }
 
-pub fn tint(tint: BackgroundTint) -> Tint {
-    match tint {
+/// The preset's palette tint; `None` for Custom.
+pub fn tint_preset(tint: BackgroundTint) -> Option<Tint> {
+    Some(match tint {
         BackgroundTint::Paper => Tint::Paper,
         BackgroundTint::Grey => Tint::Grey,
         BackgroundTint::Indigo => Tint::Indigo,
@@ -48,6 +84,17 @@ pub fn tint(tint: BackgroundTint) -> Tint {
         BackgroundTint::Cyan => Tint::Cyan,
         BackgroundTint::Blue => Tint::Blue,
         BackgroundTint::Pink => Tint::Pink,
+        BackgroundTint::Custom => return None,
+    })
+}
+
+pub fn tint(tint: BackgroundTint, custom: CustomColor) -> TintColor {
+    match tint_preset(tint) {
+        Some(preset) => preset.color(),
+        None => TintColor {
+            hue: f32::from(custom.hue()),
+            strength: custom.fraction(),
+        },
     }
 }
 
@@ -79,19 +126,28 @@ struct AppearanceState {
     system: Appearance,
     system_reduces_motion: bool,
     window_active: bool,
+    /// Where the wallpaper copy lives (`DataDirs::wallpaper_dir`).
+    wallpaper_dir: PathBuf,
 }
 
 impl Global for AppearanceState {}
 
 /// Install the user's palette, typography and motion before the first window opens.
-pub fn init(prefs: &AppearanceSettings, cx: &mut App) {
+pub fn init(prefs: &AppearanceSettings, wallpaper_dir: PathBuf, cx: &mut App) {
     cx.set_global(AppearanceState {
         prefs: prefs.clone(),
         system: Appearance::from_window(cx.window_appearance()),
         system_reduces_motion: seiton_platform::accessibility::system_reduces_motion(),
         window_active: true,
+        wallpaper_dir,
     });
-    apply(cx);
+    apply(cx, true);
+}
+
+/// The wallpaper directory (for importing a new image).
+pub fn wallpaper_dir(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<AppearanceState>()
+        .map(|s| s.wallpaper_dir.clone())
 }
 
 /// The OS appearance as last reported.
@@ -122,7 +178,7 @@ fn set_system(system: Appearance, cx: &mut App) {
     };
     if state.system != system {
         cx.global_mut::<AppearanceState>().system = system;
-        apply(cx);
+        apply(cx, false);
     }
 }
 
@@ -142,42 +198,70 @@ pub fn window_activation_changed(active: bool, cx: &mut App) {
 
 /// Change the persisted preferences, save `settings.json` and apply live.
 pub fn update(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppearanceSettings)) {
+    change(state, cx, f, true);
+}
+
+/// Change the preferences and apply them live without saving (a slider being dragged);
+/// [`update`] persists them when it is let go. The wallpaper is not
+/// re-decoded until then either.
+pub fn preview(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppearanceSettings)) {
+    change(state, cx, f, false);
+}
+
+fn change(
+    state: &Entity<AppState>,
+    cx: &mut App,
+    f: impl FnOnce(&mut AppearanceSettings),
+    save: bool,
+) {
     let prefs = state.update(cx, |s, cx| {
         f(&mut s.settings.appearance);
-        s.save_settings();
+        if save {
+            s.save_settings();
+        }
         cx.notify();
         s.settings.appearance.clone()
     });
-    if let Some(st) = cx.try_global::<AppearanceState>()
-        && st.prefs == prefs
-    {
+    if !cx.has_global::<AppearanceState>() {
         return;
     }
-    if cx.has_global::<AppearanceState>() {
-        cx.global_mut::<AppearanceState>().prefs = prefs;
-        apply(cx);
+    let same = cx.global::<AppearanceState>().prefs == prefs;
+    cx.global_mut::<AppearanceState>().prefs = prefs;
+    if !same || save {
+        apply(cx, save);
     }
 }
 
-fn apply(cx: &mut App) {
+/// Re-apply the theme after something outside the preferences changed (the wallpaper
+/// image landed or went away).
+pub fn refresh(cx: &mut App) {
+    apply(cx, false);
+    cx.refresh_windows();
+}
+
+/// Install the theme, typography and motion for the current preferences. With
+/// `sync_wallpaper` the wallpaper is (re)loaded too if its file or blur changed.
+fn apply(cx: &mut App, sync_wallpaper: bool) {
     let Some(state) = cx.try_global::<AppearanceState>() else {
         return;
     };
-    let wanted = (
-        resolve(state.prefs.color_scheme, state.system),
-        accent(state.prefs.accent),
-        surface(state.prefs.surface),
-        tint(state.prefs.background_tint),
+    let wanted = spec(
+        &state.prefs,
+        state.system,
+        crate::wallpaper::is_loaded(cx) && !state.prefs.wallpaper.file.is_empty(),
     );
     let typography = Typography::new(&state.prefs.font_family, f32::from(state.prefs.font_size()));
+    let wallpaper =
+        sync_wallpaper.then(|| (state.prefs.wallpaper.clone(), state.wallpaper_dir.clone()));
     let mut changed = false;
     let current = cx
         .try_global::<Theme>()
-        .map(|t| (t.appearance, t.accent_color, t.surface_style, t.tint));
-    if current != Some(wanted) {
-        let old_surface = current.map(|c| c.2);
-        Theme::new(wanted.0, wanted.1, wanted.2, wanted.3).install(cx);
-        if old_surface != Some(wanted.2) {
+        .map(|t| (t.spec, t.window_background()));
+    if current.map(|c| c.0) != Some(wanted) {
+        let theme = Theme::from_spec(wanted);
+        let background = theme.window_background();
+        theme.install(cx);
+        if current.map(|c| c.1) != Some(background) {
             reapply_window_background(cx);
         }
         changed = true;
@@ -190,6 +274,9 @@ fn apply(cx: &mut App) {
         cx.refresh_windows();
     }
     apply_motion(cx);
+    if let Some((prefs, dir)) = wallpaper {
+        crate::wallpaper::sync(&prefs, &dir, cx);
+    }
 }
 
 fn apply_motion(cx: &mut App) {
@@ -247,8 +334,19 @@ mod tests {
             AccentPreset::Blue,
             AccentPreset::Pink,
         ];
-        let mapped: Vec<AccentColor> = presets.iter().map(|p| accent(*p)).collect();
+        let mapped: Vec<AccentColor> = presets.iter().filter_map(|p| accent_color(*p)).collect();
         assert_eq!(mapped, AccentColor::ALL);
+        let custom = CustomColor {
+            hue: 120,
+            strength: 40,
+        };
+        assert_eq!(
+            accent(AccentPreset::Custom, custom),
+            Accent::Custom {
+                hue: 120.0,
+                vividness: 0.4
+            }
+        );
     }
 
     #[test]
@@ -264,8 +362,25 @@ mod tests {
             BackgroundTint::Blue,
             BackgroundTint::Pink,
         ];
-        let mapped: Vec<Tint> = tints.iter().map(|t| tint(*t)).collect();
+        let mapped: Vec<Tint> = tints.iter().filter_map(|t| tint_preset(*t)).collect();
         assert_eq!(mapped, Tint::ALL);
-        assert_eq!(tint(BackgroundTint::default()), Tint::default());
+        assert_eq!(
+            tint_preset(BackgroundTint::default()),
+            Some(Tint::default())
+        );
+        assert_eq!(tint_preset(BackgroundTint::Custom), None);
+    }
+
+    #[test]
+    fn default_preferences_are_the_default_theme() {
+        let prefs = AppearanceSettings::default();
+        assert_eq!(
+            spec(&prefs, Appearance::Light, false),
+            ThemeSpec::default(),
+            "dark scheme ignores the OS"
+        );
+        // A wallpaper only counts once it has loaded.
+        assert_eq!(spec(&prefs, Appearance::Dark, false).wallpaper_dim, None);
+        assert!(spec(&prefs, Appearance::Dark, true).wallpaper_dim.is_some());
     }
 }

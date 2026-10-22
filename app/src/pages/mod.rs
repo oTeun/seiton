@@ -68,6 +68,8 @@ pub struct PageState {
     pub library_settings: settings::LibraryForm,
     /// Settings > Appearance font picker (UI-18).
     pub fonts: settings::FontPicker,
+    /// Settings > Appearance sliders (UI-17).
+    pub theme_sliders: settings::ThemeSliders,
     /// Settings > Shortcuts recording state (UI-21).
     pub shortcuts: settings::ShortcutsState,
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
@@ -104,6 +106,7 @@ impl PageState {
             play: Default::default(),
             library_settings: settings::LibraryForm::new(window, cx),
             fonts: Default::default(),
+            theme_sliders: Default::default(),
             shortcuts: Default::default(),
             history_remove: None,
             tor_settings: settings::TorSettingsForm::new(window, cx),

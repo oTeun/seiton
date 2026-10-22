@@ -33,7 +33,7 @@ use seiton_ui::tabs::{tab, tab_bar};
 use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
-pub(crate) use appearance::FontPicker;
+pub(crate) use appearance::{FontPicker, ThemeSliders};
 pub(crate) use fields::{bind, bind_text_area};
 use kit::{Section, matches, search_words};
 pub(crate) use kit::{segmented, setting_row, settings_card};
@@ -99,7 +99,7 @@ impl SettingsPage {
         match self {
             SettingsPage::General => "Titles, startup, the tray and notifications.",
             SettingsPage::Account => "Your AniList account and how changes are sent to it.",
-            SettingsPage::Appearance => "Theme, colour, text size and motion.",
+            SettingsPage::Appearance => "Theme, colours, glass, wallpaper, text size and motion.",
             SettingsPage::List => "What clicks do and what the list shows.",
             SettingsPage::Library => "Where your episodes are and how Seiton finds them.",
             SettingsPage::Playback => "mpv, and how watching updates your list.",

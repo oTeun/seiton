@@ -1,20 +1,27 @@
-//! Settings > Appearance (SET-APP-02, UI-16..19): colour scheme, accent, light tint, surface, UI
-//! font and size, reduced motion. Every change applies live through
-//! `crate::appearance::update`.
+//! Settings > Appearance (SET-APP-02, UI-16..19): colour scheme, accent (preset or any
+//! colour), light and dark backgrounds, dark depth, surfaces with their transparency and
+//! blur, the wallpaper, UI font and size, reduced motion. Every change applies live
+//! through `crate::appearance::update`; sliders preview while dragged and save on release.
+
+use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, PathPromptOptions, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
 use seiton_store::settings::{
-    AccentPreset, AppearanceSettings, BackgroundTint, ColorScheme, ReducedMotion, SurfaceStyle,
+    AccentPreset, AppearanceSettings, BackgroundTint, ColorScheme, CustomColor, ReducedMotion,
+    SurfaceStyle,
 };
+use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
-use seiton_ui::theme::{Appearance, Theme, grey, hairline, layout};
+use seiton_ui::slider::{SliderEvent, SliderFill, SliderState, slider};
+use seiton_ui::theme::{Appearance, Theme, TintColor, hairline, layout, vivid};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
 
@@ -30,6 +37,101 @@ pub struct FontPicker {
     pub families: Vec<String>,
 }
 
+/// The appearance sliders' states, made the first time each is shown.
+#[derive(Default)]
+pub struct ThemeSliders {
+    states: HashMap<&'static str, Entity<SliderState>>,
+    subscriptions: Vec<Subscription>,
+}
+
+/// One slider-driven appearance number: its range and how it maps onto the settings.
+#[derive(Clone, Copy)]
+struct Knob {
+    key: &'static str,
+    max: f32,
+    get: fn(&AppearanceSettings) -> f32,
+    set: fn(&mut AppearanceSettings, f32),
+}
+
+/// Slider values are whole numbers from 0 to `max`.
+fn whole(v: f32, max: f32) -> f32 {
+    v.round().clamp(0.0, max)
+}
+
+const ACCENT_HUE: Knob = Knob {
+    key: "accent-hue",
+    max: 359.0,
+    get: |a| f32::from(a.custom_accent.hue()),
+    set: |a, v| a.custom_accent.hue = whole(v, 359.0) as u16,
+};
+const ACCENT_VIVIDNESS: Knob = Knob {
+    key: "accent-vividness",
+    max: 100.0,
+    get: |a| f32::from(a.custom_accent.strength.min(100)),
+    set: |a, v| a.custom_accent.strength = whole(v, 100.0) as u8,
+};
+const LIGHT_HUE: Knob = Knob {
+    key: "light-tint-hue",
+    max: 359.0,
+    get: |a| f32::from(a.custom_light_tint.hue()),
+    set: |a, v| a.custom_light_tint.hue = whole(v, 359.0) as u16,
+};
+const LIGHT_STRENGTH: Knob = Knob {
+    key: "light-tint-strength",
+    max: 100.0,
+    get: |a| f32::from(a.custom_light_tint.strength.min(100)),
+    set: |a, v| a.custom_light_tint.strength = whole(v, 100.0) as u8,
+};
+const DARK_HUE: Knob = Knob {
+    key: "dark-tint-hue",
+    max: 359.0,
+    get: |a| f32::from(a.custom_dark_tint.hue()),
+    set: |a, v| a.custom_dark_tint.hue = whole(v, 359.0) as u16,
+};
+const DARK_STRENGTH: Knob = Knob {
+    key: "dark-tint-strength",
+    max: 100.0,
+    get: |a| f32::from(a.custom_dark_tint.strength.min(100)),
+    set: |a, v| a.custom_dark_tint.strength = whole(v, 100.0) as u8,
+};
+const DARK_DEPTH: Knob = Knob {
+    key: "dark-depth",
+    max: 100.0,
+    get: |a| f32::from(a.dark_depth.min(100)),
+    set: |a, v| a.dark_depth = whole(v, 100.0) as u8,
+};
+const TRANSPARENCY: Knob = Knob {
+    key: "transparency",
+    max: 100.0,
+    get: |a| f32::from(a.transparency.min(100)),
+    set: |a, v| a.transparency = whole(v, 100.0) as u8,
+};
+const FROST_BLUR: Knob = Knob {
+    key: "frost-blur",
+    max: AppearanceSettings::MAX_FROST_BLUR as f32,
+    get: |a| a.frost_blur(),
+    set: |a, v| a.frost_blur = whole(v, f32::from(AppearanceSettings::MAX_FROST_BLUR)) as u8,
+};
+const WALLPAPER_BLUR: Knob = Knob {
+    key: "wallpaper-blur",
+    max: 100.0,
+    get: |a| f32::from(a.wallpaper.blur.min(100)),
+    set: |a, v| a.wallpaper.blur = whole(v, 100.0) as u8,
+};
+const WALLPAPER_DIM: Knob = Knob {
+    key: "wallpaper-dim",
+    max: 100.0,
+    get: |a| f32::from(a.wallpaper.dim.min(100)),
+    set: |a, v| a.wallpaper.dim = whole(v, 100.0) as u8,
+};
+
+/// Colours around the hue wheel at `vividness`, for hue slider strips.
+fn hue_strip(l: f32, vividness: f32) -> Vec<Hsla> {
+    (0..=12)
+        .map(|i| vivid(l, vividness, i as f32 * 30.0))
+        .collect()
+}
+
 const ACCENTS: [AccentPreset; 7] = [
     AccentPreset::Zeron,
     AccentPreset::Orange,
@@ -40,7 +142,7 @@ const ACCENTS: [AccentPreset; 7] = [
     AccentPreset::Pink,
 ];
 
-const TINTS: [BackgroundTint; 9] = [
+const TINTS: [BackgroundTint; 10] = [
     BackgroundTint::Paper,
     BackgroundTint::Grey,
     BackgroundTint::Indigo,
@@ -50,6 +152,7 @@ const TINTS: [BackgroundTint; 9] = [
     BackgroundTint::Cyan,
     BackgroundTint::Blue,
     BackgroundTint::Pink,
+    BackgroundTint::Custom,
 ];
 
 impl Shell {
@@ -201,90 +304,238 @@ impl Shell {
             .into_any_element()
     }
 
+    /// One round swatch; `selected` rings it in the text colour.
+    fn swatch(
+        theme: &Theme,
+        id: String,
+        label: &'static str,
+        color: Hsla,
+        selected: bool,
+    ) -> gpui::Stateful<Div> {
+        div()
+            .id(ElementId::from(SharedString::from(id)))
+            .size(px(22.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .border_2()
+            .border_color(if selected {
+                theme.text
+            } else {
+                gpui::transparent_black()
+            })
+            .tooltip(seiton_ui::dialog::text_tooltip(label))
+            .child(
+                div()
+                    .size(px(14.0))
+                    .rounded_full()
+                    .bg(color)
+                    .border_1()
+                    .border_color(hairline(0.12)),
+            )
+    }
+
+    /// The accent presets plus Custom (any colour, tuned with the sliders below them).
     fn accent_swatches(
         &mut self,
         theme: &Theme,
         current: AccentPreset,
+        custom: CustomColor,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let presets = ACCENTS.into_iter().filter_map(|preset| {
+            let color = crate::appearance::accent_color(preset)?;
+            let (primary, _) = color.pair(theme.appearance);
+            Some(
+                Self::swatch(
+                    theme,
+                    format!("accent-{}", color.label()),
+                    color.label(),
+                    primary,
+                    preset == current,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_appearance(cx, |a| a.accent = preset);
+                })),
+            )
+        });
+        let custom_color = vivid(0.65, custom.fraction(), f32::from(custom.hue()));
+        let custom = Self::swatch(
+            theme,
+            "accent-custom".into(),
+            "Custom",
+            custom_color,
+            current == AccentPreset::Custom,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_appearance(cx, |a| a.accent = AccentPreset::Custom);
+        }));
         div()
             .flex()
             .flex_row()
             .gap(px(8.0))
-            .children(ACCENTS.into_iter().map(|preset| {
-                let color = crate::appearance::accent(preset);
-                let (primary, _) = color.pair(theme.appearance);
-                let selected = preset == current;
-                div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "accent-{}",
-                        color.label()
-                    ))))
-                    .size(px(22.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .border_2()
-                    .border_color(if selected {
-                        theme.text
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .tooltip(seiton_ui::dialog::text_tooltip(color.label()))
-                    .child(div().size(px(14.0)).rounded_full().bg(primary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_appearance(cx, |a| a.accent = preset);
-                    }))
-            }))
+            .children(presets)
+            .child(custom)
             .into_any_element()
     }
 
-    /// Light-theme paper tones (#138), one swatch each.
+    /// Background tones for one appearance (#138), one swatch each plus Custom.
     fn tint_swatches(
         &mut self,
         theme: &Theme,
+        dark: bool,
         current: BackgroundTint,
+        custom: CustomColor,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let paint = move |t: TintColor| if dark { t.dark_swatch() } else { t.swatch() };
+        let prefix = if dark { "dark-tint" } else { "tint" };
+        let set = move |a: &mut AppearanceSettings, v: BackgroundTint| {
+            if dark {
+                a.dark_tint = v;
+            } else {
+                a.background_tint = v;
+            }
+        };
+        let swatches = TINTS.into_iter().map(|preset| {
+            let (color, label) = match crate::appearance::tint_preset(preset) {
+                Some(tint) => (paint(tint.color()), tint.label()),
+                None => (paint(crate::appearance::tint(preset, custom)), "Custom"),
+            };
+            Self::swatch(
+                theme,
+                format!("{prefix}-{label}"),
+                label,
+                color,
+                preset == current,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_appearance(cx, |a| set(a, preset));
+            }))
+        });
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(8.0))
+            .children(swatches)
+            .into_any_element()
+    }
+
+    /// A slider bound to `knob`: previews while dragged, saves when let go, and follows
+    /// the settings when they change elsewhere (reset, another window).
+    fn knob_slider(
+        &mut self,
+        theme: &Theme,
+        knob: Knob,
+        fill: SliderFill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let value = (knob.get)(&self.state.read(cx).settings.appearance);
+        let state = match self.pages.theme_sliders.states.get(knob.key) {
+            Some(state) => state.clone(),
+            None => {
+                let state = cx.new(|_| {
+                    SliderState::new()
+                        .min(0.0)
+                        .max(knob.max)
+                        .step(1.0)
+                        .default_value(value)
+                });
+                let set = knob.set;
+                let sub = cx.subscribe(&state, move |this, _, ev: &SliderEvent, cx| {
+                    let app = this.state.clone();
+                    match ev {
+                        SliderEvent::Change(v) => {
+                            let v = v.end();
+                            crate::appearance::preview(&app, cx, |a| set(a, v));
+                        }
+                        SliderEvent::Release(v) => {
+                            let v = v.end();
+                            crate::appearance::update(&app, cx, |a| set(a, v));
+                        }
+                    }
+                });
+                let sliders = &mut self.pages.theme_sliders;
+                sliders.states.insert(knob.key, state.clone());
+                sliders.subscriptions.push(sub);
+                state
+            }
+        };
+        if state.read(cx).value().end() != value {
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
+        slider(theme, knob.key, &state, fill, 220.0, cx).into_any_element()
+    }
+
+    /// Pick an image, copy it into the data folder and show it under the glass.
+    fn choose_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = crate::appearance::wallpaper_dir(cx) else {
+            return;
+        };
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose Wallpaper".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(source) = paths.into_iter().next() else {
+                return;
+            };
+            let imported = cx
+                .background_spawn(async move { crate::wallpaper::import(&source, &dir) })
+                .await;
+            let _ = this.update(cx, |this, cx| match imported {
+                Ok(file) => this.set_appearance(cx, |a| a.wallpaper.file = file),
+                Err(e) => {
+                    tracing::warn!("wallpaper import failed: {e}");
+                    this.state.update(cx, |s, cx| {
+                        s.flash(format!("Could not use that wallpaper: {e}"), true);
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn remove_wallpaper(&mut self, cx: &mut Context<Self>) {
+        if let Some(dir) = crate::appearance::wallpaper_dir(cx) {
+            crate::wallpaper::clear(&dir);
+        }
+        self.set_appearance(cx, |a| a.wallpaper.file.clear());
+    }
+
+    /// The wallpaper row's control: Choose, and Remove while one is set.
+    fn wallpaper_control(
+        &mut self,
+        theme: &Theme,
+        set: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
             .flex()
             .flex_row()
             .gap(px(8.0))
-            .children(TINTS.into_iter().map(|preset| {
-                let tint = crate::appearance::tint(preset);
-                let selected = preset == current;
-                div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "tint-{}",
-                        tint.label()
-                    ))))
-                    .size(px(22.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .border_2()
-                    .border_color(if selected {
-                        theme.text
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .tooltip(seiton_ui::dialog::text_tooltip(tint.label()))
-                    .child(
-                        div()
-                            .size(px(14.0))
-                            .rounded_full()
-                            .bg(tint.swatch())
-                            .border_1()
-                            .border_color(hairline(0.12)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_appearance(cx, |a| a.background_tint = preset);
-                    }))
-            }))
+            .when(set, |el| {
+                el.child(
+                    btn_ghost(theme, "Remove")
+                        .id("wallpaper-remove")
+                        .on_click(cx.listener(|this, _, _, cx| this.remove_wallpaper(cx))),
+                )
+            })
+            .child(
+                btn_ghost(theme, if set { "Change..." } else { "Choose..." })
+                    .id("wallpaper-choose")
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_wallpaper(cx))),
+            )
             .into_any_element()
     }
 
@@ -376,10 +627,11 @@ impl Shell {
     pub(super) fn settings_appearance(
         &mut self,
         theme: &Theme,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         let a = self.state.read(cx).settings.appearance.clone();
+        let frosted = a.surface == SurfaceStyle::Frosted;
         let surface = self.appearance_segmented(
             theme,
             "surface",
@@ -459,11 +711,81 @@ impl Shell {
         } else {
             "System follows Windows' animation effects setting."
         };
-        let accents = self.accent_swatches(theme, a.accent, cx);
-        let tints = self.tint_swatches(theme, a.background_tint, cx);
+        let accents = self.accent_swatches(theme, a.accent, a.custom_accent, cx);
+        let light_tints =
+            self.tint_swatches(theme, false, a.background_tint, a.custom_light_tint, cx);
+        let dark_tints = self.tint_swatches(theme, true, a.dark_tint, a.custom_dark_tint, cx);
         let font = self.font_picker(theme, &a.font_family, cx);
+
+        // UI-17: the custom colours and the depth/glass knobs.
+        let accent_v = a.custom_accent.fraction();
+        let accent_hue = f32::from(a.custom_accent.hue());
+        let accent_hue_slider = self.knob_slider(
+            theme,
+            ACCENT_HUE,
+            SliderFill::Strip(hue_strip(0.65, accent_v.max(0.6))),
+            window,
+            cx,
+        );
+        let accent_vivid_slider = self.knob_slider(
+            theme,
+            ACCENT_VIVIDNESS,
+            SliderFill::Strip(vec![
+                vivid(0.65, 0.0, accent_hue),
+                vivid(0.65, 1.0, accent_hue),
+            ]),
+            window,
+            cx,
+        );
+        let tint_sliders = |this: &mut Self,
+                            dark: bool,
+                            custom: CustomColor,
+                            window: &mut Window,
+                            cx: &mut Context<Self>| {
+            let (hue_knob, strength_knob) = if dark {
+                (DARK_HUE, DARK_STRENGTH)
+            } else {
+                (LIGHT_HUE, LIGHT_STRENGTH)
+            };
+            let swatch = move |strength: f32, hue: f32| {
+                let t = TintColor { hue, strength };
+                if dark { t.dark_swatch() } else { t.swatch() }
+            };
+            let hue = f32::from(custom.hue());
+            let hues = (0..=12).map(|i| swatch(1.0, i as f32 * 30.0)).collect();
+            let hue_slider = this.knob_slider(theme, hue_knob, SliderFill::Strip(hues), window, cx);
+            let strength_slider = this.knob_slider(
+                theme,
+                strength_knob,
+                SliderFill::Strip(vec![swatch(0.0, hue), swatch(1.0, hue)]),
+                window,
+                cx,
+            );
+            (hue_slider, strength_slider)
+        };
+        let (light_hue, light_strength) =
+            tint_sliders(self, false, a.custom_light_tint, window, cx);
+        let (dark_hue, dark_strength) = tint_sliders(self, true, a.custom_dark_tint, window, cx);
+        let depth = self.knob_slider(
+            theme,
+            DARK_DEPTH,
+            SliderFill::Strip(vec![
+                seiton_ui::theme::grey(0),
+                seiton_ui::theme::neutral(0.37),
+            ]),
+            window,
+            cx,
+        );
+        let transparency = self.knob_slider(theme, TRANSPARENCY, SliderFill::Accent, window, cx);
+        let frost_blur = self.knob_slider(theme, FROST_BLUR, SliderFill::Accent, window, cx);
+
+        let custom_accent = a.accent == AccentPreset::Custom;
+        let custom_light = a.background_tint == BackgroundTint::Custom;
+        let custom_dark = a.dark_tint == BackgroundTint::Custom;
         let colours = Section::new("Colours")
-            .keywords("dark light mode tint paper background")
+            .keywords(
+                "dark light mode tint paper background custom colour color hue oled black depth",
+            )
             .row_el(
                 format!("Theme light dark system follow (currently {os})"),
                 self.theme_tiles(theme, a.color_scheme, os, cx),
@@ -471,20 +793,110 @@ impl Shell {
             .row(
                 theme,
                 "Accent colour",
-                "Highlights, selection and toggles.",
+                "Highlights, selection and toggles. Custom takes any colour.",
                 accents,
             )
+            .when(custom_accent, |s| {
+                s.sub(
+                    theme,
+                    "Hue",
+                    "Where on the colour wheel.",
+                    accent_hue_slider,
+                    true,
+                )
+                .sub(
+                    theme,
+                    "Vividness",
+                    "From grey to as saturated as your screen shows. Seiton keeps it readable.",
+                    accent_vivid_slider,
+                    true,
+                )
+            })
             .row(
                 theme,
-                "Background tint",
+                "Light background",
                 "Paper tone of the light theme.",
-                tints,
+                light_tints,
+            )
+            .when(custom_light, |s| {
+                s.sub(theme, "Hue", "Tone of the light paper.", light_hue, true)
+                    .sub(
+                        theme,
+                        "Strength",
+                        "How strongly it is tinted.",
+                        light_strength,
+                        true,
+                    )
+            })
+            .row(
+                theme,
+                "Dark background",
+                "Tone of the dark theme's greys.",
+                dark_tints,
+            )
+            .when(custom_dark, |s| {
+                s.sub(theme, "Hue", "Tone of the dark greys.", dark_hue, true)
+                    .sub(
+                        theme,
+                        "Strength",
+                        "How strongly they are tinted.",
+                        dark_strength,
+                        true,
+                    )
+            })
+            .row(
+                theme,
+                "Dark depth",
+                "From OLED black to soft charcoal.",
+                depth,
             )
             .row(
                 theme,
                 "Surfaces",
                 "Frosted glass, or solid opaque panels.",
                 surface,
+            )
+            .sub(
+                theme,
+                "Transparency",
+                "How much of the desktop or wallpaper shows through the glass.",
+                transparency,
+                frosted,
+            )
+            .sub(
+                theme,
+                "Blur",
+                "Blur behind menus, dialogs and tooltips.",
+                frost_blur,
+                frosted,
+            );
+
+        let has_wallpaper = !a.wallpaper.file.is_empty();
+        let wallpaper_control = self.wallpaper_control(theme, has_wallpaper, cx);
+        let wallpaper_blur =
+            self.knob_slider(theme, WALLPAPER_BLUR, SliderFill::Accent, window, cx);
+        let wallpaper_dim = self.knob_slider(theme, WALLPAPER_DIM, SliderFill::Accent, window, cx);
+        let wallpaper_hint = if frosted {
+            "Your own image behind Seiton, seen through the glass."
+        } else {
+            "Your own image behind Seiton. Shows with Frosted surfaces."
+        };
+        let wallpaper = Section::new("Wallpaper")
+            .keywords("background image picture photo wallpaper")
+            .row(theme, "Wallpaper", wallpaper_hint, wallpaper_control)
+            .sub(
+                theme,
+                "Blur",
+                "From sharp to soft colour.",
+                wallpaper_blur,
+                has_wallpaper,
+            )
+            .sub(
+                theme,
+                "Dim",
+                "Veils the picture in the background tone so text stays calm.",
+                wallpaper_dim,
+                has_wallpaper,
             );
         let text = Section::new("Text").keywords("font size").row(
             theme,
@@ -548,24 +960,20 @@ impl Shell {
                 "For episodes without a still. mpv saves one frame per file; needs mpv.",
                 thumbs,
             );
-        vec![colours.footer(preview), text, motion, episodes]
+        vec![colours.footer(preview), wallpaper, text, motion, episodes]
     }
 }
 
-/// A tiny picture of the app window in light or dark, for the theme tiles. Light shows
-/// the chosen tint (#138).
+/// A tiny picture of the app window in light or dark, for the theme tiles, in the
+/// current recipe's colours (#138).
 fn mini_window(theme: &Theme, dark: bool) -> Div {
-    let (sidebar, main, line, title) = if dark {
-        (grey(0x1b), grey(0x07), grey(0x2a), grey(0xdd))
+    let appearance = if dark {
+        Appearance::Dark
     } else {
-        let light = Theme::new(
-            Appearance::Light,
-            theme.accent_color,
-            theme.surface_style,
-            theme.tint,
-        );
-        (light.surface, light.bg, light.surface_raised, light.text)
+        Appearance::Light
     };
+    let t = Theme::from_spec(theme.spec.with_appearance(appearance));
+    let (sidebar, main, line, title) = (t.surface, t.bg, t.surface_raised, t.text);
     let bar = |w: f32, c: gpui::Hsla| div().h(px(4.0)).w(gpui::relative(w)).rounded(px(2.0)).bg(c);
     div()
         .size_full()
@@ -583,7 +991,7 @@ fn mini_window(theme: &Theme, dark: bool) -> Div {
                 .gap(px(6.0))
                 .child(bar(0.5, title))
                 .child(bar(0.8, line))
-                .child(bar(0.3, theme.accent))
+                .child(bar(0.3, t.accent))
                 .child(bar(0.65, line)),
         )
 }

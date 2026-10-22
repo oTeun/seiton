@@ -409,6 +409,7 @@ impl Render for Shell {
             .children(self.render_now_playing(cx))
             .child(crate::status::status_strip(&theme, self.state.read(cx)));
 
+        let wallpaper = crate::wallpaper::layers(&theme, frame.corner_radius(), cx);
         div()
             .id("shell-root")
             .key_context(SHELL_CONTEXT)
@@ -417,7 +418,11 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_row()
-            .bg(theme.glass())
+            .map(|el| match wallpaper {
+                // UI-17: the wallpaper, its veil and the glass lie under everything.
+                Some(layers) => el.children(layers),
+                None => el.bg(theme.glass()),
+            })
             .text_color(theme.text)
             .font_family(typography.family.clone())
             .text_size(ui_size(layout::TEXT_BODY))

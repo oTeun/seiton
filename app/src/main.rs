@@ -28,6 +28,7 @@ mod status;
 mod stills;
 mod system;
 mod torrents;
+mod wallpaper;
 
 use gpui::{
     App, AppContext as _, TitlebarOptions, WindowDecorations, WindowOptions, point, px, size,
@@ -121,7 +122,7 @@ fn main() {
         services::spawn_sync(&services, &runtime);
         startup_mark("services started");
         seiton_ui::init(cx);
-        appearance::init(&settings.appearance, cx);
+        appearance::init(&settings.appearance, dirs.wallpaper_dir(), cx);
         actions::bind_keys(cx);
         keymap::init(&settings.shortcuts, cx);
         app_menu::init(cx);

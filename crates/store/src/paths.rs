@@ -48,6 +48,10 @@ impl DataDirs {
     pub fn images_dir(&self) -> PathBuf {
         self.root.join("images")
     }
+    /// Copies of the wallpaper image (UI-17).
+    pub fn wallpaper_dir(&self) -> PathBuf {
+        self.root.join("wallpaper")
+    }
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }

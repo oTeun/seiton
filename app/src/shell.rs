@@ -65,6 +65,8 @@ pub struct Shell {
     /// When each surface (Home, a collection) first drew: its cards stagger in only then
     /// (MOTION.md 4.11).
     first_paint: HashMap<&'static str, std::time::Instant>,
+    /// The touchpad swipe under way (MOTION.md G1).
+    pub(crate) swipe: Option<crate::swipe::Swipe>,
     /// The sidebar's sliding selection, in rows (MOTION.md 4.4).
     pub(crate) sidebar_sel: Option<seiton_ui::motion::Animated>,
     /// Search box text per page (NAV-05).
@@ -213,6 +215,7 @@ impl Shell {
             sidebar_drag: None,
             sidebar_sel: None,
             first_paint: HashMap::new(),
+            swipe: None,
             page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,
@@ -630,6 +633,9 @@ impl Render for Shell {
             .when(frame.corner_radius() > 0.0, |el| {
                 el.rounded(px(frame.corner_radius())).overflow_hidden()
             })
+            .on_scroll_wheel(cx.listener(|this, ev, window, cx| {
+                this.on_swipe_wheel(ev, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.state.update(cx, |s, cx| s.go_back(cx));
             }))
@@ -790,6 +796,7 @@ impl Render for Shell {
             .children(self.render_palette(window, cx))
             .children(self.render_about(window, cx))
             .children(self.render_toasts(window, cx))
+            .children(self.render_swipe(&theme, cx))
             .children(Self::render_resize_borders(frame))
             .children(self.sidebar_drag_cover(cx))
     }

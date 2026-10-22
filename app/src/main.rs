@@ -26,6 +26,7 @@ mod sidebar;
 mod state;
 mod status;
 mod stills;
+mod swipe;
 mod system;
 mod toasts;
 mod torrents;

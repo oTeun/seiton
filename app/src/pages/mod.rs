@@ -704,18 +704,13 @@ impl Shell {
             })),
         );
         card = self.menu_extra_rows(card, &theme, id, cx);
-        if let Some(r) = row {
-            let title = r.title.clone();
-            card = card.child(
-                item("remove", Some(Icon::Trash), "Remove from list...".into())
+        if row.is_some() {
+            card = card.child(menu_separator()).child(
+                item("remove", Some(Icon::Trash), "Remove from list".into())
                     .text_color(theme.danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
-                        this.confirm = Some(Confirm::Remove {
-                            anime: id,
-                            title: title.clone(),
-                        });
-                        cx.notify();
+                        this.state.update(cx, |s, cx| s.remove(id, cx));
                     })),
             );
         }
@@ -755,9 +750,9 @@ impl Shell {
         let confirm = self.confirm.clone()?;
         let theme = Theme::of(cx).clone();
         let (title, body, action): (SharedString, SharedString, SharedString) = match &confirm {
-            Confirm::Remove { title, .. } => (
-                "Remove from list?".into(),
-                format!("{title} will be removed from your AniList list.").into(),
+            Confirm::Remove { ids } => (
+                format!("Remove {} anime from your list?", ids.len()).into(),
+                "They are removed from your AniList list too. Undo brings them back.".into(),
                 "Remove".into(),
             ),
             Confirm::ClearQueue => (
@@ -839,8 +834,8 @@ impl Shell {
     fn run_confirm(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match confirm {
             Confirm::ResetSettings { page, tab } => self.reset_settings_page(page, tab, window, cx),
-            Confirm::Remove { anime, .. } => {
-                self.state.update(cx, |s, cx| s.remove(anime, cx));
+            Confirm::Remove { ids } => {
+                self.state.update(cx, |s, cx| s.remove_many(&ids, cx));
             }
             Confirm::ClearQueue => self.state.update(cx, |s, cx| {
                 if s.services

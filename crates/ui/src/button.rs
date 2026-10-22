@@ -4,15 +4,20 @@
 
 use crate::typography::ui_size;
 use gpui::{
-    Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div,
+    Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 
 use crate::icons::{Icon, icon};
-use crate::theme::{Theme, layout, wash};
+use crate::hover::wash_layer;
+use crate::theme::{Theme, layout, wash, wash_level};
 
-fn base_button(theme: &Theme) -> Div {
+/// A button's frame with its hover and press wash (MOTION.md 4.1): `hover` and `press` are
+/// the wash colours; the layer is the first child so the label paints over it.
+fn base_button(theme: &Theme, hover: Hsla, press: Hsla) -> Div {
     crate::focus::control(div(), theme)
+        .relative()
+        .child(wash_layer("wash", hover, press, 8.0))
         // Buttons keep their label on one line; rows shrink their text, not the button.
         .flex_none()
         .flex()
@@ -31,11 +36,11 @@ fn base_button(theme: &Theme) -> Div {
 /// outline marks it as a button (#116).
 pub fn btn_ghost(theme: &Theme, label: impl Into<SharedString>) -> Div {
     let (muted, text) = (theme.text_muted, theme.text);
-    base_button(theme)
+    base_button(theme, wash(wash_level::HOVER), wash(wash_level::PRESSED))
         .border_1()
         .border_color(theme.border_strong)
         .text_color(muted)
-        .hover(move |s| s.text_color(text).bg(crate::theme::ink(0.06)))
+        .hover(move |s| s.text_color(text))
         .child(label.into())
 }
 
@@ -48,22 +53,25 @@ pub fn btn_primary(theme: &Theme, label: impl Into<SharedString>) -> Div {
 /// and the default cursor. gpui allows one hover style per element, so a caller cannot
 /// override the recipe's hover afterwards.
 pub fn btn_primary_enabled(theme: &Theme, label: impl Into<SharedString>, enabled: bool) -> Div {
-    base_button(theme)
+    let (hover, press) = if enabled {
+        (theme.on_solid.opacity(0.10), theme.on_solid.opacity(0.18))
+    } else {
+        (gpui::transparent_black(), gpui::transparent_black())
+    };
+    base_button(theme, hover, press)
         .bg(theme.solid)
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.on_solid)
-        .when(enabled, |el| el.hover(|s| s.opacity(0.9)))
         .when(!enabled, |el| el.opacity(0.45).cursor_default())
         .child(label.into())
 }
 
 /// Destructive action: muted red plate.
 pub fn btn_danger(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    base_button(theme)
+    base_button(theme, gpui::white().opacity(0.10), gpui::white().opacity(0.18))
         .bg(theme.danger_strong)
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(gpui::white())
-        .hover(|s| s.opacity(0.9))
         .child(label.into())
 }
 

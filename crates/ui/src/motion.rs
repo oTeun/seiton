@@ -7,7 +7,10 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement, Styled, px};
+use gpui::{
+    Animation, AnimationElement, AnimationExt, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement, Styled, div, px,
+};
 
 /// A CSS `cubic-bezier(x1, y1, x2, y2)` timing function (endpoints fixed at
 /// (0,0) and (1,1)), solved with Newton iteration and a bisection fallback.
@@ -159,6 +162,27 @@ pub const TOGGLE: MotionSpec = MotionSpec::new(180, EASE_OUT);
 /// Every hover wash rides this (CSS `transition-colors`).
 pub const HOVER_FADE: MotionSpec = MotionSpec::new(150, EASE_TAILWIND);
 
+// ---- semantic tokens (docs/specs/MOTION.md 3.1) ------------------------------------------
+//
+// Call sites pick a token by what moves, not a duration: the whole app's feel is tuned here.
+
+/// Accelerate: things leaving the screen.
+pub const EASE_EXIT: CubicBezier = CubicBezier::new(0.4, 0.0, 1.0, 1.0);
+/// Press down / up, checkbox tick, chip toggle.
+pub const MICRO: MotionSpec = MotionSpec::new(90, EASE_OUT);
+/// Tab indicator, tooltip in, menu out, value crossfades.
+pub const FAST: MotionSpec = MotionSpec::new(140, EASE_OUT_QUINT);
+/// Menus in, collapses, dialog out, toasts.
+pub const BASE: MotionSpec = MotionSpec::new(200, EASE_OUT_QUINT);
+/// Dialog in, page enter, the Now Playing bar.
+pub const SLOW: MotionSpec = MotionSpec::new(260, EASE_OUT_EXPO);
+/// First-load entrances, the changed-value flash.
+pub const LONG: MotionSpec = MotionSpec::new(450, EASE_OUT_EXPO);
+/// Leaving: about two thirds of an entrance, accelerating.
+pub const EXIT: MotionSpec = MotionSpec::new(130, EASE_EXIT);
+/// An element moving between two on-screen positions (tab indicator, selection).
+pub const MOVE: MotionSpec = MotionSpec::new(160, EASE_TAILWIND);
+
 /// The user's reduced-motion preference (UI-19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReduceMotion {
@@ -265,6 +289,256 @@ impl Animated {
     }
 }
 
+/// Where an overlay is in its life: open (its entrance plays once), or closing with the
+/// exit's eased progress (0 just closed, 1 gone).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    Open,
+    Closing(f32),
+}
+
+impl Phase {
+    pub fn is_closing(self) -> bool {
+        matches!(self, Phase::Closing(_))
+    }
+}
+
+/// Keeps an overlay drawn while it animates out (Zeron's `Popup` close, MOTION.md 3.2).
+///
+/// The owner keeps its plain `Option<T>` (every close site stays `menu = None`) and calls
+/// [`Presence::sync`] with it from render: while the value is set it is shown, and after it
+/// goes it is handed back as [`Phase::Closing`] for one [`EXIT`]-long fade. Evaluated from
+/// render like [`Animated`], so remounts never replay it.
+#[derive(Debug, Clone)]
+pub struct Presence<T> {
+    shown: Option<T>,
+    exiting: Option<(T, Instant)>,
+    spec: MotionSpec,
+}
+
+impl<T> Default for Presence<T> {
+    fn default() -> Self {
+        Self {
+            shown: None,
+            exiting: None,
+            spec: EXIT,
+        }
+    }
+}
+
+impl<T: Clone> Presence<T> {
+    pub fn new(spec: MotionSpec) -> Self {
+        Self {
+            shown: None,
+            exiting: None,
+            spec,
+        }
+    }
+
+    /// What to draw this frame for the owner's `current` value, and whether a frame must
+    /// follow (the exit is still running).
+    pub fn sync(&mut self, current: Option<&T>, reduced_motion: bool) -> (Option<(T, Phase)>, bool) {
+        if let Some(v) = current {
+            self.shown = Some(v.clone());
+            self.exiting = None;
+            return (Some((v.clone(), Phase::Open)), false);
+        }
+        if let Some(prev) = self.shown.take()
+            && !reduced_motion
+        {
+            self.exiting = Some((prev, Instant::now()));
+        }
+        let Some((value, started)) = self.exiting.as_ref() else {
+            return (None, false);
+        };
+        let raw = started.elapsed().as_secs_f32() / self.spec.total().as_secs_f32();
+        if reduced_motion || raw >= 1.0 {
+            self.exiting = None;
+            return (None, false);
+        }
+        (Some((value.clone(), Phase::Closing(self.spec.progress(raw)))), true)
+    }
+}
+
+/// A damped spring (MOTION.md 3.3): carries velocity, so a released drag or a retargeted
+/// scroll glides on instead of restarting a curve. `response` is the period in seconds of
+/// the undamped spring, `damping` the ratio (1 = critically damped, never overshoots).
+#[derive(Debug, Clone, Copy)]
+pub struct Spring {
+    pub value: f32,
+    pub velocity: f32,
+    pub target: f32,
+    response: f32,
+    damping: f32,
+    last: Option<Instant>,
+}
+
+impl Spring {
+    pub fn new(value: f32, response: f32, damping: f32) -> Self {
+        Self {
+            value,
+            velocity: 0.0,
+            target: value,
+            response,
+            damping,
+            last: None,
+        }
+    }
+
+    /// Aim at `target` keeping the current velocity.
+    pub fn set_target(&mut self, target: f32) {
+        if target != self.target {
+            self.target = target;
+            if self.last.is_none() {
+                self.last = Some(Instant::now());
+            }
+        }
+    }
+
+    /// Jump to `value` at rest (a drag in progress follows the pointer directly).
+    pub fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.target = value;
+        self.velocity = 0.0;
+        self.last = None;
+    }
+
+    /// Whether it still moves.
+    pub fn is_moving(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// Advance by `dt` seconds (semi-implicit Euler in small steps, stable for any frame
+    /// time), settling exactly on the target once close and slow enough.
+    pub fn step(&mut self, dt: f32) {
+        let omega = std::f32::consts::TAU / self.response.max(0.01);
+        let k = omega * omega;
+        let c = 2.0 * self.damping * omega;
+        let mut left = dt.clamp(0.0, 0.1);
+        while left > 0.0 {
+            let h = left.min(1.0 / 240.0);
+            let accel = -k * (self.value - self.target) - c * self.velocity;
+            self.velocity += accel * h;
+            self.value += self.velocity * h;
+            left -= h;
+        }
+        if (self.value - self.target).abs() < 0.1 && self.velocity.abs() < 1.0 {
+            self.snap(self.target);
+        }
+    }
+
+    /// Advance to now and report the value and whether it still moves (request a frame).
+    pub fn tick(&mut self, reduced_motion: bool) -> (f32, bool) {
+        let Some(last) = self.last else {
+            return (self.value, false);
+        };
+        if reduced_motion {
+            self.snap(self.target);
+            return (self.value, false);
+        }
+        let now = Instant::now();
+        self.step(now.duration_since(last).as_secs_f32());
+        if self.is_moving() {
+            self.last = Some(now);
+        }
+        (self.value, self.is_moving())
+    }
+}
+
+/// Direction of a page change, for the directional enter (MOTION.md 4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NavDirection {
+    /// A sibling page (sidebar): a small rise.
+    #[default]
+    Jump,
+    /// Push or Forward: in from the right.
+    Forward,
+    /// Back: in from the left.
+    Back,
+}
+
+/// Page entrance: fade plus a short slide in the navigation direction over [`SLOW`].
+pub fn page_enter<E>(id: impl Into<ElementId>, element: E, dir: NavDirection) -> AnimationElement<E>
+where
+    E: Styled + IntoElement + 'static,
+{
+    element.with_animation(id, SLOW.animation(), move |el, t| {
+        let rest = 1.0 - t;
+        let el = el.relative().opacity(0.35 + 0.65 * t);
+        match dir {
+            NavDirection::Jump => el.top(px(6.0 * rest)),
+            NavDirection::Forward => el.left(px(14.0 * rest)),
+            NavDirection::Back => el.left(px(-14.0 * rest)),
+        }
+    })
+}
+
+/// An overlay card through its life: [`menu_in`] while open; while closing it fades and
+/// drifts 2 px back toward its anchor, and a cover takes the pointer so a row under a
+/// closing menu can no longer be clicked.
+pub fn overlay<E>(id: impl Into<ElementId>, element: E, phase: Phase) -> gpui::AnyElement
+where
+    E: Styled + IntoElement + ParentElement + 'static,
+{
+    match phase {
+        Phase::Open => menu_in(id, element).into_any_element(),
+        Phase::Closing(t) => element
+            .relative()
+            .opacity(1.0 - t)
+            .top(px(-2.0 * t))
+            .child(div().absolute().inset_0().occlude())
+            .into_any_element(),
+    }
+}
+
+/// [`overlay`] for dialogs: [`dialog_in`], and a 4 px drop while closing.
+pub fn dialog_overlay<E>(id: impl Into<ElementId>, element: E, phase: Phase) -> gpui::AnyElement
+where
+    E: Styled + IntoElement + ParentElement + 'static,
+{
+    match phase {
+        Phase::Open => dialog_in(id, element).into_any_element(),
+        Phase::Closing(t) => element
+            .relative()
+            .opacity(1.0 - t)
+            .top(px(4.0 * t))
+            .child(div().absolute().inset_0().occlude())
+            .into_any_element(),
+    }
+}
+
+/// Quick fade + 4 px rise for content that just arrived (a decoded poster, a page's items
+/// after loading, a toast).
+pub fn arrive<E>(id: impl Into<ElementId>, element: E) -> AnimationElement<E>
+where
+    E: Styled + IntoElement + 'static,
+{
+    element.with_animation(id, BASE.animation(), |el, t| {
+        el.relative().opacity(t).top(px(4.0 * (1.0 - t)))
+    })
+}
+
+/// Opacity-only fade over [`BASE`] (images: never moves the layout).
+pub fn fade_base<E>(id: impl Into<ElementId>, element: E) -> AnimationElement<E>
+where
+    E: Styled + IntoElement + 'static,
+{
+    element.with_animation(id, BASE.animation(), |el, t| el.opacity(t))
+}
+
+/// Horizontal shake for a refused action (not-aired episode, invalid input): about 4 px,
+/// three swings, damped. `t` is the raw 0..1 progress.
+pub fn shake_offset(t: f32) -> f32 {
+    let swing = (t * std::f32::consts::PI * 6.0).sin();
+    4.0 * swing * (1.0 - t)
+}
+
+/// Stagger delay for the `index`th item of a first-load entrance (MOTION.md 4.11): 12 ms
+/// apart, only the first 24 items move at all.
+pub fn stagger(index: usize) -> Option<MotionSpec> {
+    (index < 24).then(|| MotionSpec::new(FADE_IN.duration_ms.min(320), EASE_OUT_EXPO).with_delay(index as u64 * 12))
+}
+
 /// Standard entrance: opacity 0 to 1 plus a 4 px rise over [`FADE_IN`].
 pub fn fade_in<E>(id: impl Into<ElementId>, element: E) -> AnimationElement<E>
 where
@@ -365,6 +639,49 @@ mod tests {
             !resolve_reduced_motion(Off, false, false, false),
             "pause is opt-in"
         );
+    }
+
+    #[test]
+    fn presence_holds_a_closed_value_through_its_exit() {
+        let mut p = Presence::new(EXIT);
+        assert_eq!(p.sync(Some(&7), false), (Some((7, Phase::Open)), false));
+        let (shown, moving) = p.sync(None, false);
+        assert!(matches!(shown, Some((7, Phase::Closing(_)))) && moving);
+        // Reopening during the exit shows the new value at once.
+        assert_eq!(p.sync(Some(&8), false), (Some((8, Phase::Open)), false));
+        // Reduced motion: gone immediately.
+        assert_eq!(p.sync(None, true), (None, false));
+        assert_eq!(p.sync(None, false), (None, false));
+    }
+
+    #[test]
+    fn spring_settles_on_target_without_overshoot_when_critical() {
+        let mut s = Spring::new(0.0, 0.3, 1.0);
+        s.set_target(100.0);
+        let mut max: f32 = 0.0;
+        for _ in 0..240 {
+            s.step(1.0 / 60.0);
+            max = max.max(s.value);
+        }
+        assert_eq!(s.value, 100.0);
+        assert!(!s.is_moving());
+        assert!(max <= 100.0 + 1e-3, "critically damped never overshoots");
+    }
+
+    #[test]
+    fn spring_retarget_keeps_velocity() {
+        let mut s = Spring::new(0.0, 0.3, 1.0);
+        s.set_target(100.0);
+        s.step(0.05);
+        let v = s.velocity;
+        s.set_target(200.0);
+        assert_eq!(s.velocity, v, "a retarget does not reset the motion");
+    }
+
+    #[test]
+    fn shake_starts_and_ends_at_rest() {
+        assert!(shake_offset(0.0).abs() < 1e-4 && shake_offset(1.0).abs() < 1e-4);
+        assert!(stagger(0).is_some() && stagger(24).is_none());
     }
 
     #[test]

@@ -44,12 +44,33 @@ pub mod layout {
     pub const PALETTE_RADIUS: f32 = 14.0;
     /// Corner radius of a floating (untiled) Linux client-side-decorated window.
     pub const LINUX_WINDOW_RADIUS: f32 = 10.0;
+    /// Spacing scale (UX.md 4.1): padding, margins and gaps come from these steps.
+    pub const SPACE_2XS: f32 = 2.0;
     pub const SPACE_XS: f32 = 4.0;
     pub const SPACE_SM: f32 = 8.0;
     pub const SPACE_MD: f32 = 12.0;
     pub const SPACE_LG: f32 = 16.0;
-    /// Sidebar width when expanded.
+    pub const SPACE_XL: f32 = 24.0;
+    pub const SPACE_2XL: f32 = 32.0;
+    pub const SPACE_3XL: f32 = 48.0;
+    /// Corner radii: badges and chips, art, everything larger uses the card radii above.
+    pub const RADIUS_SM: f32 = 4.0;
+    pub const RADIUS_LG: f32 = 8.0;
+    /// Left and right gutter of every page body, and the top of its header.
+    pub const PAGE_GUTTER: f32 = 32.0;
+    pub const PAGE_TOP: f32 = 28.0;
+    /// Sidebar width when expanded, and the range a drag can resize it to (G4).
     pub const SIDEBAR_WIDTH: f32 = 236.0;
+    pub const SIDEBAR_MIN_WIDTH: f32 = 188.0;
+    pub const SIDEBAR_MAX_WIDTH: f32 = 340.0;
+    /// Dragging the sidebar narrower than this snaps it closed (G4).
+    pub const SIDEBAR_SNAP_CLOSED: f32 = 140.0;
+    /// The icon rail the sidebar becomes in narrow windows (UX.md 4.3).
+    pub const RAIL_WIDTH: f32 = 52.0;
+    /// Below this window width the expanded sidebar shows as the rail.
+    pub const RAIL_BELOW_WIDTH: f32 = 1100.0;
+    /// The compact bar a scrolled page header leaves behind.
+    pub const COMPACT_BAR_HEIGHT: f32 = 44.0;
     /// Default and minimum window size.
     pub const WINDOW_SIZE: (f32, f32) = (1320.0, 880.0);
     pub const WINDOW_MIN_SIZE: (f32, f32) = (900.0, 600.0);
@@ -58,10 +79,22 @@ pub mod layout {
     /// Text sizes at the default base size of 16 (see `typography::ui_size`).
     pub const TEXT_BODY: f32 = 13.0;
     pub const TEXT_SMALL: f32 = 12.0;
-    pub const TEXT_TINY: f32 = 10.5;
+    /// The floor: nothing in the app is smaller (UX.md A3).
+    pub const TEXT_TINY: f32 = 11.5;
     pub const TEXT_FIELD: f32 = 14.0;
     pub const TEXT_TITLE: f32 = 15.0;
-    pub const TEXT_PAGE_TITLE: f32 = 20.0;
+    pub const TEXT_SECTION: f32 = 17.0;
+    pub const TEXT_PAGE_TITLE: f32 = 22.0;
+}
+
+/// Named strengths of the interactive wash (UX.md 4.1), the dark-mode alphas [`wash`] takes.
+pub mod wash_level {
+    /// A barely-there plate (striped rows, resting chips).
+    pub const SUBTLE: f32 = 0.03;
+    /// Pointer over a control.
+    pub const HOVER: f32 = 0.06;
+    /// A button held down.
+    pub const PRESSED: f32 = 0.11;
 }
 
 /// Light or dark palette (UI-16).

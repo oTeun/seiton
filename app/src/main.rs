@@ -27,6 +27,7 @@ mod state;
 mod status;
 mod stills;
 mod system;
+mod toasts;
 mod torrents;
 
 use gpui::{

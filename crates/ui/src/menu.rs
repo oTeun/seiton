@@ -121,9 +121,16 @@ pub fn menu_row(theme: &Theme, active: bool) -> Div {
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { text.opacity(0.9) })
+        .relative()
         .when(active, |el| el.bg(theme.selected_bg()))
         .when(!active, |el| {
-            el.hover(move |s| s.bg(wash(0.08)).text_color(text))
+            el.child(crate::hover::wash_layer(
+                "wash",
+                wash(0.08),
+                wash(0.12),
+                layout::MENU_ITEM_RADIUS,
+            ))
+            .hover(move |s| s.text_color(text))
         })
 }
 
@@ -189,6 +196,8 @@ fn field_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool, glyp
             hairline(0.08)
         })
         .bg(crate::theme::ink(0.04))
+        .relative()
+        .child(crate::hover::wash_layer("wash", wash(0.04), wash(0.08), 8.0))
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .cursor_pointer()

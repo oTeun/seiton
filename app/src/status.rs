@@ -1,12 +1,13 @@
 //! The 24 px status strip under the content card (NAV-06): sync activity, connectivity and
-//! account on the left (highest-priority message wins), the queue on the right.
+//! account on the left (highest priority wins), the queue on the right while it has
+//! anything. Only ambient state lives here; results of actions are toasts (UX.md 4.2).
 
 use gpui::{
     IntoElement, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _,
     px,
 };
 use seiton_sync::{Activity, AuthState, Connectivity};
-use seiton_ui::badge::{badge, badge_accent};
+use seiton_ui::badge::badge_accent;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::Theme;
 use seiton_ui::typography::ui_size;
@@ -26,13 +27,6 @@ pub fn status_line(s: &AppState) -> (Icon, SharedString, bool) {
         Activity::Synchronizing => return (Icon::Sync, "Synchronizing...".into(), false),
         Activity::Refreshing => return (Icon::Sync, "Refreshing...".into(), false),
         Activity::Idle => {}
-    }
-    if let Some(m) = s.message.as_ref().filter(|m| m.visible()) {
-        return (
-            if m.error { Icon::Warning } else { Icon::Info },
-            m.text.clone(),
-            m.error,
-        );
     }
     if let AuthState::Expired(msg) = &s.auth {
         return (Icon::Warning, msg.clone().into(), true);
@@ -86,7 +80,7 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
         .justify_between()
         .gap(px(12.0))
         .px(px(12.0))
-        .text_size(ui_size(11.0))
+        .text_size(ui_size(seiton_ui::theme::layout::TEXT_TINY))
         .text_color(color)
         .child(
             div()
@@ -110,15 +104,16 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
                 .when(!s.settings.recognition.detection_enabled, |el| {
                     el.child(SharedString::from("Detection off"))
                 })
-                .child(SharedString::from(if s.settings.account.sync_enabled {
-                    "Queue"
-                } else {
-                    "Queue (sending paused)"
-                }))
-                .child(if s.queue_len > 0 {
-                    badge_accent(theme, s.queue_len.to_string())
-                } else {
-                    badge(theme, "0")
+                // The queue only when something waits (UX.md F4), or sending is paused.
+                .when(s.queue_len > 0 || !s.settings.account.sync_enabled, |el| {
+                    el.child(SharedString::from(if s.settings.account.sync_enabled {
+                        "Waiting to sync"
+                    } else {
+                        "Sending paused"
+                    }))
+                    .when(s.queue_len > 0, |el| {
+                        el.child(badge_accent(theme, s.queue_len.to_string()))
+                    })
                 }),
         )
 }

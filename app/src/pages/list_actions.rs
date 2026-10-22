@@ -145,6 +145,7 @@ impl AppState {
         let now = Self::now();
         let mut changed = 0;
         let mut error = None;
+        let mut before = Vec::new();
         for &id in ids {
             let Some(row) = self.row(id).cloned() else {
                 continue;
@@ -160,6 +161,7 @@ impl AppState {
             match self.services.store.apply_edit(id, &e, now) {
                 Ok(_) => {
                     self.services.sync.queue_changed(id);
+                    before.push((id, Some(row.entry.clone())));
                     changed += 1;
                 }
                 Err(err) => error = Some(err.to_string()),
@@ -170,10 +172,11 @@ impl AppState {
         }
         match error {
             Some(e) => self.flash(format!("Could not save: {e}"), true),
-            None => self.flash(
-                format!("Updated {}.", plural(changed, "entry", "entries")),
-                false,
+            None if changed > 0 => self.toast_batch(
+                format!("Updated {}", plural(changed, "entry", "entries")),
+                before,
             ),
+            None => {}
         }
         cx.notify();
     }

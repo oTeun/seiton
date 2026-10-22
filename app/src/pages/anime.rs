@@ -35,7 +35,7 @@ use seiton_ui::typography::ui_size;
 use super::{section_title, text_field};
 use crate::date_picker::date_field;
 use crate::nav::Page;
-use crate::shell::{Confirm, ContextMenu, Shell};
+use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, OrLog};
 
 /// Opening an anime again within this long does not refetch it (F5 still does).
@@ -1026,7 +1026,6 @@ impl Shell {
             })
         }));
         let repeat = row.entry.repeat;
-        let title = row.title.clone();
         div()
             .flex()
             .flex_col()
@@ -1064,15 +1063,11 @@ impl Shell {
                     .items_center()
                     .justify_between()
                     .child(
-                        btn_ghost(theme, "Remove from list...")
+                        btn_ghost(theme, "Remove from list")
                             .text_color(theme.danger)
                             .id("anime-remove")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::Remove {
-                                    anime: id,
-                                    title: title.clone(),
-                                });
-                                cx.notify();
+                                this.state.update(cx, |s, cx| s.remove(id, cx));
                             })),
                     )
                     .child(

@@ -47,7 +47,7 @@ pub struct Shell {
     sidebar_list_height: f32,
     /// Search box text per page (NAV-05).
     pub(crate) page_texts: crate::searchbox::PageTexts,
-    /// A re-render is scheduled for when the status message expires.
+    /// A re-render is scheduled for when the next toast is due to leave.
     message_timer: bool,
     /// Bumped on every bounds change; only the newest pending save writes (SHELL-02).
     pub(crate) geometry_generation: u64,
@@ -65,12 +65,15 @@ pub struct ContextMenu {
     pub position: Point<Pixels>,
 }
 
+/// Removing more entries than this at once asks first; fewer go at once with Undo.
+pub const REMOVE_CONFIRM_ABOVE: usize = 10;
+
 /// A pending confirmation (UI-12).
 #[derive(Clone, Debug)]
 pub enum Confirm {
+    /// Removing many entries (more than [`REMOVE_CONFIRM_ABOVE`]).
     Remove {
-        anime: AnimeId,
-        title: SharedString,
+        ids: Vec<AnimeId>,
     },
     ClearQueue,
     /// HIST-03 "Keep locally": apply the queue to the local list without sending it.
@@ -304,31 +307,32 @@ impl Render for Shell {
         self.sidebar_width
             .set_target(sidebar_target(collapsed), reduced);
         self.list_height.set_target(list_target(expanded), reduced);
-        // Re-render when the status message expires so it disappears (NAV-06).
-        let message_left = self
-            .state
-            .read(cx)
-            .message
-            .as_ref()
-            .filter(|m| m.visible())
-            .map(|m| {
-                std::time::Duration::from_secs(crate::state::MESSAGE_SECS)
-                    .saturating_sub(m.at.elapsed())
-            });
-        if let Some(left) = message_left
-            && !self.message_timer
-        {
-            self.message_timer = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(left + std::time::Duration::from_millis(50))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.message_timer = false;
-                    cx.notify();
-                });
-            })
-            .detach();
+        // Toasts (UX.md 4.2): drop the ones that faded out, redraw when the next one is due
+        // to leave, and keep frames coming while one fades.
+        let next_due = self.state.update(cx, |s, _| {
+            s.prune_toasts();
+            s.toasts
+                .iter()
+                .filter(|t| Some(t.id) != s.toast_hovered)
+                .map(|t| t.left())
+                .reduce(f32::min)
+        });
+        match next_due {
+            Some(left) if left <= 0.0 => window.request_animation_frame(),
+            Some(left) if !self.message_timer => {
+                self.message_timer = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs_f32(left + 0.02))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.message_timer = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            _ => {}
         }
         let (sidebar_w, sidebar_moving) = self.sidebar_width.value(reduced);
         let (list_h, list_moving) = self.list_height.value(reduced);
@@ -496,13 +500,20 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &RemoveSelected, _, cx| {
-                let Some(id) = this.page_selected(cx) else {
-                    return;
+                // Del removes the selection (or the focused entry) at once with Undo; more
+                // than ten at a time still asks first (UX.md 4.2).
+                let ids: Vec<AnimeId> = {
+                    let s = this.state.read(cx);
+                    this.selected_ids(cx)
+                        .into_iter()
+                        .filter(|id| s.row(*id).is_some())
+                        .collect()
                 };
-                let title = this.state.read(cx).row(id).map(|r| r.title.clone());
-                if let Some(title) = title {
-                    this.confirm = Some(Confirm::Remove { anime: id, title });
+                if ids.len() > REMOVE_CONFIRM_ABOVE {
+                    this.confirm = Some(Confirm::Remove { ids });
                     cx.notify();
+                } else if !ids.is_empty() {
+                    this.state.update(cx, |s, cx| s.remove_many(&ids, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyTitle, _, cx| this.copy_selection(cx)))
@@ -575,6 +586,7 @@ impl Render for Shell {
             )
             .children(self.render_palette(window, cx))
             .children(self.render_about(window, cx))
+            .children(self.render_toasts(window, cx))
             .children(Self::render_resize_borders(frame))
     }
 }

@@ -1114,6 +1114,25 @@ fn settings_upgrade_moves_old_update_defaults_only() {
 }
 
 #[test]
+fn settings_onboarding_shows_on_new_installs_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    // No file yet: a new install.
+    let s = Settings::load(&path).unwrap();
+    assert!(!s.onboarded);
+    // A file from before version 2 (#155) was already set up.
+    std::fs::write(&path, r#"{"version":1}"#).unwrap();
+    assert!(Settings::load(&path).unwrap().onboarded);
+    // A current file keeps its flag.
+    let mut s = Settings::default();
+    s.save(&path).unwrap();
+    assert!(!Settings::load(&path).unwrap().onboarded);
+    s.onboarded = true;
+    s.save(&path).unwrap();
+    assert!(Settings::load(&path).unwrap().onboarded);
+}
+
+#[test]
 fn episode_positions_round_trip_and_clear() {
     let s = store();
     assert_eq!(s.position_get(A, 3).unwrap(), None);

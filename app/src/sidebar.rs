@@ -86,7 +86,7 @@ impl Shell {
                       target: Page,
                       cx: &mut Context<Self>| {
             nav_row(&theme, id, Some(glyph), label, page == target).on_click(cx.listener(
-                move |this, _, _, cx| this.state.update(cx, |s, cx| s.navigate(target, cx)),
+                move |this, _, _, cx| this.go_to(target, cx),
             ))
         };
 
@@ -94,9 +94,7 @@ impl Shell {
             let target = Page::AnimeList(group);
             nav_row(&theme, group.name(), None, group.name(), page == target)
                 .child(badge(&theme, counts[group as usize].to_string()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.update(cx, |s, cx| s.navigate(target, cx))
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         });
 
         let list_header = nav_row(

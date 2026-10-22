@@ -193,6 +193,10 @@ pub struct AppState {
     next_toast: u64,
     /// The toast under the pointer: its countdown holds.
     pub toast_hovered: Option<u64>,
+    /// How the current page was reached, for its entrance (MOTION.md 3.1).
+    pub nav_dir: seiton_ui::motion::NavDirection,
+    /// The current page came from Back or Forward, so it gets its old scroll position back.
+    pub nav_restore: bool,
     pub posters: crate::posters::PosterCache,
     /// Episode stills and mpv thumbnails of the anime page (#145, #147).
     pub stills: crate::posters::PosterCache,
@@ -253,6 +257,8 @@ impl AppState {
             toasts: Vec::new(),
             next_toast: 0,
             toast_hovered: None,
+            nav_dir: Default::default(),
+            nav_restore: false,
             posters: Default::default(),
             stills: crate::posters::PosterCache::new(crate::posters::STILLS),
             thumbs: Default::default(),
@@ -907,6 +913,13 @@ impl AppState {
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.nav.visit(page) {
+            // A drill-down slides in from the right; switching sections just appears.
+            self.nav_dir = if matches!(page, Page::Anime(_)) {
+                seiton_ui::motion::NavDirection::Forward
+            } else {
+                seiton_ui::motion::NavDirection::Jump
+            };
+            self.nav_restore = false;
             if matches!(page, Page::AnimeList(_)) {
                 self.list_expanded = true;
             }
@@ -916,12 +929,16 @@ impl AppState {
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.nav.go_back() {
+            self.nav_dir = seiton_ui::motion::NavDirection::Back;
+            self.nav_restore = true;
             cx.notify();
         }
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
         if self.nav.go_forward() {
+            self.nav_dir = seiton_ui::motion::NavDirection::Forward;
+            self.nav_restore = true;
             cx.notify();
         }
     }

@@ -1,8 +1,10 @@
 //! The root view: titlebar, animated sidebar, inset content card, status strip.
 
+use std::collections::HashMap;
+
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ListOffset, MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render, ScrollHandle,
     SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
@@ -27,6 +29,13 @@ pub struct Shell {
     /// Page seen by the last render (`None` before the first, so its load hook runs).
     last_page: Option<Page>,
     pub(crate) scroll: ScrollHandle,
+    /// Bumped on every page change; keys the page's entrance (MOTION.md 3.1).
+    page_epoch: u64,
+    /// Where each page was scrolled when it was left, for Back and Forward (UX.md N3).
+    page_scroll: HashMap<Page, Point<Pixels>>,
+    list_scroll: HashMap<Page, ListOffset>,
+    /// A collection list position to put back once the list is rebuilt for this page.
+    pub(crate) list_restore: Option<(Page, ListOffset)>,
     pub(crate) search: Entity<InputState>,
     pub(crate) titlebar_should_move: bool,
     /// Which select popover is open (by id), if any.
@@ -174,6 +183,10 @@ impl Shell {
             list_height: Animated::new(list_target(expanded), COLLAPSE),
             last_page: None,
             scroll: ScrollHandle::new(),
+            page_epoch: 0,
+            page_scroll: HashMap::new(),
+            list_scroll: HashMap::new(),
+            list_restore: None,
             search,
             titlebar_should_move: false,
             select_open: None,
@@ -362,7 +375,23 @@ impl Render for Shell {
             .clone();
         if Some(page) != self.last_page {
             let prev = self.last_page.replace(page);
-            self.scroll.set_offset(point(px(0.0), px(0.0)));
+            self.page_epoch += 1;
+            seiton_ui::scroll::stop_glides(cx);
+            if let Some(prev) = prev {
+                self.page_scroll.insert(prev, self.scroll.offset());
+                if let Some(top) = self.collection_scroll_top(prev) {
+                    self.list_scroll.insert(prev, top);
+                }
+            }
+            let restore = self.state.read(cx).nav_restore;
+            let offset = restore
+                .then(|| self.page_scroll.get(&page).copied())
+                .flatten()
+                .unwrap_or_else(|| point(px(0.0), px(0.0)));
+            self.scroll.set_offset(offset);
+            self.list_restore = restore
+                .then(|| self.list_scroll.get(&page).map(|o| (page, *o)))
+                .flatten();
             self.select_open = None;
             self.dates.close();
             self.menu = None;
@@ -402,7 +431,15 @@ impl Render for Shell {
             .border_1()
             .border_color(theme.border)
             .bg(theme.panel())
-            .child(self.render_page(window, cx));
+            .child({
+                let dir = self.state.read(cx).nav_dir;
+                let page = self.render_page(window, cx);
+                seiton_ui::motion::page_enter(
+                    ElementId::NamedInteger("page-enter".into(), self.page_epoch),
+                    div().size_full().child(page),
+                    dir,
+                )
+            });
 
         let main = div()
             .tab_index(2)

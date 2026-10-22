@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use gpui::{
     App, DispatchPhase, Div, Global, HitboxBehavior, InteractiveElement as _, IntoElement,
-    ParentElement as _, ScrollDelta, ScrollHandle, ScrollWheelEvent,
+    ParentElement as _, ListState, ScrollDelta, ScrollHandle, ScrollWheelEvent,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use gpui_base::Scrollbar;
@@ -40,6 +40,41 @@ pub fn scroll_column(id: &'static str, handle: &ScrollHandle, body: Div) -> Div 
         )
 }
 
+/// Something [`smooth_wheel`] can scroll: a div's [`ScrollHandle`] or a list's
+/// [`ListState`]. Offsets are gpui's: 0 at the top, more negative further down.
+pub trait Glidable: Clone + 'static {
+    fn offset_y(&self) -> f32;
+    /// How far it can scroll (positive).
+    fn max_y(&self) -> f32;
+    fn set_offset_y(&self, y: f32);
+}
+
+impl Glidable for ScrollHandle {
+    fn offset_y(&self) -> f32 {
+        f32::from(self.offset().y)
+    }
+    fn max_y(&self) -> f32 {
+        f32::from(self.max_offset().y).max(0.0)
+    }
+    fn set_offset_y(&self, y: f32) {
+        let mut offset = self.offset();
+        offset.y = px(y);
+        self.set_offset(offset);
+    }
+}
+
+impl Glidable for ListState {
+    fn offset_y(&self) -> f32 {
+        f32::from(self.scroll_px_offset_for_scrollbar().y)
+    }
+    fn max_y(&self) -> f32 {
+        f32::from(self.max_offset_for_scrollbar().y).max(0.0)
+    }
+    fn set_offset_y(&self, y: f32) {
+        self.set_offset_from_scrollbar(gpui::point(px(0.0), px(y)));
+    }
+}
+
 /// Running glides by scroll container id.
 #[derive(Default)]
 struct Glides {
@@ -53,9 +88,9 @@ const GLIDE_RESPONSE: f32 = 0.24;
 
 /// Smoothly scroll the container `id` (tracked by `handle`) to the vertical offset `y`
 /// (0 is the top; further down is more negative, as in gpui). The caller redraws.
-pub fn glide_to(id: &'static str, handle: &ScrollHandle, y: f32, cx: &mut App) {
-    let current = f32::from(handle.offset().y);
-    let max = f32::from(handle.max_offset().y).max(0.0);
+pub fn glide_to(id: &'static str, handle: &impl Glidable, y: f32, cx: &mut App) {
+    let current = handle.offset_y();
+    let max = handle.max_y();
     let spring = cx
         .default_global::<Glides>()
         .by_id
@@ -64,10 +99,16 @@ pub fn glide_to(id: &'static str, handle: &ScrollHandle, y: f32, cx: &mut App) {
     spring.set_target(y.clamp(-max, 0.0));
 }
 
+/// Stop every running glide (the page changed under it).
+pub fn stop_glides(cx: &mut App) {
+    cx.default_global::<Glides>().by_id.clear();
+}
+
 /// A layer over a scroll container that turns mouse-wheel notches (line deltas) into a
 /// glide and advances any running glide each frame. Touchpads already send smooth pixel
 /// deltas and pass through, as do Shift+wheel (horizontal) and Ctrl+wheel (zoom).
-fn smooth_wheel(id: &'static str, handle: ScrollHandle) -> impl IntoElement {
+/// [`scroll_column`] has one; put one over a [`gpui::list`] as its last child.
+pub fn smooth_wheel(id: &'static str, handle: impl Glidable) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window: &mut Window, cx: &mut App| {
@@ -75,9 +116,7 @@ fn smooth_wheel(id: &'static str, handle: ScrollHandle) -> impl IntoElement {
             let glides = cx.default_global::<Glides>();
             if let Some(spring) = glides.by_id.get_mut(id) {
                 let (y, moving) = spring.tick(reduced);
-                let mut offset = handle.offset();
-                offset.y = px(y);
-                handle.set_offset(offset);
+                handle.set_offset_y(y);
                 if moving {
                     window.request_animation_frame();
                 } else {
@@ -102,13 +141,13 @@ fn smooth_wheel(id: &'static str, handle: ScrollHandle) -> impl IntoElement {
                 if cx.reduce_motion() {
                     return;
                 }
-                let max = f32::from(wheel_handle.max_offset().y).max(0.0);
+                let max = wheel_handle.max_y();
                 if max <= 0.0 {
                     return;
                 }
                 cx.stop_propagation();
                 let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
-                let current = f32::from(wheel_handle.offset().y);
+                let current = wheel_handle.offset_y();
                 let glides = cx.default_global::<Glides>();
                 let spring = glides
                     .by_id

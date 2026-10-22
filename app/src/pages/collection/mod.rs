@@ -47,6 +47,9 @@ use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
 
+/// The glide key of the collection lists (one shows at a time).
+const LIST_SCROLL: &str = "list-scroll";
+
 /// Page margin left and right of the header, toolbar and cards.
 pub(crate) const PAGE_X: f32 = 36.0;
 /// Table rows: the checkbox column sits a little left of the page margin.
@@ -498,6 +501,27 @@ fn build_lines(
 }
 
 impl Shell {
+    /// Open `target` from the sidebar; on the page already, glide back to its top.
+    pub(crate) fn go_to(&mut self, target: Page, cx: &mut Context<Self>) {
+        if self.state.read(cx).page() != target {
+            self.state.update(cx, |s, cx| s.navigate(target, cx));
+            return;
+        }
+        seiton_ui::scroll::glide_to("page-scroll", &self.scroll, 0.0, cx);
+        if let Some(c) = Collection::of(target)
+            && let Some(list) = &self.pages.views.get(c).list
+        {
+            seiton_ui::scroll::glide_to(LIST_SCROLL, list, 0.0, cx);
+        }
+        cx.notify();
+    }
+
+    /// Where the collection list of `page` is scrolled, if `page` is a collection.
+    pub(crate) fn collection_scroll_top(&self, page: Page) -> Option<gpui::ListOffset> {
+        let c = Collection::of(page)?;
+        Some(self.pages.views.get(c).list.as_ref()?.logical_scroll_top())
+    }
+
     /// Load the saved query and view of `c` once.
     pub(crate) fn load_collection(&mut self, c: Collection, cx: &mut Context<Self>) {
         if self.pages.views.get(c).loaded {
@@ -803,6 +827,7 @@ impl Shell {
                 group_by,
                 query: self.collection_query(c, cx),
             };
+            let restore = self.list_restore.take().filter(|(p, _)| *p == page);
             let v = self.pages.views.get_mut(c);
             let state = v
                 .list
@@ -811,6 +836,10 @@ impl Shell {
             if v.shape.as_ref() != Some(&shape) {
                 state.reset(lines.len());
                 v.shape = Some(shape);
+                // Back or Forward to this page: where it was left (UX.md N3).
+                if let Some((_, top)) = restore {
+                    state.scroll_to(top);
+                }
             } else {
                 let old = state.item_count();
                 let new = lines.len();
@@ -831,15 +860,23 @@ impl Shell {
             v.line_start = line_start;
             let lines = Rc::new(lines);
             let busy = self.collection_busy(c);
-            list(
-                state,
-                cx.processor(move |this, ix: usize, window, cx| match lines.get(ix) {
-                    Some(line) => this.collection_line(c, line, &items, layout, busy, window, cx),
-                    None => div().into_any_element(),
-                }),
-            )
-            .size_full()
-            .into_any_element()
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    list(
+                        state.clone(),
+                        cx.processor(move |this, ix: usize, window, cx| match lines.get(ix) {
+                            Some(line) => {
+                                this.collection_line(c, line, &items, layout, busy, window, cx)
+                            }
+                            None => div().into_any_element(),
+                        }),
+                    )
+                    .size_full(),
+                )
+                .child(seiton_ui::scroll::smooth_wheel(LIST_SCROLL, state))
+                .into_any_element()
         };
 
         let selected = self.pages.items.selected(c);

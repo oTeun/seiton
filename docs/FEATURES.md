@@ -288,7 +288,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - TOR-01 [LATER] [done] Feed fetching + RSS 2.0 parse (namespace elements), per-source extraction (size, seeders, magnet, info link) for Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Checked against the live sites (#5).
 - TOR-02 [LATER] [done] Examine pipeline: habari parse, matcher identify, category Anime/Batch/Other, mark new episodes (episode > watched), then filters, archive filter, state sort.
 - TOR-03 [LATER] [done] Filter engine: elements (meta, user, episode, file), operators, actions discard/select/prefer, match all/any, discard options, anime scope, weak/strong prefer, two passes.
-- TOR-04 [LATER] [done] Filter presets (fansub, bad video keywords, new versions, select watching, airing planned, discard dropped, deactivate not-in-list, discard watched, prefer 1080p), wizard UI, import/export, quick filters from context menu.
+- TOR-04 [LATER] [done] Filter presets (fansub, bad video keywords, new versions, select watching, airing planned, discard dropped, deactivate not-in-list, discard watched, prefer 1080p), wizard UI, export (no import, #153), quick filters from context menu.
 - TOR-05 [LATER] [done] Torrents page: grouped checkable list, columns, mark/discard/download-marked, countdown, status messages, alt-row tints, context menu.
 - TOR-06 [LATER] [done] Auto-check interval 10-3600 min, new-item action (notify / download immediately), notification.
 - TOR-07 [LATER] [done] Download: queued, magnet-or-.torrent validation, sort by episode/date, save path, archive of downloaded titles (cap 1000).
@@ -336,7 +336,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-SHARE-02 [SKIP] mIRC page (service name, channels, /me, multiserver) and Twitter keys.
 - SET-TOR-01 [LATER] [done] Discovery: feed picker/presets, search feed, auto-check, interval, new-item action.
 - SET-TOR-02 [LATER] [done] Downloads: sort, use anime folder, fallback folder, subfolder, open client (default/custom), magnet.
-- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/import/export/reset.
+- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/export/reset (no import, #153).
 - SET-ADV-01 [CORE] [done] Proxy: type (HTTP/SOCKS5), host, port, username, password (masked).
 - SET-ADV-02 [LATER] [done] Advanced list: episode notification format, library file-size threshold, torrent archive limit, download path, use magnet links.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.

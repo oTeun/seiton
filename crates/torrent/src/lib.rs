@@ -33,7 +33,7 @@
 //! * Filters (TOR-03/04, SET-TOR-03): `filters`, `set_filters` (settings OK), `reset_filters`,
 //!   `fansub_groups`, `set_fansub_filter`; [`filter`] holds the types, labels, operator lists
 //!   per element ([`filter::Element::operators`]) and [`filter::presets`] for the wizard;
-//!   [`filter_io`] imports/exports Taiga XML, Seiton JSON and the share string.
+//!   [`filter_io`] exports Seiton XML, Seiton JSON and the share string (no import, #153).
 //! * Archive (16): `archive`, `archive_remove`, `archive_clear`.
 //! * Downloads (14): `downloads` ([`download::DownloadRequest`] rows), `retry_download`,
 //!   `cancel_download`, `remove_download`. Client transfers (15.4): `transfers`,

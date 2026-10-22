@@ -1,115 +1,16 @@
-//! Filter import/export (8.8): Taiga XML, Seiton JSON and Taiga's share string.
+//! Filter export (8.8): Seiton XML, Seiton JSON and Taiga's share string. Seiton does not
+//! import filters (#153).
 
-use crate::filter::{Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator};
-use crate::model::MediaId;
+use crate::filter::Filter;
 use crate::util::xml_escape;
-use crate::xml;
 use base64::Engine;
-use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use serde::Serialize;
+use std::io::Write;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FilterIoError {
-    #[error(
-        "Could not parse the filter string. It may be missing characters, or encoded with an incompatible version of the application."
-    )]
-    BadShareString,
     #[error("The filters are too large for a share string; save them to a file instead.")]
     TooLarge,
-    #[error("Could not read the filter file: {0}")]
-    BadFile(String),
-}
-
-/// Result of an import.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ImportResult {
-    pub filters: Vec<Filter>,
-    /// User-visible warnings (rejected filters, dropped MyAnimeList ids...).
-    pub warnings: Vec<String>,
-    /// Number of filters that referenced anime by foreign (MyAnimeList) ids.
-    pub foreign_scoped: usize,
-}
-
-fn as_bool(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "true" | "1" | "yes" | "on"
-    )
-}
-
-/// Import Taiga/Seiton filter XML (`<filters>` wrapper or bare `<item>` fragments).
-pub fn import_xml(text: &str) -> ImportResult {
-    let doc = xml::parse(text);
-    let (items, anilist): (Vec<&xml::Element>, bool) = match doc.child("filters") {
-        Some(w) => (
-            w.children_named("item").collect(),
-            w.attr("service")
-                .is_some_and(|s| s.eq_ignore_ascii_case("anilist")),
-        ),
-        None => (doc.children_named("item").collect(), false),
-    };
-    let mut out = ImportResult::default();
-    for it in items {
-        let name = it.attr("name").unwrap_or_default().to_string();
-        let parsed = (|| {
-            let action = FilterAction::from_shortcode(it.attr("action")?)?;
-            let match_mode = MatchMode::from_shortcode(it.attr("match").unwrap_or("all"))?;
-            let option = DiscardOption::from_shortcode(it.attr("option").unwrap_or("default"))?;
-            let mut conditions = Vec::new();
-            for c in it.children_named("condition") {
-                conditions.push(Condition {
-                    element: Element::from_shortcode(c.attr("element")?)?,
-                    op: Operator::from_shortcode(c.attr("operator")?)?,
-                    value: c.attr("value").unwrap_or_default().to_string(),
-                });
-            }
-            let anime_ids: Vec<MediaId> = it
-                .children_named("anime")
-                .filter_map(|a| a.attr("id")?.trim().parse().ok().map(MediaId))
-                .collect();
-            Some(Filter {
-                id: 0,
-                name: name.clone(),
-                enabled: it.attr("enabled").is_none_or(as_bool),
-                action,
-                match_mode,
-                option,
-                anime_ids,
-                conditions,
-            })
-        })();
-        match parsed {
-            Some(f) => out.filters.push(f.normalized()),
-            None => out.warnings.push(format!(
-                "Skipped filter \"{name}\": invalid action, option or condition."
-            )),
-        }
-    }
-    if !anilist {
-        foreign(&mut out);
-    }
-    out
-}
-
-/// D-21: anime ids of non-AniList files are dropped; prefer filters that lose their scope
-/// would turn weak, so they are imported disabled.
-fn foreign(out: &mut ImportResult) {
-    for f in &mut out.filters {
-        if f.anime_ids.is_empty() {
-            continue;
-        }
-        out.foreign_scoped += 1;
-        f.anime_ids.clear();
-        if f.action == FilterAction::Prefer {
-            f.enabled = false;
-        }
-    }
-    if out.foreign_scoped > 0 {
-        out.warnings.push(format!(
-            "{} filters reference anime by MyAnimeList ID. They were imported without anime restrictions.",
-            out.foreign_scoped
-        ));
-    }
 }
 
 /// Seiton XML export (`<filters version="1" service="anilist">`).
@@ -146,43 +47,28 @@ fn item_xml(f: &Filter) -> String {
     s
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct JsonCondition {
     element: String,
     operator: String,
     value: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct JsonFilter {
     name: String,
-    #[serde(default = "yes")]
     enabled: bool,
     action: String,
-    #[serde(rename = "match", default = "all")]
+    #[serde(rename = "match")]
     match_mode: String,
-    #[serde(default = "default_opt")]
     option: String,
-    #[serde(default)]
     anime: Vec<u32>,
-    #[serde(default)]
     conditions: Vec<JsonCondition>,
 }
 
-fn yes() -> bool {
-    true
-}
-fn all() -> String {
-    "all".into()
-}
-fn default_opt() -> String {
-    "default".into()
-}
-
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct JsonFile {
     version: u32,
-    #[serde(default)]
     service: String,
     filters: Vec<JsonFilter>,
 }
@@ -216,46 +102,6 @@ pub fn export_json(filters: &[Filter]) -> String {
     serde_json::to_string_pretty(&file).unwrap_or_default()
 }
 
-/// Seiton JSON import.
-pub fn import_json(text: &str) -> Result<ImportResult, FilterIoError> {
-    let file: JsonFile =
-        serde_json::from_str(text).map_err(|e| FilterIoError::BadFile(e.to_string()))?;
-    let mut out = ImportResult::default();
-    for jf in file.filters {
-        let parsed = (|| {
-            let mut conditions = Vec::new();
-            for c in &jf.conditions {
-                conditions.push(Condition {
-                    element: Element::from_shortcode(&c.element)?,
-                    op: Operator::from_shortcode(&c.operator)?,
-                    value: c.value.clone(),
-                });
-            }
-            Some(Filter {
-                id: 0,
-                name: jf.name.clone(),
-                enabled: jf.enabled,
-                action: FilterAction::from_shortcode(&jf.action)?,
-                match_mode: MatchMode::from_shortcode(&jf.match_mode)?,
-                option: DiscardOption::from_shortcode(&jf.option)?,
-                anime_ids: jf.anime.iter().map(|&a| MediaId(a)).collect(),
-                conditions,
-            })
-        })();
-        match parsed {
-            Some(f) => out.filters.push(f.normalized()),
-            None => out.warnings.push(format!(
-                "Skipped filter \"{}\": invalid action, option or condition.",
-                jf.name
-            )),
-        }
-    }
-    if !file.service.eq_ignore_ascii_case("anilist") {
-        foreign(&mut out);
-    }
-    Ok(out)
-}
-
 /// Encode the share string (`StringCoder`). The payload is the Seiton XML.
 pub fn encode_share_string(filters: &[Filter], meta: &str) -> Result<String, FilterIoError> {
     let xml = export_xml(filters);
@@ -277,121 +123,45 @@ fn encode_raw(xml: &[u8], meta: &str) -> Result<String, FilterIoError> {
     Ok(base64::engine::general_purpose::STANDARD.encode(b))
 }
 
-/// Decode a share string to its XML payload.
-pub fn decode_share_string_xml(text: &str) -> Result<String, FilterIoError> {
-    let bad = || FilterIoError::BadShareString;
-    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    if text.is_empty() {
-        return Err(bad());
-    }
-    let b = base64::engine::general_purpose::STANDARD
-        .decode(text.as_bytes())
-        .map_err(|_| bad())?;
-    if b.len() < 3 + 1 + 2 + 2 + 2 || &b[..3] != b"TAI" || b[3] != 1 {
-        return Err(bad());
-    }
-    let rd = |at: usize| -> Result<usize, FilterIoError> {
-        Ok(
-            u16::from_le_bytes([*b.get(at).ok_or_else(bad)?, *b.get(at + 1).ok_or_else(bad)?])
-                as usize,
-        )
-    };
-    let meta_len = rd(4)?;
-    let mut p = 6 + meta_len;
-    let data_len = rd(p)?;
-    let xml_len = rd(p + 2)?;
-    p += 4;
-    if data_len == 0 || xml_len == 0 || b.len() < p + data_len {
-        return Err(bad());
-    }
-    let mut dec = flate2::read::ZlibDecoder::new(&b[p..p + data_len]);
-    let mut out = Vec::new();
-    dec.by_ref()
-        .take(65_536)
-        .read_to_end(&mut out)
-        .map_err(|_| bad())?;
-    if out.len() != xml_len {
-        return Err(bad());
-    }
-    String::from_utf8(out).map_err(|_| bad())
-}
-
-/// Decode a share string to filters.
-pub fn decode_share_string(text: &str) -> Result<ImportResult, FilterIoError> {
-    Ok(import_xml(&decode_share_string_xml(text)?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::filter::default_filters;
-
-    const APPENDIX_C: &str = include_str!("../tests/fixtures/default_filters.xml");
-
-    #[test]
-    fn appendix_c_matches_presets() {
-        let r = import_xml(APPENDIX_C);
-        assert!(r.warnings.is_empty());
-        assert_eq!(r.filters, default_filters());
-    }
+    use crate::model::MediaId;
+    use std::io::Read;
 
     #[test]
-    fn round_trips() {
+    fn exports() {
         let mut fs = default_filters();
         fs[0].anime_ids = vec![MediaId(154587)];
         fs[1].name = "a \"quoted\" & <name>".into();
-        assert_eq!(import_xml(&export_xml(&fs)).filters, fs);
-        assert_eq!(import_json(&export_json(&fs)).unwrap().filters, fs);
-        let s = encode_share_string(&fs, "Seiton 0.1.0").unwrap();
-        assert_eq!(decode_share_string(&s).unwrap().filters, fs);
+        let x = export_xml(&fs);
+        assert!(x.starts_with("<filters version=\"1\" service=\"anilist\">"));
+        assert!(x.contains("<anime id=\"154587\"/>"));
+        assert!(x.contains("name=\"a &quot;quoted&quot; &amp; &lt;name&gt;\""));
+        assert_eq!(x.matches("<item ").count(), fs.len());
+        let j: serde_json::Value = serde_json::from_str(&export_json(&fs)).unwrap();
+        assert_eq!(j["service"], "anilist");
+        assert_eq!(j["filters"].as_array().unwrap().len(), fs.len());
+        assert_eq!(j["filters"][0]["anime"][0], 154587);
     }
 
     #[test]
-    fn foreign_and_invalid() {
-        let x = r#"<item action="prefer" match="all" name="[Fansub] X"><anime id="1"/><condition element="episode_group" operator="equals" value="G"/></item>
-<item action="bogus" name="Bad"/>"#;
-        let r = import_xml(x);
-        assert_eq!(r.filters.len(), 1);
-        assert!(r.filters[0].anime_ids.is_empty());
-        assert!(!r.filters[0].enabled);
-        assert_eq!(r.foreign_scoped, 1);
-        assert_eq!(r.warnings.len(), 2);
-        // enabled missing = enabled (D-20)
-        let r = import_xml(
-            r#"<item action="discard" name="x"><condition element="file_title" operator="contains" value="a"/></item>"#,
-        );
-        assert!(r.filters[0].enabled);
-    }
-
-    #[test]
-    fn share_string_failures() {
-        let enc = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
-        for s in [
-            String::new(),
-            "!!!not base64".into(),
-            enc(b"TAX\x01\x00\x00\x01\x00\x01\x00x"),
-            enc(b"TAI\x02\x00\x00\x01\x00\x01\x00x"),
-            enc(b"TAI\x01\x00"),
-            enc(b"TAI\x01\x00\x00\x00\x00\x05\x00"),
-            enc(b"TAI\x01\x00\x00\x03\x00\x05\x00abc"),
-        ] {
-            assert_eq!(
-                decode_share_string(&s),
-                Err(FilterIoError::BadShareString),
-                "{s}"
-            );
-        }
-        // inflated size mismatch
-        let good = encode_raw(b"<item/>", "m").unwrap();
-        let mut raw = base64::engine::general_purpose::STANDARD
-            .decode(good)
+    fn share_string_layout() {
+        let fs = default_filters();
+        let s = encode_share_string(&fs, "Seiton").unwrap();
+        let b = base64::engine::general_purpose::STANDARD.decode(s).unwrap();
+        assert_eq!(&b[..4], b"TAI\x01");
+        assert_eq!(u16::from_le_bytes([b[4], b[5]]), 6);
+        assert_eq!(&b[6..12], b"Seiton");
+        let z = u16::from_le_bytes([b[12], b[13]]) as usize;
+        let xml_len = u16::from_le_bytes([b[14], b[15]]) as usize;
+        let mut out = String::new();
+        flate2::read::ZlibDecoder::new(&b[16..16 + z])
+            .read_to_string(&mut out)
             .unwrap();
-        let at = 4 + 2 + 1 + 2;
-        raw[at] = 99;
-        assert_eq!(
-            decode_share_string(&enc(&raw)),
-            Err(FilterIoError::BadShareString)
-        );
+        assert_eq!(out.len(), xml_len);
+        assert_eq!(out, export_xml(&fs));
         let big = "x".repeat(70_000);
         assert_eq!(
             encode_raw(big.as_bytes(), "m"),

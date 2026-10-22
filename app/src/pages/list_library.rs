@@ -23,6 +23,22 @@ pub(crate) fn is_next_available(state: &AppState, row: &Row) -> bool {
     })
 }
 
+/// How long a newly arrived episode counts as new (UX.md D3).
+const NEW_FOR_SECS: i64 = 7 * 24 * 3600;
+
+/// The card's "New" badge: the next episode is on disk and arrived in the last week, so the
+/// badge marks a change instead of every anime with files.
+pub(crate) fn is_next_new(state: &AppState, row: &Row) -> bool {
+    if !highlight_row(state, row) {
+        return false;
+    }
+    let next = row.entry.progress + 1;
+    state.library.as_ref().is_some_and(|l| {
+        l.arrived_at(row.anime.id, next)
+            .is_some_and(|at| AppState::now() - at < NEW_FOR_SECS)
+    })
+}
+
 /// LIST-12: the anime mpv is playing right now (recognized).
 pub(crate) fn is_playing(state: &AppState, id: seiton_core::AnimeId) -> bool {
     state.now.playing().is_some_and(|r| r.anime_id == id)

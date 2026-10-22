@@ -31,7 +31,9 @@ use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, MediaFormat};
 use seiton_store::settings::{ColumnState, Session, ViewMode};
 use seiton_ui::anime::{CARD_W, DETAILS_W, anime_details, card_height};
 use seiton_ui::button::btn_ghost;
+use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::tabs::{segment_icon, segment_track};
 use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
 
@@ -46,6 +48,14 @@ use super::list_actions::{BatchInput, MenuSub};
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
+
+/// Cards stretch to share a line's width so the grid has no ragged right edge (UX.md D5),
+/// up to a third larger than the base width so posters stay sharp.
+fn grid_card_width(width: f32, per_line: usize) -> u32 {
+    let n = per_line.max(1) as f32;
+    let w = (width - CARD_GAP * (n - 1.0)) / n;
+    w.clamp(CARD_W, CARD_W * 1.33).floor() as u32
+}
 
 /// The glide key of the collection lists (one shows at a time).
 const LIST_SCROLL: &str = "list-scroll";
@@ -174,6 +184,8 @@ pub(crate) struct CollectionView {
     item_line: Vec<usize>,
     /// Index of the first item of each card or details line.
     line_start: Vec<usize>,
+    /// Card width of the last frame; a change measures the lines again.
+    card_w: u32,
     /// Items shown and before the filters, as last drawn.
     counts: (usize, usize),
     items: Option<Rc<ShownItems>>,
@@ -207,6 +219,8 @@ struct Layout {
     per_line: usize,
     /// The page header and toolbar scroll with the items (Search, Seasons).
     top_scrolls: bool,
+    /// Card width in whole pixels: cards share the line's width (UX.md D5).
+    card_w: u32,
 }
 
 /// One virtualised line.
@@ -701,14 +715,19 @@ impl Shell {
 
     /// Cards (or details tiles) per line in the content width.
     fn per_line(&self, view: ViewMode, window: &Window, cx: &Context<Self>) -> usize {
-        let sidebar = self.sidebar_rest_width(window, cx).max(8.0);
-        let width = f32::from(window.viewport_size().width) - sidebar - 10.0 - 2.0 * PAGE_X;
         let (w, gap) = match view {
             ViewMode::Cards => (CARD_W, CARD_GAP),
             ViewMode::Details => (DETAILS_W, DETAILS_GAP_X),
             ViewMode::Table => return 1,
         };
+        let width = self.content_width(window, cx);
         ((width + gap) / (w + gap)).floor().max(1.0) as usize
+    }
+
+    /// The width inside the page gutters.
+    fn content_width(&self, window: &Window, cx: &Context<Self>) -> f32 {
+        let sidebar = self.sidebar_rest_width(window, cx).max(8.0);
+        f32::from(window.viewport_size().width) - sidebar - 10.0 - 2.0 * PAGE_X
     }
 
     /// What `c` shows, filtered, sorted and grouped (SEAS-03) in display order. Kept until
@@ -792,7 +811,12 @@ impl Shell {
         let layout = Layout {
             view,
             per_line: self.per_line(view, window, cx),
-            top_scrolls: c != Collection::List,
+            card_w: grid_card_width(
+                self.content_width(window, cx),
+                self.per_line(view, window, cx),
+            ),
+            // Every collection's header scrolls away with the items (UX.md D1).
+            top_scrolls: true,
         };
 
         let ids: Vec<AnimeId> = items.iter().map(Item::id).collect();
@@ -845,6 +869,9 @@ impl Shell {
                     state.scroll_to(top);
                 }
             } else {
+                if v.card_w != layout.card_w {
+                    state.remeasure();
+                }
                 let old = state.item_count();
                 let new = lines.len();
                 if new > old {
@@ -862,6 +889,7 @@ impl Shell {
             }
             v.item_line = item_line;
             v.line_start = line_start;
+            v.card_w = layout.card_w;
             let lines = Rc::new(lines);
             let busy = self.collection_busy(c);
             div()
@@ -891,12 +919,118 @@ impl Shell {
                 page_el = page_el.child(self.table_header(c, &theme, cx));
             }
         }
+        let compact = self.compact_bar(c, &theme, view, empty, cx);
         page_el
             .child(div().flex_1().min_h_0().child(body))
+            .children(compact)
             .when(!selected.is_empty(), |el| {
                 el.child(self.batch_bar(c, &theme, selected, cx))
             })
             .into_any_element()
+    }
+
+    /// Once the header has scrolled away: a 44 px bar with the title, counts, active filters
+    /// and the view switch, and the table's column header (UX.md D1, the large title that
+    /// collapses).
+    fn compact_bar(
+        &mut self,
+        c: Collection,
+        theme: &Theme,
+        view: ViewMode,
+        empty: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let top = self.pages.views.get(c).list.as_ref()?.logical_scroll_top();
+        if empty || top.item_ix == 0 {
+            return None;
+        }
+        let page = self.state.read(cx).page();
+        let title: SharedString = match page {
+            Page::AnimeList(g) => g.name().into(),
+            p => p.title().into(),
+        };
+        let (shown, _) = self.collection_counts(c);
+        let filters = self.collection_query(c, cx).filter_count();
+        let bar = SharedString::from(format!("view-{c:?}-compact"));
+        let mut switch = segment_track(theme, bar.clone());
+        for (ix, &mode) in modes(c).iter().enumerate() {
+            let (glyph, label) = match mode {
+                ViewMode::Cards => (Icon::Grid, "Cards"),
+                ViewMode::Table => (Icon::List, "Table"),
+                ViewMode::Details => (Icon::Info, "Details"),
+            };
+            switch = switch.child(
+                segment_icon(theme, bar.clone(), ix, glyph, mode == view)
+                    .id(("compact-view", ix))
+                    .tooltip(text_tooltip(label))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_view(c, mode, cx))),
+            );
+        }
+        let to_top = move |this: &mut Self, cx: &mut Context<Self>| {
+            if let Some(list) = &this.pages.views.get(c).list {
+                seiton_ui::scroll::glide_to(LIST_SCROLL, list, 0.0, cx);
+            }
+            cx.notify();
+        };
+        let row = div()
+            .h(px(layout::COMPACT_BAR_HEIGHT))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_MD))
+            .px(px(PAGE_X))
+            .child(
+                div()
+                    .id("compact-title")
+                    .cursor_pointer()
+                    .text_size(ui_size(layout::TEXT_TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title)
+                    .tooltip(text_tooltip("Back to the top"))
+                    .on_click(cx.listener(move |this, _, _, cx| to_top(this, cx))),
+            )
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(format!("{shown} shown")),
+            )
+            .when(filters > 0, |el| {
+                el.child(
+                    seiton_ui::button::btn_ghost(theme, format!("Filters ({filters})"))
+                        .id("compact-filters")
+                        .py(px(layout::SPACE_2XS))
+                        .tooltip(text_tooltip("Show the filters"))
+                        .on_click(cx.listener(move |this, _, _, cx| to_top(this, cx))),
+                )
+            })
+            .child(div().flex_1())
+            .child(switch);
+        let mut bar_el = div()
+            .flex()
+            .flex_col()
+            .bg(theme.panel())
+            .border_b_1()
+            .border_color(theme.border)
+            .occlude()
+            .child(row);
+        // The column header goes with it once its own line has scrolled away too.
+        if view == ViewMode::Table && top.item_ix >= 2 {
+            bar_el = bar_el.child(self.table_header(c, theme, cx));
+        }
+        // `arrive` moves its element relatively, so it wraps the bar, not the anchor.
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .child(seiton_ui::motion::arrive(
+                    ("compact-bar", c.index()),
+                    bar_el,
+                ))
+                .into_any_element(),
+        )
     }
 
     /// The page header, filter bar, toolbar and notice of `c`.
@@ -968,7 +1102,7 @@ impl Shell {
                         };
                         let spec = CardSpec {
                             key: "card",
-                            width: CARD_W,
+                            width: layout.card_w as f32,
                             caption: caption.into(),
                             foot: if c == Collection::List {
                                 Foot::Progress
@@ -982,7 +1116,7 @@ impl Shell {
                     .collect();
                 dim(div()
                     .w_full()
-                    .h(px(card_height(CARD_W) + CARD_ROW_GAP))
+                    .h(px(card_height(layout.card_w as f32) + CARD_ROW_GAP))
                     .px(px(PAGE_X))
                     .flex()
                     .flex_row()
@@ -1230,7 +1364,7 @@ impl Shell {
                     .copied()
                     .unwrap_or(index);
                 let w = if view == ViewMode::Cards {
-                    CARD_W + CARD_GAP
+                    v.card_w as f32 + CARD_GAP
                 } else {
                     DETAILS_W + DETAILS_GAP_X
                 };
@@ -1429,7 +1563,17 @@ mod tests {
             view,
             per_line,
             top_scrolls,
+            card_w: CARD_W as u32,
         }
+    }
+
+    #[test]
+    fn cards_share_the_line() {
+        // Five cards in 1000 px: (1000 - 4 * 26) / 5 = 179.
+        assert_eq!(grid_card_width(1000.0, 5), 179);
+        // Never narrower than the base width, never more than a third wider.
+        assert_eq!(grid_card_width(100.0, 1), CARD_W as u32);
+        assert_eq!(grid_card_width(2000.0, 1), (CARD_W * 1.33).floor() as u32);
     }
 
     #[test]

@@ -362,32 +362,25 @@ impl Shell {
                     }),
                 )
         });
+        // One row (UX.md D1, W2): the filters wrap on the left, the view controls keep
+        // their place on the right.
         div()
             .flex_none()
             .flex()
-            .flex_col()
-            .gap(px(12.0))
+            .flex_row()
+            .items_start()
+            .gap(px(layout::SPACE_LG))
             .px(px(PAGE_X))
-            .pt(px(18.0))
-            .pb(px(14.0))
-            .child(pills)
+            .pt(px(layout::SPACE_XS))
+            .pb(px(layout::SPACE_MD))
+            .child(pills.flex_1().min_w_0().children(text_chip).children(count))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .children(text_chip)
-                            .children(count),
-                    )
                     .child(self.sort_select(c, theme, cx))
                     .child(self.group_select(c, theme, cx))
                     .children(columns_button)

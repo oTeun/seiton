@@ -79,8 +79,10 @@ pub struct AnimeCardModel {
     /// The list status shown on the cover's foot.
     pub list: Option<ListGroup>,
     pub progress: Option<ProgressModel>,
-    /// The next episode is on disk: a "New" badge, and the Play pill on hover.
+    /// The next episode is on disk: the Play pill on hover.
     pub new: bool,
+    /// The next episode arrived recently: the "New" badge (UX.md D3).
+    pub fresh: bool,
     /// mpv is playing this anime.
     pub playing: bool,
     /// A change waits in the sync queue (a grey cloud, never a warning).
@@ -381,7 +383,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                 el.child(div().flex().flex_row().child(progress_bar(theme, p)))
             })
     });
-    let new_badge = (m.new && !m.playing).then(|| {
+    let new_badge = (m.fresh && !m.playing).then(|| {
         div()
             .absolute()
             .top(px(7.0))

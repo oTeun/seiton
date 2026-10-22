@@ -86,6 +86,8 @@ pub struct PageState {
     pub tag_input: Entity<InputState>,
     /// Off-list anime being read for `AppState::off_list` (#125).
     pub anime_loading: HashSet<AnimeId>,
+    /// Home's Continue watching shelf, for its arrows.
+    pub home_shelf: gpui::ScrollHandle,
 }
 
 impl PageState {
@@ -110,6 +112,7 @@ impl PageState {
             views: Default::default(),
             tag_input: collection::tag_field(window, cx),
             anime_loading: HashSet::new(),
+            home_shelf: gpui::ScrollHandle::new(),
         }
     }
 }

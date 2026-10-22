@@ -75,6 +75,50 @@ impl Glidable for ListState {
     }
 }
 
+/// A div's horizontal scroll as a [`Glidable`] (shelves): `offset_y` is the x offset.
+#[derive(Clone)]
+pub struct Sideways(pub ScrollHandle);
+
+impl Glidable for Sideways {
+    fn offset_y(&self) -> f32 {
+        f32::from(self.0.offset().x)
+    }
+    fn max_y(&self) -> f32 {
+        f32::from(self.0.max_offset().x).max(0.0)
+    }
+    fn set_offset_y(&self, x: f32) {
+        let mut offset = self.0.offset();
+        offset.x = px(x);
+        self.0.set_offset(offset);
+    }
+}
+
+/// Advances a glide started with [`glide_to`] without taking the wheel: for containers
+/// that scroll only from buttons (shelf arrows).
+pub fn glide_layer(id: &'static str, handle: impl Glidable) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window: &mut Window, cx: &mut App| tick(id, &handle, window, cx),
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Move the glide of `id` one frame on.
+fn tick(id: &'static str, handle: &impl Glidable, window: &mut Window, cx: &mut App) {
+    let reduced = cx.reduce_motion();
+    let glides = cx.default_global::<Glides>();
+    if let Some(spring) = glides.by_id.get_mut(id) {
+        let (y, moving) = spring.tick(reduced);
+        handle.set_offset_y(y);
+        if moving {
+            window.request_animation_frame();
+        } else {
+            glides.by_id.remove(id);
+        }
+    }
+}
+
 /// Running glides by scroll container id.
 #[derive(Default)]
 struct Glides {
@@ -112,17 +156,7 @@ pub fn smooth_wheel(id: &'static str, handle: impl Glidable) -> impl IntoElement
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window: &mut Window, cx: &mut App| {
-            let reduced = cx.reduce_motion();
-            let glides = cx.default_global::<Glides>();
-            if let Some(spring) = glides.by_id.get_mut(id) {
-                let (y, moving) = spring.tick(reduced);
-                handle.set_offset_y(y);
-                if moving {
-                    window.request_animation_frame();
-                } else {
-                    glides.by_id.remove(id);
-                }
-            }
+            tick(id, &handle, window, cx);
             let view = window.current_view();
             let wheel_handle = handle.clone();
             window.on_mouse_event(move |ev: &ScrollWheelEvent, phase, window, cx| {

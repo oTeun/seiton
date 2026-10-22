@@ -18,6 +18,7 @@ use seiton_core::{AnimeId, ListGroup};
 
 use crate::focus::ring;
 use crate::frost::frosted;
+use crate::hover::blend;
 use crate::icons::{Icon, icon};
 use crate::poster::poster;
 use crate::theme::{Theme, grey, hairline, ink, layout, wash};
@@ -89,6 +90,8 @@ pub struct AnimeCardModel {
     pub playing: bool,
     /// A change waits in the sync queue (a grey cloud, never a warning).
     pub waiting: bool,
+    /// 0..1: the progress number shows the accent right after an edit (MOTION.md 4.7).
+    pub flash: f32,
     pub state: ItemState,
     /// Cover width; the card is as wide.
     pub width: f32,
@@ -253,8 +256,9 @@ pub fn playing_badge(theme: &Theme) -> Div {
 }
 
 /// LIST-11 progress bar: filled = watched, outlined = in the library, grey = aired (the
-/// same legend as the anime page's episode strip).
-pub fn progress_bar(theme: &Theme, p: &ProgressModel) -> Div {
+/// same legend as the anime page's episode strip). The watched fill eases after an edit
+/// (MOTION.md 4.7); `id` keys it.
+pub fn progress_bar(theme: &Theme, id: impl Into<ElementId>, p: &ProgressModel) -> Div {
     let mut bar = div()
         .flex_1()
         .h(px(5.0))
@@ -286,16 +290,7 @@ pub fn progress_bar(theme: &Theme, p: &ProgressModel) -> Div {
                 .border_color(theme.accent.opacity(0.45)),
         );
     }
-    bar.child(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .h_full()
-            .w(gpui::relative(p.watched.clamp(0.0, 1.0)))
-            .rounded_full()
-            .bg(theme.accent),
-    )
+    bar.child(crate::eased::eased_fill(id, p.watched, theme.accent))
 }
 
 fn item_id(key: &'static str, id: AnimeId) -> ElementId {
@@ -395,7 +390,14 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                         )
                     })
                     .child(div().flex_1())
-                    .when_some(label, |el, l| el.child(div().flex_none().child(l)))
+                    .when_some(label, |el, l| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_color(blend(grey(255), theme.accent, m.flash))
+                                .child(l),
+                        )
+                    })
                     .when_some(slots.steps, |el, steps| {
                         el.child(
                             div()
@@ -410,7 +412,11 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                     }),
             )
             .when_some(m.progress.as_ref(), |el, p| {
-                el.child(div().flex().flex_row().child(progress_bar(theme, p)))
+                el.child(div().flex().flex_row().child(progress_bar(
+                    theme,
+                    item_id("card-progress", m.id),
+                    p,
+                )))
             })
     });
     let new_badge = (m.fresh && !m.playing).then(|| {

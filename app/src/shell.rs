@@ -62,6 +62,8 @@ pub struct Shell {
     pub(crate) sidebar_rail: bool,
     /// A sidebar resize in progress (G4): where the pointer went down and the width then.
     sidebar_drag: Option<(f32, f32)>,
+    /// The sidebar's sliding selection, in rows (MOTION.md 4.4).
+    pub(crate) sidebar_sel: Option<seiton_ui::motion::Animated>,
     /// Search box text per page (NAV-05).
     pub(crate) page_texts: crate::searchbox::PageTexts,
     /// A re-render is scheduled for when the next toast is due to leave.
@@ -206,6 +208,7 @@ impl Shell {
             sidebar_list_height: 0.0,
             sidebar_rail: false,
             sidebar_drag: None,
+            sidebar_sel: None,
             page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,
@@ -424,6 +427,10 @@ impl Render for Shell {
         }
         let frame = Frame::resolve(window);
         let reduced = cx.reduce_motion();
+        // Edited numbers fade their accent out (MOTION.md 4.7).
+        if self.state.read(cx).flashing() {
+            window.request_animation_frame();
+        }
         // Posters are decoded at the display's pixel density; re-decode when it changes.
         let scale = window.scale_factor();
         self.state.update(cx, |s, cx| {
@@ -483,11 +490,11 @@ impl Render for Shell {
                 cx.new(|cx| {
                     ChromeSlot::new(
                         &shell,
-                        |shell, _, cx| {
+                        |shell, window, cx| {
                             if shell.sidebar_rail {
                                 shell.render_sidebar_rail(cx)
                             } else {
-                                shell.render_sidebar_body(shell.sidebar_list_height, cx)
+                                shell.render_sidebar_body(shell.sidebar_list_height, window, cx)
                             }
                         },
                         cx,

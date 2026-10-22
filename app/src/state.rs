@@ -199,6 +199,8 @@ pub struct AppState {
     pub nav_dir: seiton_ui::motion::NavDirection,
     /// The current page came from Back or Forward, so it gets its old scroll position back.
     pub nav_restore: bool,
+    /// When each entry was last edited here: its numbers flash the accent (MOTION.md 4.7).
+    pub edited: HashMap<AnimeId, std::time::Instant>,
     pub posters: crate::posters::PosterCache,
     /// Episode stills and mpv thumbnails of the anime page (#145, #147).
     pub stills: crate::posters::PosterCache,
@@ -262,6 +264,7 @@ impl AppState {
             toast_hovered: None,
             nav_dir: Default::default(),
             nav_restore: false,
+            edited: HashMap::new(),
             posters: Default::default(),
             stills: crate::posters::PosterCache::new(crate::posters::STILLS),
             thumbs: Default::default(),
@@ -394,6 +397,32 @@ impl AppState {
         seiton_core::date::local_today(Self::now(), offset)
     }
 
+    fn mark_edited(&mut self, id: AnimeId) {
+        let span = seiton_ui::motion::LONG.total();
+        self.edited.retain(|_, at| at.elapsed() < span);
+        self.edited.insert(id, std::time::Instant::now());
+    }
+
+    /// How strongly `id`'s changed numbers show the accent: 1 right after an edit, easing to
+    /// 0 over `LONG` (MOTION.md 4.7).
+    pub fn edit_flash(&self, id: AnimeId) -> f32 {
+        let spec = seiton_ui::motion::LONG;
+        self.edited.get(&id).map_or(0.0, |at| {
+            let raw = at.elapsed().as_secs_f32() / spec.total().as_secs_f32();
+            if raw >= 1.0 {
+                0.0
+            } else {
+                1.0 - spec.progress(raw)
+            }
+        })
+    }
+
+    /// Some entry is still flashing: the shell keeps frames coming until it settles.
+    pub fn flashing(&self) -> bool {
+        let span = seiton_ui::motion::LONG.total();
+        self.edited.values().any(|at| at.elapsed() < span)
+    }
+
     /// Apply `f` to the entry (a fresh Planning entry if absent) and queue the change.
     pub fn edit_entry(
         &mut self,
@@ -417,6 +446,7 @@ impl AppState {
         let saved = match self.services.store.apply_edit(id, &e, Self::now()) {
             Ok(_) => {
                 self.services.sync.queue_changed(id);
+                self.mark_edited(id);
                 self.reload_list();
                 true
             }
@@ -775,7 +805,10 @@ impl AppState {
                 },
             };
             match self.services.store.apply_edit(anime, &entry, now) {
-                Ok(_) => self.services.sync.queue_changed(anime),
+                Ok(_) => {
+                    self.services.sync.queue_changed(anime);
+                    self.mark_edited(anime);
+                }
                 Err(e) => error = Some(e.to_string()),
             }
         }

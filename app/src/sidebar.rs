@@ -16,6 +16,45 @@ use crate::shell::Shell;
 const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 2.0;
 
+/// The row a page's selection sits on, counting Home as 0 and the status children as rows
+/// 2..=6 (the Anime List header between them never holds the selection). `None`: the page
+/// has no row, or (Settings) sits below the flexible gap where the slide can't reach.
+fn sel_row(page: Page) -> Option<f32> {
+    let n = ListGroup::ALL.len() as f32;
+    Some(match page {
+        Page::Home => 0.0,
+        Page::NowPlaying => 1.0,
+        Page::AnimeList(g) => 2.0 + g as usize as f32,
+        Page::Schedule => 2.0 + n,
+        Page::Search => 3.0 + n,
+        Page::Seasons => 4.0 + n,
+        Page::History => 5.0 + n,
+        Page::Statistics => 6.0 + n,
+        Page::Library => 7.0 + n,
+        Page::Torrents => 8.0 + n,
+        _ => return None,
+    })
+}
+
+/// Top of row `row` (fractional while the selection slides) when the status block is
+/// `list_h` tall, so the slide follows the block as it opens or closes.
+fn sel_y(row: f32, list_h: f32) -> f32 {
+    let step = ROW_HEIGHT + ROW_GAP;
+    let n = ListGroup::ALL.len() as f32;
+    let at = |k: f32| {
+        if k < 2.0 {
+            k * step
+        } else if k < 2.0 + n {
+            3.0 * step + (k - 2.0) * step
+        } else {
+            3.0 * step + list_h + ROW_GAP + (k - 2.0 - n) * step
+        }
+    };
+    let lo = row.floor();
+    let t = row - lo;
+    at(lo) + (at(lo + 1.0) - at(lo)) * t
+}
+
 /// Full height of the expanded status-children block.
 pub const LIST_CHILDREN_HEIGHT: f32 = ListGroup::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
 
@@ -28,6 +67,7 @@ fn nav_row(
     glyph: Option<Icon>,
     label: impl Into<SharedString>,
     active: bool,
+    slide: bool,
 ) -> Stateful<Div> {
     let text = theme.text;
     let label: SharedString = label.into();
@@ -46,10 +86,9 @@ fn nav_row(
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })
-        .when(active, |el| {
-            el.bg(theme.selected_bg())
-                .font_weight(gpui::FontWeight::MEDIUM)
-        })
+        // With `slide` the shared indicator draws the selected wash (MOTION.md 4.4).
+        .when(active && !slide, |el| el.bg(theme.selected_bg()))
+        .when(active, |el| el.font_weight(gpui::FontWeight::MEDIUM))
         .when(!active, |el| {
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))
         })
@@ -64,14 +103,57 @@ fn nav_row(
 }
 
 impl Shell {
+    /// The selected wash as one element that slides from row to row when the page changes
+    /// (MOTION.md 4.4). `None` when the page has no slidable row: its row draws the wash.
+    fn sidebar_indicator(
+        &mut self,
+        list_height: f32,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let page = self.state.read(cx).page();
+        let reduced = cx.reduce_motion();
+        let Some(row) = sel_row(page) else {
+            self.sidebar_sel = None;
+            return None;
+        };
+        // A status row inside a closed block: nothing to point at.
+        if matches!(page, Page::AnimeList(_)) && list_height < ROW_HEIGHT {
+            self.sidebar_sel = None;
+            return None;
+        }
+        let sel = self
+            .sidebar_sel
+            .get_or_insert_with(|| seiton_ui::motion::Animated::new(row, seiton_ui::motion::BASE));
+        sel.set_target(row, reduced);
+        let (at, moving) = sel.value(reduced);
+        if moving {
+            window.request_animation_frame();
+        }
+        Some(
+            div()
+                .absolute()
+                .left(px(8.0))
+                .right(px(8.0))
+                .top(px(sel_y(at, list_height)))
+                .h(px(ROW_HEIGHT))
+                .rounded(px(8.0))
+                .bg(Theme::of(cx).selected_bg())
+                .into_any_element(),
+        )
+    }
+
     /// The sidebar body at its full fixed width; the caller clips it to the
     /// animated outer width so content slides rather than reflows.
     pub(crate) fn render_sidebar_body(
         &mut self,
         list_height: f32,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
+        let indicator = self.sidebar_indicator(list_height, window, cx);
+        let slide = indicator.is_some();
         let state = self.state.read(cx);
         let page = state.page();
         let counts = state.list_counts;
@@ -85,15 +167,35 @@ impl Shell {
                       label: &'static str,
                       target: Page,
                       cx: &mut Context<Self>| {
-            nav_row(&theme, id, Some(glyph), label, page == target)
+            nav_row(&theme, id, Some(glyph), label, page == target, slide)
                 .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         };
 
         let list_children = ListGroup::ALL.map(|group| {
             let target = Page::AnimeList(group);
-            nav_row(&theme, group.name(), None, group.name(), page == target)
-                .child(badge(&theme, counts[group as usize].to_string()))
-                .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
+            nav_row(
+                &theme,
+                group.name(),
+                None,
+                group.name(),
+                page == target,
+                slide,
+            )
+            .child({
+                // A count that changed flashes the accent (MOTION.md 4.7).
+                let n = counts[group as usize];
+                let flash = seiton_ui::eased::flash_amount(
+                    ElementId::NamedInteger("count-flash".into(), group as u64),
+                    &n,
+                    window,
+                );
+                badge(&theme, n.to_string()).text_color(seiton_ui::hover::blend(
+                    theme.text_muted,
+                    theme.accent,
+                    flash,
+                ))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         });
 
         let list_header = nav_row(
@@ -101,6 +203,7 @@ impl Shell {
             "nav-anime-list",
             Some(Icon::List),
             "Anime List",
+            false,
             false,
         )
         // The group reads as "current" (bright text) while any status is open.
@@ -127,12 +230,14 @@ impl Shell {
         div()
             .w(px(self.state.read(cx).sidebar_width))
             .h_full()
+            .relative()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(ROW_GAP))
             .px(px(8.0))
             .pb(px(8.0))
+            .children(indicator)
             .child(simple("nav-home", Icon::Home, "Home", Page::Home, cx))
             .child(simple(
                 "nav-now-playing",
@@ -373,5 +478,28 @@ impl Shell {
                 cx,
             ))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_rows_follow_the_status_block() {
+        let step = ROW_HEIGHT + ROW_GAP;
+        assert_eq!(sel_y(sel_row(Page::Home).unwrap(), 0.0), 0.0);
+        let watching = sel_row(Page::AnimeList(ListGroup::Watching)).unwrap();
+        assert_eq!(sel_y(watching, LIST_CHILDREN_HEIGHT), 3.0 * step);
+        let schedule = sel_row(Page::Schedule).unwrap();
+        // Closed block: Schedule sits right under the Anime List header.
+        assert_eq!(sel_y(schedule, 0.0), 3.0 * step + ROW_GAP);
+        assert_eq!(
+            sel_y(schedule, LIST_CHILDREN_HEIGHT),
+            3.0 * step + LIST_CHILDREN_HEIGHT + ROW_GAP
+        );
+        // Halfway between Home and Now Playing.
+        assert_eq!(sel_y(0.5, 0.0), step / 2.0);
+        assert_eq!(sel_row(Page::Settings), None);
     }
 }

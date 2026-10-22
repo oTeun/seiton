@@ -538,6 +538,7 @@ impl Shell {
     ) -> AnyElement {
         let id = row.anime.id;
         let model = super::super::cards::progress_model(self.state.read(cx), row);
+        let flash = self.state.read(cx).edit_flash(id);
         let step = |glyph: Icon, delta: i32, cx: &mut Context<Self>| {
             div()
                 .id(ElementId::NamedInteger(
@@ -564,7 +565,11 @@ impl Shell {
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .child(seiton_ui::anime::progress_bar(theme, &model))
+            .child(seiton_ui::anime::progress_bar(
+                theme,
+                ElementId::NamedInteger("row-progress".into(), id.0 as u64),
+                &model,
+            ))
             .child(
                 div()
                     .flex_none()
@@ -572,7 +577,7 @@ impl Shell {
                     .flex()
                     .justify_end()
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text)
+                    .text_color(seiton_ui::hover::blend(theme.text, theme.accent, flash))
                     .child(model.label.clone()),
             )
             .child(

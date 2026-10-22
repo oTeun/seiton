@@ -288,6 +288,7 @@ impl Shell {
             fresh: row.is_some_and(|r| is_next_new(state, r)),
             playing: is_playing(state, id),
             waiting: state.queued.contains(&id),
+            flash: state.edit_flash(id),
             state: item,
             width: spec.width,
         }

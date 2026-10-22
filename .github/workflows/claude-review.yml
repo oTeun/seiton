@@ -32,14 +32,16 @@ jobs:
       pull-requests: write
     env:
       CARGO_TERM_COLOR: never
-      # Outside the checkout and shared with the builds in ~/seiton; sccache (~/.cargo/config.toml)
-      # covers the rest.
-      CARGO_TARGET_DIR: /home/ubuntu/seiton-target
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
+      # Outside the checkout so builds stay warm between reviews; sccache (~/.cargo/config.toml)
+      # covers the rest. Set in a step because job-level env cannot read $HOME.
+      - name: Target dir
+        run: echo "CARGO_TARGET_DIR=$HOME/seiton-target" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}

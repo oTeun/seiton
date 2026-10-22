@@ -1,6 +1,6 @@
 # Taiga core (non-GUI) functionality inventory
 
-Source root: `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/taiga` (abbrev `T/`).
+Source root: [erengy/taiga](https://github.com/erengy/taiga) (commit dd2ed22, abbrev `T/`).
 All paths below are relative to `T/src/` unless prefixed otherwise.
 
 Tags: [MAL] MyAnimeList-specific, [KITSU] Kitsu-specific, [ANILIST] AniList-specific, [WIN] Windows-only mechanism (with cross-platform idea), [V1] only in legacy tree, [V2] only in new tree.
@@ -12,7 +12,7 @@ Tags: [MAL] MyAnimeList-specific, [KITSU] Kitsu-specific, [ANILIST] AniList-spec
 - **`src/v1/` (legacy, Win32 C++, wchar_t) is the full-featured app.** It has: torrent/RSS feed system + filters + archive, Discord RPC, mIRC (DDE), HTTP share, Twitter settings keys (dead - see below), statistics, anime folders per-anime + file monitor, update checker, seasons browser, scripting language for share formats, streaming-provider URL/title patterns, play next/random/last, Kitsu/MAL/AniList services, offline history queue, confirmation queue, XML data files. `T/src/v1/ui/` is the Win32 UI.
 - **`src/` top-level (new, Qt6 "v2", `taiga/ track/ media/ sync/ base/ gui/ compat/`) is an in-progress rewrite.** It is smaller (~11.5k lines non-GUI). It implements: media detection (Windows-only polling), recognition (Anitomy v2 + normalized-title cache + relations), update session state machine (countdown/confirm/on-close), library scanning + play next/random, SQLite DB (`media.sqlite`), sync queue with retry/reconcile, AniList/Kitsu/MAL services (AniList is the default), history table, export to MD/XML, JSON settings/accounts/session. It has **no** torrent/RSS feeds (only `base/rss.hpp` data structs remain), no Discord/mIRC/HTTP sharing, no folder watching, no stats page, no update checker, no streaming-provider URL patterns, no Twitter. `compat/` migrates v1 XML (`settings.xml`, `history.xml`, `anime.xml`) into v2 stores.
 - `T/src/v1` does NOT contain `ui/dlg` sources fully for reading here beyond what is listed, but all non-GUI logic is present.
-- Deps are git submodules, **empty in this clone** (`T/deps/{anisthesia,anitomy,anime-relations,nstd,semaver,utf8proc}`). I fetched `players.anisthesia` and `anime-relations.txt` (master) from GitHub into `scratchpad/deps_fetch/` for reference. `src/resources/deps.qrc` embeds `deps/anisthesia/data/players.anisthesia` as `:/players.anisthesia`.
+- Deps are git submodules, **empty in this clone** (`T/deps/{anisthesia,anitomy,anime-relations,nstd,semaver,utf8proc}`). I fetched `players.anisthesia` and `anime-relations.txt` (master) from GitHub for reference. `src/resources/deps.qrc` embeds `deps/anisthesia/data/players.anisthesia` as `:/players.anisthesia`.
 - Reference API docs shipped: `T/docs/reference/{anilist-api.graphql, kitsu-api.apib, myanimelist-api.json, myanimelist-auth.html}`.
 - App identity: org `erengy`, domain `taiga.moe`, app name `taiga`, single-instance via `QSharedMemory` + `QLocalServer` (v2) / named mutex + window class `TaigaMainW` (v1).
 
@@ -42,7 +42,7 @@ Implementation source is not in this clone (submodule empty); GitHub raw fetch o
 - Detection strategies per player (data file field `strategies:`): `open_files` (enumerate open file handles of the process, keep media files - **[WIN]** NtQuerySystemInformation/handle enumeration), `window_title` (regex over the window title; first non-empty capture group is the media title, `^`-prefixed alternatives that match with no capture = "player idle"), `ui_automation` (browsers: read address-bar URL + tab titles via Windows UI Automation -> emits `Url`, `Tab`, `Title`). A window matches a player when its window class name (`windows:`) and process executable name (`executables:`) both match (entries beginning with `^` are ECMAScript regexes, else literal, case-insensitive).
 - Media filtering callback `media_proc` (Taiga accepts all).
 
-### 1.3 Player data file `players.anisthesia` (43 entries; copy at `scratchpad/deps_fetch/players.anisthesia`)
+### 1.3 Player data file `players.anisthesia` (43 entries; from [erengy/anisthesia](https://github.com/erengy/anisthesia) `data/players.anisthesia`)
 Format (tab-indented, `#` comments): 
 ```
 Name
@@ -159,7 +159,7 @@ Taiga never reads playback position. It uses **elapsed time** since detection ("
 - File-name validity: `IsValidFileExtension` (ext non-empty, <=4 chars, in Anitomy's valid-extension keyword list), `IsBatchRelease` (volume number present or ReleaseInformation "Batch").
 
 ### 2.5 Relations / episode redirection (anime-relations.txt) - `track/recognition_relations.cpp` (v2), `v1/track/recognition_relations.cpp`
-- Data file: `data/anime-relations.txt` (v2: `<data>/anime-relations.txt`; v1: `data/db/anime-relations.txt`), from github.com/erengy/anime-relations. Copy at `scratchpad/deps_fetch/anime-relations.txt` (v1.3.0, last_modified 2026-08-03, ~543 rule lines).
+- Data file: `data/anime-relations.txt` (v2: `<data>/anime-relations.txt`; v1: `data/db/anime-relations.txt`), from github.com/erengy/anime-relations. Read at v1.3.0 (last_modified 2026-08-03, ~543 rule lines).
 - Format: sections `::meta` (`- version: x.y.z`, `- last_modified: YYYY-MM-DD`) and `::rules`; `#` comments; rule `- MALid|KitsuId|AniListId:range -> MALid|KitsuId|AniListId:range[!]`; range `N` or `N-M` or `N-?` (open = INT_MAX); id `?` unknown, `~` = repeat source id; `!` suffix = also add rule dest -> dest (same ranges) so "S2 - 14" style numbering also maps.
 - Parse per active service: pick column 0=MAL, 1=Kitsu, 2=AniList; missing/`?` source id -> rule skipped; missing dest id -> source id.
 - Lookup `find(id, ep)`: first rule where `ep in [src.first, src.last]`; dest ep = `dst.first + (ep - src.first)` if dest is a range, else `dst.first`; must be <= dst.last. Range input: both ends must map to the same destination id; result range {first_dest, second_dest}.

@@ -224,18 +224,15 @@ code; agents working in this repo can use it too); the workflow adds the Seiton 
 `AGENTS.md` on top. It may run fmt, clippy and tests to confirm a finding, but it is not a
 substitute for the CI checks.
 
-It runs on a second self-hosted runner, the Linux ARM64 VPS (`ssh iplay`, runner name `iplay`,
-label `seiton-review`), so it uses no Actions minutes:
+It runs on a second self-hosted runner (Linux ARM64, label `seiton-review`) that the maintainer
+runs, so it uses no Actions minutes:
 
-- The runner lives in `~/actions-runner` and runs as the service
-  `actions.runner.oTeun-seiton.iplay` under the `ubuntu` user. Its PATH comes from
-  `~/actions-runner/.path` (a service does not read `.bashrc`).
-- It calls the `claude` CLI that is installed and logged in there, so no Claude secret is stored
-  in GitHub. If reviews fail with an auth error, log in again with `claude` on the VPS.
-- Builds go to `~/seiton-target` (outside the checkout, shared with `~/seiton`) and through
-  sccache (capped at 6 GB), so they stay incremental. After each review the workflow deletes
-  `~/seiton-target` if it has grown past 6 GB; the next build refills it mostly from sccache.
-- PRs from forks are never reviewed, because the review builds the PR's code on the VPS.
+- It calls the `claude` CLI that is installed and logged in on that machine, so no Claude secret
+  is stored in GitHub. If reviews fail with an auth error, the maintainer logs in again there.
+- Builds go to `~/seiton-target` on the runner (outside the checkout) and through sccache, so they
+  stay incremental. After each review the workflow deletes that directory if it has grown past
+  6 GB.
+- PRs from forks are never reviewed, because the review builds the PR's code on the runner.
 - Review jobs run one at a time; queued PRs wait for the runner.
 
 To pause reviews, set the repository variable `CLAUDE_REVIEW` to `off`

@@ -26,7 +26,7 @@ pub struct PageHeader {
     title_slot: Option<AnyElement>,
     eyebrow: Option<SharedString>,
     summary: Option<SharedString>,
-    subtitle: Option<AnyElement>,
+    subtitle: Vec<AnyElement>,
     actions: Vec<AnyElement>,
     tabs: Option<AnyElement>,
     bottom: f32,
@@ -39,7 +39,7 @@ pub fn page_header(title: impl Into<SharedString>) -> PageHeader {
         title_slot: None,
         eyebrow: None,
         summary: None,
-        subtitle: None,
+        subtitle: Vec::new(),
         actions: Vec::new(),
         tabs: None,
         bottom: layout::SPACE_LG,
@@ -66,9 +66,9 @@ impl PageHeader {
         self
     }
 
-    /// A muted line under the title.
+    /// A muted line under the title; call again for more lines.
     pub fn subtitle(mut self, el: impl IntoElement) -> Self {
-        self.subtitle = Some(el.into_any_element());
+        self.subtitle.push(el.into_any_element());
         self
     }
 
@@ -154,14 +154,12 @@ impl RenderOnce for PageHeader {
                         )
                     }),
             )
-            .when_some(self.subtitle, |el, s| {
-                el.child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .text_color(theme.text_muted)
-                        .child(s),
-                )
-            })
+            .children(self.subtitle.into_iter().map(|s| {
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child(s)
+            }))
             .when_some(self.tabs, |el, t| {
                 el.child(div().pt(px(layout::SPACE_MD)).child(t))
             })

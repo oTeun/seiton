@@ -19,6 +19,7 @@ use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::Icon;
 use seiton_ui::menu::tracked_upper;
 use seiton_ui::notice::{Severity, notice};
+use seiton_ui::page::page_header;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
@@ -427,45 +428,14 @@ impl Shell {
                 None => None,
             }
         };
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_end()
-            .justify_between()
-            .gap(px(20.0))
-            .px(px(PAGE_X))
-            .pt(px(30.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_TINY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_faint)
-                            .child(tracked_upper(eyebrow(local_only, q.has_text()))),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .truncate()
-                            .child(heading(&q)),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .text_color(theme.text_muted)
-                            .child(sub),
-                    ),
-            )
-            .children(source_label)
-            .into_any_element()
+        let mut header = page_header(heading(&q))
+            .eyebrow(tracked_upper(eyebrow(local_only, q.has_text())))
+            .subtitle(sub)
+            .bottom(layout::SPACE_MD);
+        if let Some(label) = source_label {
+            header = header.action(label);
+        }
+        header.into_any_element()
     }
 
     /// A real error: red, with a way to try again (SRCH-06).

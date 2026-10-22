@@ -19,6 +19,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{
     float, menu_heading, menu_list, menu_row, menu_separator, popover_card, select_row,
 };
+use seiton_ui::tabs::{segment_icon, segment_track};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -279,20 +280,6 @@ fn season_tile(theme: &Theme, title: &str, months: &str, selected: bool) -> Div 
                 .text_color(theme.text_faint)
                 .child(SharedString::from(months.to_string())),
         )
-}
-
-/// A segmented switch track.
-fn seg_track(theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .flex_none()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(8.0))
-        .bg(ink(0.04))
-        .border_1()
-        .border_color(theme.border_strong)
 }
 
 impl Shell {
@@ -946,29 +933,17 @@ impl Shell {
         view: ViewMode,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut track = seg_track(theme);
-        for &mode in modes(c) {
+        let bar = SharedString::from(format!("view-{c:?}"));
+        let mut track = segment_track(theme, bar.clone());
+        for (ix, &mode) in modes(c).iter().enumerate() {
             let (id, glyph, label) = match mode {
                 ViewMode::Cards => ("view-cards", Icon::Grid, "Cards"),
                 ViewMode::Table => ("view-table", Icon::List, "Table"),
                 ViewMode::Details => ("view-details", Icon::Info, "Details"),
             };
-            let active = mode == view;
-            let text = theme.text;
             track = track.child(
-                div()
+                segment_icon(theme, bar.clone(), ix, glyph, mode == view)
                     .id(id)
-                    .w(px(28.0))
-                    .h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .text_color(if active { text } else { theme.text_faint })
-                    .when(active, |el| el.bg(theme.surface_raised).shadow_sm())
-                    .hover(move |s| s.text_color(text))
-                    .child(icon(glyph).size(px(14.0)))
                     .tooltip(text_tooltip(label))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_view(c, mode, cx))),
             );

@@ -233,13 +233,21 @@ pub(crate) fn caps(c: Collection) -> Capabilities {
 }
 
 /// The views a collection offers: Details only on Seasons (FEATURES.md Decisions 15).
+/// The views `c` offers, always in the same order: Cards, Table, Details (UX.md C3).
 pub(crate) fn modes(c: Collection) -> &'static [ViewMode] {
     match c {
-        Collection::List => &[ViewMode::Table, ViewMode::Cards],
-        Collection::Search => &[ViewMode::Cards, ViewMode::Table],
+        Collection::List | Collection::Search => &[ViewMode::Cards, ViewMode::Table],
         Collection::Seasons | Collection::Library => {
             &[ViewMode::Cards, ViewMode::Table, ViewMode::Details]
         }
+    }
+}
+
+/// The view a collection opens in until the user picks another.
+pub(crate) fn default_view(c: Collection) -> ViewMode {
+    match c {
+        Collection::List => ViewMode::Table,
+        _ => ViewMode::Cards,
     }
 }
 
@@ -779,7 +787,7 @@ impl Shell {
         let view = if modes(c).contains(&view) {
             view
         } else {
-            modes(c)[0]
+            default_view(c)
         };
         let layout = Layout {
             view,

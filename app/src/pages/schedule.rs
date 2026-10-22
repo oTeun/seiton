@@ -14,8 +14,9 @@ use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_separator, popover_card, select_row};
 use seiton_ui::notice::{Severity, notice};
+use seiton_ui::page::page_header;
 use seiton_ui::poster::poster;
-use seiton_ui::tabs::{tab, tab_bar};
+use seiton_ui::tabs::{segment, segment_track};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
@@ -406,14 +407,13 @@ impl Shell {
         up_next.truncate(3);
         let covers = window.viewport_size().width >= px(COVERS_MIN_WIDTH);
 
+        let header = self.schedule_header(theme, now, &slots, up_next.first(), loading, all, cx);
         let mut page = div()
             .flex()
             .flex_col()
             .gap(px(28.0))
-            .px(px(36.0))
-            .pt(px(28.0))
-            .pb(px(36.0))
-            .child(self.schedule_header(theme, now, &slots, up_next.first(), loading, all, cx));
+            .px(px(layout::PAGE_GUTTER))
+            .pb(px(36.0));
         if show_all && offline {
             page = page.child(
                 notice(
@@ -476,6 +476,12 @@ impl Shell {
             page = page
                 .child(self.week_columns(theme, now, &bounds, &slots, loading, all, covers, cx));
         }
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .child(header)
+            .child(page);
         seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, page).into_any_element()
     }
 
@@ -526,29 +532,17 @@ impl Shell {
             }
         }
 
-        let title = div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(week_name(offset)),
-            )
-            .child(self.week_picker(theme, range, bounds[0], cx))
-            .child(dotted(theme, summary));
-
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_end()
-            .gap(px(16.0))
-            .child(title)
-            .child(self.schedule_tools(theme, now, all, cx))
+        // The title is the week (a date picker); the eyebrow names it (C1).
+        let picker = self.week_picker(theme, range, bounds[0], cx);
+        let tools = self.schedule_tools(theme, now, all, cx);
+        div().child(
+            page_header("Schedule")
+                .eyebrow(week_name(offset))
+                .title_slot(picker)
+                .action(tools)
+                .subtitle(dotted(theme, summary))
+                .bottom(0.0),
+        )
     }
 
     /// Week navigation, My list / All airing, the status filter and the refresh stamp.
@@ -601,9 +595,9 @@ impl Shell {
                     })),
             );
 
-        let mode = tab_bar(theme)
+        let mode = segment_track(theme, "schedule-mode")
             .child(
-                tab(theme, "My list", !show_all)
+                segment(theme, "schedule-mode", 0, "My list", !show_all)
                     .id("schedule-mine")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.search.show_all_airing = false;
@@ -611,7 +605,7 @@ impl Shell {
                     })),
             )
             .child(
-                tab(theme, "All airing", show_all)
+                segment(theme, "schedule-mode", 1, "All airing", show_all)
                     .id("schedule-all")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.search.show_all_airing = true;

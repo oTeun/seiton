@@ -213,6 +213,30 @@ pub fn segment(
         .child(label.into())
 }
 
+/// An icon-only segment (view switches); the caller adds `.id(..)`, a tooltip and click.
+pub fn segment_icon(
+    theme: &Theme,
+    bar: impl Into<SharedString>,
+    ix: usize,
+    glyph: crate::icons::Icon,
+    active: bool,
+) -> Div {
+    let text = theme.text;
+    crate::focus::control(div(), theme)
+        .relative()
+        .w(px(28.0))
+        .h(px(24.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(layout::CONTROL_RADIUS))
+        .cursor_pointer()
+        .text_color(if active { text } else { theme.text_faint })
+        .when(!active, |el| el.hover(move |s| s.text_color(text)))
+        .child(marker(bar.into(), ix, active))
+        .child(crate::icons::icon(glyph).size(px(14.0)))
+}
+
 /// Older name of [`segment_track`] for a bar whose tabs use [`tab`].
 pub fn tab_bar(theme: &Theme) -> Div {
     segment_track(theme, "tab-bar-unkeyed")

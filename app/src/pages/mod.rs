@@ -41,6 +41,7 @@ use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::page::page_header;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -209,36 +210,17 @@ pub(crate) fn progress_bar(theme: &Theme, progress: u32, total: Option<u32>) -> 
 
 /// A page's title and subtitle above its body (the pages without their own header).
 pub(crate) fn page_frame(
-    theme: &Theme,
+    _theme: &Theme,
     title: &'static str,
     subtitle: impl Into<SharedString>,
     body: impl gpui::IntoElement,
 ) -> Div {
-    let header = div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .px(px(24.0))
-        .pt(px(20.0))
-        .pb(px(12.0))
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .text_color(theme.text_muted)
-                .child(subtitle.into()),
-        );
+    let subtitle: SharedString = subtitle.into();
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(header)
+        .child(page_header(title).subtitle(subtitle))
         .child(div().flex_1().min_h_0().child(body))
 }
 
@@ -323,13 +305,13 @@ impl Shell {
             seiton_ui::scroll::scroll_column(
                 "page-scroll",
                 &self.scroll,
-                div().px(px(24.0)).pb(px(24.0)).child(body),
+                div().px(px(layout::PAGE_GUTTER)).pb(px(24.0)).child(body),
             )
             .into_any_element()
         } else {
             div()
                 .size_full()
-                .px(px(24.0))
+                .px(px(layout::PAGE_GUTTER))
                 .pb(px(8.0))
                 .child(body)
                 .into_any_element()

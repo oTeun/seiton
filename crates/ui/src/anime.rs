@@ -92,6 +92,10 @@ pub struct AnimeCardModel {
     pub waiting: bool,
     /// 0..1: the progress number shows the accent right after an edit (MOTION.md 4.7).
     pub flash: f32,
+    /// 0..1: the eased hover of the card, which fades its reveals in and out (MOTION.md
+    /// 4.1), and the [`crate::hover::HoverFades`] key it reports to.
+    pub hover: f32,
+    pub hover_key: SharedString,
     pub state: ItemState,
     /// Cover width; the card is as wide.
     pub width: f32,
@@ -405,8 +409,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                                 .flex_row()
                                 .flex_none()
                                 .gap(px(2.0))
-                                .opacity(0.0)
-                                .group_hover(group.clone(), |s| s.opacity(1.0))
+                                .opacity(m.hover)
                                 .child(steps),
                         )
                     }),
@@ -430,7 +433,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
             .text_color(theme.on_accent)
             .text_size(ui_size(layout::TEXT_TINY))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .group_hover(group.clone(), |s| s.opacity(0.0))
+            .opacity(1.0 - m.hover)
             .child("New")
     });
     // LIST-12: the Play pill shows on hover wherever the next episode is on disk.
@@ -441,8 +444,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
             .left(px(6.0))
             .rounded_full()
             .bg(theme.float_bg())
-            .opacity(0.0)
-            .group_hover(group.clone(), |s| s.opacity(1.0))
+            .opacity(m.hover)
             .child(p)
     });
     let check = slots.check.map(|c| {
@@ -450,8 +452,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
             .absolute()
             .top(px(8.0))
             .right(px(8.0))
-            .opacity(if m.state.selecting { 1.0 } else { 0.0 })
-            .group_hover(group.clone(), |s| s.opacity(1.0))
+            .opacity(if m.state.selecting { 1.0 } else { m.hover })
             .child(c)
     });
     let cover = poster(theme, item_id("poster", m.id), m.poster.clone(), w)
@@ -491,6 +492,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
     let card = div()
         .id(item_id(m.key, m.id))
         .group(group)
+        .on_hover(crate::hover::hover_listener(m.hover_key.clone()))
         .relative()
         .w(px(w))
         .flex_none()

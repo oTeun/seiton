@@ -420,3 +420,22 @@ that touch the same hot file go in sequence, not stacked (AGENTS.md workflow rul
 - **Manual checks**: each PR's "How to test" lists the exact page > control path. Headless
   screenshots (Xvfb) can't show motion, so test timing by hand on Windows with both a mouse wheel
   and a precision touchpad.
+
+## 9. Implementation status (2026-10-22)
+
+Landed with UX.md in one PR. Differences from the catalogue above:
+
+- **4.9 Now Playing bar**: it slides and fades up into place; its height doesn't grow and it has
+  no exit animation yet (the card above it resizes in one step).
+- **4.10 Show more**: the text fades between its clamped and full forms instead of animating
+  its height.
+- **4.10 Go to episode** glides to the top of the episode grid, then flashes the card; it
+  doesn't target the card's own row.
+- **G1 swipe**: the chevron follows the fingers and commits past 100 px, but disappears on
+  release instead of springing back. Needs a Windows precision touchpad to verify (spike S-2).
+- **G2 card size**: three steps (small, medium, large) that snap per wheel notch or 20 % of a
+  pinch, without a live scale preview.
+- **G5 marquee**: no auto-scroll when the rectangle reaches the list's edge.
+- **Not done:** menus opening from their anchor side (4.2), the sliding highlight in selects
+  and the palette (4.2), grouped table headers collapsing (4.11), and the torrent row fades and
+  column drop indicator (4.12).

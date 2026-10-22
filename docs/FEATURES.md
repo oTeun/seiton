@@ -41,12 +41,12 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## UI: Zeron design system and visual shell
 
-- UI-01 [CORE] [done] Shell layout: unified custom titlebar, resizable animated sidebar, main content as inset rounded card over glass (ZER shell, PANEL_RADIUS 10).
+- UI-01 [CORE] [done] Shell layout: unified custom titlebar, animated sidebar that drags to resize and snaps closed (an icon rail below 1100 px), main content as inset rounded card over glass (ZER shell, PANEL_RADIUS 10).
 - UI-02 [CORE] [done] Frosted-glass surfaces via zeronsh/zui gpui fork (BackdropBlur, EdgeFade); Linux window opaque (GLASS_ALPHA 1.0), macOS/Windows 0.80; the content card and Now Playing bar are frosted too (0.40 over the glass, light 0.45, #137).
 - UI-03 [CORE] [done] Zeron Dark token set (oklch neutrals, indigo accent, danger/warning/success, ink/hairline/wash helpers, layout constants).
 - UI-04 [CORE] [done] Typography: bundled Geist + Geist Mono (16 TTF, OFL), optional bundled Libron (OFL), rem-based sizes, fallback fonts per OS.
 - UI-05 [CORE] [done] Solar icon set (CC BY 4.0, tinted SVG), replaces Taiga Material Symbols; only icons Seiton needs.
-- UI-06 [CORE] [partial] Motion: cubic-bezier evaluator, presets (hover fade 150 ms, menu, dialog, collapse, tab slide), animated sidebar width. Audit: the 150 ms hover fade runs on the titlebar, sidebar toggle and caption buttons (#21, PR #86); card, row, menu and other button hovers still use plain gpui hover.
+- UI-06 [CORE] [done] Motion (docs/specs/MOTION.md): semantic tokens, exit animations (Presence), springs, hover and press washes on the shared widgets, sliding tab indicators, directional page entrances with scroll restore, smooth wheel scrolling, eased progress bars and value flashes, poster fade-in, skeletons, first-load stagger, card reveal fades, anime page parallax and pager slide; all honour reduced motion (UI-19).
 - UI-07 [CORE] [done] Component recipes as free fns over Theme: buttons (ghost/primary/danger), inputs, toggle switch, select/dropdown, menu rows, popover card, modal + scrim, tooltip, tabs, badges.
 - UI-08 [CORE] [done] Thin auto-fading scrollbars, edge-fade scroll bands, virtualized lists (`list()`/ListState) for big lists.
 - UI-09 [CORE] [done] Loaders: spinner, poster-loading spinner, skeleton rows/bars.
@@ -74,7 +74,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NAV-02 [CORE] [done] Startup page: Anime List > Watching if non-empty, else Anime List; pages lazily constructed on first visit.
 - NAV-03 [CORE] [done] Back/Forward history (Alt+Left/Right, mouse buttons XBUTTON1/2); duplicates moved to end; switching clears selection message.
 - NAV-04 [CORE] [done] Titlebar/toolbar actions: main menu button (toggle detection/sync, Help, Exit), Synchronize (Ctrl+S, disables window while syncing), Settings; ZER titlebar cluster hosts them.
-- NAV-05 [CORE] [done] Global search box: context placeholder ("Filter list or search AniList" etc.), per-page remembered text, clear button, Ctrl+F / F3 focus, Esc clears, Enter runs remote search.
+- NAV-05 [CORE] [done] Search: the titlebar's "Search or jump" box opens the command palette, which also searches AniList or this computer; the List, Seasons, Schedule and Search pages filter in their own toolbar field with per-page remembered text, a clear button, Ctrl+F / F3 focus, Esc clears and Enter searching AniList (Decisions 19).
 - NAV-06 [CORE] [partial] Status bar messages by priority (Sync, Export, Playback, Selection) + spinner: "Logged in as", "Synchronizing... (45%)", "Authenticating...", "Updating list entry...", queued-for-update, "Anime removed from database", export result, "Could not find episode #N", selection summary "N items · N episodes · avg". Audit: no selection summary in the status strip (#95).
 - NAV-07 [CORE] [done] Core global shortcuts: Ctrl+S sync, Ctrl+N play next, Ctrl+R play random, F5 refresh per page (list=scan episodes, history, search, seasons, torrents, info), F1 help/support.
 - NAV-08 [LATER] [done] Alt+1..9 opens library folder N; Ctrl+Tab / Ctrl+Shift+Tab cycles status tabs — power-user shortcuts.
@@ -365,9 +365,19 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 13. Settings save model (#36): no OK/Cancel and no Save buttons. Toggles and selects save on change; text fields save on Enter, on blur, on switching settings page and on leaving Settings, and text that does not parse stays unsaved with a message under the field. Torrent filters save each change too.
 
-14. Click and selection rules (#104): one set for every anime card and row. A left click opens the anime page, or toggles the item while anything in its collection is selected; Ctrl+click toggles, Shift+click selects a range, the checkbox toggles; right click opens the context menu, on the selection when the item is in it, else on the item alone (the selection is dropped); buttons inside an item act alone; double and middle clicks mean nothing (LIST-15 and SET-APP-03 dropped). Selection lives per collection (Anime List, Search, Seasons, Library); Home, Schedule and Now Playing have no selection. Keyboard: arrows move a visible focus, Shift+arrows extend, Space toggles, Enter opens, Ctrl+A selects all, Esc clears, Shift+F10 / the menu key open the menu.
+14. Click and selection rules (#104): one set for every anime card and row. A left click opens the anime page, or toggles the item while anything in its collection is selected; Ctrl+click toggles, Shift+click selects a range, the checkbox toggles; right click opens the context menu, on the selection when the item is in it, else on the item alone (the selection is dropped); buttons inside an item act alone; double and middle clicks mean nothing (LIST-15 and SET-APP-03 dropped). Selection lives per collection (Anime List, Search, Seasons, Library); Home, Schedule and Now Playing have no selection. Keyboard: arrows move a visible focus, Shift+arrows extend, Space toggles, Enter opens, Ctrl+A selects all, Esc clears, Shift+F10 / the menu key open the menu. A drag that starts on empty space in a card grid draws a marquee and selects the cards it touches; Shift keeps the selection it started with (amended by Decisions 18).
 
 15. Collection views (#111-#113): the Anime List, Search and Seasons are one collection view over one query model (#107) with the same toolbar, pills, sort, group-by and views. Cards and Table everywhere; the Details view (poster, synopsis, genres) only on Seasons, where browsing a whole season benefits from it.
+
+16. List status tabs (UX.md N1): the Anime List page shows no status tabs while the sidebar lists the statuses with their counts; the tabs come back when the sidebar is collapsed or an icon rail.
+
+17. Remove from list (UX.md F1): removing acts at once with an Undo toast instead of a confirmation. Removing more than ten entries at once still asks first.
+
+18. Marquee selection (MOTION.md G5): extends Decisions 14 with rubber-band selection in card grids, started only on empty grid space so it never competes with a card click.
+
+19. One search box (UX.md N4): the titlebar holds a stable "Search or jump" launcher for the command palette (anime, pages, commands, and "Search AniList / this computer for ..."). Each filterable page has its own filter field in its toolbar, so the titlebar box never changes meaning.
+
+20. Card size gesture (MOTION.md G2): Ctrl+wheel or a touchpad pinch over a card grid steps the card size (small, medium, large), saved per page. There is no keyboard zoom: Ctrl+= / Ctrl+- stay the episode keys (LIST-06).
 
 
 
@@ -378,7 +388,7 @@ Status columns count CORE and LATER items by their audit status (#15).
 | Area | CORE | LATER | SKIP | Total | CORE done / partial / open | LATER done / partial / open |
 |---|---|---|---|---|---|---|
 | SHELL | 8 | 6 | 10 | 24 | 8 / 0 / 0 | 5 / 1 / 0 |
-| UI | 15 | 7 | 4 | 26 | 13 / 2 / 0 | 7 / 0 / 0 |
+| UI | 15 | 7 | 4 | 26 | 14 / 1 / 0 | 7 / 0 / 0 |
 | NAV | 9 | 4 | 3 | 16 | 8 / 1 / 0 | 3 / 0 / 1 |
 | AIR | 5 | 1 | 0 | 6 | 5 / 0 / 0 | 1 / 0 / 0 |
 | LIST | 10 | 6 | 3 | 19 | 8 / 2 / 0 | 5 / 0 / 1 |
@@ -396,4 +406,4 @@ Status columns count CORE and LATER items by their audit status (#15).
 | TOR | 0 | 12 | 3 | 15 | 0 / 0 / 0 | 11 / 1 / 0 |
 | SHARE | 0 | 0 | 7 | 7 | 0 / 0 / 0 | 0 / 0 / 0 |
 | SET | 12 | 10 | 8 | 30 | 11 / 1 / 0 | 10 / 0 / 0 |
-| **Total** | 131 | 75 | 65 | 271 | 122 / 9 / 0 | 71 / 2 / 2 |
+| **Total** | 131 | 75 | 65 | 271 | 123 / 8 / 0 | 71 / 2 / 2 |

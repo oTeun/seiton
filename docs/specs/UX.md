@@ -308,3 +308,22 @@ S < 1 day, M 1–3 days, L > 3 days. `M#` refers to the issue list in MOTION.md 
   `Presence` / `Spring`, the gesture recognizer, and the grid column fit.
 - The budgets are unchanged: cold start < 400 ms, < 120 MB RSS with 1000 entries, exe < 30 MB,
   and no frames requested at rest.
+
+## 8. Implementation status (2026-10-22)
+
+Everything above landed in one PR (with MOTION.md), with these differences:
+
+- **Below 900 px** the sidebar stays the icon rail instead of becoming an overlay. The rail
+  already fits at the 900 px minimum window width, and an overlay would hide the page it
+  navigates.
+- **One toolbar row** (D1, W2): the filter field and pills wrap onto a second line when the
+  window is narrow, instead of folding into a "Filters (n)" button. The compact bar that stays
+  after scrolling does show "Filters (n)".
+- **Context menu** (N7): the links are their own group (Open on AniList, Search on, External
+  links, Copy title, Copy link) rather than a Share submenu; Play keeps its submenu.
+- **The titlebar search** (N4) opens the command palette rather than its own dropdown. The
+  palette is that dropdown: anime and pages first, then "Search AniList for ..." and "Search
+  this computer for ...", then commands.
+- **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
+  fixed), and the per-page default view setting (C3: each collection keeps its last view, and
+  a new one starts in its default).

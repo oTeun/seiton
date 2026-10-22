@@ -48,6 +48,11 @@ pub enum Target {
     Action(String),
     Scheme(ColorScheme),
     Anime(AnimeId),
+    /// Search AniList (or this computer, `local`) for the text (UX.md N4).
+    Search {
+        text: String,
+        local: bool,
+    },
 }
 
 /// One ranked result row.
@@ -191,6 +196,33 @@ pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<It
         .collect();
     ranked.sort_by(|a, b| b.1.score.cmp(&a.1.score).then(a.0.cmp(&b.0)));
     ranked.into_iter().take(LIMIT).map(|(_, it)| it).collect()
+}
+
+/// Put "Search AniList for …" and "Search this computer for …" after the anime and page
+/// matches, ahead of the commands (UX.md N4): what the titlebar box used to do on Enter.
+fn with_search_rows(items: &mut Vec<Item>, query: &str) {
+    let at = items
+        .iter()
+        .position(|it| matches!(it.target, Target::Action(_) | Target::Scheme(_)))
+        .unwrap_or(items.len());
+    let row = |local: bool| Item {
+        target: Target::Search {
+            text: query.to_string(),
+            local,
+        },
+        label: if local {
+            format!("Search this computer for \u{201c}{query}\u{201d}")
+        } else {
+            format!("Search AniList for \u{201c}{query}\u{201d}")
+        }
+        .into(),
+        caption: if local { "Library" } else { "AniList" }.into(),
+        keys: None,
+        glyph: if local { Icon::Folder } else { Icon::Search },
+        score: 0,
+    };
+    items.insert(at, row(true));
+    items.insert(at, row(false));
 }
 
 impl Shell {
@@ -383,7 +415,11 @@ impl Shell {
                 }
             }
         }
-        rank_items(q, items, anime)
+        let mut ranked = rank_items(q, items, anime);
+        if !q.is_empty() && !commands_only {
+            with_search_rows(&mut ranked, q);
+        }
+        ranked
     }
 
     fn activate_palette(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -402,6 +438,7 @@ impl Shell {
                 self.select(id, cx);
                 self.open_details(id, cx);
             }
+            Target::Search { text, local } => self.search_for(text, local, window, cx),
         }
     }
 
@@ -631,6 +668,30 @@ mod tests {
         let got = rank_items("", vec![item("a", 0), item("b", 0)], vec![item("x", 0)]);
         let labels: Vec<_> = got.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(labels, ["a", "b"]);
+    }
+
+    #[test]
+    fn search_rows_sit_between_anime_and_commands() {
+        let mut anime = item("Frieren", 50);
+        anime.target = Target::Anime(AnimeId(1));
+        let mut items = vec![anime, item("Refresh", 40)];
+        with_search_rows(&mut items, "fri");
+        let targets: Vec<_> = items.iter().map(|i| i.target.clone()).collect();
+        assert_eq!(
+            targets,
+            [
+                Target::Anime(AnimeId(1)),
+                Target::Search {
+                    text: "fri".into(),
+                    local: false
+                },
+                Target::Search {
+                    text: "fri".into(),
+                    local: true
+                },
+                Target::Action("Refresh".into()),
+            ]
+        );
     }
 
     #[test]

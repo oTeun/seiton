@@ -1045,7 +1045,10 @@ impl Shell {
         let header = self.collection_header(c, window, cx);
         let toolbar = self.collection_toolbar(c, &theme, layout.view, window, cx);
         let notice = self.collection_notice(c, &theme, cx);
+        // Full width: as a list item it is otherwise measured at its widest, and the filter
+        // pills would never wrap.
         div()
+            .w_full()
             .flex_none()
             .flex()
             .flex_col()

@@ -4,9 +4,9 @@
 //! Esc on an open filter menu clears that filter (SRCH-02).
 
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, MouseButton,
-    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
+    MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::format::{format_name, season_name};
@@ -307,12 +307,15 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let pills = self.filter_pills(c, theme, cx);
+        // The list and Seasons filter as you type in their own field, first in the pill row
+        // (UX.md N4); Search shows the submitted query as a chip (its box is in the header).
+        let field = (c != Collection::Search).then(|| self.page_filter_field(theme, 220.0, cx));
+        let pills = self.filter_pills(c, theme, field, cx);
         let query = self.collection_query(c, cx);
         let (shown, total) = self.collection_counts(c);
         let text = query.text.trim().to_string();
         let filtered = !text.is_empty() || query.has_filters();
-        let text_chip = (!text.is_empty()).then(|| {
+        let text_chip = (!text.is_empty() && c == Collection::Search).then(|| {
             div()
                 .flex()
                 .flex_row()
@@ -390,8 +393,14 @@ impl Shell {
             )
     }
 
-    /// One pill per supported filter, then Clear all.
-    fn filter_pills(&mut self, c: Collection, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// `lead` (the filter field), one pill per supported filter, then Clear all.
+    fn filter_pills(
+        &mut self,
+        c: Collection,
+        theme: &Theme,
+        lead: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let caps = caps(c);
         let q = self.collection_query(c, cx);
         let mut bar = div()
@@ -399,7 +408,8 @@ impl Shell {
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0));
+            .gap(px(8.0))
+            .children(lead);
         if caps.supports(QueryField::List) {
             let mut options = vec![
                 (ListScope::InList, "On my list".to_string()),

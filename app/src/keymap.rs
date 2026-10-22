@@ -311,7 +311,7 @@ pub fn describe(name: &str) -> (String, &'static str) {
         "GoBack" => Some(("Go back", "Navigation")),
         "GoForward" => Some(("Go forward", "Navigation")),
         "ToggleSidebar" => Some(("Toggle sidebar", "Navigation")),
-        "OpenSearch" => Some(("Focus search", "Navigation")),
+        "OpenSearch" => Some(("Filter this page or search", "Navigation")),
         "ClearSearch" => Some(("Close menu or dialog / clear search", "Navigation")),
         "FocusNext" => Some(("Next control", "Navigation")),
         "FocusPrev" => Some(("Previous control", "Navigation")),

@@ -116,9 +116,7 @@ impl Shell {
             let s = state.read(cx);
             (s.sidebar_collapsed, s.list_expanded, s.sidebar_width)
         };
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter your list or search AniList")
-        });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this list"));
         // Track focus for notifications (NP-07) and minimize-to-tray (SHELL-08).
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
@@ -612,7 +610,7 @@ impl Render for Shell {
                 this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
             }))
             .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
-                this.search.update(cx, |i, cx| i.focus(window, cx));
+                this.open_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Synchronize, _, cx| {
                 this.state.read(cx).services.sync.synchronize();

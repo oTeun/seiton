@@ -666,6 +666,7 @@ impl Shell {
             .flex_wrap()
             .items_center()
             .gap(px(12.0))
+            .child(self.page_filter_field(theme, 200.0, cx))
             .child(nav)
             .child(mode)
             .when(!all, |el| el.child(self.status_filter(theme, cx)))

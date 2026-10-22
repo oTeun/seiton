@@ -11,6 +11,7 @@ use seiton_ui::dialog::text_tooltip;
 use seiton_ui::hover::{blend, fade_wash, hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout};
+use seiton_ui::typography::ui_size;
 
 use crate::shell::Shell;
 
@@ -54,6 +55,57 @@ impl Frame {
 impl Shell {
     /// The titlebar overlay: drag strip, nav cluster on the left, caption
     /// buttons on the right. It floats above the sidebar and content card.
+    /// The titlebar's "Search or jump" box (UX.md N4): a button that looks like a field and
+    /// opens the command palette.
+    fn render_search_launcher(&self, theme: &Theme, cx: &mut gpui::Context<Self>) -> AnyElement {
+        let keys = crate::keymap::Keymap::of(cx)
+            .keys_for("seiton::ToggleCommandPalette")
+            .first()
+            .map(|k| crate::keymap::display_parts(k))
+            .unwrap_or_default();
+        seiton_ui::focus::control(div(), theme)
+            .id("titlebar-search")
+            .occlude()
+            .ml(px(12.0))
+            .w(px(320.0))
+            .h(px(28.0))
+            .px(px(8.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(seiton_ui::theme::hairline(0.08))
+            .bg(seiton_ui::theme::ink(0.04))
+            .cursor_pointer()
+            .hover(|s| s.bg(seiton_ui::theme::ink(0.07)))
+            .child(
+                icon(Icon::Search)
+                    .size(px(14.0))
+                    .text_color(theme.text_faint),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_faint)
+                    .child("Search or jump"),
+            )
+            .child(seiton_ui::palette::key_combo(theme, &keys))
+            .tooltip(text_tooltip(
+                "Anime, pages and commands; Enter searches AniList",
+            ))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if !this.palette_open() {
+                    this.toggle_palette(window, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
     pub(crate) fn render_titlebar(
         &mut self,
         frame: Frame,
@@ -63,7 +115,6 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let (can_back, can_forward) = (state.can_go_back(), state.can_go_forward());
-        let on_search = state.page() == crate::nav::Page::Search;
 
         let cluster = div()
             .flex()
@@ -127,22 +178,10 @@ impl Shell {
                         }))
                 }),
             )
-            // NAV-05: the global search box (filters the list, Enter searches AniList). On the
-            // Search page it is wider and says which key searches where (SRCH-05).
-            .child(
-                div()
-                    .id("titlebar-search")
-                    .occlude()
-                    .ml(px(12.0))
-                    .w(px(if on_search { 480.0 } else { 320.0 }))
-                    .child(
-                        seiton_ui::input::search_field(&theme, &self.search)
-                            .child(self.search_clear_button(&theme, cx))
-                            .when(on_search, |el| {
-                                el.child(crate::searchbox::search_key_hints(&theme))
-                            }),
-                    ),
-            );
+            // UX.md N4: one stable "Search or jump" launcher. It opens the palette, which finds
+            // anime, pages and commands and hands the text to AniList; each page's own filter
+            // field sits in its toolbar.
+            .child(self.render_search_launcher(&theme, cx));
 
         div()
             .id("titlebar")
@@ -561,7 +600,6 @@ impl Shell {
         use gpui::SharedString;
         use seiton_ui::menu::{float, menu_row, menu_separator, popover_card};
         use seiton_ui::toggle::toggle_switch;
-        use seiton_ui::typography::ui_size;
 
         let open = self.select_open == Some(MAIN_MENU);
         let menu =

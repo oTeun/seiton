@@ -370,7 +370,7 @@ impl Shell {
         let query = st.query.clone();
         let blank = source.is_none() && !busy && !error;
         let sub = if blank {
-            "Type a title in the search box, or pick a filter".to_string()
+            "Type a title below, or pick a filter".to_string()
         } else if error && shown == 0 {
             // The notice says what failed; "0 results" would read as "nothing exists" (C4).
             "Search didn't finish".to_string()
@@ -428,9 +428,12 @@ impl Shell {
                 None => None,
             }
         };
+        // The query box sits under the heading (UX.md N4); Ctrl+F focuses it.
+        let field = self.page_filter_field(theme, 480.0, cx);
         let mut header = page_header(heading(&q))
             .eyebrow(tracked_upper(eyebrow(local_only, q.has_text())))
             .subtitle(sub)
+            .tabs(field)
             .bottom(layout::SPACE_MD);
         if let Some(label) = source_label {
             header = header.action(label);

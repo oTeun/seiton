@@ -2,14 +2,14 @@
 
 Status: implementation-ready draft v1. Owner crate: `seiton-torrent` (LATER milestone). Feature IDs covered: TOR-01..TOR-15, SET-TOR-01..03, SET-ADV-02 (torrent part), MEDIA-13, DATA-07 (torrent part), STAT-03, SHELL-04 (torrent notifications). Master index: `docs/FEATURES.md`. Architecture: `docs/ARCHITECTURE.md`. Matching port: `docs/recon/seanime_matching.md`.
 
-Source path abbreviations used throughout (all under the scratchpad clones):
+Source path abbreviations used throughout (paths inside the upstream repositories; clone commands in CONTRIBUTING.md, "Reference sources"):
 
 | Abbrev | Root |
 |---|---|
-| `T1` | `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/taiga/src/v1` (legacy Win32 Taiga, the only complete torrent implementation; the Qt tree `taiga/src/{gui,track,...}` has no torrent code, only `base/rss.hpp` structs and a disabled "Torrents" sidebar stub in `gui/main/navigation_widget.cpp:108`) |
-| `SEA` | `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/seanime/internal` (Go) |
-| `SEAWEB` | `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/seanime/seanime-web/src/app/(main)` (React UI, used only to recover UI field names/labels) |
-| `HAB` | `/tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/habari` (filename parser) |
+| `T1` | [erengy/taiga](https://github.com/erengy/taiga) `src/v1` (legacy Win32 Taiga, the only complete torrent implementation; the Qt tree `taiga/src/{gui,track,...}` has no torrent code, only `base/rss.hpp` structs and a disabled "Torrents" sidebar stub in `gui/main/navigation_widget.cpp:108`) |
+| `SEA` | [5rahim/seanime](https://github.com/5rahim/seanime) `internal` (Go) |
+| `SEAWEB` | [5rahim/seanime](https://github.com/5rahim/seanime) `seanime-web/src/app/(main)` (React UI, used only to recover UI field names/labels) |
+| `HAB` | [5rahim/habari](https://github.com/5rahim/habari) at v0.1.12 (filename parser) |
 
 Priority tiers used in this document (they map to implementation order inside the LATER milestone):
 

@@ -5,12 +5,13 @@
 use std::path::Path;
 
 use gpui::{
-    Context, Div, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
+    Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use seiton_core::ListGroup;
 use seiton_core::stats::{
     ListStats, SCORE_BUCKETS, distribution_labels, format_bytes, format_deviation,
-    format_long_duration, format_mean_score,
+    format_long_duration, format_mean_score, format_short_duration,
 };
 use seiton_store::CacheKind;
 use seiton_ui::theme::{Theme, ink, layout};
@@ -62,9 +63,19 @@ pub fn dir_usage(dir: &Path) -> (u64, u64) {
 }
 
 fn stat_tile(theme: &Theme, label: &str, value: String, hint: Option<String>) -> Div {
+    stat_tile_full(theme, label, value, None, hint)
+}
+
+/// [`stat_tile`] whose value is short with the full value in a tooltip (D7).
+fn stat_tile_full(
+    theme: &Theme,
+    label: &str,
+    value: String,
+    full: Option<String>,
+    hint: Option<String>,
+) -> Div {
     let mut el = div()
-        .w(px(220.0))
-        .flex_none()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(4.0))
@@ -81,9 +92,13 @@ fn stat_tile(theme: &Theme, label: &str, value: String, hint: Option<String>) ->
         )
         .child(
             div()
+                .id(SharedString::from(format!("stat-{label}")))
                 .text_size(ui_size(layout::TEXT_TITLE))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(value),
+                .child(value)
+                .when_some(full, |el, full| {
+                    el.tooltip(seiton_ui::dialog::text_tooltip(full))
+                }),
         );
     if let Some(h) = hint {
         el = el.child(
@@ -142,10 +157,10 @@ impl Shell {
             .map(|(g, n)| format!("{n} {}", g.name().to_lowercase()))
             .collect::<Vec<_>>()
             .join(" · ");
+        // Three columns: six tiles fill two rows with no orphan half row (D7).
         let tiles = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
+            .grid()
+            .grid_cols(3)
             .gap(px(12.0))
             .child(stat_tile(
                 theme,
@@ -159,16 +174,18 @@ impl Shell {
                 stats.episodes_watched.to_string(),
                 Some("Rewatches included".into()),
             ))
-            .child(stat_tile(
+            .child(stat_tile_full(
                 theme,
                 "Time spent watching",
-                format_long_duration(stats.minutes_watched),
+                format_short_duration(stats.minutes_watched),
+                Some(format_long_duration(stats.minutes_watched)),
                 Some("Episodes × episode length".into()),
             ))
-            .child(stat_tile(
+            .child(stat_tile_full(
                 theme,
                 "Time to complete planned",
-                format_long_duration(stats.minutes_planned),
+                format_short_duration(stats.minutes_planned),
+                Some(format_long_duration(stats.minutes_planned)),
                 Some("Remaining episodes of everything not completed or dropped".into()),
             ))
             .child(stat_tile(

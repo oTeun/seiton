@@ -1,6 +1,0 @@
-<item action="select" match="any" option="default" enabled="true" name="Select currently watching"><condition element="user_status" operator="equals" value="1"/></item>
-<item action="select" match="all" option="default" enabled="true" name="Select airing anime in plan to watch"><condition element="meta_status" operator="equals" value="2"/><condition element="user_status" operator="equals" value="5"/></item>
-<item action="discard" match="all" option="default" enabled="true" name="Discard dropped"><condition element="user_status" operator="equals" value="4"/></item>
-<item action="discard" match="any" option="deactivate" enabled="true" name="Discard and deactivate not-in-list anime"><condition element="user_status" operator="equals" value="0"/></item>
-<item action="discard" match="any" option="default" enabled="true" name="Discard watched and available episodes"><condition element="episode_number" operator="le" value="%watched%"/><condition element="local_episode_available" operator="equals" value="True"/></item>
-<item action="prefer" match="any" option="default" enabled="true" name="Prefer high-resolution files"><condition element="episode_video_resolution" operator="equals" value="1080p"/></item>

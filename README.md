@@ -65,8 +65,7 @@
 - Sends downloads to qBittorrent or Transmission
 - Finds torrents for a single anime or episode
 
-**And more:** light and dark themes with accent colours, native notifications, tray icon,
-import from Taiga.
+**And more:** light and dark themes with accent colours, native notifications, tray icon.
 
 </td>
 </tr>
@@ -145,7 +144,7 @@ describes the GitHub flow, the checks a PR must pass (`cargo fmt`, `clippy -D wa
 Seiton stands on the work of other open-source projects:
 
 - [**Taiga**](https://github.com/erengy/taiga) by erengy: the feature set and the list and
-  update-queue behaviour follow Taiga, and Seiton can import Taiga's data.
+  update-queue behaviour follow Taiga.
 - [**Seanime**](https://github.com/5rahim/seanime) and [**habari**](https://github.com/5rahim/habari)
   by 5rahim: the filename parser and the matching logic are ported from them.
 - [**Zeron**](https://github.com/zeronsh/zeron): the design system (tokens, motion, components),

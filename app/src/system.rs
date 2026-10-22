@@ -1,16 +1,12 @@
 //! Shell extras that are not pages: window title (SHELL-10), autostart (SHELL-09), update
-//! check (SHELL-12), Taiga import (SHELL-14), airing notifications (AIR-06), failed-update
-//! notifications with retry (SYNC-11), notification click routing and the history cap
-//! (HIST-04). UI-only state lives in the [`SystemState`] global.
+//! check (SHELL-12), airing notifications (AIR-06), failed-update notifications with retry
+//! (SYNC-11), notification click routing and the history cap (HIST-04). UI-only state lives in the [`SystemState`] global.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, BorrowAppContext as _, Context, Entity, Global};
 use seiton_core::{AnimeId, ListStatus};
-use seiton_import::{ImportPlan, TaigaData};
 use seiton_sync::{Connectivity, ReleaseInfo};
 
 use crate::airing::{BACKLOG_SECS, MAX_SLEEP_SECS, plan_airing, sleep_secs};
@@ -30,27 +26,9 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
-/// A read Taiga folder and what importing it would do.
-pub struct ImportPreview {
-    pub data: TaigaData,
-    pub plan: ImportPlan,
-}
-
-#[derive(Clone, Default)]
-pub enum ImportStatus {
-    #[default]
-    Idle,
-    Reading,
-    Preview(Arc<ImportPreview>),
-    Importing,
-    Done(Vec<String>),
-    Failed(String),
-}
-
 #[derive(Default)]
 pub struct SystemState {
     pub update: UpdateStatus,
-    pub import: ImportStatus,
     /// Anime whose failure was already announced this session (SYNC-11, no spam on retries).
     failed_notified: HashSet<AnimeId>,
 }
@@ -321,102 +299,6 @@ pub fn check_for_updates(state: &Entity<AppState>, manual: bool, cx: &mut App) {
         });
     })
     .detach();
-}
-
-// ---- SHELL-14 ------------------------------------------------------------------------------
-
-fn utc_offset() -> i32 {
-    chrono::Local::now().offset().local_minus_utc()
-}
-
-/// Read a Taiga folder and plan the import (nothing is written yet).
-pub fn preview_import(state: &Entity<AppState>, folder: PathBuf, cx: &mut App) {
-    let store = state.read(cx).services.store.clone();
-    set_global(cx, |g| g.import = ImportStatus::Reading);
-    let task = cx.background_executor().spawn(async move {
-        let data = seiton_import::read_dir(&folder, utc_offset()).map_err(|e| e.to_string())?;
-        let local: HashMap<_, _> = store
-            .list_entries()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|e| (e.anime_id, e))
-            .collect();
-        let plan = seiton_import::plan(&data, &local);
-        Ok::<_, String>(ImportPreview { data, plan })
-    });
-    cx.spawn(async move |cx| {
-        let result = task.await;
-        cx.update(|cx| {
-            set_global(cx, |g| {
-                g.import = match result {
-                    Ok(p) => ImportStatus::Preview(Arc::new(p)),
-                    Err(e) => ImportStatus::Failed(e),
-                }
-            })
-        });
-    })
-    .detach();
-}
-
-/// Carry out the previewed import.
-pub fn run_import(state: &Entity<AppState>, cx: &mut App) {
-    let ImportStatus::Preview(preview) = system(cx).import.clone() else {
-        return;
-    };
-    set_global(cx, |g| g.import = ImportStatus::Importing);
-    let result = state.update(cx, |s, cx| {
-        let mut settings = s.settings.clone();
-        let r = seiton_import::apply(
-            &s.services.store,
-            &preview.data,
-            &preview.plan,
-            &mut settings,
-            AppState::now(),
-        );
-        if let Ok((sum, missing)) = &r {
-            let folders_changed = settings.library.folders != s.settings.library.folders;
-            let autostart = settings.startup.autostart;
-            s.settings = settings;
-            if sum.settings.iter().any(|n| n == "start at login") {
-                set_autostart(s, autostart);
-            }
-            s.save_settings();
-            s.reload_list();
-            s.queue_len = s.services.store.queue_len().unwrap_or_else(|e| {
-                tracing::warn!("could not read the update queue: {e}");
-                s.queue_len
-            });
-            s.services.sync.synchronize();
-            if folders_changed {
-                s.rebuild_library(cx);
-            }
-            // Titles for entries Seiton has never seen (when online; otherwise the list
-            // pull after the queue is sent fills them in).
-            if s.connectivity != Connectivity::Offline && !missing.is_empty() {
-                let sync = s.services.sync.clone();
-                let missing = missing.clone();
-                gpui_tokio::Tokio::spawn(cx, async move {
-                    for id in missing {
-                        let _ = sync.refresh_anime(id).await;
-                    }
-                })
-                .detach();
-            }
-            s.flash("Taiga data imported.", false);
-        }
-        cx.notify();
-        r.map(|(sum, _)| sum.lines()).map_err(|e| e.to_string())
-    });
-    set_global(cx, |g| {
-        g.import = match result {
-            Ok(lines) => ImportStatus::Done(lines),
-            Err(e) => ImportStatus::Failed(e),
-        }
-    });
-}
-
-pub fn reset_import(cx: &mut App) {
-    set_global(cx, |g| g.import = ImportStatus::Idle);
 }
 
 // ---- AIR-06 --------------------------------------------------------------------------------

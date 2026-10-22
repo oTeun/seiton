@@ -1,5 +1,5 @@
 //! Torrent filters (TOR-03/04, SET-TOR-03): the filter list of Settings > Torrents (10.6,
-//! 11.3) with import/export (8.8), and the filter editor: preset page, options and
+//! 11.3) with export (8.8; no import, #153), and the filter editor: preset page, options and
 //! conditions, anime scope (10.1-10.5). List changes save at once, like every other
 //! setting (#36).
 
@@ -254,59 +254,6 @@ impl TorrentsPage {
         self.tor_filters_save(filters, cx);
     }
 
-    fn import_filters_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let trimmed = text.trim_start();
-        let result = if trimmed.starts_with('{') || trimmed.starts_with('[') {
-            filter_io::import_json(text).map_err(|e| e.to_string())
-        } else if trimmed.starts_with('<') {
-            Ok(filter_io::import_xml(text))
-        } else {
-            filter_io::decode_share_string(text.trim()).map_err(|e| e.to_string())
-        };
-        match result {
-            Ok(r) => {
-                let n = r.filters.len();
-                let mut filters = self.tor_filters_current(cx);
-                filters.extend(r.filters);
-                self.tor_filters_save(filters, cx);
-                let mut msg = format!("Imported {n} filters.");
-                for w in r.warnings {
-                    msg.push(' ');
-                    msg.push_str(&w);
-                }
-                self.ui.filters.message = Some(msg);
-            }
-            Err(e) => self.ui.filters.message = Some(e),
-        }
-        cx.notify();
-    }
-
-    fn import_filters_file(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import filters".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let text = std::fs::read_to_string(&path);
-            let _ = this.update(cx, |this, cx| match text {
-                Ok(t) => this.import_filters_text(&t, cx),
-                Err(e) => {
-                    this.ui.filters.message = Some(format!("Could not read the filter file: {e}"));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     fn export_filters(&mut self, json: bool, cx: &mut Context<Self>) {
         let filters = self.tor_filters_current(cx);
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -446,11 +393,6 @@ impl TorrentsPage {
                         })),
                 )
                 .child(
-                    btn_ghost(theme, "Import filters...")
-                        .id("tf-import")
-                        .on_click(cx.listener(|this, _, _, cx| this.import_filters_file(cx))),
-                )
-                .child(
                     btn_ghost(theme, "Export XML...")
                         .id("tf-export-xml")
                         .on_click(cx.listener(|this, _, _, cx| this.export_filters(false, cx))),
@@ -474,22 +416,6 @@ impl TorrentsPage {
                                     Err(e) => e.to_string(),
                                 });
                             cx.notify();
-                        })),
-                )
-                .child(
-                    btn_ghost(theme, "Paste filters")
-                        .id("tf-paste")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let text = cx
-                                .read_from_clipboard()
-                                .and_then(|c| c.text())
-                                .unwrap_or_default();
-                            if text.trim().is_empty() {
-                                this.ui.filters.message = Some("The clipboard is empty.".into());
-                                cx.notify();
-                            } else {
-                                this.import_filters_text(&text, cx);
-                            }
                         })),
                 )
                 .child(

@@ -1015,6 +1015,8 @@ Worked example ("Prefer high-resolution files": Prefer/Any, `resolution = 1080p`
 
 ### 8.8 Serialization, import and export
 
+> **Seiton does not import filters (#153).** Only the export half of this section is implemented: Seiton XML, Seiton JSON and the share string. The import rules below are kept as reference only.
+
 **Storage** is relational (4.1). **Shortcodes** for element/operator/action/match/option are the strings in the tables above (`GetShortcodeFromIndex`/`GetIndexFromShortcode`, case-insensitive on read; unknown shortcode = `-1` cast to enum: Seiton MUST reject the filter with a warning instead of storing an invalid enum, D-19).
 
 **Filter XML** (Taiga `settings.xml` `rss/torrent/filter` and export payload): 

@@ -562,6 +562,7 @@ impl Shell {
         let anime = self.find_anime(menu.anime, cx);
         let in_list = row.is_some();
         let id = menu.anime;
+        let unrecognized = state.now.unrecognized.is_some();
 
         let item = |key: &'static str, glyph: Option<Icon>, label: SharedString| {
             menu_row(&theme, false)
@@ -580,7 +581,10 @@ impl Shell {
             item("details", Some(Icon::Info), "Details".into())
                 .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
         );
+        // Primary (N7): open, play, mark the next episode.
         if in_list {
+            // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).
+            card = self.play_menu_items(&theme, card, id, cx);
             card = card
                 .child(
                     item("inc", Some(Icon::Plus), "Watched next episode".into()).on_click(
@@ -612,13 +616,22 @@ impl Shell {
         };
         for &group in groups {
             let anime = anime.clone();
+            // The current status carries a check, not a hover-like wash (N7).
+            let is_current = current == Some(group);
             card = card.child(
-                menu_row(&theme, current == Some(group))
+                menu_row(&theme, false)
                     .id(ElementId::from(SharedString::from(format!(
                         "menu-group-{}",
                         group.name()
                     ))))
-                    .child(div().w(px(14.0)))
+                    .child(if is_current {
+                        icon(Icon::Check)
+                            .size(px(14.0))
+                            .text_color(theme.accent)
+                            .into_any_element()
+                    } else {
+                        div().w(px(14.0)).flex_none().into_any_element()
+                    })
                     .child(group.name())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -633,12 +646,8 @@ impl Shell {
             );
         }
         // LIBR-04 / MEDIA-01 / MEDIA-04: playback entries.
-        let unrecognized = state.now.unrecognized.is_some();
+        // Files and playback, then torrents.
         card = card.child(menu_separator());
-        if in_list {
-            // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).
-            card = self.play_menu_items(&theme, card, id, cx);
-        }
         card = card.child(
             item("open-folder", Some(Icon::Folder), "Open folder".into()).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -671,15 +680,6 @@ impl Shell {
                 })),
             );
         }
-        card = card.child(
-            item("anilist", Some(Icon::ArrowRight), "Open on AniList".into()).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    cx.open_url(&id.anilist_url());
-                    cx.notify();
-                }),
-            ),
-        );
         // TOR 9.7: per-anime "Find torrents" drawer.
         card = card.child(
             item(

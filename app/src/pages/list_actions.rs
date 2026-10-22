@@ -416,7 +416,12 @@ impl Shell {
         id: AnimeId,
         cx: &mut Context<Self>,
     ) -> Div {
-        let sub = |key: &'static str, label: &'static str, to: MenuSub, cx: &mut Context<Self>| {
+        let glyph = |g: Icon| icon(g).size(px(14.0)).text_color(theme.text_muted);
+        let sub = |key: &'static str,
+                   g: Icon,
+                   label: &'static str,
+                   to: MenuSub,
+                   cx: &mut Context<Self>| {
             menu_row(theme, false)
                 .id(key)
                 .justify_between()
@@ -426,7 +431,7 @@ impl Shell {
                         .flex_row()
                         .items_center()
                         .gap(px(10.0))
-                        .child(div().w(px(14.0)))
+                        .child(glyph(g))
                         .child(label),
                 )
                 .child(
@@ -442,7 +447,7 @@ impl Shell {
         let copy = |key: &'static str, label: &'static str, links: bool, cx: &mut Context<Self>| {
             menu_row(theme, false)
                 .id(key)
-                .child(div().w(px(14.0)))
+                .child(glyph(if links { Icon::Link } else { Icon::Copy }))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
@@ -450,11 +455,30 @@ impl Shell {
                 }))
         };
         let has_links = !self.external_links(cx).is_empty();
+        // Links and sharing (N7): every row has its icon, so the labels line up (C7).
         card.child(menu_separator())
-            .child(sub("menu-search-on", "Search on", MenuSub::Search, cx))
+            .child(
+                menu_row(theme, false)
+                    .id("menu-anilist")
+                    .child(glyph(Icon::ArrowRight))
+                    .child("Open on AniList")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        cx.open_url(&id.anilist_url());
+                        cx.notify();
+                    })),
+            )
+            .child(sub(
+                "menu-search-on",
+                Icon::Search,
+                "Search on",
+                MenuSub::Search,
+                cx,
+            ))
             .when(has_links, |el| {
                 el.child(sub(
                     "menu-external",
+                    Icon::Link,
                     "External links",
                     MenuSub::External,
                     cx,

@@ -12,7 +12,7 @@ use super::{SettingsPage, TorrentTab};
 pub(crate) fn resettable(page: SettingsPage, tab: TorrentTab) -> bool {
     match page {
         SettingsPage::Torrents => tab != TorrentTab::Filters,
-        SettingsPage::Import | SettingsPage::Shortcuts | SettingsPage::About => false,
+        SettingsPage::Shortcuts | SettingsPage::About => false,
         _ => true,
     }
 }
@@ -56,10 +56,7 @@ pub(crate) fn reset_settings(page: SettingsPage, s: &mut Settings) {
             s.proxy = d.proxy;
             s.history = d.history;
         }
-        SettingsPage::Torrents
-        | SettingsPage::Import
-        | SettingsPage::Shortcuts
-        | SettingsPage::About => {}
+        SettingsPage::Torrents | SettingsPage::Shortcuts | SettingsPage::About => {}
     }
 }
 

@@ -5876,7 +5876,6 @@ dependencies = [
  "raw-window-handle",
  "seiton-anilist",
  "seiton-core",
- "seiton-import",
  "seiton-library",
  "seiton-mapping",
  "seiton-matching",
@@ -5914,17 +5913,6 @@ dependencies = [
  "bitflags 2.13.2",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "seiton-import"
-version = "0.1.0"
-dependencies = [
- "roxmltree 0.20.0",
- "seiton-core",
- "seiton-store",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]

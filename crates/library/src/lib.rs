@@ -211,6 +211,8 @@ pub struct IndexedFile {
     pub anime_id: AnimeId,
     pub episode: i32,
     pub kind: FileKind,
+    /// Bytes the last scan saw (0 = unknown).
+    pub size: u64,
 }
 
 /// Recognized files of the library, by anime.
@@ -281,6 +283,7 @@ impl LibraryIndex {
                     anime_id: id,
                     episode: f.metadata.episode,
                     kind,
+                    size: 0,
                 }),
                 _ => idx.unmatched.push(path),
             }
@@ -303,6 +306,7 @@ impl LibraryIndex {
                     anime_id: id,
                     episode: r.episode.map_or(-1, |e| e as i32),
                     kind,
+                    size: r.size,
                 }),
                 _ => idx.unmatched.push(PathBuf::from(&r.path)),
             }
@@ -371,11 +375,14 @@ impl LibraryIndex {
     }
 
     /// Main episode `number` of `anime` (LIBR-03 `findEpisode`). Episode 0 files count as
-    /// episode 0; the first match in path order wins.
+    /// episode 0. With several copies the largest file wins, then the first in path order.
     pub fn find_episode(&self, anime: AnimeId, number: u32) -> Option<&Path> {
         self.files
             .iter()
-            .find(|f| f.anime_id == anime && f.kind == FileKind::Main && f.episode == number as i32)
+            .filter(|f| {
+                f.anime_id == anime && f.kind == FileKind::Main && f.episode == number as i32
+            })
+            .reduce(|best, f| if f.size > best.size { f } else { best })
             .map(|f| f.path.as_path())
     }
 
@@ -499,6 +506,32 @@ mod tests {
         e.progress = 12;
         assert_eq!(next_episode_number(Some(&e), Some(12)), 1);
         assert_eq!(next_episode_number(Some(&e), None), 13);
+    }
+
+    #[test]
+    fn largest_copy_of_an_episode_wins() {
+        let row = |path: &str, episode: u32, size: u64| LocalFileRow {
+            path: path.into(),
+            media_id: Some(AnimeId(1)),
+            episode: Some(episode),
+            kind: "main".into(),
+            size,
+            ..Default::default()
+        };
+        let idx = LibraryIndex::from_rows(
+            vec![
+                row("A/[Erai-raws] Show - 01.mkv", 1, 300),
+                row("A/[SubsPlease] Show - 01.mkv", 1, 900),
+                row("B/[Other] Show - 01.mkv", 1, 900),
+                row("A/[Erai-raws] Show - 02.mkv", 2, 0),
+                row("A/[SubsPlease] Show - 02.mkv", 2, 0),
+            ],
+            vec![],
+        );
+        let path = |n| idx.find_episode(AnimeId(1), n).unwrap().to_string_lossy();
+        // Largest first; equal sizes (or unknown ones) keep path order.
+        assert_eq!(path(1), "A/[SubsPlease] Show - 01.mkv");
+        assert_eq!(path(2), "A/[Erai-raws] Show - 02.mkv");
     }
 
     #[test]

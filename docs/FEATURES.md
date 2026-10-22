@@ -16,7 +16,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 - SHELL-01 [CORE] [done] Single instance: second launch focuses the running window (Qt: shared memory + local socket) -> repl: interprocess/single-instance crate.
 - SHELL-02 [CORE] [done] Main window: default size, minimum size, geometry + maximized state persisted, centered first run (v1 960x640, Qt 1024x700, ZER 1320x880 min 900x600).
-- SHELL-03 [CORE] [done] First-run flow: no account -> "Welcome, set up your account now?" opens Settings > Accounts (v1).
+- SHELL-03 [CORE] [done] First-run flow on Home: 1. log in with AniList or continue without, 2. add a library folder or later. Shows once on a new install (`settings.onboarded`, #155).
 - SHELL-04 [CORE] [done] Native OS notifications (replace v1 balloons/Qt tray balloon): confirm-update, unrecognized media, update failed, new torrents; click focuses window/page.
 - SHELL-05 [CORE] [done] File logging to daily log in data dir; warn threshold, debug with `--debug`.
 - SHELL-06 [LATER] [done] CLI flags `--debug`, `--verbose` (v1 also `allowmultipleinstances`) — diagnostics only, not MVP.

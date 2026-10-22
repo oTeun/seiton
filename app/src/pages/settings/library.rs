@@ -150,6 +150,12 @@ impl Shell {
 
     /// Pick folders and add them to the library (Settings and the Library page).
     pub(crate) fn add_library_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_library_folders(false, cx);
+    }
+
+    /// Pick folders and add them; with `onboard`, adding one also finishes the first-run
+    /// steps (#155).
+    pub(crate) fn pick_library_folders(&mut self, onboard: bool, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -163,6 +169,9 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.state
                     .update(cx, |s, cx| s.add_library_folders(paths, cx));
+                if onboard && !this.state.read(cx).settings.library.folders.is_empty() {
+                    this.finish_onboarding(cx);
+                }
             });
         })
         .detach();

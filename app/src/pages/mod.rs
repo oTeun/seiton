@@ -26,6 +26,7 @@ pub(crate) mod torrents;
 mod torrents_filters;
 
 pub(crate) use anime_item::{Collection, Step};
+pub(crate) use collection::marquee::Marquee;
 
 use std::collections::HashSet;
 

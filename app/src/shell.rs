@@ -67,6 +67,8 @@ pub struct Shell {
     first_paint: HashMap<&'static str, std::time::Instant>,
     /// The touchpad swipe under way (MOTION.md G1).
     pub(crate) swipe: Option<crate::swipe::Swipe>,
+    /// The rubber-band selection under way (MOTION.md G5).
+    pub(crate) marquee: Option<crate::pages::Marquee>,
     /// The sidebar's sliding selection, in rows (MOTION.md 4.4).
     pub(crate) sidebar_sel: Option<seiton_ui::motion::Animated>,
     /// Search box text per page (NAV-05).
@@ -216,6 +218,7 @@ impl Shell {
             sidebar_sel: None,
             first_paint: HashMap::new(),
             swipe: None,
+            marquee: None,
             page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,

@@ -10,6 +10,7 @@
 
 mod columns;
 mod filters;
+pub(crate) mod marquee;
 mod table;
 
 use std::ops::Range;
@@ -994,9 +995,28 @@ impl Shell {
                     )
                     .size_full(),
                 )
-                .child(seiton_ui::scroll::smooth_wheel(LIST_SCROLL, state))
+                .child(seiton_ui::scroll::smooth_wheel(LIST_SCROLL, state.clone()))
                 .when(layout.view == ViewMode::Cards, |el| {
+                    // G5: drag on empty grid space to select (MOTION.md 5).
                     el.child(self.density_gesture(c, cx))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev, _, cx| this.marquee_down(c, ev, cx)),
+                        )
+                        .on_mouse_move(cx.listener(|this, ev, _, cx| this.marquee_move(ev, cx)))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, ev, _, cx| this.marquee_up(ev, cx)),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, ev, _, cx| this.marquee_up(ev, cx)),
+                        )
+                        .children(self.marquee_rect(
+                            c,
+                            state.viewport_bounds().origin,
+                            &Theme::of(cx).clone(),
+                        ))
                 })
                 .into_any_element()
         };

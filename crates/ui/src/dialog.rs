@@ -11,7 +11,7 @@ use gpui::prelude::FluentBuilder as _;
 
 use crate::focus;
 use crate::frost::frosted;
-use crate::motion::dialog_in;
+use crate::motion::{Phase, dialog_overlay};
 use crate::theme::{Theme, hairline, layout, scrim};
 
 /// Dialog card: 360 wide, padding 20, radius 16.
@@ -57,7 +57,18 @@ pub fn dialog_body(theme: &Theme, copy: impl Into<SharedString>) -> Div {
 /// first control (unless the caller already focused one of its fields), Tab and
 /// Shift+Tab stay inside, and focus returns to the opener when it closes.
 pub fn modal(id: impl Into<ElementId>, viewport: Size<Pixels>, card: Div) -> AnyElement {
-    modal_inner(id.into(), viewport, card, None)
+    modal_inner(id.into(), viewport, card, None, Phase::Open)
+}
+
+/// [`modal`] through its life (MOTION.md 4.3): while `phase` is closing the scrim fades and
+/// the card drops 4 px as it fades.
+pub fn modal_phase(
+    id: impl Into<ElementId>,
+    viewport: Size<Pixels>,
+    card: Div,
+    phase: Phase,
+) -> AnyElement {
+    modal_inner(id.into(), viewport, card, None, phase)
 }
 
 /// A modal that closes when the scrim around the card is clicked (issue #50). Esc is
@@ -68,7 +79,7 @@ pub fn modal_dismissable(
     card: Div,
     on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    modal_inner(id.into(), viewport, card, Some(Box::new(on_dismiss)))
+    modal_inner(id.into(), viewport, card, Some(Box::new(on_dismiss)), Phase::Open)
 }
 
 type DismissFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
@@ -78,7 +89,12 @@ fn modal_inner(
     viewport: Size<Pixels>,
     card: Div,
     on_dismiss: Option<DismissFn>,
+    phase: Phase,
 ) -> AnyElement {
+    let shown = match phase {
+        Phase::Open => 1.0,
+        Phase::Closing(t) => 1.0 - t,
+    };
     let dismissable = on_dismiss.is_some();
     let card = frosted(layout::DIALOG_RADIUS, card);
     // A press inside the card must not reach the scrim's dismiss handler.
@@ -99,11 +115,11 @@ fn modal_inner(
                 })
                 .w(viewport.width)
                 .h(viewport.height)
-                .bg(scrim(0.35))
+                .bg(scrim(0.35).opacity(shown))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(dialog_in(id, card)),
+                .child(dialog_overlay(id, card, phase)),
         ),
     )
     .priority(2)

@@ -38,6 +38,10 @@ pub struct Shell {
     pub(crate) selected: Option<AnimeId>,
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) confirm: Option<Confirm>,
+    /// Exit animations of the context menu, confirmations and About (MOTION.md 3.2).
+    pub(crate) menu_fx: seiton_ui::motion::Presence<ContextMenu>,
+    pub(crate) confirm_fx: seiton_ui::motion::Presence<Confirm>,
+    pub(crate) about_fx: seiton_ui::motion::Presence<()>,
     pub(crate) pages: crate::pages::PageState,
     /// The Torrents page, its own view (#126).
     pub(crate) torrents: Entity<crate::pages::torrents::TorrentsPage>,
@@ -178,6 +182,9 @@ impl Shell {
             selected: None,
             menu: None,
             confirm: None,
+            menu_fx: Default::default(),
+            confirm_fx: Default::default(),
+            about_fx: Default::default(),
             pages: crate::pages::PageState::new(window, cx),
             torrents,
             sidebar_body: None,

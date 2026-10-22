@@ -37,6 +37,8 @@ pub struct Palette {
     /// Cached anime not in the list: id, display title and every name to match.
     pub cached: Vec<(AnimeId, SharedString, Vec<String>)>,
     focus_pending: bool,
+    /// Closing: the palette stays drawn while it fades out (MOTION.md 4.2).
+    closing: Option<std::time::Instant>,
 }
 
 /// What a result row does.
@@ -127,8 +129,13 @@ pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<It
 }
 
 impl Shell {
+    /// Open and not on its way out.
+    pub(crate) fn palette_open(&self) -> bool {
+        self.palette.as_ref().is_some_and(|p| p.closing.is_none())
+    }
+
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if self.palette_open() {
             self.close_palette(window, cx);
             return;
         }
@@ -152,6 +159,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             cached: Vec::new(),
             focus_pending: true,
+            closing: None,
         });
         // Cached anime come from SQLite; read them off the UI thread.
         let store = self.state.read(cx).services.store.clone();
@@ -186,7 +194,10 @@ impl Shell {
     }
 
     pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.take().is_some() {
+        if let Some(p) = self.palette.as_mut()
+            && p.closing.is_none()
+        {
+            p.closing = Some(std::time::Instant::now());
             self.focus(window, cx);
             cx.notify();
         }
@@ -327,7 +338,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.palette.is_none() {
+        if !self.palette_open() {
             return false;
         }
         let m = &keystroke.modifiers;
@@ -374,6 +385,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let reduced = cx.reduce_motion();
+        let phase = match self.palette.as_ref()?.closing {
+            None => seiton_ui::motion::Phase::Open,
+            Some(since) => {
+                let spec = seiton_ui::motion::EXIT;
+                let raw = since.elapsed().as_secs_f32() / spec.total().as_secs_f32();
+                if reduced || raw >= 1.0 {
+                    self.palette = None;
+                    return None;
+                }
+                window.request_animation_frame();
+                seiton_ui::motion::Phase::Closing(spec.progress(raw))
+            }
+        };
         let items = self.palette_items(cx);
         let p = self.palette.as_mut()?;
         if std::mem::take(&mut p.focus_pending) {
@@ -485,7 +510,10 @@ impl Shell {
                         .occlude()
                         .w(viewport.width)
                         .h(viewport.height)
-                        .bg(scrim(0.25))
+                        .bg(scrim(0.25).opacity(match phase {
+                            seiton_ui::motion::Phase::Open => 1.0,
+                            seiton_ui::motion::Phase::Closing(t) => 1.0 - t,
+                        }))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -495,9 +523,10 @@ impl Shell {
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
                         )
-                        .child(seiton_ui::motion::menu_in(
+                        .child(seiton_ui::motion::overlay(
                             "palette-in",
                             div().child(frosted(layout::PALETTE_RADIUS, card)),
+                            phase,
                         )),
                 ),
             )

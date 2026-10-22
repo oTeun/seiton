@@ -37,7 +37,7 @@ use gpui::{
 use gpui_base::input::InputState;
 use seiton_core::{AnimeId, ListGroup};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
-use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
+use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
@@ -559,13 +559,17 @@ impl Shell {
 
     /// The anime context menu (MEDIA-01/02/03).
     pub(crate) fn render_menu(
-        &self,
-        _window: &Window,
+        &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let menu = self.menu.clone()?;
+        let (shown, moving) = self.menu_fx.sync(self.menu.as_ref(), cx.reduce_motion());
+        if moving {
+            window.request_animation_frame();
+        }
+        let (menu, phase) = shown?;
         if let Some(el) = self.list_menu_override(&menu, cx) {
-            return Some(el);
+            return (!phase.is_closing()).then_some(el);
         }
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
@@ -727,9 +731,10 @@ impl Shell {
                                 this.menu = None;
                                 cx.notify();
                             }))
-                            .child(seiton_ui::motion::menu_in(
+                            .child(seiton_ui::motion::overlay(
                                 "anime-menu-in",
                                 div().child(frosted(layout::CARD_RADIUS, card)),
+                                phase,
                             )),
                     ),
             )
@@ -747,7 +752,11 @@ impl Shell {
         if let Some(el) = self.render_batch_dialog(window, cx) {
             return Some(el);
         }
-        let confirm = self.confirm.clone()?;
+        let (shown, moving) = self.confirm_fx.sync(self.confirm.as_ref(), cx.reduce_motion());
+        if moving {
+            window.request_animation_frame();
+        }
+        let (confirm, phase) = shown?;
         let theme = Theme::of(cx).clone();
         let (title, body, action): (SharedString, SharedString, SharedString) = match &confirm {
             Confirm::Remove { ids } => (
@@ -828,7 +837,12 @@ impl Shell {
                             },
                         ))),
                 );
-        Some(modal("confirm", window.viewport_size(), div().child(card)))
+        Some(seiton_ui::dialog::modal_phase(
+            "confirm",
+            window.viewport_size(),
+            div().child(card),
+            phase,
+        ))
     }
 
     fn run_confirm(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {

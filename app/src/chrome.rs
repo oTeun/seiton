@@ -752,10 +752,13 @@ impl Shell {
         cx: &mut gpui::Context<Self>,
     ) -> Option<AnyElement> {
         use seiton_ui::button::{btn_ghost, btn_primary};
-        use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
-        if !self.about_open {
-            return None;
+        use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title};
+        let open = self.about_open.then_some(());
+        let (shown, moving) = self.about_fx.sync(open.as_ref(), cx.reduce_motion());
+        if moving {
+            window.request_animation_frame();
         }
+        let ((), phase) = shown?;
         let theme = Theme::of(cx).clone();
         let card = dialog_card(&theme)
             .id("about-card")
@@ -802,7 +805,12 @@ impl Shell {
                         }),
                     )),
             );
-        Some(modal("about", window.viewport_size(), div().child(card)))
+        Some(seiton_ui::dialog::modal_phase(
+            "about",
+            window.viewport_size(),
+            div().child(card),
+            phase,
+        ))
     }
 
     /// Handlers for the menu commands that have shortcuts (NAV-07 F1).

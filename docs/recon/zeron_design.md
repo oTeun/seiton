@@ -1,6 +1,6 @@
 # Zeron design system & UI architecture recon
 
-Repo root (R): /tmp/claude-0/-home-user-seiton/f21d0a57-114d-56b8-8c23-6c07fd686596/scratchpad/ref/zeron
+Repo root (R): [zeronsh/zeron](https://github.com/zeronsh/zeron)
 All paths below are relative to R. Source is Rust workspace v0.2.99, edition 2024.
 
 ## 0. Key finding

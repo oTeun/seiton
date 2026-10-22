@@ -308,40 +308,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         // The list and Seasons filter as you type in their own field, first in the pill row
-        // (UX.md N4); Search shows the submitted query as a chip (its box is in the header).
+        // (UX.md N4); Search's box is in its header.
         let field = (c != Collection::Search).then(|| self.page_filter_field(theme, 220.0, cx));
         let pills = self.filter_pills(c, theme, field, cx);
         let query = self.collection_query(c, cx);
         let (shown, total) = self.collection_counts(c);
         let text = query.text.trim().to_string();
         let filtered = !text.is_empty() || query.has_filters();
-        let text_chip = (!text.is_empty() && c == Collection::Search).then(|| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .pl(px(9.0))
-                .pr(px(4.0))
-                .py(px(3.0))
-                .rounded_full()
-                .bg(theme.accent.opacity(0.14))
-                .border_1()
-                .border_color(theme.accent.opacity(0.45))
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text)
-                .child(div().truncate().child(format!("\u{201c}{text}\u{201d}")))
-                .child(
-                    icon_button(theme, Icon::Close, true)
-                        .size(px(16.0))
-                        .rounded_full()
-                        .id("collection-text-clear")
-                        .tooltip(text_tooltip("Clear (Esc)"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear_search_box(window, cx);
-                        })),
-                )
-        });
         let count = (filtered && total > 0 && c != Collection::Search).then(|| {
             div()
                 .flex_none()
@@ -376,7 +349,7 @@ impl Shell {
             .px(px(PAGE_X))
             .pt(px(layout::SPACE_XS))
             .pb(px(layout::SPACE_MD))
-            .child(pills.flex_1().min_w_0().children(text_chip).children(count))
+            .child(pills.flex_1().min_w_0().children(count))
             .child(
                 div()
                     .flex_none()

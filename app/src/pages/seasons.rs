@@ -15,7 +15,6 @@ use gpui::{
 use seiton_core::format::{format_relative_time, format_season};
 use seiton_core::{Anime, AnimeId, FuzzyDate, Season};
 use seiton_sync::Connectivity;
-use seiton_ui::anime::CARD_W;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -475,34 +474,6 @@ impl Shell {
     }
 
     /// First download: grey poster shapes where the tiles will be (SEAS-04).
-    fn season_skeleton(theme: &Theme) -> Div {
-        let bar = |w: f32| div().w(px(w)).h(px(10.0)).rounded(px(4.0)).bg(ink(0.05));
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_x(px(26.0))
-            .gap_y(px(32.0))
-            .children((0..12).map(|_| {
-                div()
-                    .w(px(CARD_W))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w(px(CARD_W))
-                            .h(px(CARD_W * 1.5))
-                            .rounded(px(9.0))
-                            .bg(ink(0.05))
-                            .border_1()
-                            .border_color(theme.border),
-                    )
-                    .child(bar(CARD_W * 0.85))
-                    .child(bar(CARD_W * 0.55))
-            }))
-    }
-
     /// The season's anime, filtered and sorted by the query; its season picks the list, so
     /// it is not a filter here.
     pub(crate) fn season_items(&mut self, cx: &mut Context<Self>) -> Shown {
@@ -557,7 +528,7 @@ impl Shell {
             return Some(
                 div()
                     .px(px(PAGE_X))
-                    .child(Self::season_skeleton(theme))
+                    .child(super::card_skeleton(theme, "season-skeleton"))
                     .into_any_element(),
             );
         }

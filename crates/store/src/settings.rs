@@ -694,6 +694,9 @@ pub struct Session {
     pub search: Option<SearchViewState>,
     #[serde(default)]
     pub torrents: TorrentsViewState,
+    /// The last AniList searches, newest first (UX.md 4.4: Search's empty state).
+    #[serde(default)]
+    pub recent_searches: Vec<String>,
 }
 
 /// TOR-05: Torrents page state. Column ids are owned by the app.

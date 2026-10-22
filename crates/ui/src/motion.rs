@@ -548,6 +548,24 @@ pub fn stagger(index: usize) -> Option<MotionSpec> {
     })
 }
 
+/// The `index`th item's first-load entrance (MOTION.md 4.11): a fade and a 4 px rise,
+/// [`stagger`]ed. Items past the cap draw at once.
+pub fn stagger_in(
+    id: impl Into<ElementId>,
+    index: usize,
+    element: impl IntoElement,
+) -> gpui::AnyElement {
+    match stagger(index) {
+        Some(spec) => div()
+            .child(element)
+            .with_animation(id, spec.animation(), |el, t| {
+                el.relative().opacity(t).top(px(4.0 * (1.0 - t)))
+            })
+            .into_any_element(),
+        None => element.into_any_element(),
+    }
+}
+
 /// Standard entrance: opacity 0 to 1 plus a 4 px rise over [`FADE_IN`].
 pub fn fade_in<E>(id: impl Into<ElementId>, element: E) -> AnimationElement<E>
 where

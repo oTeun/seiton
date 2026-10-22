@@ -1092,9 +1092,12 @@ impl Shell {
                 .into_any_element(),
             Line::Cards(range) => {
                 let now = AppState::now();
+                let entrance = self.first_load(c.surface());
+                let start = range.start;
                 let cards: Vec<AnyElement> = items[range.clone()]
                     .iter()
-                    .map(|it| {
+                    .enumerate()
+                    .map(|(i, it)| {
                         let caption = {
                             let state = self.state.read(cx);
                             let row = match it {
@@ -1114,7 +1117,15 @@ impl Shell {
                             },
                             steps: c == Collection::List,
                         };
-                        self.anime_card_item(&theme, it.anime(), &spec, ItemScope::In(c), cx)
+                        let card =
+                            self.anime_card_item(&theme, it.anime(), &spec, ItemScope::In(c), cx);
+                        if entrance {
+                            let id =
+                                ElementId::NamedInteger("card-in".into(), it.anime().id.0 as u64);
+                            seiton_ui::motion::stagger_in(id, start + i, card)
+                        } else {
+                            card
+                        }
                     })
                     .collect();
                 dim(div()

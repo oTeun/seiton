@@ -176,6 +176,45 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
         )
 }
 
+/// Twelve card shapes that pulse while a grid loads (MOTION.md 4.6).
+pub(crate) fn card_skeleton(theme: &Theme, id: &'static str) -> gpui::AnyElement {
+    use gpui::AnimationExt as _;
+    let bar = |w: f32| div().w(px(w)).h(px(10.0)).rounded(px(4.0)).bg(ink(0.06));
+    let w = seiton_ui::anime::CARD_W;
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_x(px(26.0))
+        .gap_y(px(32.0))
+        .children((0..12).map(|_| {
+            div()
+                .w(px(w))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(w))
+                        .h(px(w * 1.5))
+                        .rounded(px(9.0))
+                        .bg(ink(0.06))
+                        .border_1()
+                        .border_color(theme.border),
+                )
+                .child(bar(w * 0.85))
+                .child(bar(w * 0.55))
+        }))
+        .with_animation(
+            id,
+            gpui::Animation::new(std::time::Duration::from_millis(1600))
+                .repeat()
+                .with_easing(gpui::pulsating_between(0.5, 1.0)),
+            |el, t| el.opacity(t),
+        )
+        .into_any_element()
+}
+
 /// A spinner with a muted label, for pages and sections waiting on the network.
 pub(crate) fn loading_row(theme: &Theme, id: &'static str, label: &str) -> Div {
     div()

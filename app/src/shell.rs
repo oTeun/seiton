@@ -62,6 +62,9 @@ pub struct Shell {
     pub(crate) sidebar_rail: bool,
     /// A sidebar resize in progress (G4): where the pointer went down and the width then.
     sidebar_drag: Option<(f32, f32)>,
+    /// When each surface (Home, a collection) first drew: its cards stagger in only then
+    /// (MOTION.md 4.11).
+    first_paint: HashMap<&'static str, std::time::Instant>,
     /// The sidebar's sliding selection, in rows (MOTION.md 4.4).
     pub(crate) sidebar_sel: Option<seiton_ui::motion::Animated>,
     /// Search box text per page (NAV-05).
@@ -209,6 +212,7 @@ impl Shell {
             sidebar_rail: false,
             sidebar_drag: None,
             sidebar_sel: None,
+            first_paint: HashMap::new(),
             page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,
@@ -296,6 +300,16 @@ impl Render for ChromeSlot {
 }
 
 impl Shell {
+    /// Whether `surface` is in its first-load entrance: the first 700 ms after it first drew
+    /// in this session (MOTION.md 4.11). Later visits, filters and sorts swap instantly.
+    pub(crate) fn first_load(&mut self, surface: &'static str) -> bool {
+        self.first_paint
+            .entry(surface)
+            .or_insert_with(std::time::Instant::now)
+            .elapsed()
+            < std::time::Duration::from_millis(700)
+    }
+
     /// Whether the window is narrow enough for the icon rail (UX.md N3).
     pub(crate) fn narrow_window(window: &Window) -> bool {
         window.viewport_size().width < px(layout::RAIL_BELOW_WIDTH)

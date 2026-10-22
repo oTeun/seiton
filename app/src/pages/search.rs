@@ -228,6 +228,13 @@ impl Shell {
     }
 
     pub(crate) fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, _| {
+            let before = s.session.recent_searches.clone();
+            crate::searchbox::remember_search(&mut s.session.recent_searches, &text);
+            if s.session.recent_searches != before {
+                s.save_session();
+            }
+        });
         self.set_search_text(text, cx);
         let criteria = has_criteria(&self.search_query(cx));
         let st = &mut self.pages.search;
@@ -496,13 +503,40 @@ impl Shell {
                 chrono::Datelike::month(&today),
             );
             let (py, ps) = previous_season(y, s);
+            let recent = self.state.read(cx).session.recent_searches.clone();
+            let recent_row = (!recent.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(6.0))
+                    .pt(px(8.0))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .child("Recent"),
+                    )
+                    .children(recent.into_iter().enumerate().map(|(i, q)| {
+                        btn_ghost(theme, q.clone())
+                            .id(gpui::ElementId::NamedInteger(
+                                "search-recent".into(),
+                                i as u64,
+                            ))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.search_for(q.clone(), false, window, cx);
+                            }))
+                    }))
+            });
             return Some(
                 empty_state(
                     theme,
                     Icon::Search,
                     "Search AniList",
-                    "Type a title in the search box, or browse a season. Results you have seen \
-                     keep working offline.",
+                    "Type a title above, or browse a season. Results you have seen keep \
+                     working offline.",
                 )
                 .child(
                     div()
@@ -525,7 +559,17 @@ impl Shell {
                                 })),
                         ),
                 )
+                .children(recent_row)
                 .into_any_element(),
+            );
+        }
+        if st.busy && total == 0 {
+            // The shape of what is coming instead of a spinner (MOTION.md 4.6).
+            return Some(
+                div()
+                    .px(px(PAGE_X))
+                    .child(super::card_skeleton(theme, "search-skeleton"))
+                    .into_any_element(),
             );
         }
         if st.busy || st.error.is_some() {

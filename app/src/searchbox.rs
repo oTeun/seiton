@@ -72,6 +72,21 @@ pub fn has_filter_field(page: Page) -> bool {
     )
 }
 
+/// Searches kept for Search's empty state.
+pub const RECENT_SEARCHES: usize = 6;
+
+/// `text` becomes the newest recent search: trimmed, once (case-insensitively), at most
+/// [`RECENT_SEARCHES`] kept. Empty text changes nothing.
+pub fn remember_search(recent: &mut Vec<String>, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    recent.retain(|r| !r.eq_ignore_ascii_case(text));
+    recent.insert(0, text.to_string());
+    recent.truncate(RECENT_SEARCHES);
+}
+
 /// Ctrl+Tab / Ctrl+Shift+Tab: the next or previous status tab, wrapping (NAV-08).
 pub fn cycle_group(group: ListGroup, forward: bool) -> ListGroup {
     let all = ListGroup::ALL;
@@ -410,6 +425,17 @@ fn search_key_hints(theme: &Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_searches_are_newest_first_without_repeats() {
+        let mut recent = Vec::new();
+        for q in [
+            "frieren", "  ", "dandadan", "Frieren", "a", "b", "c", "d", "e",
+        ] {
+            remember_search(&mut recent, q);
+        }
+        assert_eq!(recent, ["e", "d", "c", "b", "a", "Frieren"]);
+    }
 
     #[test]
     fn text_is_remembered_per_page_and_list_tabs_share_it() {

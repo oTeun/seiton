@@ -446,9 +446,19 @@ impl Shell {
                     .child("Nothing in Watching. Start something from Planning or Search."),
             );
         }
+        let entrance = self.first_load("home");
         let cards: Vec<AnyElement> = watching
             .iter()
-            .map(|w| self.shelf_card(theme, w, cx))
+            .enumerate()
+            .map(|(i, w)| {
+                let card = self.shelf_card(theme, w, cx);
+                if entrance {
+                    let id = gpui::ElementId::NamedInteger("home-in".into(), w.id.0 as u64);
+                    seiton_ui::motion::stagger_in(id, i, card)
+                } else {
+                    card
+                }
+            })
             .collect();
         let handle = self.pages.home_shelf.clone();
         let mut shelf = div()

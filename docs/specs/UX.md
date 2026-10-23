@@ -324,16 +324,17 @@ Everything above landed in one PR (with MOTION.md), with these differences:
 - **The titlebar search** (N4) opens the command palette rather than its own dropdown. The
   palette is that dropdown: anime and pages first, then "Search AniList for ..." and "Search
   this computer for ...", then commands.
-- **Colours** (added after review): accents and background tints are the same five colours
-  (Purple, Red, Blue, Yellow, Green) plus a Custom swatch with a colour picker each. Each has
-  a saturation slider: the accent's runs from grey to the most chroma the screen shows at
-  each tone's lightness (presets default to full), the tint's from neutral grey (the old Grey)
-  to strongly coloured planes (default 35 %, the old Paper). The accent picker is a hue ×
-  lightness plane plus hex field, and the pick is used exactly, as the fill and in dark/light
-  text unless it would drop below 3:1 on the page; text on it is white or dark, whichever
-  reads better. The tint picker chooses only a hue; every tint has a pale light version and a
-  deep dark one. Retired presets (Paper, Grey, Orange, Cyan, Pink) are migrated by
-  `Settings::upgrade` to the same look.
+- **Colours** (added after review): the theme is two picked colours, a background and an
+  accent, with no separate light/dark mode (and no following the OS). The background is the
+  content panel exactly; the shell, cards and popovers step a fixed amount of oklch
+  lightness away from it (lighter on a dark background, the shell darker on a light one)
+  and keep its hue and saturation. Text is near-white or near-black, whichever reads, each
+  level pushed out until it meets its contrast. The accent keeps its hue and share of the
+  gamut in every tone; its fill is the pick, and its text tone moves only as far as 4.5:1
+  needs. Settings > Appearance has eight presets (Midnight, the default, Graphite = the old
+  dark theme, Crimson, Forest, Ember, Paper = the old light theme, Sky, Rose) plus a
+  saturation slider and a hue × lightness picker with hex field for each colour. Old
+  settings migrate to the same look (`AppearanceSettings::migrate_colours`).
 - **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
   fixed), and the per-page default view setting (C3: each collection keeps its last view, and
   a new one starts in its default).

@@ -746,10 +746,6 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleAppearance, _, cx| {
-                let next = crate::appearance::toggled(Theme::of(cx).appearance);
-                crate::appearance::update(&this.state, cx, |a| a.color_scheme = next);
-            }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.state
                     .update(cx, |s, cx| s.navigate(Page::Settings, cx));

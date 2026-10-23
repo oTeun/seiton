@@ -1,11 +1,6 @@
-//! Settings > Appearance colour controls (UI-17): the Custom swatch of the accent and the
-//! background tint rows, and the two saturation sliders.
-//!
-//! The accent picker is a hue × lightness plane at full strength, plus a hex field; how
-//! vivid the colour ends up is the Accent saturation slider, so a pick is used exactly as
-//! the plane, the slider and the hex field show it. The tint picker only chooses a hue
-//! (light and dark mode set the brightness of the backgrounds), and its strength is the
-//! Background saturation slider.
+//! Settings > Appearance colour controls (UI-17, #161): the Background and Accent rows. Each
+//! is a saturation slider and a swatch that opens a picker: a hue × lightness plane at the
+//! row's saturation, a hex field and a preview. Every colour is stored exactly as shown.
 //!
 //! Dragging applies live without saving; letting go saves once.
 
@@ -13,86 +8,64 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, DispatchPhase, ElementId, Entity, Hsla,
+    AnyElement, AppContext as _, Bounds, Context, DispatchPhase, Entity, Hsla,
     InteractiveElement as _, IntoElement as _, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, px,
+    ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, px,
 };
 use gpui_base::input::{Input, InputEvent, InputState};
-use seiton_store::settings::{AccentPreset, AppearanceSettings, BackgroundTint};
+use seiton_store::settings::AppearanceSettings;
 use seiton_ui::menu::{float, popover_card};
 use seiton_ui::theme::{
-    AccentColor, Appearance, Surface, Theme, Tint, format_hex, hairline, hsla_to_rgb24, layout,
-    max_chroma, oklch, parse_hex, rgb_to_oklch, rgb24,
+    Surface, Theme, format_hex, hairline, hsla_to_rgb24, layout, max_chroma, oklch, parse_hex,
+    rgb_to_oklch, rgb24, saturation_of, with_saturation,
 };
 use seiton_ui::typography::ui_size;
 
 use crate::shell::Shell;
 
-/// Which setting a picker or slider edits.
+/// Which colour a picker or slider edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickTarget {
+    Background,
     Accent,
-    Tint,
 }
 
 impl PickTarget {
     fn hex(self, a: &AppearanceSettings) -> &str {
         match self {
-            Self::Accent => &a.accent_custom,
-            Self::Tint => &a.tint_custom,
+            Self::Background => &a.background_color,
+            Self::Accent => &a.accent_color,
         }
     }
 
-    /// Select the custom colour and store `hex` as it.
-    fn store(self, a: &mut AppearanceSettings, hex: String) {
+    fn rgb(self, a: &AppearanceSettings) -> u32 {
+        let (background, accent) = crate::appearance::colours(a);
         match self {
-            Self::Accent => {
-                a.accent = AccentPreset::Custom;
-                a.accent_custom = hex;
-            }
-            Self::Tint => {
-                a.background_tint = BackgroundTint::Custom;
-                a.tint_custom = hex;
-            }
+            Self::Background => background,
+            Self::Accent => accent,
         }
     }
 
-    fn selected(self, a: &AppearanceSettings) -> bool {
+    fn store(self, a: &mut AppearanceSettings, rgb: u32) {
+        let hex = format_hex(rgb);
         match self {
-            Self::Accent => a.accent == AccentPreset::Custom,
-            Self::Tint => a.background_tint == BackgroundTint::Custom,
-        }
-    }
-
-    fn saturation(self, a: &AppearanceSettings) -> u8 {
-        match self {
-            Self::Accent => a.accent_saturation,
-            Self::Tint => a.tint_saturation,
-        }
-    }
-
-    fn set_saturation(self, a: &mut AppearanceSettings, value: u8) {
-        match self {
-            Self::Accent => a.accent_saturation = value,
-            Self::Tint => a.tint_saturation = value,
-        }
-    }
-
-    /// The colour the hex field shows: the accent as it is used (the pick at the slider's
-    /// saturation), or the picked tint.
-    fn shown_hex(self, a: &AppearanceSettings) -> String {
-        let rgb = parse_hex(self.hex(a)).unwrap_or(0x808080);
-        match self {
-            Self::Accent => format_hex(at_saturation(rgb, a.accent_saturation)),
-            Self::Tint => format_hex(rgb),
+            Self::Background => a.background_color = hex,
+            Self::Accent => a.accent_color = hex,
         }
     }
 
     fn index(self) -> usize {
         match self {
-            Self::Accent => 0,
-            Self::Tint => 1,
+            Self::Background => 0,
+            Self::Accent => 1,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Accent => "accent",
         }
     }
 }
@@ -106,7 +79,8 @@ enum Drag {
 
 type Slot = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-/// The open picker, if any, and the drag in progress.
+/// The open picker, if any, the drag in progress, and the hue each colour had when it last
+/// had one (a grey keeps no hue, but turning its saturation back up should).
 #[derive(Default)]
 pub struct ColorPicker {
     open: Option<PickTarget>,
@@ -116,18 +90,17 @@ pub struct ColorPicker {
     plane: Slot,
     sliders: [Slot; 2],
     drag: Option<Drag>,
+    hues: [Option<f32>; 2],
 }
 
 const PLANE_W: f32 = 240.0;
 const PLANE_H: f32 = 132.0;
-/// Height of the tint's hue strip.
-const STRIP_H: f32 = 28.0;
 /// Hue stops across the plane (gpui gradients take two stops each).
 const SEGMENTS: usize = 12;
-const SLIDER_W: f32 = 180.0;
+const SLIDER_W: f32 = 150.0;
 const THUMB: f32 = 16.0;
 /// The plane's top and bottom rows stop short of white and black, which have no hue.
-const EDGE: f32 = 0.04;
+const EDGE: f32 = 0.02;
 
 /// The most vivid tone of hue `h` (oklch L and C at the gamut cusp), which the middle of
 /// the plane shows.
@@ -141,51 +114,34 @@ fn cusp(h: f32) -> (f32, f32) {
         )
 }
 
-/// `rgb`'s lightness and hue at the most chroma the screen shows for them.
-fn full_strength(rgb: u32) -> u32 {
-    let (l, _, h) = rgb_to_oklch(rgb);
-    hsla_to_rgb24(oklch(l, max_chroma(l, h), h))
-}
-
-/// A full-strength `rgb` at `saturation` (0-100), as [`AccentColor::tones`] uses it.
-fn at_saturation(rgb: u32, saturation: u8) -> u32 {
-    let (l, _, h) = rgb_to_oklch(rgb);
-    let s = f32::from(saturation.min(100)) / 100.0;
-    hsla_to_rgb24(oklch(l, s * max_chroma(l, h), h))
-}
-
-/// The colour at plane position (`x`, `y`), both 0..1: hue left to right; from near white
-/// at the top through the full colour in the middle to near black at the bottom, each at
-/// the most chroma its lightness holds.
-fn plane_color(x: f32, y: f32) -> u32 {
-    let h = x.clamp(0.0, 1.0) * 360.0;
+/// The oklch lightness at plane row `y` (0..1) for hue `h`: near white at the top, the full
+/// colour in the middle, near black at the bottom.
+fn plane_lightness(y: f32, h: f32) -> f32 {
     let (lc, _) = cusp(h);
     let y = y.clamp(EDGE, 1.0 - EDGE);
-    let l = if y < 0.5 {
+    if y < 0.5 {
         1.0 - (1.0 - lc) * y / 0.5
     } else {
         lc * (1.0 - (y - 0.5) / 0.5)
-    };
+    }
+}
+
+/// The full-strength colour at plane position (`x`, `y`), both 0..1.
+fn plane_color(x: f32, y: f32) -> u32 {
+    let h = x.clamp(0.0, 1.0) * 360.0;
+    let l = plane_lightness(y, h);
     hsla_to_rgb24(oklch(l, max_chroma(l, h), h))
 }
 
-/// Where `rgb` sits on the plane (inverse of [`plane_color`]).
-fn plane_position(rgb: u32) -> (f32, f32) {
-    let (l, _, h) = rgb_to_oklch(rgb);
+/// The plane row of lightness `l` at hue `h` (inverse of [`plane_lightness`]).
+fn plane_row(l: f32, h: f32) -> f32 {
     let (lc, _) = cusp(h);
     let y = if l >= lc {
         (1.0 - l) / (1.0 - lc) * 0.5
     } else {
         0.5 + (1.0 - l / lc) * 0.5
     };
-    (h / 360.0, y.clamp(0.0, 1.0))
-}
-
-/// The full-strength colour of hue strip position `x`.
-fn strip_color(x: f32) -> u32 {
-    let h = x.clamp(0.0, 1.0) * 360.0;
-    let (l, c) = cusp(h);
-    hsla_to_rgb24(oklch(l, c, h))
+    y.clamp(0.0, 1.0)
 }
 
 /// Where `p` falls across `b`, 0..1, leaving `inset` px at each end.
@@ -228,70 +184,125 @@ fn drag_tracker(
 }
 
 impl Shell {
-    /// The Custom swatch closing a swatch row, with the picker under it while open.
-    pub(super) fn custom_swatch(
+    /// The hue `target` has, or had the last time it was not grey.
+    fn pick_hue(&mut self, target: PickTarget, rgb: u32) -> f32 {
+        let slot = &mut self.pages.colors.hues[target.index()];
+        if saturation_of(rgb) > 0 {
+            let h = rgb_to_oklch(rgb).2;
+            *slot = Some(h);
+            h
+        } else {
+            slot.unwrap_or(rgb_to_oklch(rgb).2)
+        }
+    }
+
+    /// A colour row's control: its saturation slider, the value, and the swatch that opens
+    /// the picker.
+    pub(super) fn colour_control(
         &mut self,
         theme: &Theme,
         target: PickTarget,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let a = self.state.read(cx).settings.appearance.clone();
-        let rgb = parse_hex(target.hex(&a)).unwrap_or(0x808080);
-        let shown = match target {
-            PickTarget::Accent => rgb24(rgb),
-            PickTarget::Tint => Tint::Custom(rgb).swatch(theme.appearance),
-        };
-        let selected = target.selected(&a);
+        let rgb = target.rgb(&self.state.read(cx).settings.appearance);
+        let hue = self.pick_hue(target, rgb);
+        let value = saturation_of(rgb);
+        let sample = |s: u8| rgb24(with_saturation(rgb, hue, s));
+        let dragging = self.pages.colors.drag == Some(Drag::Slider(target));
+        let tracker = drag_tracker(
+            self.pages.colors.sliders[target.index()].clone(),
+            dragging,
+            cx.entity().downgrade(),
+            Shell::slider_moved,
+        );
+        let x = f32::from(value) / 100.0 * (SLIDER_W - THUMB);
+        let slider = div()
+            .id(format!("{}-saturation", target.id()))
+            .relative()
+            .w(px(SLIDER_W))
+            .h(px(THUMB + 4.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .tooltip(seiton_ui::dialog::text_tooltip("Saturation"))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(8.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(hairline(0.12))
+                    .bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(sample(0), 0.0),
+                        linear_color_stop(sample(100), 1.0),
+                    )),
+            )
+            .child(tracker)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(2.0))
+                    .size(px(THUMB))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(gpui::white())
+                    .shadow_sm()
+                    .bg(rgb24(rgb)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    this.pages.colors.drag = Some(Drag::Slider(target));
+                    this.slider_moved(ev.position, false, window, cx);
+                }),
+            );
         let open = self.pages.colors.open == Some(target);
         let id = match target {
-            PickTarget::Accent => "accent-custom",
-            PickTarget::Tint => "tint-custom",
+            PickTarget::Background => "background-swatch",
+            PickTarget::Accent => "accent-swatch",
         };
         let swatch = div()
             .id(id)
-            .size(px(22.0))
+            .size(px(26.0))
             .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
             .cursor_pointer()
             .border_2()
-            .border_color(if selected || open {
+            .border_color(if open {
                 theme.text
             } else {
-                gpui::transparent_black()
+                theme.border_strong
             })
-            .tooltip(seiton_ui::dialog::text_tooltip("Custom colour…"))
-            // A rainbow ring around the picked colour marks the swatch that opens a picker.
-            .child(
-                div()
-                    .size(px(16.0))
-                    .rounded_full()
-                    .bg(linear_gradient(
-                        135.0,
-                        linear_color_stop(rgb24(0xff4d6d), 0.0),
-                        linear_color_stop(rgb24(0x4d7cff), 1.0),
-                    ))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(px(10.0)).rounded_full().bg(shown)),
-            )
+            .bg(rgb24(rgb))
+            .tooltip(seiton_ui::dialog::text_tooltip("Pick a colour…"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.toggle_color_picker(target, window, cx);
             }));
-        let mut el = div().relative().child(swatch);
+        let mut picker = div().relative().child(swatch);
         if open {
-            el = el.child(float(
+            picker = picker.child(float(
                 (id, 1usize),
-                self.color_picker_card(theme, target, rgb, cx),
+                self.color_picker_card(theme, target, rgb, hue, cx),
                 30.0,
-                cx.listener(|this, _, _, cx| {
-                    this.close_color_picker(cx);
-                }),
+                cx.listener(|this, _, _, cx| this.close_color_picker(cx)),
             ));
         }
-        el.into_any_element()
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(slider)
+            .child(
+                div()
+                    .w(px(34.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(format!("{value}%")),
+            )
+            .child(picker)
+            .into_any_element()
     }
 
     fn toggle_color_picker(
@@ -324,13 +335,10 @@ impl Shell {
             }
         };
         self.pages.colors.open = Some(target);
-        // Opening selects the custom colour, so the swatch shows what the picker edits.
         let hex = target
             .hex(&self.state.read(cx).settings.appearance)
             .to_string();
-        crate::appearance::update(&self.state, cx, |a| target.store(a, hex));
-        let shown = target.shown_hex(&self.state.read(cx).settings.appearance);
-        input.update(cx, |i, cx| i.set_value(shown, window, cx));
+        input.update(cx, |i, cx| i.set_value(hex, window, cx));
         self.select_open = None;
         cx.notify();
     }
@@ -344,53 +352,41 @@ impl Shell {
         cx.notify();
     }
 
-    /// Change the appearance: live while dragging (`save` false), saved otherwise.
-    fn set_colors(
-        &self,
-        save: bool,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut AppearanceSettings),
-    ) {
+    /// Set `target` to `rgb`: live while dragging (`save` false), saved otherwise.
+    fn set_colour(&self, target: PickTarget, rgb: u32, save: bool, cx: &mut Context<Self>) {
+        let set = |a: &mut AppearanceSettings| target.store(a, rgb);
         if save {
-            crate::appearance::update(&self.state, cx, f);
+            crate::appearance::update(&self.state, cx, set);
         } else {
-            crate::appearance::preview(&self.state, cx, f);
+            crate::appearance::preview(&self.state, cx, set);
         }
         cx.notify();
     }
 
-    /// Point the hex field at what the open picker now shows, unless it already says that.
+    /// Point the hex field at the open picker's colour, unless it already says that.
     fn sync_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(target), Some(input)) = (self.pages.colors.open, self.pages.colors.hex.clone())
         else {
             return;
         };
-        let shown = target.shown_hex(&self.state.read(cx).settings.appearance);
-        if parse_hex(&input.read(cx).value()) != parse_hex(&shown) {
-            input.update(cx, |i, cx| i.set_value(shown, window, cx));
+        let rgb = target.rgb(&self.state.read(cx).settings.appearance);
+        if parse_hex(&input.read(cx).value()) != Some(rgb) {
+            input.update(cx, |i, cx| i.set_value(format_hex(rgb), window, cx));
         }
     }
 
-    /// A colour typed into the hex field. An accent becomes exactly that colour: its
-    /// lightness and hue as the pick, its saturation on the slider.
+    /// A colour typed into the hex field, used as typed.
     fn typed_color(&mut self, rgb: u32, cx: &mut Context<Self>) {
         let Some(target) = self.pages.colors.open else {
             return;
         };
-        let a = &self.state.read(cx).settings.appearance;
-        if parse_hex(&target.shown_hex(a)) == Some(rgb) {
-            return;
+        if target.rgb(&self.state.read(cx).settings.appearance) != rgb {
+            self.set_colour(target, rgb, true, cx);
         }
-        self.set_colors(true, cx, |a| match target {
-            PickTarget::Accent => {
-                a.accent_saturation = AccentColor::saturation_of(rgb);
-                target.store(a, format_hex(full_strength(rgb)));
-            }
-            PickTarget::Tint => target.store(a, format_hex(rgb)),
-        });
     }
 
-    /// The pointer on the open picker's plane (or hue strip) at window position `at`.
+    /// The pointer on the open picker's plane at window position `at`: its hue and
+    /// lightness, at the colour's current saturation.
     fn plane_moved(
         &mut self,
         at: Point<Pixels>,
@@ -403,17 +399,15 @@ impl Shell {
             return;
         };
         let x = fraction(at.x, b, 0.0);
-        let rgb = match target {
-            PickTarget::Accent => {
-                let y = f32::from(at.y - b.top()) / f32::from(b.size.height);
-                plane_color(x, y)
-            }
-            PickTarget::Tint => strip_color(x),
-        };
+        let y = f32::from(at.y - b.top()) / f32::from(b.size.height);
+        let h = x * 360.0;
+        self.pages.colors.hues[target.index()] = Some(h);
+        let current = target.rgb(&self.state.read(cx).settings.appearance);
+        let rgb = with_saturation(plane_color(x, y), h, saturation_of(current));
         if done {
             self.pages.colors.drag = None;
         }
-        self.set_colors(done, cx, |a| target.store(a, format_hex(rgb)));
+        self.set_colour(target, rgb, done, cx);
         self.sync_hex(window, cx);
     }
 
@@ -425,109 +419,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let colors = &mut self.pages.colors;
-        let Some(Drag::Slider(target)) = colors.drag else {
+        let Some(Drag::Slider(target)) = self.pages.colors.drag else {
             return;
         };
-        let Some(b) = colors.sliders[target.index()].get() else {
+        let Some(b) = self.pages.colors.sliders[target.index()].get() else {
             return;
         };
         if done {
-            colors.drag = None;
+            self.pages.colors.drag = None;
         }
+        let current = target.rgb(&self.state.read(cx).settings.appearance);
+        let hue = self.pick_hue(target, current);
         let value = (fraction(at.x, b, THUMB / 2.0) * 100.0).round() as u8;
-        self.set_colors(done, cx, |a| target.set_saturation(a, value));
+        self.set_colour(target, with_saturation(current, hue, value), done, cx);
         self.sync_hex(window, cx);
-    }
-
-    /// A saturation slider (0-100) for the accent or the background tint: a track from grey
-    /// to the colour at full strength, with the current value beside it.
-    pub(super) fn saturation_slider(
-        &mut self,
-        theme: &Theme,
-        target: PickTarget,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let a = &self.state.read(cx).settings.appearance;
-        let value = target.saturation(a);
-        let appearance = theme.appearance;
-        let sample: Box<dyn Fn(u8) -> Hsla> = match target {
-            PickTarget::Accent => {
-                let accent = crate::appearance::accent(a.accent, &a.accent_custom);
-                Box::new(move |s| accent.tones(appearance, s).fill)
-            }
-            PickTarget::Tint => {
-                let tint = crate::appearance::tint(a.background_tint, &a.tint_custom);
-                Box::new(move |s| tint.swatch_at(appearance, s))
-            }
-        };
-        let id = match target {
-            PickTarget::Accent => "accent-saturation",
-            PickTarget::Tint => "tint-saturation",
-        };
-        let dragging = self.pages.colors.drag == Some(Drag::Slider(target));
-        let tracker = drag_tracker(
-            self.pages.colors.sliders[target.index()].clone(),
-            dragging,
-            cx.entity().downgrade(),
-            Shell::slider_moved,
-        );
-        let x = f32::from(value) / 100.0 * (SLIDER_W - THUMB);
-        let track = div()
-            .id(id)
-            .relative()
-            .w(px(SLIDER_W))
-            .h(px(THUMB + 4.0))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .child(
-                div()
-                    .w_full()
-                    .h(px(8.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(hairline(0.12))
-                    .bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(sample(0), 0.0),
-                        linear_color_stop(sample(100), 1.0),
-                    )),
-            )
-            .child(tracker)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(2.0))
-                    .size(px(THUMB))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(gpui::white())
-                    .shadow_sm()
-                    .bg(sample(value)),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                    this.pages.colors.drag = Some(Drag::Slider(target));
-                    this.slider_moved(ev.position, false, window, cx);
-                }),
-            );
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(track)
-            .child(
-                div()
-                    .w(px(36.0))
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child(format!("{value}%")),
-            )
-            .into_any_element()
     }
 
     fn color_picker_card(
@@ -535,16 +440,11 @@ impl Shell {
         theme: &Theme,
         target: PickTarget,
         rgb: u32,
+        hue: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let (mx, my) = match target {
-            PickTarget::Accent => plane_position(rgb),
-            PickTarget::Tint => (rgb_to_oklch(rgb).2 / 360.0, 0.5),
-        };
-        let h = match target {
-            PickTarget::Accent => PLANE_H,
-            PickTarget::Tint => STRIP_H,
-        };
+        let (l, _, _) = rgb_to_oklch(rgb);
+        let (mx, my) = (hue / 360.0, plane_row(l, hue));
         let stop = |i: usize| {
             let h = i as f32 * 360.0 / SEGMENTS as f32;
             let (l, c) = cusp(h);
@@ -568,66 +468,66 @@ impl Shell {
             cx.entity().downgrade(),
             Shell::plane_moved,
         );
-        let marker_rgb = match target {
-            PickTarget::Accent => rgb,
-            PickTarget::Tint => strip_color(mx),
-        };
         let marker = div()
             .absolute()
             .left(px(mx * PLANE_W - 7.0))
-            .top(px(my * h - 7.0))
+            .top(px(my * PLANE_H - 7.0))
             .size(px(14.0))
             .rounded_full()
             .border_2()
             .border_color(gpui::white())
             .shadow_sm()
-            .bg(rgb24(marker_rgb));
-        let mut plane = div()
+            .bg(rgb24(rgb));
+        // Lighter towards the top, darker towards the bottom.
+        let (white, black) = (gpui::white(), gpui::black());
+        let plane = div()
             .id("color-plane")
             .relative()
             .w(px(PLANE_W))
-            .h(px(h))
+            .h(px(PLANE_H))
             .rounded(px(8.0))
             .overflow_hidden()
             .cursor_crosshair()
-            .child(hues);
-        if target == PickTarget::Accent {
-            // Lighter towards the top, darker towards the bottom.
-            let (white, black) = (gpui::white(), gpui::black());
-            plane =
-                plane
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h_1_2()
-                            .bg(linear_gradient(
-                                180.0,
-                                linear_color_stop(white, 0.0),
-                                linear_color_stop(white.opacity(0.0), 1.0),
-                            )),
-                    )
-                    .child(div().absolute().bottom_0().left_0().w_full().h_1_2().bg(
-                        linear_gradient(
-                            180.0,
-                            linear_color_stop(black.opacity(0.0), 0.0),
-                            linear_color_stop(black, 1.0),
-                        ),
-                    ));
-        }
-        let plane = plane.child(tracker).child(marker).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                this.pages.colors.drag = Some(Drag::Plane);
-                this.plane_moved(ev.position, false, window, cx);
-            }),
-        );
+            .child(hues)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h_1_2()
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(white, 0.0),
+                        linear_color_stop(white.opacity(0.0), 1.0),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h_1_2()
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(black.opacity(0.0), 0.0),
+                        linear_color_stop(black, 1.0),
+                    )),
+            )
+            .child(tracker)
+            .child(marker)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                    this.pages.colors.drag = Some(Drag::Plane);
+                    this.plane_moved(ev.position, false, window, cx);
+                }),
+            );
         let hex = self.pages.colors.hex.clone();
         let title = match target {
-            PickTarget::Accent => "Custom accent",
-            PickTarget::Tint => "Custom background tint",
+            PickTarget::Background => "Background",
+            PickTarget::Accent => "Accent",
         };
         popover_card(theme)
             .w(px(PLANE_W + 2.0 * layout::CARD_INSET))
@@ -648,22 +548,13 @@ impl Shell {
                     .gap(px(8.0))
                     .children(hex.map(|hex| hex_field(theme, &hex)))
                     .child(div().flex_1())
-                    .child(preview_chip(theme, target, rgb, Appearance::Dark))
-                    .child(preview_chip(theme, target, rgb, Appearance::Light)),
+                    .child(preview_chip(theme)),
             )
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_TINY))
                     .text_color(theme.text_faint)
-                    .child(match target {
-                        PickTarget::Accent => {
-                            "Used exactly as picked. Accent saturation sets how vivid it is."
-                        }
-                        PickTarget::Tint => {
-                            "Pick a hue: light mode gets a pale version, dark mode a deep one. \
-                             Background saturation sets how strong it is."
-                        }
-                    }),
+                    .child("Saturation is the slider beside the swatch."),
             )
     }
 }
@@ -686,33 +577,11 @@ fn hex_field(theme: &Theme, state: &Entity<InputState>) -> AnyElement {
         .into_any_element()
 }
 
-/// A small sample of the pick in `appearance`: the page tone with the accent (or the
-/// tint's planes) on it, labelled Dark or Light.
-fn preview_chip(theme: &Theme, target: PickTarget, rgb: u32, appearance: Appearance) -> AnyElement {
-    let accent = (theme.accent_color, theme.accent_saturation);
-    let tint = (theme.tint, theme.tint_saturation);
-    let sample = match target {
-        PickTarget::Accent => Theme::new(
-            appearance,
-            (AccentColor::Custom(rgb), theme.accent_saturation),
-            Surface::Opaque,
-            tint,
-        ),
-        PickTarget::Tint => Theme::new(
-            appearance,
-            accent,
-            Surface::Opaque,
-            (Tint::Custom(rgb), theme.tint_saturation),
-        ),
-    };
-    let label: SharedString = match appearance {
-        Appearance::Dark => "Dark".into(),
-        Appearance::Light => "Light".into(),
-    };
+/// A small sample of the current theme: its text and accent on its page.
+fn preview_chip(theme: &Theme) -> AnyElement {
+    let sample = Theme::new(theme.background, theme.accent_pick, Surface::Opaque);
+    let dot = |c: Hsla| div().size(px(8.0)).rounded_full().bg(c);
     div()
-        .id(ElementId::from(SharedString::from(format!(
-            "color-preview-{label}"
-        ))))
         .h(px(26.0))
         .px(px(8.0))
         .flex()
@@ -722,11 +591,12 @@ fn preview_chip(theme: &Theme, target: PickTarget, rgb: u32, appearance: Appeara
         .rounded(px(6.0))
         .border_1()
         .border_color(hairline(0.12))
-        .bg(sample.surface)
+        .bg(sample.bg)
         .text_size(ui_size(layout::TEXT_TINY))
         .text_color(sample.text)
-        .child(div().size(px(8.0)).rounded_full().bg(sample.accent_strong))
-        .child(label)
+        .child(dot(sample.accent_strong))
+        .child("Aa")
+        .child(div().text_color(sample.accent).child("Aa"))
         .into_any_element()
 }
 
@@ -735,14 +605,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plane_round_trips_its_colours() {
+    fn plane_round_trips_its_lightness() {
         for (x, y) in [(0.0, 0.5), (0.25, 0.1), (0.5, 0.5), (0.8, 0.3), (0.66, 0.8)] {
-            let (px_, py) = plane_position(plane_color(x, y));
-            assert!(
-                (px_ - x).abs() < 0.02 || (x == 0.0 && px_ > 0.98),
-                "x {x} -> {px_}"
-            );
-            assert!((py - y).abs() < 0.04, "y {y} -> {py}");
+            let h = x * 360.0;
+            let (l, _, _) = rgb_to_oklch(plane_color(x, y));
+            assert!((plane_row(l, h) - y).abs() < 0.04, "y {y}");
         }
     }
 
@@ -750,20 +617,7 @@ mod tests {
     fn plane_runs_light_to_dark_at_full_strength() {
         let (top, _, _) = rgb_to_oklch(plane_color(0.3, 0.0));
         let (bottom, _, _) = rgb_to_oklch(plane_color(0.3, 1.0));
-        assert!(top > 0.9 && bottom < 0.15, "{top} {bottom}");
-        let red = plane_color(29.0 / 360.0, 0.5);
-        assert_eq!(full_strength(red), red);
-    }
-
-    #[test]
-    fn saturation_reproduces_a_typed_colour() {
-        for rgb in [0xff0000, 0xd01020, 0x806070, 0x3a0a10, 0x2f6f8f] {
-            let s = AccentColor::saturation_of(rgb);
-            let back = at_saturation(full_strength(rgb), s);
-            let near = [16, 8, 0]
-                .iter()
-                .all(|sh| ((rgb >> sh & 0xff) as i32 - (back >> sh & 0xff) as i32).abs() <= 3);
-            assert!(near, "{rgb:06x} -> {s} -> {back:06x}");
-        }
+        assert!(top > 0.95 && bottom < 0.05, "{top} {bottom}");
+        assert_eq!(saturation_of(plane_color(29.0 / 360.0, 0.5)), 100);
     }
 }

@@ -346,63 +346,6 @@ impl Default for ListSettings {
     }
 }
 
-/// Light/dark choice (UI-16).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ColorScheme {
-    /// Follow the OS appearance.
-    System,
-    Light,
-    /// Seiton is dark-first.
-    #[default]
-    Dark,
-}
-
-/// Accent preset (UI-17): the same five colours as [`BackgroundTint`], or a picked one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AccentPreset {
-    /// Zeron indigo, shown as Purple.
-    #[default]
-    Zeron,
-    Red,
-    Blue,
-    /// Shown as Yellow.
-    Amber,
-    Green,
-    /// [`AppearanceSettings::accent_custom`], from the colour picker.
-    Custom,
-    /// Retired presets (before #161), turned into `Custom` by [`Settings::upgrade`].
-    Orange,
-    Cyan,
-    Pink,
-}
-
-/// Background tint (#138): the hue of the backgrounds, with a light and a dark version of
-/// each; how much colour is [`AppearanceSettings::tint_saturation`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BackgroundTint {
-    /// Shown as Purple.
-    Indigo,
-    /// `crimson` was its name while #161 was in review.
-    #[serde(alias = "crimson")]
-    Red,
-    Blue,
-    /// Shown as Yellow; at the default saturation the warm paper tone.
-    #[default]
-    Amber,
-    Green,
-    /// [`AppearanceSettings::tint_custom`], from the colour picker (only its hue counts).
-    Custom,
-    /// Retired presets (before #161), mapped by [`Settings::upgrade`].
-    Paper,
-    Grey,
-    Orange,
-    Cyan,
-    Pink,
-}
-
 /// Window and popover material (UI-17).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -426,18 +369,12 @@ pub enum ReducedMotion {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
-    pub color_scheme: ColorScheme,
-    pub accent: AccentPreset,
-    /// The picked accent as `#rrggbb`, used when `accent` is `Custom`.
-    pub accent_custom: String,
-    /// How vivid the accent is, 0 (grey) to 100 (as vivid as the screen shows).
-    pub accent_saturation: u8,
-    /// Background tone (#138), applied in light and dark.
-    pub background_tint: BackgroundTint,
-    /// The picked tint as `#rrggbb`, used when `background_tint` is `Custom`.
-    pub tint_custom: String,
-    /// How much colour the backgrounds carry, 0 (neutral grey) to 100.
-    pub tint_saturation: u8,
+    /// The background, `#rrggbb` (#161): the content panel exactly, with every other colour
+    /// derived from it and the accent. A dark one makes a dark theme, a light one a light
+    /// theme.
+    pub background_color: String,
+    /// The accent, `#rrggbb`.
+    pub accent_color: String,
     pub surface: SurfaceStyle,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
@@ -452,18 +389,22 @@ pub struct AppearanceSettings {
     pub blur_unwatched_stills: bool,
     /// #147: when there is no still, grab a frame from the episode's file with mpv.
     pub mpv_thumbnails: bool,
+    /// Before #161: light/dark/system, an accent preset and a background tint. Read from old
+    /// files and turned into the two colours by [`AppearanceSettings::migrate_colours`].
+    #[serde(skip_serializing)]
+    pub color_scheme: Option<String>,
+    #[serde(skip_serializing)]
+    pub accent: Option<String>,
+    #[serde(skip_serializing)]
+    pub background_tint: Option<String>,
 }
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            color_scheme: ColorScheme::Dark,
-            accent: AccentPreset::Zeron,
-            accent_custom: "#e0457b".to_owned(),
-            accent_saturation: 100,
-            background_tint: BackgroundTint::Amber,
-            tint_custom: "#2f6f8f".to_owned(),
-            tint_saturation: 35,
+            // seiton_ui's `ThemePreset::DEFAULT` (Midnight).
+            background_color: "#040a1c".to_owned(),
+            accent_color: "#8557ff".to_owned(),
             surface: SurfaceStyle::Frosted,
             font_family: String::new(),
             font_size: 16,
@@ -472,6 +413,9 @@ impl Default for AppearanceSettings {
             episode_stills: true,
             blur_unwatched_stills: false,
             mpv_thumbnails: false,
+            color_scheme: None,
+            accent: None,
+            background_tint: None,
         }
     }
 }
@@ -544,38 +488,42 @@ impl AppearanceSettings {
             .clamp(Self::MIN_FONT_SIZE, Self::MAX_FONT_SIZE)
     }
 
-    /// #161 cut the presets to five matched colours. A retired accent becomes the same colour
-    /// as a custom pick; a retired tint keeps its hue the same way. Paper is Yellow at the
-    /// default saturation, and Grey is any tint at saturation 0.
-    pub fn retire_old_presets(&mut self) {
-        let accent = match self.accent {
-            AccentPreset::Orange => Some("#f77e35"),
-            AccentPreset::Cyan => Some("#2ac5df"),
-            AccentPreset::Pink => Some("#f470b0"),
-            _ => None,
-        };
-        if let Some(hex) = accent {
-            self.accent = AccentPreset::Custom;
-            self.accent_custom = hex.to_owned();
+    /// A file from before #161 keeps its look: dark was always the neutral dark theme
+    /// (now the Graphite preset), light was the tint's paper tone, and each accent preset
+    /// becomes its colour.
+    pub fn migrate_colours(&mut self) {
+        let scheme = self.color_scheme.take();
+        let accent = self.accent.take();
+        let tint = self.background_tint.take();
+        if scheme.is_none() && accent.is_none() && tint.is_none() {
+            return;
         }
-        let tint = match self.background_tint {
-            BackgroundTint::Orange => Some("#f77e35"),
-            BackgroundTint::Cyan => Some("#2ac5df"),
-            BackgroundTint::Pink => Some("#f470b0"),
-            _ => None,
-        };
-        if let Some(hex) = tint {
-            self.background_tint = BackgroundTint::Custom;
-            self.tint_custom = hex.to_owned();
-        }
-        match self.background_tint {
-            BackgroundTint::Paper => self.background_tint = BackgroundTint::Amber,
-            BackgroundTint::Grey => {
-                self.background_tint = BackgroundTint::Amber;
-                self.tint_saturation = 0;
+        let background = if scheme.as_deref() == Some("light") {
+            match tint.as_deref() {
+                Some("grey") => "#e6e6e6",
+                Some("indigo") => "#e3e5f1",
+                Some("orange") => "#f1e3dc",
+                Some("amber") => "#ede6d3",
+                Some("green") => "#dfe9e1",
+                Some("cyan") => "#dce9ec",
+                Some("blue") => "#dfe7f1",
+                Some("pink") => "#efe2e7",
+                _ => "#ebe5dc",
             }
-            _ => {}
+        } else {
+            "#060606"
+        };
+        self.background_color = background.to_owned();
+        self.accent_color = match accent.as_deref() {
+            Some("orange") => "#f77e35",
+            Some("amber") => "#ebaa2d",
+            Some("green") => "#3ec873",
+            Some("cyan") => "#2ac5df",
+            Some("blue") => "#1a6fe1",
+            Some("pink") => "#d42789",
+            _ => "#5c57fb",
         }
+        .to_owned();
     }
 }
 
@@ -837,7 +785,7 @@ impl Settings {
             // install sees the first-run steps.
             self.onboarded = true;
         }
-        self.appearance.retire_old_presets();
+        self.appearance.migrate_colours();
         self.version = SETTINGS_VERSION;
     }
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -862,69 +810,57 @@ mod appearance_tests {
     fn old_files_get_appearance_defaults() {
         let s: Settings = serde_json::from_str(r#"{"app":{"close_to_tray":true}}"#).unwrap();
         assert_eq!(s.appearance, AppearanceSettings::default());
-        assert_eq!(s.appearance.color_scheme, ColorScheme::Dark);
-        assert_eq!(s.appearance.background_tint, BackgroundTint::Amber);
+        assert_eq!(s.appearance.background_color, "#040a1c");
         assert!(s.shortcuts.is_empty());
     }
 
     #[test]
-    fn retired_presets_keep_their_look() {
+    fn colours_from_before_161_keep_their_look() {
         let load = |json: &str| {
             let mut s: Settings = serde_json::from_str(json).unwrap();
             s.upgrade();
             s.appearance
         };
-        let a = load(r#"{"version":2,"appearance":{"accent":"pink","background_tint":"grey"}}"#);
-        assert_eq!(
-            (a.accent, a.accent_custom.as_str()),
-            (AccentPreset::Custom, "#f470b0")
+        let a = load(
+            r#"{"version":2,"appearance":{"color_scheme":"dark","accent":"zeron","background_tint":"paper"}}"#,
         );
         assert_eq!(
-            (a.background_tint, a.tint_saturation),
-            (BackgroundTint::Amber, 0)
+            (a.background_color.as_str(), a.accent_color.as_str()),
+            ("#060606", "#5c57fb")
         );
-        let a = load(r#"{"version":2,"appearance":{"background_tint":"paper"}}"#);
+        let a = load(
+            r#"{"version":2,"appearance":{"color_scheme":"light","accent":"pink","background_tint":"cyan"}}"#,
+        );
         assert_eq!(
-            (a.background_tint, a.tint_saturation),
-            (BackgroundTint::Amber, 35)
+            (a.background_color.as_str(), a.accent_color.as_str()),
+            ("#dce9ec", "#d42789")
         );
-        let a = load(r#"{"version":2,"appearance":{"accent":"zeron","background_tint":"cyan"}}"#);
-        assert_eq!(a.accent, AccentPreset::Zeron);
+        // Migrated once: the old fields are gone and never written again.
         assert_eq!(
-            (a.background_tint, a.tint_custom.as_str()),
-            (BackgroundTint::Custom, "#2ac5df")
+            (a.color_scheme, a.accent, a.background_tint),
+            (None, None, None)
         );
-    }
-
-    #[test]
-    fn custom_colours_round_trip() {
         let mut s = Settings::default();
-        s.appearance.accent = AccentPreset::Custom;
-        s.appearance.accent_custom = "#123456".to_owned();
-        s.appearance.accent_saturation = 60;
-        s.appearance.background_tint = BackgroundTint::Red;
-        s.appearance.tint_saturation = 80;
+        s.appearance.background_color = "#123456".to_owned();
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"accent\":\"custom\""));
-        assert!(json.contains("\"background_tint\":\"red\""));
-        let back: Settings = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.appearance, s.appearance);
+        assert!(!json.contains("color_scheme") && !json.contains("background_tint"));
+        let mut back: Settings = serde_json::from_str(&json).unwrap();
+        back.upgrade();
+        assert_eq!(back.appearance.background_color, "#123456");
     }
 
     #[test]
     fn appearance_and_shortcuts_round_trip() {
         let mut s = Settings::default();
-        s.appearance.color_scheme = ColorScheme::System;
-        s.appearance.accent = AccentPreset::Red;
-        s.appearance.background_tint = BackgroundTint::Blue;
+        s.appearance.background_color = "#ffd000".to_owned();
+        s.appearance.accent_color = "#ff0000".to_owned();
         s.appearance.surface = SurfaceStyle::Opaque;
         s.appearance.font_size = 18;
         s.appearance.reduced_motion = ReducedMotion::On;
         s.shortcuts
             .insert("seiton::PlayNext".into(), vec!["ctrl-p".into()]);
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"color_scheme\":\"system\""));
-        assert!(json.contains("\"background_tint\":\"blue\""));
+        assert!(json.contains("\"background_color\":\"#ffd000\""));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
     }

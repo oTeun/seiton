@@ -198,7 +198,6 @@ fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
     };
     cx.open_window(options, move |window, cx| {
         startup_mark("native window created");
-        appearance::observe_window(window, cx);
         let shell = cx.new(|cx| Shell::new(state, window, cx));
         shell.update(cx, |shell, cx| {
             shell.focus(window, cx);

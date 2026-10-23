@@ -229,7 +229,6 @@ pub(crate) struct Section {
     description: Option<SharedString>,
     notices: Vec<AnyElement>,
     items: Vec<Item>,
-    footer: Vec<AnyElement>,
     fold: Option<Fold>,
     bare: bool,
 }
@@ -242,7 +241,6 @@ impl Section {
             description: None,
             notices: Vec::new(),
             items: Vec::new(),
-            footer: Vec::new(),
             fold: None,
             bare: false,
         }
@@ -365,12 +363,6 @@ impl Section {
     /// A message above the card (errors, warnings).
     pub fn notice(mut self, el: impl IntoElement) -> Self {
         self.notices.push(el.into_any_element());
-        self
-    }
-
-    /// Something below the card.
-    pub fn footer(mut self, el: impl IntoElement) -> Self {
-        self.footer.push(el.into_any_element());
         self
     }
 
@@ -500,8 +492,7 @@ impl Section {
                         }),
                 )
                 .children(self.notices)
-                .child(body)
-                .when(whole, |el| el.children(self.footer)),
+                .child(body),
         )
     }
 }

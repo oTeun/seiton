@@ -11,13 +11,12 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputState};
 use seiton_core::{AnimeId, ListGroup};
-use seiton_store::settings::ColorScheme;
 use seiton_ui::frost::frosted;
 use seiton_ui::fuzzy::fuzzy_match;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::menu_row;
 use seiton_ui::palette::{key_combo, key_hint, palette_band, palette_card};
-use seiton_ui::theme::{Theme, layout, scrim};
+use seiton_ui::theme::{Theme, ThemePreset, format_hex, layout, scrim};
 use seiton_ui::typography::ui_size;
 
 use crate::keymap::{self, Keymap};
@@ -46,7 +45,8 @@ pub struct Palette {
 pub enum Target {
     Page(Page),
     Action(String),
-    Scheme(ColorScheme),
+    /// A built-in theme (`ThemePreset::ALL` index).
+    Theme(usize),
     Anime(AnimeId),
     /// Search AniList (or this computer, `local`) for the text (UX.md N4).
     Search {
@@ -203,7 +203,7 @@ pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<It
 fn with_search_rows(items: &mut Vec<Item>, query: &str) {
     let at = items
         .iter()
-        .position(|it| matches!(it.target, Target::Action(_) | Target::Scheme(_)))
+        .position(|it| matches!(it.target, Target::Action(_) | Target::Theme(_)))
         .unwrap_or(items.len());
     let row = |local: bool| Item {
         target: Target::Search {
@@ -359,18 +359,18 @@ impl Shell {
                 });
             }
         }
-        for (scheme, label) in [
-            (ColorScheme::Light, "Use light theme"),
-            (ColorScheme::Dark, "Use dark theme"),
-            (ColorScheme::System, "Follow system theme"),
-        ] {
+        for (i, preset) in ThemePreset::ALL.iter().enumerate() {
+            let label = format!("Use the {} theme", preset.name);
             items.push(Item {
-                target: Target::Scheme(scheme),
+                target: Target::Theme(i),
+                score: score(
+                    &[&label, "appearance theme colour dark light"],
+                    Kind::Command,
+                ),
                 label: label.into(),
                 caption: "Appearance".into(),
                 keys: None,
                 glyph: Icon::Settings,
-                score: score(&[label, "appearance theme"], Kind::Command),
             });
         }
         let mut anime = Vec::new();
@@ -431,8 +431,12 @@ impl Shell {
                     window.dispatch_action(action, cx);
                 }
             }
-            Target::Scheme(scheme) => {
-                crate::appearance::update(&self.state, cx, |a| a.color_scheme = scheme);
+            Target::Theme(i) => {
+                let preset = ThemePreset::ALL[i];
+                crate::appearance::update(&self.state, cx, |a| {
+                    a.background_color = format_hex(preset.background);
+                    a.accent_color = format_hex(preset.accent);
+                });
             }
             Target::Anime(id) => {
                 self.select(id, cx);

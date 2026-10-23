@@ -305,7 +305,6 @@ pub fn describe(name: &str) -> (String, &'static str) {
         "OpenSettings" => Some(("Open settings", "General")),
         "Synchronize" => Some(("Synchronize with AniList", "General")),
         "Refresh" => Some(("Refresh page", "General")),
-        "ToggleAppearance" => Some(("Switch light/dark theme", "General")),
         "Quit" => Some(("Quit Seiton", "General")),
         "OpenHelp" => Some(("Help", "General")),
         "GoBack" => Some(("Go back", "Navigation")),

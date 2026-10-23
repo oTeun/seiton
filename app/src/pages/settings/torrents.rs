@@ -614,6 +614,107 @@ impl Shell {
             )
     }
 
+    /// Settings > Torrents > Automatic downloads: the filters in plain sentences and where the
+    /// files go, each with a way to change them (8.11.4).
+    fn what_gets_downloaded(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        use seiton_torrent::automatic::{action_word, filter_sentence};
+        use seiton_torrent::filter::FilterAction;
+        let (filters, lookup) = self.state.update(cx, |st, _| {
+            (st.torrent.filters.clone(), st.torrent_lookup())
+        });
+        let enabled: Vec<_> = filters.iter().filter(|f| f.enabled).collect();
+        let line = |f: &seiton_torrent::filter::Filter| {
+            let color = match f.action {
+                FilterAction::Discard => None,
+                FilterAction::Select => Some(theme.success),
+                FilterAction::Prefer => Some(theme.accent),
+            };
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(10.0))
+                .px(px(16.0))
+                .py(px(5.0))
+                .child(div().w(px(64.0)).flex_none().flex().child(
+                    crate::pages::torrents::state_pill(theme, action_word(f.action), color),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_BODY))
+                                .child(SharedString::from(f.name.clone())),
+                        )
+                        .child(caption(theme, filter_sentence(f, lookup.as_ref()))),
+                )
+        };
+        let mut section = Section::new("What gets downloaded")
+            .keywords("filters select prefer skip discard folder client where")
+            .description(if s.filter.enabled {
+                "Filters run from top to bottom; the first one that matches decides."
+            } else {
+                "Torrent filters are turned off, so nothing is selected or downloaded."
+            });
+        for action in [
+            FilterAction::Select,
+            FilterAction::Prefer,
+            FilterAction::Discard,
+        ] {
+            for f in enabled.iter().filter(|f| f.action == action) {
+                section = section.child(line(f));
+            }
+        }
+        if enabled.is_empty() {
+            section = section.child(
+                div()
+                    .px(px(16.0))
+                    .py(px(8.0))
+                    .child(caption(theme, "No filters are on, so nothing is selected.")),
+            );
+        }
+        let client = s.download.client;
+        let fallback = s.download.fallback_on_folder && !s.download.fallback_folder.is_empty();
+        let folder = match (s.download.use_anime_folder, fallback) {
+            (true, true) => "the anime's folder, else your download folder",
+            (true, false) => "the anime's folder, else the client's default folder",
+            (false, _) => "the client's default folder",
+        };
+        let tab_button = |label: &'static str, id: &'static str, tab: TorrentTab| {
+            btn_ghost(theme, label)
+                .id(id)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_settings_fields(window, cx);
+                    this.pages.settings.torrent_tab = tab;
+                    this.pages.tor_settings.open = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        section
+            .row(
+                theme,
+                "Change what gets downloaded",
+                "Turn filters on or off, reorder them, or add one.",
+                tab_button("Edit filters", "st-auto-edit-filters", TorrentTab::Filters),
+            )
+            .row(
+                theme,
+                "Where files go",
+                &format!("{}, into {folder}.", client.label()),
+                tab_button("Change", "st-auto-where", TorrentTab::Downloads),
+            )
+    }
+
     /// The sections of every tab, each with its tab.
     pub(super) fn settings_torrents(
         &mut self,
@@ -691,10 +792,87 @@ impl Shell {
             |this, v, _, cx| this.tor_set(cx, |s| s.automatic.wait_minutes = v),
             cx,
         );
+        // ---- automatic downloads (8.11, #165) ----
+        let on = s.automatic.enabled;
+        let automatic = Section::new("Automatic downloads")
+            .keywords("automatic download check interval background wait better release group search notify")
+            .description(
+                "Your filters decide what is wanted; this decides whether it downloads on its own.",
+            )
+            .row(
+                theme,
+                "Download new episodes automatically",
+                "Download what your filters select as soon as a check finds it. Off: it is only \
+                 checked in the feed, for you to download.",
+                self.tor_toggle(
+                    theme,
+                    "st-automatic",
+                    on,
+                    |s, v| s.automatic.enabled = v,
+                    cx,
+                ),
+            )
+            .row(
+                theme,
+                "Check for new torrents in the background",
+                "Off: the feed is only checked when you press Check now.",
+                self.tor_toggle(
+                    theme,
+                    "st-auto",
+                    s.discovery.auto_check,
+                    |s, v| s.discovery.auto_check = v,
+                    cx,
+                ),
+            )
+            .sub(
+                theme,
+                "Check every (minutes)",
+                "10 to 3600 minutes.",
+                self.field(theme, &self.pages.tor_settings.interval, Some(100.0))
+                    .into_any_element(),
+                s.discovery.auto_check,
+            )
+            .sub(
+                theme,
+                "Wait for a better release",
+                "Wait this long after an episode's first release, then download the best one \
+                 your filters prefer.",
+                wait,
+                on,
+            )
+            .sub(
+                theme,
+                "Also search for groups your filters name",
+                "For example \u{201c}SubsPlease 1080p\u{201d}, so releases that already left the \
+                 newest page are found.",
+                self.tor_toggle(
+                    theme,
+                    "st-group-searches",
+                    s.automatic.group_searches,
+                    |s, v| s.automatic.group_searches = v,
+                    cx,
+                ),
+                on,
+            )
+            .row(
+                theme,
+                "Notify me",
+                "When episodes download, or when new selected torrents are found while automatic \
+                 downloads are off. Also see Notifications > Torrents.",
+                self.tor_toggle(
+                    theme,
+                    "st-auto-notify",
+                    s.automatic.notify,
+                    |s, v| s.automatic.notify = v,
+                    cx,
+                ),
+            );
+        let wanted = self.what_gets_downloaded(theme, &s, cx);
+
         let custom_sources: Vec<FeedSource> =
             sources.iter().filter(|s| !s.builtin).cloned().collect();
         let mut discovery = Section::new("Feeds")
-            .keywords("rss nyaa source search check interval automatic download wait group notify")
+            .keywords("rss nyaa source search")
             .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
             .row(
                 theme,
@@ -725,71 +903,6 @@ impl Shell {
                 "Overrides the search feed when set; %title% is replaced by the title.",
                 self.field(theme, &self.pages.tor_settings.search_override, None)
                     .into_any_element(),
-            )
-            .row(
-                theme,
-                "Check new torrents automatically",
-                "Check the feed in the background.",
-                self.tor_toggle(
-                    theme,
-                    "st-auto",
-                    s.discovery.auto_check,
-                    |s, v| s.discovery.auto_check = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Interval (minutes)",
-                "10 to 3600 minutes.",
-                self.field(theme, &self.pages.tor_settings.interval, Some(100.0))
-                    .into_any_element(),
-            )
-            .row(
-                theme,
-                "Download automatically",
-                "Download what your filters select as soon as a check finds it. Off: it is only \
-                 selected in the feed.",
-                self.tor_toggle(
-                    theme,
-                    "st-automatic",
-                    s.automatic.enabled,
-                    |s, v| s.automatic.enabled = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Wait for a better release",
-                "Wait this long after an episode's first release, then download the best one \
-                 your filters prefer.",
-                wait,
-            )
-            .row(
-                theme,
-                "Also search for groups your filters name",
-                "For example \u{201c}SubsPlease 1080p\u{201d}, so releases that already left the \
-                 newest page are found.",
-                self.tor_toggle(
-                    theme,
-                    "st-group-searches",
-                    s.automatic.group_searches,
-                    |s, v| s.automatic.group_searches = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Notify me",
-                "When episodes download, or when new selected torrents are found while automatic \
-                 downloads are off. Also see Notifications > Torrents.",
-                self.tor_toggle(
-                    theme,
-                    "st-auto-notify",
-                    s.automatic.notify,
-                    |s, v| s.automatic.notify = v,
-                    cx,
-                ),
             );
         for src in custom_sources {
             let id = src.id.clone();
@@ -1217,6 +1330,8 @@ impl Shell {
                     .update(cx, |t, cx| t.torrent_filters_section(theme, cx)),
             );
         vec![
+            (TorrentTab::Automatic, automatic),
+            (TorrentTab::Automatic, wanted),
             (TorrentTab::Discovery, discovery),
             (TorrentTab::Downloads, downloads),
             (TorrentTab::Clients, clients),

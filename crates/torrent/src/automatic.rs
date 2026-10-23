@@ -4,7 +4,7 @@
 //! waiting releases and enqueues the downloads.
 
 use crate::examine::display_title;
-use crate::filter::{Element, Filter, FilterAction, Operator};
+use crate::filter::{Element, Filter, FilterAction, MatchMode, Operator, condition_text};
 use crate::model::{AnimeLookup, Decision, ExaminedItem, ItemState, MediaId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -240,6 +240,74 @@ pub fn next_due(waiting: &[Waiting]) -> Option<i64> {
     waiting.iter().map(|w| w.due_at).min()
 }
 
+// ---- Feed verdicts (8.11.4) -------------------------------------------------------------------
+
+/// What happens to one feed item, in the words of the Feed's verdict column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Automatic downloads are on and the next check downloads it (or holds it to wait).
+    WillDownload,
+    /// A filter selected it; automatic downloads are off, so it is yours to download.
+    Selected,
+    /// The best release so far of its episode; downloads at this time.
+    Waiting(i64),
+    /// Selected, but not downloaded.
+    Held(Held),
+    /// Not selected, with the reason ([`reason_label`]).
+    Skipped(String),
+}
+
+impl Verdict {
+    /// A selected item that is not held back.
+    pub fn is_download(&self) -> bool {
+        matches!(
+            self,
+            Verdict::WillDownload | Verdict::Selected | Verdict::Waiting(_)
+        )
+    }
+}
+
+/// The verdict of every feed item, in feed order. Follows [`plan`] without the client's
+/// hashes (the UI does not ask the client), so "Already in your torrent client" only shows in
+/// the check summary. Selected releases of an episode that is already waiting read as
+/// "Another release picked".
+pub fn verdicts(
+    feed: &[ExaminedItem],
+    lookup: &dyn AnimeLookup,
+    downloading: &[(MediaId, u32, u32)],
+    waiting: &[Waiting],
+    filters: &[Filter],
+    automatic: bool,
+) -> Vec<Verdict> {
+    let none = HashSet::new();
+    let mut picked: HashSet<(MediaId, (u32, u32))> =
+        waiting.iter().map(|w| (w.media_id, w.episode)).collect();
+    let mut hashes: HashSet<String> = HashSet::new();
+    feed.iter()
+        .map(|it| {
+            if it.state != ItemState::Selected {
+                return Verdict::Skipped(reason_label(it.decision.as_ref(), filters));
+            }
+            if !automatic {
+                return Verdict::Selected;
+            }
+            if let Some(w) = waiting.iter().find(|w| w.item.item.key == it.item.key) {
+                return Verdict::Waiting(w.due_at);
+            }
+            if let Some(h) = held_reason(it, lookup, downloading, &none) {
+                return Verdict::Held(h);
+            }
+            let hash = it.item.info_hash.as_deref().map(str::to_ascii_lowercase);
+            if episode_key(it).is_some_and(|k| !picked.insert(k))
+                || hash.is_some_and(|h| !hashes.insert(h))
+            {
+                return Verdict::Held(Held::Duplicate);
+            }
+            Verdict::WillDownload
+        })
+        .collect()
+}
+
 // ---- group searches (8.11.3) ------------------------------------------------------------------
 
 /// Search queries for the release groups named in enabled select and prefer filters:
@@ -338,6 +406,52 @@ fn filter_words(f: &Filter) -> Option<String> {
         return Some("Bad video keywords".into());
     }
     None
+}
+
+/// The action word the UI shows for a filter: "Skip" (stored as discard, #165), "Select" or
+/// "Prefer".
+pub fn action_word(a: FilterAction) -> &'static str {
+    match a {
+        FilterAction::Discard => "Skip",
+        FilterAction::Select => "Select",
+        FilterAction::Prefer => "Prefer",
+    }
+}
+
+/// The filter in one plain sentence (Settings > Torrents > Filters and the editor preview):
+/// `Skip torrents when episode number is less than or equal to your progress`.
+pub fn filter_sentence(f: &Filter, lookup: &dyn AnimeLookup) -> String {
+    let what = match f.anime_ids.as_slice() {
+        [] => "torrents".to_string(),
+        [id] => match lookup.anime(*id) {
+            Some(a) => format!("torrents of {}", a.preferred_title),
+            None => "torrents of 1 anime".to_string(),
+        },
+        ids => format!("torrents of {} anime", ids.len()),
+    };
+    let verb = action_word(f.action);
+    if f.conditions.is_empty() {
+        return format!("{verb} all {what}");
+    }
+    let join = match f.match_mode {
+        MatchMode::All => " and ",
+        MatchMode::Any => " or ",
+    };
+    let conditions: Vec<String> = f
+        .conditions
+        .iter()
+        .map(|c| {
+            let text = condition_text(c, lookup)
+                .replace("\"%watched%\"", "your progress")
+                .replace("\"%total%\"", "the episode count");
+            let mut chars = text.chars();
+            match chars.next() {
+                Some(first) => first.to_lowercase().chain(chars).collect(),
+                None => text,
+            }
+        })
+        .collect();
+    format!("{verb} {what} when {}", conditions.join(join))
 }
 
 /// Outcome of one check, for the Torrents status card (8.11.4).
@@ -731,5 +845,90 @@ mod tests {
         let off = summarize(&feed, None, &[], &[], &l, 0, 1000);
         assert!(!off.automatic && off.downloaded.is_empty());
         assert_eq!(off.skipped_total(), 1);
+    }
+
+    #[test]
+    fn verdicts_follow_the_plan() {
+        let l = lookup();
+        let mut skipped = item("skipped", 1, 30, None);
+        skipped.state = ItemState::DiscardedNormal;
+        skipped.decision = Some(Decision::Archived);
+        let waiting = Waiting {
+            id: 7,
+            media_id: MediaId(1),
+            episode: (21, 21),
+            item: item("waiting", 1, 21, Some(3)),
+            rank: Rank::default(),
+            created_at: 0,
+            due_at: 5000,
+        };
+        let feed = vec![
+            item("new", 1, 19, None),
+            item("copy", 1, 19, None),
+            item("watched", 1, 18, None),
+            item("downloading", 1, 20, None),
+            item("waiting", 1, 21, Some(3)),
+            item("other", 1, 21, Some(9)),
+            skipped,
+        ];
+        let downloading = [(MediaId(1), 20, 20)];
+        let v = verdicts(
+            &feed,
+            &l,
+            &downloading,
+            std::slice::from_ref(&waiting),
+            &[],
+            true,
+        );
+        assert_eq!(
+            v,
+            [
+                Verdict::WillDownload,
+                Verdict::Held(Held::Duplicate),
+                Verdict::Held(Held::Watched),
+                Verdict::Held(Held::Downloading),
+                Verdict::Waiting(5000),
+                Verdict::Held(Held::Duplicate),
+                Verdict::Skipped("Already downloaded or skipped".into()),
+            ]
+        );
+        assert!(v[0].is_download() && v[4].is_download() && !v[1].is_download());
+
+        // Off: selected items are the user's to download.
+        let off = verdicts(&feed, &l, &downloading, &[waiting], &[], false);
+        assert_eq!(off[0], Verdict::Selected);
+        assert_eq!(off[2], Verdict::Selected);
+        assert!(matches!(off[6], Verdict::Skipped(_)));
+    }
+
+    #[test]
+    fn filters_read_as_sentences() {
+        let l = lookup();
+        let watched = default_filters()
+            .into_iter()
+            .find(|f| filter_words(f).as_deref() == Some("Already watched or have"))
+            .unwrap();
+        let s = filter_sentence(&watched, &l);
+        assert!(s.starts_with("Skip torrents when "), "{s}");
+        assert!(s.contains("your progress"), "{s}");
+
+        let mut f = Filter {
+            action: FilterAction::Prefer,
+            match_mode: MatchMode::Any,
+            anime_ids: vec![MediaId(2)],
+            conditions: vec![
+                Condition::new(Element::EpisodeGroup, Operator::Equals, "SubsPlease"),
+                Condition::new(Element::EpisodeVideoResolution, Operator::Equals, "1080p"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            filter_sentence(&f, &l),
+            "Prefer torrents of Frieren when episode fansub group is \"SubsPlease\" or \
+             episode video resolution is \"1080p\""
+        );
+        f.conditions.clear();
+        f.anime_ids.push(MediaId(1));
+        assert_eq!(filter_sentence(&f, &l), "Prefer all torrents of 2 anime");
     }
 }

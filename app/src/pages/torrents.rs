@@ -17,6 +17,7 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::selection::{SelectionMove, move_selection, reveal_offset};
 use seiton_store::settings::ColumnState;
+use seiton_torrent::automatic::Verdict;
 use seiton_torrent::download::DownloadState;
 use seiton_torrent::model::{FilterTrace, SeriesStatus};
 use seiton_torrent::service::TransferAction;
@@ -116,6 +117,24 @@ pub(crate) fn ago(secs: i64) -> String {
         60..=3599 => format!("{} min ago", secs / 60),
         3600..=86_399 => format!("{} h ago", secs / 3600),
         _ => format!("{} d ago", secs / 86_400),
+    }
+}
+
+/// A local clock time: "14:05" today, "Mon 14:05" within a week, else "Oct 21 14:05". The
+/// status lines show times rather than counting down, so nothing redraws every second (8.11.4).
+pub(crate) fn clock_time(unix: i64, now: i64) -> String {
+    use chrono::{Local, TimeZone as _};
+    let (Some(at), Some(today)) = (
+        Local.timestamp_opt(unix, 0).single(),
+        Local.timestamp_opt(now, 0).single(),
+    ) else {
+        return String::new();
+    };
+    let days = (at.date_naive() - today.date_naive()).num_days();
+    match days {
+        0 => at.format("%H:%M").to_string(),
+        -6..=6 => at.format("%a %H:%M").to_string(),
+        _ => at.format("%b %-d %H:%M").to_string(),
     }
 }
 
@@ -335,6 +354,34 @@ pub enum TorTab {
     Archive,
 }
 
+/// The Feed's quick views (8.11.4), kept in the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FeedView {
+    All,
+    /// "Will download" (automatic downloads on) or "Selected" (off).
+    Download,
+    /// Everything that does not download, with the reason in the verdict column.
+    Skipped,
+}
+
+impl FeedView {
+    fn parse(s: &str) -> Self {
+        match s {
+            "download" => FeedView::Download,
+            "skipped" => FeedView::Skipped,
+            _ => FeedView::All,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            FeedView::All => "",
+            FeedView::Download => "download",
+            FeedView::Skipped => "skipped",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Col {
     Title,
@@ -513,9 +560,9 @@ pub struct TorrentsUi {
     /// Height of the last drawn selected row, for the PageUp/PageDown step (#7).
     row_h: Rc<Cell<f32>>,
     transfers_polling: bool,
-    explain: Option<(String, Vec<FilterTrace>)>,
+    /// The "Why?" dialog: raw title, filter trace and the row's verdict (8.11.4).
+    explain: Option<(String, Vec<FilterTrace>, Option<Verdict>)>,
     pub confirm: Option<TorConfirm>,
-    ticking: bool,
     archive_filter: Entity<InputState>,
     /// The Feed tab's search field (9.6, #103 item 6): shows the active feed search; Enter
     /// searches, clearing it goes back to the latest feed.
@@ -545,7 +592,6 @@ impl TorrentsUi {
             transfers_polling: false,
             explain: None,
             confirm: None,
-            ticking: false,
             archive_filter: text_field(window, cx, "Filter the archive"),
             feed_search: feed_search_field(window, cx),
             archive_reason: None,
@@ -595,6 +641,8 @@ impl TorrentsUi {
 pub enum PageEvent {
     /// Open Settings at this page (the Torrents header's Settings button).
     OpenSettings(super::settings::SettingsPage),
+    /// Open Settings > Torrents at this tab (the automatic downloads card).
+    OpenTorrentSettings(super::settings::TorrentTab),
     /// Search AniList for this title (feed row menu).
     SearchAniList(String),
     /// Open the anime page (feed row menu).
@@ -746,12 +794,23 @@ fn list_card(theme: &Theme) -> Div {
         .overflow_hidden()
 }
 
+/// Who started a download, for the Downloads tab (8.11.4).
+fn origin_label(o: seiton_torrent::download::DownloadOrigin) -> &'static str {
+    use seiton_torrent::download::DownloadOrigin;
+    match o {
+        DownloadOrigin::FilterAuto => "Automatic",
+        DownloadOrigin::Manual => "You, from the feed",
+        DownloadOrigin::Search => "You, from search",
+        DownloadOrigin::Rule => "Auto-downloader rule",
+    }
+}
+
 /// Readable archive reason (`downloaded`, `discarded`, `discard_all`, `rule`).
 fn archive_reason_label(theme: &Theme, reason: &str) -> (String, Option<gpui::Hsla>) {
     match reason {
         "downloaded" => ("Downloaded".into(), Some(theme.success)),
-        "discarded" => ("Discarded".into(), None),
-        "discard_all" => ("Discarded with anime".into(), None),
+        "discarded" => ("Skipped".into(), None),
+        "discard_all" => ("Skipped with anime".into(), None),
         "rule" => ("Auto-downloaded".into(), Some(theme.accent)),
         other => (other.to_string(), None),
     }
@@ -759,6 +818,92 @@ fn archive_reason_label(theme: &Theme, reason: &str) -> (String, Option<gpui::Hs
 
 /// Width of the hover actions at the end of a feed row.
 const ROW_ACTIONS_W: f32 = 56.0;
+/// Width of the Feed's verdict column (8.11.4).
+const VERDICT_W: f32 = 168.0;
+
+/// The "Why?" dialog's title and answer for a verdict (8.11.4).
+fn explain_text(v: Option<&Verdict>, now: i64) -> (&'static str, String) {
+    use seiton_torrent::automatic::Held;
+    match v {
+        None => (
+            "Why?",
+            "Seiton has not decided about this torrent yet.".into(),
+        ),
+        Some(Verdict::WillDownload) => (
+            "Why will this download?",
+            "A filter selected it, you have not watched or downloaded this episode, and \
+             automatic downloads are on. The next check downloads it, or holds it first if you \
+             wait for a better release."
+                .into(),
+        ),
+        Some(Verdict::Selected) => (
+            "Why is this selected?",
+            "A filter selected it. Automatic downloads are off, so it waits for you: download it \
+             from the row or the bar below the feed."
+                .into(),
+        ),
+        Some(Verdict::Waiting(at)) => (
+            "Why is this waiting?",
+            format!(
+                "It is the best release of this episode so far. Seiton waits until {} for a \
+                 better one your filters prefer, then downloads the best.",
+                clock_time(*at, now)
+            ),
+        ),
+        Some(Verdict::Held(h)) => (
+            "Why won't this download?",
+            match h {
+                Held::Watched => "A filter selected it, but you have already watched this episode.",
+                Held::InLibrary => {
+                    "A filter selected it, but this episode is already in your library."
+                }
+                Held::Downloading => {
+                    "A filter selected it, but this episode is already downloading."
+                }
+                Held::InClient => "Your torrent client already has this torrent.",
+                Held::Duplicate => {
+                    "Another release of this episode was picked: only one release per episode \
+                     downloads."
+                }
+            }
+            .into(),
+        ),
+        Some(Verdict::Skipped(reason)) => (
+            "Why was this skipped?",
+            format!(
+                "Skipped: {reason}. The first filter that matches decides; the list below shows \
+                 each filter in order."
+            ),
+        ),
+    }
+}
+
+/// The Feed's verdict cell (8.11.4): what happens to the item, in a few words.
+fn verdict_cell(theme: &Theme, v: Option<&Verdict>, now: i64) -> Div {
+    let el = match v {
+        None => div(),
+        Some(Verdict::WillDownload) => state_pill(theme, "Will download", Some(theme.accent)),
+        Some(Verdict::Selected) => state_pill(theme, "Selected", Some(theme.success)),
+        Some(Verdict::Waiting(at)) => state_pill(
+            theme,
+            format!("Waiting until {}", clock_time(*at, now)),
+            Some(theme.accent),
+        ),
+        Some(Verdict::Held(h)) => caption(theme, h.label()),
+        Some(Verdict::Skipped(reason)) => div()
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(theme.text_faint)
+            .child(SharedString::from(reason.clone())),
+    };
+    div()
+        .w(px(VERDICT_W))
+        .flex_none()
+        .flex()
+        .flex_row()
+        .min_w_0()
+        .overflow_hidden()
+        .child(el.truncate())
+}
 
 fn sort_rows(rows: &mut [&FeedRow], col: Col, desc: bool) {
     use std::cmp::Ordering;
@@ -896,22 +1041,6 @@ impl TorrentsPage {
         self.state.read(cx).services.torrents.clone()
     }
 
-    /// Re-render every second while the countdown is visible.
-    fn tick_countdown(&mut self, cx: &mut Context<Self>) {
-        if self.ui.ticking {
-            return;
-        }
-        self.ui.ticking = true;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            let _ = this.update(cx, |this, cx| {
-                this.ui.ticking = false;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(crate) fn torrents_body(
         &mut self,
         theme: &Theme,
@@ -1001,9 +1130,7 @@ impl TorrentsPage {
     /// Status line and controls above the tabs (redesign): where the feed came from and
     /// when it is checked next, then the client, the source and Check now.
     fn torrents_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let svc = self.tor_svc(cx);
         let now = AppState::now();
-        let on_feed = self.ui.tab == TorTab::Feed;
         let (feed, checking, settings, sources, offline) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
@@ -1021,13 +1148,14 @@ impl TorrentsPage {
             .find(|s| s.id == feed.source_id)
             .map_or_else(|| feed.source_id.clone(), |s| s.name.clone());
 
-        // Offline is a normal state: one grey line, never a warning chip.
+        // Offline is a normal state: one grey line, never a warning chip. Times are clock
+        // times, so the header does not redraw every second (8.11.4).
         let status: Div = if offline {
             quiet_label(
                 theme,
                 Icon::Cloud,
                 match feed.fetched_at {
-                    Some(at) => format!("Offline · showing the feed from {}", ago(now - at)),
+                    Some(at) => format!("Offline · showing the feed from {}", clock_time(at, now)),
                     None => "Offline".to_string(),
                 },
             )
@@ -1040,20 +1168,12 @@ impl TorrentsPage {
                 parts.push("checking for new torrents...".into());
             } else if let Some(at) = feed.fetched_at {
                 parts.push(if feed.from_cache {
-                    format!("updated {} (saved)", ago(now - at))
+                    format!("updated {} (saved)", clock_time(at, now))
                 } else {
-                    format!("updated {}", ago(now - at))
+                    format!("updated {}", clock_time(at, now))
                 });
             } else {
                 parts.push("not updated yet".into());
-            }
-            // The countdown ticks only while the feed is shown, as before.
-            if on_feed
-                && !checking
-                && let Some(at) = svc.next_check_at()
-            {
-                self.tick_countdown(cx);
-                parts.push(format!("next check in {}", countdown(at - now)));
             }
             caption(theme, parts.join(" · "))
         };
@@ -1109,17 +1229,298 @@ impl TorrentsPage {
                 ));
             }));
         let client = self.downloads_popover_button(theme, cx);
+        let automatic = self.automatic_card(theme, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(automatic)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w_0().child(status))
+                    .child(client)
+                    .child(source)
+                    .child(check)
+                    .child(settings_btn),
+            )
+    }
+
+    /// Automatic downloads status card (8.11.4): the switch, what the last check did, when the
+    /// next one runs, and what holds downloads back (offline, the client, background checks).
+    fn automatic_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        const KEY: &str = "tor-check-pop";
+        let svc = self.tor_svc(cx);
+        let now = AppState::now();
+        let (settings, last, checking, offline, client_status) = {
+            let s = self.state.read(cx);
+            let t = &s.torrent;
+            (
+                t.settings.clone(),
+                t.last_check.clone(),
+                t.checking,
+                s.connectivity == seiton_sync::Connectivity::Offline,
+                t.client_status.clone(),
+            )
+        };
+        let on = settings.automatic.enabled;
+        let switch = seiton_ui::toggle::toggle_switch(theme, "tor-auto", on)
+            .id("tor-auto-sw")
+            .tooltip(text_tooltip(if on {
+                "Turn automatic downloads off"
+            } else {
+                "Turn automatic downloads on"
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, _| {
+                    s.update_torrent_settings(|t| t.automatic.enabled = !on);
+                    s.session.torrents.automatic_intro_dismissed = true;
+                    s.save_session();
+                });
+                cx.notify();
+            }));
+        let title = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Automatic downloads"),
+            )
+            .child(caption(
+                theme,
+                if on {
+                    "On: episodes your filters select download on their own."
+                } else {
+                    "Off: episodes your filters select are only checked in the feed."
+                },
+            ));
+
+        // What the last check did.
+        let mut outcome: Vec<String> = Vec::new();
+        if checking {
+            outcome.push("Checking now...".into());
+        } else if let Some(c) = &last {
+            outcome.push(format!("Last check {}", clock_time(c.at, now)));
+            if c.automatic && !c.downloaded.is_empty() {
+                outcome.push(format!("{} downloading", c.downloaded.len()));
+            }
+            if c.automatic && !c.waiting.is_empty() {
+                outcome.push(format!("{} waiting", c.waiting.len()));
+            }
+            if c.skipped_total() > 0 {
+                outcome.push(format!("{} skipped", c.skipped_total()));
+            }
+            if outcome.len() == 1 {
+                outcome.push("nothing new".into());
+            }
+        } else {
+            outcome.push("Not checked yet".into());
+        }
+
+        // What happens next, or what stops it: one line, most important first.
+        let client = settings.download.client;
+        let client_down = client != seiton_torrent::ClientKind::External
+            && matches!(client_status, Some((false, _, _)));
+        let next: Option<AnyElement> = if offline {
+            Some(caption(theme, "Waiting for a connection").into_any_element())
+        } else if on && !settings.discovery.auto_check {
+            Some(
+                div()
+                    .id("tor-auto-bg-off")
+                    .cursor_pointer()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.warning)
+                    .child("Background checks are off: only Check now downloads")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(PageEvent::OpenTorrentSettings(
+                            super::settings::TorrentTab::Automatic,
+                        ));
+                    }))
+                    .into_any_element(),
+            )
+        } else if on && client_down {
+            Some(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.danger)
+                    .child(SharedString::from(format!(
+                        "{} is not reachable: downloads wait for it",
+                        client_short(client)
+                    )))
+                    .into_any_element(),
+            )
+        } else {
+            svc.next_check_at().filter(|_| !checking).map(|at| {
+                caption(theme, format!("Next check {}", clock_time(at, now))).into_any_element()
+            })
+        };
+
+        let open = self.ui.open.as_deref() == Some(KEY);
+        let details = last.clone().map(|c| {
+            let button = btn_ghost(theme, "Details")
+                .id("tor-check-details")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let t = &mut this.ui;
+                    t.open = if t.open.as_deref() == Some(KEY) {
+                        None
+                    } else {
+                        Some(KEY.to_string())
+                    };
+                    cx.notify();
+                }));
+            let mut el = div().relative().child(button);
+            if open {
+                let card = self.check_summary_card(theme, &c, now, cx);
+                el = el.child(float_top(
+                    "tor-check-pop-float",
+                    div().child(card),
+                    34.0,
+                    cx,
+                ));
+            }
+            el
+        });
+
         div()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(status))
-            .child(client)
-            .child(source)
-            .child(check)
-            .child(settings_btn)
+            .gap(px(14.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(if on {
+                theme.accent.opacity(0.35)
+            } else {
+                theme.border
+            })
+            .bg(theme.surface_card)
+            .child(switch)
+            .child(title)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .child(SharedString::from(outcome.join(" · "))),
+                    )
+                    .children(next),
+            )
+            .children(details)
+    }
+
+    /// The last check, item by item (status card > Details, 8.11.4).
+    fn check_summary_card(
+        &mut self,
+        theme: &Theme,
+        c: &seiton_torrent::automatic::CheckSummary,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let heading = |text: String| {
+            div()
+                .pt(px(8.0))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(SharedString::from(text))
+        };
+        let line = |left: String, right: String| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(left)),
+                )
+                .child(caption(theme, right))
+        };
+        let mut intro = format!(
+            "Checked {} · {} torrents",
+            clock_time(c.at, now),
+            c.looked_at
+        );
+        if c.searches > 0 {
+            intro.push_str(&format!(
+                " · {} group search{}",
+                c.searches,
+                if c.searches == 1 { "" } else { "es" }
+            ));
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .p(px(12.0))
+            .child(caption(theme, intro));
+        if !c.automatic {
+            body = body.child(caption(
+                theme,
+                "Automatic downloads were off: selected torrents stayed in the feed.",
+            ));
+        }
+        if !c.downloaded.is_empty() {
+            body = body.child(heading(format!("Downloading ({})", c.downloaded.len())));
+            for t in c.downloaded.iter().take(12) {
+                body = body.child(line(t.clone(), String::new()));
+            }
+        }
+        if !c.waiting.is_empty() {
+            body = body.child(heading(format!(
+                "Waiting for a better release ({})",
+                c.waiting.len()
+            )));
+            for (t, at) in c.waiting.iter().take(12) {
+                body = body.child(line(t.clone(), format!("until {}", clock_time(*at, now))));
+            }
+        }
+        if !c.skipped.is_empty() {
+            body = body.child(heading(format!("Skipped ({})", c.skipped_total())));
+            for (reason, n) in &c.skipped {
+                body = body.child(line(reason.clone(), n.to_string()));
+            }
+        }
+        popover_card(theme)
+            .id("tor-check-pop-card")
+            .w(px(420.0))
+            .max_h(px(440.0))
+            .overflow_y_scroll()
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(4.0))
+                    .p(px(6.0))
+                    .child(
+                        btn_ghost(theme, "Automatic download settings")
+                            .id("tor-check-pop-settings")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui.open = None;
+                                cx.emit(PageEvent::OpenTorrentSettings(
+                                    super::settings::TorrentTab::Automatic,
+                                ));
+                            })),
+                    ),
+            )
     }
 
     // ---- feed ----------------------------------------------------------------------------
@@ -1137,6 +1538,44 @@ impl TorrentsPage {
                 s.session.torrents.show_hidden,
             )
         };
+        let (verdicts, view, automatic, intro, would_download) = {
+            let s = self.state.read(cx);
+            let t = &s.torrent;
+            (
+                t.verdicts.clone(),
+                FeedView::parse(&s.session.torrents.feed_view),
+                t.settings.automatic.enabled,
+                !t.settings.automatic.enabled && !s.session.torrents.automatic_intro_dismissed,
+                t.would_download,
+            )
+        };
+        // Every marked row, whatever the quick view: the bar acts on all of them.
+        let marked: Vec<String> = rows
+            .iter()
+            .filter(|r| r.state == ItemState::Selected)
+            .map(|r| r.key.clone())
+            .collect();
+        // Quick views (8.11.4): what downloads, what does not.
+        let counts = {
+            let n = |download: bool| {
+                rows.iter()
+                    .filter(|r| show_hidden || r.state != ItemState::DiscardedHidden)
+                    .filter(|r| verdicts.get(&r.key).is_some_and(|v| v.is_download()) == download)
+                    .count()
+            };
+            (n(true), n(false))
+        };
+        let rows: Vec<FeedRow> = rows
+            .into_iter()
+            .filter(|r| {
+                let download = verdicts.get(&r.key).is_some_and(|v| v.is_download());
+                match view {
+                    FeedView::All => true,
+                    FeedView::Download => download,
+                    FeedView::Skipped => !download,
+                }
+            })
+            .collect();
         let hidden = rows
             .iter()
             .filter(|r| r.state == ItemState::DiscardedHidden)
@@ -1144,11 +1583,6 @@ impl TorrentsPage {
         let rows: Vec<FeedRow> = rows
             .into_iter()
             .filter(|r| show_hidden || r.state != ItemState::DiscardedHidden)
-            .collect();
-        let marked: Vec<String> = rows
-            .iter()
-            .filter(|r| r.state == ItemState::Selected)
-            .map(|r| r.key.clone())
             .collect();
 
         // Search field (9.6, #103 item 6), then search results and source errors (9.1).
@@ -1180,6 +1614,56 @@ impl TorrentsPage {
                         },
                     )),
             );
+        let view_chip = |v: FeedView, label: String, cx: &mut Context<Self>| {
+            let active = view == v;
+            div()
+                .id(ElementId::from(SharedString::from(format!(
+                    "tor-view-{v:?}"
+                ))))
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded_full()
+                .cursor_pointer()
+                .border_1()
+                .border_color(if active { theme.accent } else { theme.border })
+                .when(active, |el| {
+                    el.text_color(theme.text).bg(theme.accent.opacity(0.12))
+                })
+                .hover(|s| s.text_color(theme.text))
+                .child(SharedString::from(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, _| {
+                        s.session.torrents.feed_view = v.as_str().to_string();
+                        s.save_session();
+                    });
+                    this.ui.selected = None;
+                    cx.notify();
+                }))
+        };
+        let views = div()
+            .flex()
+            .flex_row()
+            .gap(px(6.0))
+            .child(view_chip(FeedView::All, "All".into(), cx))
+            .child(view_chip(
+                FeedView::Download,
+                format!(
+                    "{} ({})",
+                    if automatic {
+                        "Will download"
+                    } else {
+                        "Selected"
+                    },
+                    counts.0
+                ),
+                cx,
+            ))
+            .child(view_chip(
+                FeedView::Skipped,
+                format!("Skipped ({})", counts.1),
+                cx,
+            ));
+        chips = chips.child(views);
         if new_results && feed.query.is_some() {
             chips = chips.child(
                 badge_accent(theme, "New results available")
@@ -1207,17 +1691,26 @@ impl TorrentsPage {
             window.focus(&self.ui.focus, cx);
         }
         let table = if rows.is_empty() {
-            empty_state(
-                theme,
-                Icon::Magnet,
-                if checking {
-                    "Checking new torrents..."
-                } else {
-                    "No torrents"
-                },
-                "Check the feed, or search for a title with the search field.",
-            )
-            .into_any_element()
+            let (title, body) = match view {
+                _ if checking => (
+                    "Checking new torrents...",
+                    "Check the feed, or search for a title with the search field.",
+                ),
+                FeedView::Download if automatic => (
+                    "Nothing to download",
+                    "No new episode in this feed passes your filters. Skipped shows why.",
+                ),
+                FeedView::Download => (
+                    "Nothing selected",
+                    "No new episode in this feed passes your filters. Skipped shows why.",
+                ),
+                FeedView::Skipped => ("Nothing skipped", "Every torrent in this feed passes."),
+                FeedView::All => (
+                    "No torrents",
+                    "Check the feed, or search for a title with the search field.",
+                ),
+            };
+            empty_state(theme, Icon::Magnet, title, body).into_any_element()
         } else {
             // While a check runs the list is dimmed and ignores the mouse (9.1).
             div()
@@ -1249,11 +1742,13 @@ impl TorrentsPage {
                 }))
         });
         let mark_bar = (!marked.is_empty()).then(|| self.marked_bar(theme, marked, checking, cx));
+        let intro = intro.then(|| self.automatic_intro(theme, would_download, cx));
 
         div()
             .flex()
             .flex_col()
             .gap(px(14.0))
+            .children(intro)
             .child(chips)
             .child(table)
             .child(
@@ -1268,6 +1763,103 @@ impl TorrentsPage {
                     .children(hidden_link),
             )
             .children(mark_bar)
+    }
+
+    /// "Download new episodes automatically": the Feed's setup card while automatic downloads
+    /// are off and the card was not closed (8.11.4). Says what would happen before anything
+    /// does.
+    fn automatic_intro(&mut self, theme: &Theme, would: usize, cx: &mut Context<Self>) -> Div {
+        let (client, client_status) = {
+            let t = &self.state.read(cx).torrent;
+            (t.settings.download.client, t.client_status.clone())
+        };
+        let client_line = match (client, &client_status) {
+            (seiton_torrent::ClientKind::External, _) => {
+                "Torrents open in your torrent application.".to_string()
+            }
+            (_, Some((true, _, _))) => format!("{} is connected.", client.label()),
+            (_, Some((false, _, _))) => format!(
+                "{} is not reachable yet: check Settings > Torrents > Clients.",
+                client.label()
+            ),
+            (_, None) => format!("Torrents go to {}.", client.label()),
+        };
+        let point = |text: String| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(icon(Icon::Check).size(px(12.0)).text_color(theme.accent))
+                .child(caption(theme, text))
+        };
+        let turn_on = btn_primary(theme, "Turn on")
+            .id("tor-intro-on")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |s, _| {
+                    s.update_torrent_settings(|t| t.automatic.enabled = true);
+                    s.session.torrents.automatic_intro_dismissed = true;
+                    s.save_session();
+                });
+                cx.notify();
+            }));
+        let review = btn_ghost(theme, "Review filters")
+            .id("tor-intro-filters")
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(PageEvent::OpenTorrentSettings(
+                    super::settings::TorrentTab::Automatic,
+                ));
+            }));
+        let dismiss = btn_ghost(theme, "Not now")
+            .id("tor-intro-dismiss")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |s, _| {
+                    s.session.torrents.automatic_intro_dismissed = true;
+                    s.save_session();
+                });
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .p(px(16.0))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.accent.opacity(0.35))
+            .bg(theme.surface_card)
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Download new episodes automatically"),
+            )
+            .child(caption(
+                theme,
+                "Seiton can download new episodes as soon as they show up in the feed. Your \
+                 filters decide which: the column on the right says what they would do.",
+            ))
+            .child(point(
+                "By default: shows you are watching or plan to watch, episodes you have not \
+                 watched or downloaded yet, one release per episode."
+                    .into(),
+            ))
+            .child(point(client_line))
+            .child(point(match would {
+                0 => "Nothing in the feed right now would download.".to_string(),
+                1 => "1 torrent in the feed right now would download.".to_string(),
+                n => format!("{n} torrents in the feed right now would download."),
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(turn_on)
+                    .child(review)
+                    .child(div().flex_1())
+                    .child(dismiss),
+            )
     }
 
     /// Shown only while rows are marked, by the user or by filters (9.1, redesign).
@@ -1285,8 +1877,11 @@ impl TorrentsPage {
                 this.tor_svc(cx).download_marked();
                 cx.notify();
             }));
-        let discard = btn_ghost(theme, "Discard")
+        let discard = btn_ghost(theme, "Skip")
             .id("tor-discard-marked")
+            .tooltip(text_tooltip(
+                "Skip the marked torrents: they are archived and not downloaded later",
+            ))
             .when(checking, |el| el.opacity(0.4))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !checking {
@@ -1571,8 +2166,10 @@ impl TorrentsPage {
             );
         }
 
-        // Room for the row actions (download, menu) that show on hover.
-        header = header.child(div().w(px(ROW_ACTIONS_W)).flex_none());
+        // The verdict column (8.11.4), then room for the row actions that show on hover.
+        header = header
+            .child(div().w(px(VERDICT_W)).flex_none().child("Status"))
+            .child(div().w(px(ROW_ACTIONS_W)).flex_none());
         let mut table = div()
             .id("tor-table")
             .track_focus(&focus)
@@ -1856,6 +2453,8 @@ impl TorrentsPage {
                 }
             });
         }
+        let verdict = self.state.read(cx).torrent.verdicts.get(&r.key).cloned();
+        row = row.child(verdict_cell(theme, verdict.as_ref(), AppState::now()));
         // The selected row reports its height (PageUp/PageDown step) and, after a keyboard
         // move, scrolls itself into view (#7).
         if is_selected {
@@ -2022,7 +2621,7 @@ impl TorrentsPage {
         }
         let k = key.clone();
         card = card.child(menu_separator()).child(
-            item("discard", Some(Icon::Close), "Discard", true).on_click(cx.listener(
+            item("discard", Some(Icon::Close), "Skip", true).on_click(cx.listener(
                 move |this, _, _, cx| {
                     close(this);
                     this.tor_svc(cx).discard(std::slice::from_ref(&k));
@@ -2038,7 +2637,7 @@ impl TorrentsPage {
                     item(
                         "discard-all",
                         Some(Icon::Filter),
-                        "Discard all torrents for this anime",
+                        "Skip all torrents for this anime",
                         true,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2064,10 +2663,15 @@ impl TorrentsPage {
         let k = key.clone();
         let title = row.parsed_title.clone();
         let title2 = row.parsed_title.clone();
+        let why_label = explain_text(
+            self.state.read(cx).torrent.verdicts.get(&key),
+            AppState::now(),
+        )
+        .0;
         card = card
             .child(
-                item("why", Some(Icon::Info), "Why is this item selected?", true).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                item("why", Some(Icon::Info), why_label, true).on_click(cx.listener(
+                    move |this, _, _, cx| {
                         close(this);
                         let trace = this.tor_svc(cx).explain(&k);
                         let title = this
@@ -2079,10 +2683,11 @@ impl TorrentsPage {
                             .find(|r| r.key == k)
                             .map(|r| r.raw_title.to_string())
                             .unwrap_or_default();
-                        this.ui.explain = Some((title, trace));
+                        let verdict = this.state.read(cx).torrent.verdicts.get(&k).cloned();
+                        this.ui.explain = Some((title, trace, verdict));
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             )
             .child(menu_separator())
             .child(
@@ -2205,7 +2810,7 @@ impl TorrentsPage {
         };
         let mut details = vec![format!(
             "{} · {}",
-            d.origin.as_str(),
+            origin_label(d.origin),
             client_short(d.client)
         )];
         if d.attempts > 0 {
@@ -2298,7 +2903,8 @@ impl TorrentsPage {
         };
         let now = AppState::now();
         let transfers = self.transfers_section(theme, cx);
-        if downloads.is_empty() {
+        let waiting = self.waiting_section(theme, now, cx);
+        if downloads.is_empty() && waiting.is_none() {
             return div()
                 .flex()
                 .flex_col()
@@ -2307,14 +2913,14 @@ impl TorrentsPage {
                     theme,
                     Icon::Download,
                     "No downloads",
-                    "Torrents you download from the feed, a search or a rule are queued here.",
+                    "Torrents you download, and those automatic downloads pick, are queued here.",
                 ))
                 .children(transfers);
         }
         let (active, done): (Vec<_>, Vec<_>) =
             downloads.into_iter().partition(|d| d.state.is_active());
         let finished: Vec<i64> = done.iter().map(|d| d.id).collect();
-        let mut out = div().flex().flex_col().gap(px(28.0));
+        let mut out = div().flex().flex_col().gap(px(28.0)).children(waiting);
         if !active.is_empty() {
             let mut list = list_card(theme);
             for d in active {
@@ -2371,6 +2977,94 @@ impl TorrentsPage {
             );
         }
         out
+    }
+
+    /// "Waiting for a better release" (8.11.2): the best release so far of each episode, with
+    /// Download now and Skip. `None` when nothing waits.
+    fn waiting_section(&mut self, theme: &Theme, now: i64, cx: &mut Context<Self>) -> Option<Div> {
+        let (waiting, lookup) = self
+            .state
+            .update(cx, |s, _| (s.torrent.waiting.clone(), s.torrent_lookup()));
+        if waiting.is_empty() {
+            return None;
+        }
+        let mut list = list_card(theme);
+        for w in waiting {
+            let id = w.id;
+            let eid = |what: &str| ElementId::from(SharedString::from(format!("wait-{what}-{id}")));
+            let title = seiton_torrent::automatic::episode_title(&w.item, lookup.as_ref());
+            let mut details = vec![format!("Best so far: {}", w.item.item.title)];
+            if let Some(n) = w.item.item.seeders {
+                details.push(format!("{n} seeders"));
+            }
+            let actions = div()
+                .flex()
+                .flex_row()
+                .gap(px(4.0))
+                .flex_none()
+                .child(
+                    btn_ghost(theme, "Download now")
+                        .id(eid("now"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tor_svc(cx).download_waiting_now(id);
+                        })),
+                )
+                .child(
+                    btn_ghost(theme, "Skip")
+                        .id(eid("skip"))
+                        .tooltip(text_tooltip(
+                            "Don't download this episode; it is archived as skipped",
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tor_svc(cx).skip_waiting(id);
+                        })),
+                );
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .border_b_1()
+                    .border_color(hairline(0.05))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(div().truncate().child(SharedString::from(title)))
+                            .child(caption(theme, details.join(" · ")).truncate()),
+                    )
+                    .child(actions)
+                    .child(state_pill(
+                        theme,
+                        format!("Until {}", clock_time(w.due_at, now)),
+                        Some(theme.accent),
+                    )),
+            );
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(section_head(
+                    theme,
+                    "Waiting for a better release",
+                    Some(
+                        caption(
+                            theme,
+                            "When the time is up, the best release your filters prefer downloads.",
+                        )
+                        .into_any_element(),
+                    ),
+                ))
+                .child(list),
+        )
     }
 
     /// Poll the client's transfers every 5 s while the Downloads tab is visible (15.4).
@@ -2676,7 +3370,7 @@ impl TorrentsPage {
         let reasons: [(Option<&'static str>, &'static str); 4] = [
             (None, "All"),
             (Some("downloaded"), "Downloaded"),
-            (Some("discarded"), "Discarded"),
+            (Some("discarded"), "Skipped"),
             (Some("rule"), "Auto-downloaded"),
         ];
         let mut seg = div()
@@ -2793,8 +3487,9 @@ impl TorrentsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (title, trace) = self.ui.explain.clone()?;
+        let (title, trace, verdict) = self.ui.explain.clone()?;
         let theme = Theme::of(cx).clone();
+        let (heading, answer) = explain_text(verdict.as_ref(), AppState::now());
         let mut rows = div().flex().flex_col().gap(px(4.0));
         if trace.is_empty() {
             rows = rows.child(dialog_body(&theme, "No filter matched this item."));
@@ -2834,8 +3529,15 @@ impl TorrentsPage {
                 this.ui.explain = None;
                 cx.notify();
             }))
-            .child(dialog_title(&theme, "Why is this item selected?"))
+            .child(dialog_title(&theme, heading))
             .child(caption(&theme, title))
+            .child(dialog_body(&theme, answer))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Filters, top to bottom"),
+            )
             .child(
                 div()
                     .id("tor-explain-scroll")
@@ -3001,5 +3703,43 @@ mod tests {
         // Not measured yet.
         assert_eq!(rows_per_page(600.0, 0.0), 10);
         assert_eq!(rows_per_page(0.0, 40.0), 10);
+    }
+
+    #[test]
+    fn clock_times_name_the_day_only_when_needed() {
+        let now = chrono::Local::now().timestamp();
+        let today = clock_time(now, now);
+        assert_eq!(today.len(), 5, "{today}");
+        assert!(today.contains(':'));
+        let in_two_days = clock_time(now + 2 * 86_400, now);
+        assert_eq!(in_two_days.len(), 9, "{in_two_days}");
+        assert!(clock_time(now - 30 * 86_400, now).len() > 9);
+    }
+
+    #[test]
+    fn feed_views_round_trip_and_default_to_all() {
+        for v in [FeedView::All, FeedView::Download, FeedView::Skipped] {
+            assert_eq!(FeedView::parse(v.as_str()), v);
+        }
+        assert_eq!(FeedView::parse("something old"), FeedView::All);
+    }
+
+    #[test]
+    fn every_verdict_explains_itself() {
+        use seiton_torrent::automatic::Held;
+        let verdicts = [
+            Verdict::WillDownload,
+            Verdict::Selected,
+            Verdict::Waiting(0),
+            Verdict::Held(Held::Watched),
+            Verdict::Held(Held::Duplicate),
+            Verdict::Skipped("Dropped".into()),
+        ];
+        for v in &verdicts {
+            let (title, answer) = explain_text(Some(v), 0);
+            assert!(title.starts_with("Why"), "{title}");
+            assert!(answer.ends_with('.'), "{answer}");
+        }
+        assert!(explain_text(verdicts.last(), 0).1.contains("Dropped"));
     }
 }

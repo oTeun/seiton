@@ -559,11 +559,22 @@ impl Shell {
             // On a translucent frosted page `faded_out` takes the bottom edge to transparent
             // (#137).
             .child(div().absolute().size_full().bg(theme.banner_scrim()))
-            .child(div().absolute().size_full().bg(linear_gradient(
-                180.0,
-                linear_color_stop(theme.bg.opacity(0.0), 0.0),
-                linear_color_stop(theme.bg, 1.0),
-            )));
+            // The fade reaches 1px past the bottom: the parallax-shifted image overhangs the
+            // banner, and at a fractional scroll offset the fade's anti-aliased bottom edge
+            // let a hairline of it through. Both are now cut by the same clip.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(BANNER_H + 1.0))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(theme.bg.opacity(0.0), 0.0),
+                        linear_color_stop(theme.bg, 1.0),
+                    )),
+            );
         let banner_el = faded_out(banner_el);
 
         // Play and Find torrents; everything else (trailer, folder, AniList, search and external

@@ -476,9 +476,13 @@ impl Col {
         }
     }
 
-    /// Description and Filename start hidden: the table would not fit next to the sidebar.
+    /// Description, Filename, Leechers and Downloads start hidden: the table, with the Status
+    /// column (8.11.4), would not fit next to the sidebar.
     fn default_visible(self) -> bool {
-        !matches!(self, Col::Description | Col::Filename)
+        !matches!(
+            self,
+            Col::Description | Col::Filename | Col::Leechers | Col::Downloads
+        )
     }
 }
 
@@ -819,7 +823,7 @@ fn archive_reason_label(theme: &Theme, reason: &str) -> (String, Option<gpui::Hs
 /// Width of the hover actions at the end of a feed row.
 const ROW_ACTIONS_W: f32 = 56.0;
 /// Width of the Feed's verdict column (8.11.4).
-const VERDICT_W: f32 = 168.0;
+const VERDICT_W: f32 = 136.0;
 
 /// The "Why?" dialog's title and answer for a verdict (8.11.4).
 fn explain_text(v: Option<&Verdict>, now: i64) -> (&'static str, String) {
@@ -871,37 +875,55 @@ fn explain_text(v: Option<&Verdict>, now: i64) -> (&'static str, String) {
         Some(Verdict::Skipped(reason)) => (
             "Why was this skipped?",
             format!(
-                "Skipped: {reason}. The first filter that matches decides; the list below shows \
-                 each filter in order."
+                "Skipped: {reason}. A Skip filter wins over Select; the list below shows each \
+                 filter in order."
             ),
         ),
     }
 }
 
-/// The Feed's verdict cell (8.11.4): what happens to the item, in a few words.
-fn verdict_cell(theme: &Theme, v: Option<&Verdict>, now: i64) -> Div {
-    let el = match v {
-        None => div(),
-        Some(Verdict::WillDownload) => state_pill(theme, "Will download", Some(theme.accent)),
-        Some(Verdict::Selected) => state_pill(theme, "Selected", Some(theme.success)),
-        Some(Verdict::Waiting(at)) => state_pill(
-            theme,
-            format!("Waiting until {}", clock_time(*at, now)),
-            Some(theme.accent),
+/// The Feed's verdict cell (8.11.4): what happens to the item, in a few words; the tooltip
+/// has the whole text when it is cut.
+fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui::Stateful<Div> {
+    let (text, el) = match v {
+        None => (String::new(), div()),
+        Some(Verdict::WillDownload) => (
+            "Will download".to_string(),
+            state_pill(theme, "Will download", Some(theme.accent)),
         ),
-        Some(Verdict::Held(h)) => caption(theme, h.label()),
-        Some(Verdict::Skipped(reason)) => div()
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.text_faint)
-            .child(SharedString::from(reason.clone())),
+        Some(Verdict::Selected) => (
+            "Selected".to_string(),
+            state_pill(theme, "Selected", Some(theme.success)),
+        ),
+        Some(Verdict::Waiting(at)) => (
+            format!(
+                "Waiting for a better release until {}",
+                clock_time(*at, now)
+            ),
+            state_pill(
+                theme,
+                format!("Waiting · {}", clock_time(*at, now)),
+                Some(theme.accent),
+            ),
+        ),
+        Some(Verdict::Held(h)) => (h.label().to_string(), caption(theme, h.label())),
+        Some(Verdict::Skipped(reason)) => (
+            format!("Skipped: {reason}"),
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_faint)
+                .child(SharedString::from(reason.clone())),
+        ),
     };
     div()
+        .id(ElementId::from(SharedString::from(format!("tor-v-{key}"))))
         .w(px(VERDICT_W))
         .flex_none()
         .flex()
         .flex_row()
         .min_w_0()
         .overflow_hidden()
+        .when(!text.is_empty(), |el| el.tooltip(text_tooltip(text)))
         .child(el.truncate())
 }
 
@@ -1256,7 +1278,7 @@ impl TorrentsPage {
         const KEY: &str = "tor-check-pop";
         let svc = self.tor_svc(cx);
         let now = AppState::now();
-        let (settings, last, checking, offline, client_status) = {
+        let (settings, last, checking, offline, client_status, waiting) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
             (
@@ -1265,6 +1287,7 @@ impl TorrentsPage {
                 t.checking,
                 s.connectivity == seiton_sync::Connectivity::Offline,
                 t.client_status.clone(),
+                t.waiting.len(),
             )
         };
         let on = settings.automatic.enabled;
@@ -1280,6 +1303,10 @@ impl TorrentsPage {
                     s.update_torrent_settings(|t| t.automatic.enabled = !on);
                     s.session.torrents.automatic_intro_dismissed = true;
                     s.save_session();
+                    // Turning on acts at once: what the Feed says will download, downloads.
+                    if !on {
+                        s.services.torrents.check_now();
+                    }
                 });
                 cx.notify();
             }));
@@ -1310,8 +1337,9 @@ impl TorrentsPage {
             if c.automatic && !c.downloaded.is_empty() {
                 outcome.push(format!("{} downloading", c.downloaded.len()));
             }
-            if c.automatic && !c.waiting.is_empty() {
-                outcome.push(format!("{} waiting", c.waiting.len()));
+            // Waiting releases now, not at the check: Download now and Skip remove them.
+            if on && waiting > 0 {
+                outcome.push(format!("{waiting} waiting"));
             }
             if c.skipped_total() > 0 {
                 outcome.push(format!("{} skipped", c.skipped_total()));
@@ -1800,6 +1828,7 @@ impl TorrentsPage {
                     s.update_torrent_settings(|t| t.automatic.enabled = true);
                     s.session.torrents.automatic_intro_dismissed = true;
                     s.save_session();
+                    s.services.torrents.check_now();
                 });
                 cx.notify();
             }));
@@ -2454,7 +2483,7 @@ impl TorrentsPage {
             });
         }
         let verdict = self.state.read(cx).torrent.verdicts.get(&r.key).cloned();
-        row = row.child(verdict_cell(theme, verdict.as_ref(), AppState::now()));
+        row = row.child(verdict_cell(theme, &key, verdict.as_ref(), AppState::now()));
         // The selected row reports its height (PageUp/PageDown step) and, after a keyboard
         // move, scrolls itself into view (#7).
         if is_selected {

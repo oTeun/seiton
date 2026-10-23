@@ -661,7 +661,8 @@ impl Shell {
         let mut section = Section::new("What gets downloaded")
             .keywords("filters select prefer skip discard folder client where")
             .description(if s.filter.enabled {
-                "Filters run from top to bottom; the first one that matches decides."
+                "A torrent downloads when a Select filter matches and no Skip filter does; Prefer picks \
+                 the best release of an episode."
             } else {
                 "Torrent filters are turned off, so nothing is selected or downloaded."
             });
@@ -812,26 +813,6 @@ impl Shell {
                     cx,
                 ),
             )
-            .row(
-                theme,
-                "Check for new torrents in the background",
-                "Off: the feed is only checked when you press Check now.",
-                self.tor_toggle(
-                    theme,
-                    "st-auto",
-                    s.discovery.auto_check,
-                    |s, v| s.discovery.auto_check = v,
-                    cx,
-                ),
-            )
-            .sub(
-                theme,
-                "Check every (minutes)",
-                "10 to 3600 minutes.",
-                self.field(theme, &self.pages.tor_settings.interval, Some(100.0))
-                    .into_any_element(),
-                s.discovery.auto_check,
-            )
             .sub(
                 theme,
                 "Wait for a better release",
@@ -853,6 +834,26 @@ impl Shell {
                     cx,
                 ),
                 on,
+            )
+            .row(
+                theme,
+                "Check for new torrents in the background",
+                "Off: the feed is only checked when you press Check now.",
+                self.tor_toggle(
+                    theme,
+                    "st-auto",
+                    s.discovery.auto_check,
+                    |s, v| s.discovery.auto_check = v,
+                    cx,
+                ),
+            )
+            .sub(
+                theme,
+                "Check every (minutes)",
+                "10 to 3600 minutes.",
+                self.field(theme, &self.pages.tor_settings.interval, Some(100.0))
+                    .into_any_element(),
+                s.discovery.auto_check,
             )
             .row(
                 theme,

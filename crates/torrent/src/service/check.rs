@@ -1,19 +1,15 @@
 //! Feed checks: fetching, examining and showing the feed (2, 7).
 
 use super::{FeedData, TorrentEvent, TorrentService};
-use crate::download::{DownloadOrigin, sort_for_download};
 use crate::examine::{ExamineContext, ReleaseIdentifier, apply_marks, examine};
 use crate::feed::{FeedError, extract_all, parse_rss};
 use crate::lookup::StoreSnapshot;
 use crate::model::{ExaminedFeed, FeedSource, SnapshotLookup};
 use crate::net::{FeedFetch, fetch_feed};
-use crate::notify;
 use crate::repo::Snapshot;
 use crate::search::search_url;
-use crate::settings::NewAction;
 use crate::util::url_host;
 use seiton_core::FuzzyDate;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 impl TorrentService {
@@ -250,7 +246,10 @@ impl TorrentService {
             .await;
         let showing_search = self.state().search.is_some();
         match result {
-            Ok(data) => {
+            Ok(mut data) => {
+                // 8.11.3: releases of the groups filters name, also when they left the newest page.
+                let (found, searches) = self.group_search_items(&source, &data.items).await;
+                data.items.extend(found);
                 self.state().latest = Some(data.clone());
                 let feed = self.examine_data(&data);
                 let success = feed.marked().next().is_some();
@@ -259,9 +258,7 @@ impl TorrentService {
                 } else {
                     "No new torrents found."
                 };
-                if !manual {
-                    self.after_automatic_check(&feed).await;
-                }
+                self.after_check(&feed, manual, searches).await;
                 if showing_search {
                     self.emit(TorrentEvent::NewResultsAvailable);
                 } else {
@@ -283,37 +280,6 @@ impl TorrentService {
                 }
                 self.emit(TorrentEvent::Status(message.clone()));
                 self.emit(TorrentEvent::CheckFinished { ok: false, message });
-            }
-        }
-    }
-
-    /// Automatic check side effects: notify or download selected items (18.1, D-14).
-    pub(super) async fn after_automatic_check(&self, feed: &ExaminedFeed) {
-        let s = self.settings_snapshot();
-        let keys: Vec<String> = feed.marked().map(|i| i.item.key.clone()).collect();
-        if keys.is_empty() {
-            return;
-        }
-        match s.discovery.new_action {
-            NewAction::Notify => {
-                let fresh: HashSet<String> = self
-                    .report(self.inner.db.notify_new(&keys, self.now()))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
-                let items: Vec<_> = feed
-                    .marked()
-                    .filter(|i| fresh.contains(&i.item.key))
-                    .collect();
-                let lookup = self.anime_lookup();
-                if let Some(n) = notify::new_torrents(&items, &lookup) {
-                    self.emit(TorrentEvent::Notify(n));
-                }
-            }
-            NewAction::Download => {
-                let mut items: Vec<_> = feed.marked().collect();
-                sort_for_download(&mut items, &s.download);
-                self.enqueue_examined(&items, DownloadOrigin::FilterAuto);
             }
         }
     }

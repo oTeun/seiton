@@ -66,6 +66,25 @@ pub fn new_torrents(items: &[&ExaminedItem], lookup: &dyn AnimeLookup) -> Option
     })
 }
 
+/// 18.3 (#165): episodes that automatic downloads sent to the client. Clicking opens the
+/// Torrents page.
+pub fn automatic_downloads(titles: &[String]) -> Option<Notification> {
+    let n = titles.len();
+    if n == 0 {
+        return None;
+    }
+    let title = if n == 1 {
+        "New episode downloading".to_string()
+    } else {
+        format!("{n} new episodes downloading")
+    };
+    Some(Notification {
+        kind: NotificationKind::NewTorrents,
+        title,
+        body: limit_text(&titles.join("\n"), 255),
+    })
+}
+
 /// 18.2: auto-downloader summary.
 pub fn auto_downloader(n: usize, downloaded: bool) -> Option<Notification> {
     if n == 0 {
@@ -113,6 +132,18 @@ pub fn client_offline(client: &str) -> Notification {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_download_texts() {
+        assert_eq!(automatic_downloads(&[]), None);
+        let one = automatic_downloads(&["Dandadan · 19".into()]).unwrap();
+        assert_eq!(one.title, "New episode downloading");
+        assert_eq!(one.body, "Dandadan · 19");
+        assert_eq!(one.kind, NotificationKind::NewTorrents);
+        let two = automatic_downloads(&["A · 1".into(), "B · 2".into()]).unwrap();
+        assert_eq!(two.title, "2 new episodes downloading");
+        assert_eq!(two.body, "A · 1\nB · 2");
+    }
 
     #[test]
     fn texts() {

@@ -287,10 +287,10 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 - TOR-01 [LATER] [done] Feed fetching + RSS 2.0 parse (namespace elements), per-source extraction (size, seeders, magnet, info link) for Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Checked against the live sites (#5).
 - TOR-02 [LATER] [done] Examine pipeline: habari parse, matcher identify, category Anime/Batch/Other, mark new episodes (episode > watched), then filters, archive filter, state sort.
-- TOR-03 [LATER] [done] Filter engine: elements (meta, user, episode, file), operators, actions discard/select/prefer, match all/any, discard options, anime scope, weak/strong prefer, two passes.
+- TOR-03 [LATER] [done] Filter engine: elements (meta, user, episode, file; Seiton adds seeders and source, #165), operators, actions discard/select/prefer, match all/any, discard options, anime scope, weak/strong prefer, two passes.
 - TOR-04 [LATER] [done] Filter presets (fansub, bad video keywords, new versions, select watching, airing planned, discard dropped, deactivate not-in-list, discard watched, prefer 1080p), wizard UI, export (no import, #153), quick filters from context menu.
 - TOR-05 [LATER] [done] Torrents page: grouped checkable list, columns, mark/discard/download-marked, countdown, status messages, alt-row tints, context menu.
-- TOR-06 [LATER] [done] Auto-check interval 10-3600 min, new-item action (notify / download immediately), notification.
+- TOR-06 [LATER] [done] Auto-check interval 10-3600 min (default 60), notification. "Download immediately" became Automatic downloads (#165, spec 8.11): after every check, download what the filters select (never watched, owned or already downloading episodes), optionally waiting for a better release, with group searches widening the feed and a stored check summary.
 - TOR-07 [LATER] [done] Download: queued, magnet-or-.torrent validation, sort by episode/date, save path, archive of downloaded titles (cap 1000).
 - TOR-08 [LATER] [done] Client launch with per-anime save path (aria2, Deluge, PicoTorrent, qBittorrent, Transmission, uTorrent) -> repl: `Command`, `xdg-open`/`open`, or SEA-style qBittorrent/Transmission API. Checked against real clients (#6); .bat/.cmd magnets escaped (#53).
 - TOR-09 [LATER] [done] Per-anime torrent search (feed search URL with `%title%`, context "Search for more torrents"), SEA smart-query builders (season/part queries) that Nyaa and AnimeTosho accept (#50).
@@ -298,7 +298,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - TOR-11 [SKIP] Defunct or dead feeds: nyaa.net, Pantsu, minglong, ShanaProject, acgnx, AnimeBytes title hack.
 - TOR-12 [SKIP] SEA provider-extension runtime (goja), auto-select scoring profiles, torrent file analyzer — heavy; duplicates Taiga filters.
 - TOR-13 [SKIP] Default qBittorrent Windows path and Windows default `.torrent` handler lookup.
-- TOR-14 [LATER] [partial] Auto-downloader: Seanime-style rules (per-anime/rule feed match, resolution/group/episode criteria, Sorensen-Dice title compare 0.8, queue to client) built on TOR-01..08. Audit: remaining spec items: availability monitor, released-episode hint, smart select analyzer (#9, PR #89).
+- TOR-14 [LATER] [partial] Being merged into filters (#165): Automatic downloads (TOR-06, spec 8.11) replace it; rules and profiles are migrated to filters and the page removed in a later PR. Until then: Auto-downloader: Seanime-style rules (per-anime/rule feed match, resolution/group/episode criteria, Sorensen-Dice title compare 0.8, queue to client) built on TOR-01..08. Audit: remaining spec items: availability monitor, released-episode hint, smart select analyzer (#9, PR #89).
 - TOR-15 [LATER] [done] Format script language (`%vars%`, `$functions()`) reused for notification format (SET-ADV-02) and filter/save-path templates; only kept if TOR needs it (see SHARE-03).
 
 ## SHARE: sharing / announce (v1 only)

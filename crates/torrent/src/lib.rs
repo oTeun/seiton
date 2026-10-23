@@ -1,4 +1,5 @@
-//! seiton-torrent: torrent feeds, Taiga's filter workflow, Seanime's auto-downloader and
+//! seiton-torrent: torrent feeds, Taiga's filter workflow with automatic downloads, Seanime's
+//! auto-downloader (being merged into filters, #165) and
 //! BitTorrent client integration (TOR-01..15, SET-TOR-01..03, SET-ADV-02 torrent part,
 //! MEDIA-13, DATA-07 torrent part). Spec: `docs/specs/TORRENTS.md`.
 //!
@@ -45,7 +46,12 @@
 //! * Released-episode hint (7.6): `released_episode(id)` / `released_episode_hints()` (kv
 //!   `torrent.released_episodes`); the app raises the list's airing estimate with it
 //!   (`seiton_core::Anime::last_aired_episode_hinted`).
-//! * Auto-downloader (13): `rules`/`save_rule`/`delete_rule`/`remove_finished_rules`,
+//! * Automatic downloads (8.11, #165): `settings().automatic` switches them on; every check
+//!   then downloads what the filters select. `waiting` / `download_waiting_now` /
+//!   `skip_waiting` (wait for a better release), `last_check` ([`automatic::CheckSummary`]),
+//!   event `AutomaticChanged`; [`automatic::reason_label`] gives an item's skip reason from
+//!   [`model::Decision`].
+//! * Auto-downloader (13, being replaced by automatic downloads): `rules`/`save_rule`/`delete_rule`/`remove_finished_rules`,
 //!   `profiles`/`save_profile`/`delete_profile`, `autodl_items`/`download_autodl_item`/
 //!   `remove_autodl_item`, `run_autodl_now`, `simulate(rule_id)`.
 //! * Settings (11): `settings`/`set_settings` ([`settings::TorrentSettings`], persisted in the
@@ -60,7 +66,7 @@
 //! Pure: [`model`], [`feed`] (RSS + per-source extraction), [`magnet`] (hashes, bencode),
 //! [`examine`] (identification with `seiton-matching`, categories, filter passes),
 //! [`filter`], [`filter_io`], [`format`] (Taiga's `%var%`/`$func()` engine), [`search`],
-//! [`autodl`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
+//! [`autodl`], [`automatic`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
 //! own migration counter), [`net`] (HTTP transport, launcher), [`clients`] (qBittorrent,
 //! Transmission), [`lookup`] (store -> anime views/identifier), [`service`].
 //!
@@ -88,6 +94,7 @@
 //!   `session-get` reports `rpc-version-semver >= 6`; the classic protocol stays the default.
 
 pub mod autodl;
+pub mod automatic;
 pub mod clients;
 pub mod download;
 pub mod examine;

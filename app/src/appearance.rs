@@ -27,34 +27,28 @@ pub fn resolve(scheme: ColorScheme, system: Appearance) -> Appearance {
 }
 
 /// The accent for a preset; `custom` (`#rrggbb`) is the picked colour, used by
-/// [`AccentPreset::Custom`] (indigo if it does not parse).
+/// [`AccentPreset::Custom`] (indigo if it does not parse). Retired presets, which
+/// `Settings::upgrade` already replaced, fall back to their nearest colour.
 pub fn accent(preset: AccentPreset, custom: &str) -> AccentColor {
     match preset {
         AccentPreset::Zeron => AccentColor::Zeron,
-        AccentPreset::Orange => AccentColor::Orange,
+        AccentPreset::Red | AccentPreset::Orange | AccentPreset::Pink => AccentColor::Red,
+        AccentPreset::Blue | AccentPreset::Cyan => AccentColor::Blue,
         AccentPreset::Amber => AccentColor::Amber,
         AccentPreset::Green => AccentColor::Green,
-        AccentPreset::Cyan => AccentColor::Cyan,
-        AccentPreset::Blue => AccentColor::Blue,
-        AccentPreset::Pink => AccentColor::Pink,
         AccentPreset::Custom => parse_hex(custom).map_or(AccentColor::Zeron, AccentColor::Custom),
     }
 }
 
-/// The theme tint for a preset; `custom` as in [`accent`] (Paper if it does not parse).
+/// The theme tint for a preset; `custom` as in [`accent`] (Yellow if it does not parse).
 pub fn tint(tint: BackgroundTint, custom: &str) -> Tint {
     match tint {
-        BackgroundTint::Paper => Tint::Paper,
-        BackgroundTint::Grey => Tint::Grey,
         BackgroundTint::Indigo => Tint::Indigo,
-        BackgroundTint::Orange => Tint::Orange,
-        BackgroundTint::Amber => Tint::Amber,
+        BackgroundTint::Red | BackgroundTint::Orange | BackgroundTint::Pink => Tint::Red,
+        BackgroundTint::Blue | BackgroundTint::Cyan => Tint::Blue,
+        BackgroundTint::Amber | BackgroundTint::Paper | BackgroundTint::Grey => Tint::Amber,
         BackgroundTint::Green => Tint::Green,
-        BackgroundTint::Cyan => Tint::Cyan,
-        BackgroundTint::Blue => Tint::Blue,
-        BackgroundTint::Pink => Tint::Pink,
-        BackgroundTint::Crimson => Tint::Crimson,
-        BackgroundTint::Custom => parse_hex(custom).map_or(Tint::Paper, Tint::Custom),
+        BackgroundTint::Custom => parse_hex(custom).map_or(Tint::Amber, Tint::Custom),
     }
 }
 
@@ -187,17 +181,23 @@ fn apply(cx: &mut App) {
     let Some(state) = cx.try_global::<AppearanceState>() else {
         return;
     };
+    let p = &state.prefs;
     let wanted = (
-        resolve(state.prefs.color_scheme, state.system),
-        accent(state.prefs.accent, &state.prefs.accent_custom),
-        surface(state.prefs.surface),
-        tint(state.prefs.background_tint, &state.prefs.tint_custom),
+        resolve(p.color_scheme, state.system),
+        (accent(p.accent, &p.accent_custom), p.accent_saturation),
+        surface(p.surface),
+        (tint(p.background_tint, &p.tint_custom), p.tint_saturation),
     );
     let typography = Typography::new(&state.prefs.font_family, f32::from(state.prefs.font_size()));
     let mut changed = false;
-    let current = cx
-        .try_global::<Theme>()
-        .map(|t| (t.appearance, t.accent_color, t.surface_style, t.tint));
+    let current = cx.try_global::<Theme>().map(|t| {
+        (
+            t.appearance,
+            (t.accent_color, t.accent_saturation),
+            t.surface_style,
+            (t.tint, t.tint_saturation),
+        )
+    });
     if current != Some(wanted) {
         let old_surface = current.map(|c| c.2);
         Theme::new(wanted.0, wanted.1, wanted.2, wanted.3).install(cx);
@@ -264,12 +264,10 @@ mod tests {
     fn every_preset_maps_to_a_distinct_accent() {
         let presets = [
             AccentPreset::Zeron,
-            AccentPreset::Orange,
+            AccentPreset::Red,
+            AccentPreset::Blue,
             AccentPreset::Amber,
             AccentPreset::Green,
-            AccentPreset::Cyan,
-            AccentPreset::Blue,
-            AccentPreset::Pink,
         ];
         let mapped: Vec<AccentColor> = presets.iter().map(|p| accent(*p, "")).collect();
         assert_eq!(mapped, AccentColor::ALL);
@@ -283,16 +281,11 @@ mod tests {
     #[test]
     fn every_background_tint_maps_to_its_theme_tint() {
         let tints = [
-            BackgroundTint::Paper,
-            BackgroundTint::Grey,
             BackgroundTint::Indigo,
-            BackgroundTint::Orange,
+            BackgroundTint::Red,
+            BackgroundTint::Blue,
             BackgroundTint::Amber,
             BackgroundTint::Green,
-            BackgroundTint::Cyan,
-            BackgroundTint::Blue,
-            BackgroundTint::Pink,
-            BackgroundTint::Crimson,
         ];
         let mapped: Vec<Tint> = tints.iter().map(|t| tint(*t, "")).collect();
         assert_eq!(mapped, Tint::ALL);
@@ -301,6 +294,6 @@ mod tests {
             tint(BackgroundTint::Custom, "#3a0a10"),
             Tint::Custom(0x3a0a10)
         );
-        assert_eq!(tint(BackgroundTint::Custom, ""), Tint::Paper);
+        assert_eq!(tint(BackgroundTint::Custom, ""), Tint::Amber);
     }
 }

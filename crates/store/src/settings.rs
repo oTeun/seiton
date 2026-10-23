@@ -358,42 +358,49 @@ pub enum ColorScheme {
     Dark,
 }
 
-/// Accent preset (UI-17).
+/// Accent preset (UI-17): the same five colours as [`BackgroundTint`], or a picked one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccentPreset {
-    /// Zeron indigo.
+    /// Zeron indigo, shown as Purple.
     #[default]
     Zeron,
-    Orange,
+    Red,
+    Blue,
+    /// Shown as Yellow.
     Amber,
     Green,
-    Cyan,
-    Blue,
-    Pink,
     /// [`AppearanceSettings::accent_custom`], from the colour picker.
     Custom,
+    /// Retired presets (before #161), turned into `Custom` by [`Settings::upgrade`].
+    Orange,
+    Cyan,
+    Pink,
 }
 
-/// Background tone (#138), with a light and a dark version of each.
+/// Background tint (#138): the hue of the backgrounds, with a light and a dark version of
+/// each; how much colour is [`AppearanceSettings::tint_saturation`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundTint {
-    /// Warm cream.
-    #[default]
-    Paper,
-    Grey,
+    /// Shown as Purple.
     Indigo,
-    Orange,
+    /// `crimson` was its name while #161 was in review.
+    #[serde(alias = "crimson")]
+    Red,
+    Blue,
+    /// Shown as Yellow; at the default saturation the warm paper tone.
+    #[default]
     Amber,
     Green,
-    Cyan,
-    Blue,
-    Pink,
-    /// Deep dark red in dark, rose paper in light.
-    Crimson,
-    /// [`AppearanceSettings::tint_custom`], from the colour picker.
+    /// [`AppearanceSettings::tint_custom`], from the colour picker (only its hue counts).
     Custom,
+    /// Retired presets (before #161), mapped by [`Settings::upgrade`].
+    Paper,
+    Grey,
+    Orange,
+    Cyan,
+    Pink,
 }
 
 /// Window and popover material (UI-17).
@@ -423,10 +430,14 @@ pub struct AppearanceSettings {
     pub accent: AccentPreset,
     /// The picked accent as `#rrggbb`, used when `accent` is `Custom`.
     pub accent_custom: String,
+    /// How vivid the accent is, 0 (grey) to 100 (as vivid as the screen shows).
+    pub accent_saturation: u8,
     /// Background tone (#138), applied in light and dark.
     pub background_tint: BackgroundTint,
     /// The picked tint as `#rrggbb`, used when `background_tint` is `Custom`.
     pub tint_custom: String,
+    /// How much colour the backgrounds carry, 0 (neutral grey) to 100.
+    pub tint_saturation: u8,
     pub surface: SurfaceStyle,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
@@ -449,8 +460,10 @@ impl Default for AppearanceSettings {
             color_scheme: ColorScheme::Dark,
             accent: AccentPreset::Zeron,
             accent_custom: "#e0457b".to_owned(),
-            background_tint: BackgroundTint::Paper,
+            accent_saturation: 100,
+            background_tint: BackgroundTint::Amber,
             tint_custom: "#2f6f8f".to_owned(),
+            tint_saturation: 35,
             surface: SurfaceStyle::Frosted,
             font_family: String::new(),
             font_size: 16,
@@ -529,6 +542,40 @@ impl AppearanceSettings {
     pub fn font_size(&self) -> u8 {
         self.font_size
             .clamp(Self::MIN_FONT_SIZE, Self::MAX_FONT_SIZE)
+    }
+
+    /// #161 cut the presets to five matched colours. A retired accent becomes the same colour
+    /// as a custom pick; a retired tint keeps its hue the same way. Paper is Yellow at the
+    /// default saturation, and Grey is any tint at saturation 0.
+    pub fn retire_old_presets(&mut self) {
+        let accent = match self.accent {
+            AccentPreset::Orange => Some("#f77e35"),
+            AccentPreset::Cyan => Some("#2ac5df"),
+            AccentPreset::Pink => Some("#f470b0"),
+            _ => None,
+        };
+        if let Some(hex) = accent {
+            self.accent = AccentPreset::Custom;
+            self.accent_custom = hex.to_owned();
+        }
+        let tint = match self.background_tint {
+            BackgroundTint::Orange => Some("#f77e35"),
+            BackgroundTint::Cyan => Some("#2ac5df"),
+            BackgroundTint::Pink => Some("#f470b0"),
+            _ => None,
+        };
+        if let Some(hex) = tint {
+            self.background_tint = BackgroundTint::Custom;
+            self.tint_custom = hex.to_owned();
+        }
+        match self.background_tint {
+            BackgroundTint::Paper => self.background_tint = BackgroundTint::Amber,
+            BackgroundTint::Grey => {
+                self.background_tint = BackgroundTint::Amber;
+                self.tint_saturation = 0;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -790,6 +837,7 @@ impl Settings {
             // install sees the first-run steps.
             self.onboarded = true;
         }
+        self.appearance.retire_old_presets();
         self.version = SETTINGS_VERSION;
     }
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -815,8 +863,37 @@ mod appearance_tests {
         let s: Settings = serde_json::from_str(r#"{"app":{"close_to_tray":true}}"#).unwrap();
         assert_eq!(s.appearance, AppearanceSettings::default());
         assert_eq!(s.appearance.color_scheme, ColorScheme::Dark);
-        assert_eq!(s.appearance.background_tint, BackgroundTint::Paper);
+        assert_eq!(s.appearance.background_tint, BackgroundTint::Amber);
         assert!(s.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn retired_presets_keep_their_look() {
+        let load = |json: &str| {
+            let mut s: Settings = serde_json::from_str(json).unwrap();
+            s.upgrade();
+            s.appearance
+        };
+        let a = load(r#"{"version":2,"appearance":{"accent":"pink","background_tint":"grey"}}"#);
+        assert_eq!(
+            (a.accent, a.accent_custom.as_str()),
+            (AccentPreset::Custom, "#f470b0")
+        );
+        assert_eq!(
+            (a.background_tint, a.tint_saturation),
+            (BackgroundTint::Amber, 0)
+        );
+        let a = load(r#"{"version":2,"appearance":{"background_tint":"paper"}}"#);
+        assert_eq!(
+            (a.background_tint, a.tint_saturation),
+            (BackgroundTint::Amber, 35)
+        );
+        let a = load(r#"{"version":2,"appearance":{"accent":"zeron","background_tint":"cyan"}}"#);
+        assert_eq!(a.accent, AccentPreset::Zeron);
+        assert_eq!(
+            (a.background_tint, a.tint_custom.as_str()),
+            (BackgroundTint::Custom, "#2ac5df")
+        );
     }
 
     #[test]
@@ -824,10 +901,12 @@ mod appearance_tests {
         let mut s = Settings::default();
         s.appearance.accent = AccentPreset::Custom;
         s.appearance.accent_custom = "#123456".to_owned();
-        s.appearance.background_tint = BackgroundTint::Crimson;
+        s.appearance.accent_saturation = 60;
+        s.appearance.background_tint = BackgroundTint::Red;
+        s.appearance.tint_saturation = 80;
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"accent\":\"custom\""));
-        assert!(json.contains("\"background_tint\":\"crimson\""));
+        assert!(json.contains("\"background_tint\":\"red\""));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.appearance, s.appearance);
     }
@@ -836,8 +915,8 @@ mod appearance_tests {
     fn appearance_and_shortcuts_round_trip() {
         let mut s = Settings::default();
         s.appearance.color_scheme = ColorScheme::System;
-        s.appearance.accent = AccentPreset::Pink;
-        s.appearance.background_tint = BackgroundTint::Cyan;
+        s.appearance.accent = AccentPreset::Red;
+        s.appearance.background_tint = BackgroundTint::Blue;
         s.appearance.surface = SurfaceStyle::Opaque;
         s.appearance.font_size = 18;
         s.appearance.reduced_motion = ReducedMotion::On;
@@ -845,7 +924,7 @@ mod appearance_tests {
             .insert("seiton::PlayNext".into(), vec!["ctrl-p".into()]);
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"color_scheme\":\"system\""));
-        assert!(json.contains("\"background_tint\":\"cyan\""));
+        assert!(json.contains("\"background_tint\":\"blue\""));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
     }

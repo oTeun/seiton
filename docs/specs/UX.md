@@ -324,11 +324,16 @@ Everything above landed in one PR (with MOTION.md), with these differences:
 - **The titlebar search** (N4) opens the command palette rather than its own dropdown. The
   palette is that dropdown: anime and pages first, then "Search AniList for ..." and "Search
   this computer for ...", then commands.
-- **Colours** (added after review): every background tint has a light and a dark version
-  (dark planes take a deep tone of its hue; Grey keeps the neutral greys), there is a Deep red
-  tint, and both the accent and the tint rows end in a Custom swatch with a colour picker
-  (hue × saturation plane, hex field, Dark/Light preview). Only the pick's hue and chroma are
-  used; the theme chooses the lightness per appearance, so contrast holds for any pick.
+- **Colours** (added after review): accents and background tints are the same five colours
+  (Purple, Red, Blue, Yellow, Green) plus a Custom swatch with a colour picker each. Each has
+  a saturation slider: the accent's runs from grey to the most chroma the screen shows at
+  each tone's lightness (presets default to full), the tint's from neutral grey (the old Grey)
+  to strongly coloured planes (default 35 %, the old Paper). The accent picker is a hue ×
+  lightness plane plus hex field, and the pick is used exactly, as the fill and in dark/light
+  text unless it would drop below 3:1 on the page; text on it is white or dark, whichever
+  reads better. The tint picker chooses only a hue; every tint has a pale light version and a
+  deep dark one. Retired presets (Paper, Grey, Orange, Cyan, Pink) are migrated by
+  `Settings::upgrade` to the same look.
 - **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
   fixed), and the per-page default view setting (C3: each collection keeps its last view, and
   a new one starts in its default).

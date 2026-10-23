@@ -56,7 +56,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-13 [CORE] [done] Poster image element: 2:3 cover crop, rounded mask, spinner while loading, progress overlay (Qt cards).
 - UI-14 [CORE] [done] Formatting rules: list status names, airing status, type, "Winter 2024", durations "Nm", relative times, episode ranges, HTML synopsis stripping.
 - UI-15 [CORE] [done] Third-party notices: Geist OFL, Solar CC BY attribution, Apache (gpui), MIT (Symbols) — licence compliance.
-- UI-16 [LATER] [done] Light theme + follow OS appearance (Appearance::from_window) — brief is dark-first. Light is a dimmed paper palette (no pure white) with a background tint (Paper default, Grey, or an accent hue; #138).
+- UI-16 [LATER] [done] Light theme + follow OS appearance (Appearance::from_window) — brief is dark-first. Light is a dimmed paper palette (no pure white) with a background tint (the five accent hues or a custom one, with a saturation slider; 0 is grey; #138, #161).
 - UI-17 [LATER] [done] Accent presets (Zeron indigo, Orange, Amber, Green, Cyan, Blue, Pink) and Frosted/Opaque preference — theming polish. Tones are in-gamut oklch with contrast-checked text and fill (on_accent) per appearance (#138).
 - UI-18 [LATER] [done] User font choice (System UI or installed family) and UI base size (12-20) — polish.
 - UI-19 [LATER] [done] Reduced-motion option (System/On/Off), pause animations when backgrounded — accessibility polish.

@@ -18,6 +18,7 @@ use seiton_ui::theme::{Appearance, Theme, hairline, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
 
+use super::color_picker::PickTarget;
 use super::kit::Section;
 use crate::shell::Shell;
 
@@ -30,27 +31,21 @@ pub struct FontPicker {
     pub families: Vec<String>,
 }
 
-const ACCENTS: [AccentPreset; 7] = [
+/// The five colours, in the same order in both rows.
+const ACCENTS: [AccentPreset; 5] = [
     AccentPreset::Zeron,
-    AccentPreset::Orange,
+    AccentPreset::Red,
+    AccentPreset::Blue,
     AccentPreset::Amber,
     AccentPreset::Green,
-    AccentPreset::Cyan,
-    AccentPreset::Blue,
-    AccentPreset::Pink,
 ];
 
-const TINTS: [BackgroundTint; 10] = [
-    BackgroundTint::Paper,
-    BackgroundTint::Grey,
+const TINTS: [BackgroundTint; 5] = [
     BackgroundTint::Indigo,
-    BackgroundTint::Orange,
+    BackgroundTint::Red,
+    BackgroundTint::Blue,
     BackgroundTint::Amber,
     BackgroundTint::Green,
-    BackgroundTint::Cyan,
-    BackgroundTint::Blue,
-    BackgroundTint::Pink,
-    BackgroundTint::Crimson,
 ];
 
 impl Shell {
@@ -214,7 +209,8 @@ impl Shell {
             .gap(px(8.0))
             .children(ACCENTS.into_iter().map(|preset| {
                 let color = crate::appearance::accent(preset, "");
-                let (primary, _) = color.pair(theme.appearance);
+                // Full strength, so the five stay recognisable at any saturation.
+                let (_, primary) = color.pair(theme.appearance, 100);
                 let selected = preset == current;
                 div()
                     .id(ElementId::from(SharedString::from(format!(
@@ -239,7 +235,7 @@ impl Shell {
                         this.set_appearance(cx, |a| a.accent = preset);
                     }))
             }))
-            .child(self.custom_swatch(theme, super::color_picker::PickTarget::Accent, cx))
+            .child(self.custom_swatch(theme, PickTarget::Accent, cx))
             .into_any_element()
     }
 
@@ -287,7 +283,7 @@ impl Shell {
                         this.set_appearance(cx, |a| a.background_tint = preset);
                     }))
             }))
-            .child(self.custom_swatch(theme, super::color_picker::PickTarget::Tint, cx))
+            .child(self.custom_swatch(theme, PickTarget::Tint, cx))
             .into_any_element()
     }
 
@@ -464,9 +460,14 @@ impl Shell {
         };
         let accents = self.accent_swatches(theme, a.accent, cx);
         let tints = self.tint_swatches(theme, a.background_tint, cx);
+        let accent_saturation = self.saturation_slider(theme, PickTarget::Accent, cx);
+        let tint_saturation = self.saturation_slider(theme, PickTarget::Tint, cx);
         let font = self.font_picker(theme, &a.font_family, cx);
         let colours = Section::new("Colours")
-            .keywords("dark light mode tint paper background colour color picker custom red")
+            .keywords(
+                "dark light mode tint paper background colour color picker custom red purple \
+                 blue yellow green saturation vivid grey",
+            )
             .row_el(
                 format!("Theme light dark system follow (currently {os})"),
                 self.theme_tiles(theme, a.color_scheme, os, cx),
@@ -474,14 +475,26 @@ impl Shell {
             .row(
                 theme,
                 "Accent colour",
-                "Highlights, selection and toggles.",
+                "Highlights, selection and toggles. Custom uses the exact colour you pick.",
                 accents,
             )
             .row(
                 theme,
+                "Accent saturation",
+                "From grey to as vivid as your screen shows.",
+                accent_saturation,
+            )
+            .row(
+                theme,
                 "Background tint",
-                "Tone of the backgrounds, with a light and a dark version of each.",
+                "Colour of the backgrounds: a pale version in light mode, a deep one in dark.",
                 tints,
+            )
+            .row(
+                theme,
+                "Background saturation",
+                "How much colour the backgrounds carry; 0 is plain grey.",
+                tint_saturation,
             )
             .row(
                 theme,
@@ -566,9 +579,9 @@ fn mini_window(theme: &Theme, dark: bool) -> Div {
         } else {
             Appearance::Light
         },
-        theme.accent_color,
+        (theme.accent_color, theme.accent_saturation),
         theme.surface_style,
-        theme.tint,
+        (theme.tint, theme.tint_saturation),
     );
     let (sidebar, main, line, title) = if dark {
         (

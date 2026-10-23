@@ -375,6 +375,13 @@ pub struct AppearanceSettings {
     pub background_color: String,
     /// The accent, `#rrggbb`.
     pub accent_color: String,
+    /// Where the picker's sliders were for each colour. A black or grey colour has no hue
+    /// (and black no saturation) of its own, so these keep them for when it gets some back.
+    /// Ignored when they no longer give the colour above (it was typed or edited by hand).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_hsb: Option<Hsb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent_hsb: Option<Hsb>,
     pub surface: SurfaceStyle,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
@@ -405,6 +412,8 @@ impl Default for AppearanceSettings {
             // seiton_ui's `ThemePreset::DEFAULT` (Midnight).
             background_color: "#040a1c".to_owned(),
             accent_color: "#8557ff".to_owned(),
+            background_hsb: None,
+            accent_hsb: None,
             surface: SurfaceStyle::Frosted,
             font_family: String::new(),
             font_size: 16,
@@ -477,6 +486,19 @@ pub struct HistorySettings {
     /// Most history rows kept; 0 keeps everything.
     pub limit: u32,
 }
+
+/// A colour picker's three sliders (#161): oklch hue in degrees (0-360), saturation as a
+/// share (0-100) of the most chroma that hue holds at that lightness, and brightness as oklch
+/// lightness (0-100). `seiton_ui::theme::hsb_to_rgb` turns them into a colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hsb {
+    pub hue: f32,
+    pub saturation: f32,
+    pub brightness: f32,
+}
+
+// JSON has no NaN, and the picker clamps every value it stores.
+impl Eq for Hsb {}
 
 impl AppearanceSettings {
     pub const MIN_FONT_SIZE: u8 = 12;
@@ -859,8 +881,14 @@ mod appearance_tests {
         s.appearance.reduced_motion = ReducedMotion::On;
         s.shortcuts
             .insert("seiton::PlayNext".into(), vec!["ctrl-p".into()]);
+        s.appearance.background_hsb = Some(Hsb {
+            hue: 85.5,
+            saturation: 100.0,
+            brightness: 0.0,
+        });
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"background_color\":\"#ffd000\""));
+        assert!(!json.contains("accent_hsb"));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
     }

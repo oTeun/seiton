@@ -197,6 +197,35 @@ pub fn with_saturation(rgb: u32, hue: f32, saturation: u8) -> u32 {
     hsla_to_rgb24(oklch(l, s * max_chroma(l, hue), hue))
 }
 
+/// The colour a picker's hue (degrees), saturation (0-100, see [`saturation_of`]) and
+/// brightness (oklch lightness, 0-100) give.
+pub fn hsb_to_rgb(hue: f32, saturation: f32, brightness: f32) -> u32 {
+    let l = (brightness / 100.0).clamp(0.0, 1.0);
+    let s = (saturation / 100.0).clamp(0.0, 1.0);
+    match l {
+        0.0 => 0x000000,
+        1.0 => 0xffffff,
+        _ => hsla_to_rgb24(oklch(l, s * max_chroma(l, hue), hue)),
+    }
+}
+
+/// `rgb` as (hue, saturation, brightness), the inverse of [`hsb_to_rgb`]. Black has no hue
+/// or saturation and a grey no hue; both come back as 0.
+pub fn rgb_to_hsb(rgb: u32) -> (f32, f32, f32) {
+    let (l, c, h) = rgb_to_oklch(rgb);
+    let max = max_chroma(l, h);
+    let s = if max <= 1e-4 || c < 1e-3 {
+        0.0
+    } else {
+        (c / max * 100.0).clamp(0.0, 100.0)
+    };
+    (
+        if s == 0.0 { 0.0 } else { h },
+        s,
+        (l * 100.0).clamp(0.0, 100.0),
+    )
+}
+
 /// A colour family at a fixed hue whose tones keep a share `s` of the most chroma each
 /// lightness holds, so moving a tone lighter or darker never washes it out.
 #[derive(Clone, Copy)]
@@ -1186,6 +1215,26 @@ mod tests {
         }
         assert_eq!(saturation_of(0x808080), 0);
         assert_eq!(saturation_of(0xff0000), 100);
+    }
+
+    #[test]
+    fn picker_sliders_round_trip() {
+        for rgb in [
+            0xff0000, 0xd01020, 0x806070, 0x3a0a10, 0x2f6f8f, 0x040a1c, 0x8557ff, 0xebe5dc,
+            0xeeb400, 0xffffff, 0x000000, 0x777777,
+        ] {
+            let (h, s, b) = rgb_to_hsb(rgb);
+            let back = hsb_to_rgb(h, s, b);
+            let near = [16, 8, 0]
+                .iter()
+                .all(|sh| ((rgb >> sh & 0xff) as i32 - (back >> sh & 0xff) as i32).abs() <= 1);
+            assert!(near, "{rgb:06x} -> {back:06x}");
+        }
+        assert_eq!(rgb_to_hsb(0x000000), (0.0, 0.0, 0.0));
+        assert_eq!(rgb_to_hsb(0x808080).1, 0.0);
+        // Black at any hue and saturation, white too.
+        assert_eq!(hsb_to_rgb(250.0, 80.0, 0.0), 0x000000);
+        assert_eq!(hsb_to_rgb(250.0, 80.0, 100.0), 0xffffff);
     }
 
     #[test]

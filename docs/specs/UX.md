@@ -332,8 +332,10 @@ Everything above landed in one PR (with MOTION.md), with these differences:
   level pushed out until it meets its contrast. The accent keeps its hue and share of the
   gamut in every tone; its fill is the pick, and its text tone moves only as far as 4.5:1
   needs. Settings > Appearance has eight presets (Midnight, the default, Graphite = the old
-  dark theme, Crimson, Forest, Ember, Paper = the old light theme, Sky, Rose) plus a
-  saturation slider and a hue × lightness picker with hex field for each colour. Old
+  dark theme, Crimson, Forest, Ember, Paper = the old light theme, Sky, Rose) plus a picker
+  for each colour: hue, saturation and brightness sliders (saturation and brightness on a
+  gentle curve with more travel near 0) and a hex field. The slider positions are saved, so
+  black or grey keeps its hue. Old
   settings migrate to the same look (`AppearanceSettings::migrate_colours`).
 - **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
   fixed), and the per-page default view setting (C3: each collection keeps its last view, and

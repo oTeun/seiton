@@ -11,7 +11,7 @@ use gpui_base::input::InputState;
 use seiton_store::settings::{AppearanceSettings, ReducedMotion, SurfaceStyle};
 use seiton_ui::input::search_field;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
-use seiton_ui::theme::{Theme, ThemePreset, format_hex, hairline, layout};
+use seiton_ui::theme::{Theme, ThemePreset, hairline, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
 
@@ -76,8 +76,8 @@ impl Shell {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_appearance(cx, |a| {
-                        a.background_color = format_hex(preset.background);
-                        a.accent_color = format_hex(preset.accent);
+                        PickTarget::Background.set_rgb(a, preset.background);
+                        PickTarget::Accent.set_rgb(a, preset.accent);
                     })
                 }))
         };
@@ -336,7 +336,7 @@ impl Shell {
         let colours = Section::new("Colours")
             .keywords(
                 "theme dark light mode tint background colour color picker custom saturation \
-                 vivid grey midnight graphite crimson forest ember paper sky rose",
+                 vivid grey hue brightness hex midnight graphite crimson forest ember paper sky rose",
             )
             .row_el(
                 "Theme presets midnight graphite crimson forest ember paper sky rose",

@@ -324,6 +324,11 @@ Everything above landed in one PR (with MOTION.md), with these differences:
 - **The titlebar search** (N4) opens the command palette rather than its own dropdown. The
   palette is that dropdown: anime and pages first, then "Search AniList for ..." and "Search
   this computer for ...", then commands.
+- **Colours** (added after review): every background tint has a light and a dark version
+  (dark planes take a deep tone of its hue; Grey keeps the neutral greys), there is a Deep red
+  tint, and both the accent and the tint rows end in a Custom swatch with a colour picker
+  (hue × saturation plane, hex field, Dark/Light preview). Only the pick's hue and chroma are
+  used; the theme chooses the lightness per appearance, so contrast holds for any pick.
 - **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
   fixed), and the per-page default view setting (C3: each collection keeps its last view, and
   a new one starts in its default).

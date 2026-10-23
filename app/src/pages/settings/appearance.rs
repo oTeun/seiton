@@ -1,4 +1,4 @@
-//! Settings > Appearance (SET-APP-02, UI-16..19): colour scheme, accent, light tint, surface, UI
+//! Settings > Appearance (SET-APP-02, UI-16..19): colour scheme, accent, background tint, surface, UI
 //! font and size, reduced motion. Every change applies live through
 //! `crate::appearance::update`.
 
@@ -14,7 +14,7 @@ use seiton_store::settings::{
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
-use seiton_ui::theme::{Appearance, Theme, grey, hairline, layout};
+use seiton_ui::theme::{Appearance, Theme, hairline, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
 
@@ -40,7 +40,7 @@ const ACCENTS: [AccentPreset; 7] = [
     AccentPreset::Pink,
 ];
 
-const TINTS: [BackgroundTint; 9] = [
+const TINTS: [BackgroundTint; 10] = [
     BackgroundTint::Paper,
     BackgroundTint::Grey,
     BackgroundTint::Indigo,
@@ -50,6 +50,7 @@ const TINTS: [BackgroundTint; 9] = [
     BackgroundTint::Cyan,
     BackgroundTint::Blue,
     BackgroundTint::Pink,
+    BackgroundTint::Crimson,
 ];
 
 impl Shell {
@@ -212,7 +213,7 @@ impl Shell {
             .flex_row()
             .gap(px(8.0))
             .children(ACCENTS.into_iter().map(|preset| {
-                let color = crate::appearance::accent(preset);
+                let color = crate::appearance::accent(preset, "");
                 let (primary, _) = color.pair(theme.appearance);
                 let selected = preset == current;
                 div()
@@ -238,10 +239,11 @@ impl Shell {
                         this.set_appearance(cx, |a| a.accent = preset);
                     }))
             }))
+            .child(self.custom_swatch(theme, super::color_picker::PickTarget::Accent, cx))
             .into_any_element()
     }
 
-    /// Light-theme paper tones (#138), one swatch each.
+    /// Background tones (#138), one swatch each, drawn in the current appearance's version.
     fn tint_swatches(
         &mut self,
         theme: &Theme,
@@ -253,7 +255,7 @@ impl Shell {
             .flex_row()
             .gap(px(8.0))
             .children(TINTS.into_iter().map(|preset| {
-                let tint = crate::appearance::tint(preset);
+                let tint = crate::appearance::tint(preset, "");
                 let selected = preset == current;
                 div()
                     .id(ElementId::from(SharedString::from(format!(
@@ -277,7 +279,7 @@ impl Shell {
                         div()
                             .size(px(14.0))
                             .rounded_full()
-                            .bg(tint.swatch())
+                            .bg(tint.swatch(theme.appearance))
                             .border_1()
                             .border_color(hairline(0.12)),
                     )
@@ -285,6 +287,7 @@ impl Shell {
                         this.set_appearance(cx, |a| a.background_tint = preset);
                     }))
             }))
+            .child(self.custom_swatch(theme, super::color_picker::PickTarget::Tint, cx))
             .into_any_element()
     }
 
@@ -463,7 +466,7 @@ impl Shell {
         let tints = self.tint_swatches(theme, a.background_tint, cx);
         let font = self.font_picker(theme, &a.font_family, cx);
         let colours = Section::new("Colours")
-            .keywords("dark light mode tint paper background")
+            .keywords("dark light mode tint paper background colour color picker custom red")
             .row_el(
                 format!("Theme light dark system follow (currently {os})"),
                 self.theme_tiles(theme, a.color_scheme, os, cx),
@@ -477,7 +480,7 @@ impl Shell {
             .row(
                 theme,
                 "Background tint",
-                "Paper tone of the light theme.",
+                "Tone of the backgrounds, with a light and a dark version of each.",
                 tints,
             )
             .row(
@@ -555,16 +558,27 @@ impl Shell {
 /// A tiny picture of the app window in light or dark, for the theme tiles. Light shows
 /// the chosen tint (#138).
 fn mini_window(theme: &Theme, dark: bool) -> Div {
+    // The palette the tile pictures, so both tiles show the tint and accent in their own
+    // appearance.
+    let shown = Theme::new(
+        if dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        },
+        theme.accent_color,
+        theme.surface_style,
+        theme.tint,
+    );
     let (sidebar, main, line, title) = if dark {
-        (grey(0x1b), grey(0x07), grey(0x2a), grey(0xdd))
+        (
+            shown.surface_overlay,
+            shown.bg,
+            shown.surface_raised,
+            shown.text,
+        )
     } else {
-        let light = Theme::new(
-            Appearance::Light,
-            theme.accent_color,
-            theme.surface_style,
-            theme.tint,
-        );
-        (light.surface, light.bg, light.surface_raised, light.text)
+        (shown.surface, shown.bg, shown.surface_raised, shown.text)
     };
     let bar = |w: f32, c: gpui::Hsla| div().h(px(4.0)).w(gpui::relative(w)).rounded(px(2.0)).bg(c);
     div()
@@ -583,7 +597,7 @@ fn mini_window(theme: &Theme, dark: bool) -> Div {
                 .gap(px(6.0))
                 .child(bar(0.5, title))
                 .child(bar(0.8, line))
-                .child(bar(0.3, theme.accent))
+                .child(bar(0.3, shown.accent))
                 .child(bar(0.65, line)),
         )
 }

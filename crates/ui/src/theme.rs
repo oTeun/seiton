@@ -131,6 +131,9 @@ pub enum AccentColor {
     Cyan,
     Blue,
     Pink,
+    /// A colour from the picker (`0xRRGGBB`). Only its hue and chroma are kept: the
+    /// lightness of each tone is chosen so it keeps its contrast in both appearances.
+    Custom(u32),
 }
 
 impl AccentColor {
@@ -153,6 +156,7 @@ impl AccentColor {
             Self::Cyan => "Cyan",
             Self::Blue => "Blue",
             Self::Pink => "Pink",
+            Self::Custom(_) => "Custom",
         }
     }
 
@@ -173,6 +177,9 @@ impl AccentColor {
     ///   Light mode needs fills that stand off a pale page, so there `fill` is the deep
     ///   `text` tone with white text.
     pub fn tones(self, appearance: Appearance) -> AccentTones {
+        if let Self::Custom(rgb) = self {
+            return custom_accent_tones(rgb, appearance);
+        }
         let ([dark, strong, light], dark_ink) = self.authored();
         let c = |(l, c, h): Lch| oklch(l, c, h);
         let white = neutral(0.985);
@@ -236,6 +243,8 @@ impl AccentColor {
                 false,
                 (0.51, 0.195, 352.0),
             ),
+            // Derived in `custom_accent_tones`; never reached.
+            Self::Custom(_) => return Self::Zeron.authored(),
         };
         ([dark, strong, light], dark_ink)
     }
@@ -243,6 +252,63 @@ impl AccentColor {
 
 /// An oklch triple (L 0..1, C, H degrees).
 type Lch = (f32, f32, f32);
+
+/// Contrast the derived custom tones aim for: WCAG's 4.5:1 with a little room, measured
+/// against reference planes a touch harder than the real ones (tinted planes vary slightly).
+const CUSTOM_CONTRAST: f32 = 4.8;
+
+/// Tones of a picked accent: its hue and (gamut-limited) chroma at lightnesses searched to
+/// keep the same contrast targets the presets meet (see [`AccentColor::tones`]).
+fn custom_accent_tones(rgb: u32, appearance: Appearance) -> AccentTones {
+    let (_, picked, h) = rgb_to_oklch(rgb);
+    let tone = |l: f32| oklch(l, picked.min(max_chroma(l, h)), h);
+    // The first lightness in `range` (walked in 0.01 steps) where `ok` holds.
+    let search = |from: f32, to: f32, ok: &dyn Fn(Hsla) -> bool| {
+        let steps = ((to - from).abs() / 0.01).round() as i32;
+        let dir = (to - from).signum();
+        (0..=steps)
+            .map(|i| tone(from + dir * 0.01 * i as f32))
+            .find(|&c| ok(c))
+            .unwrap_or_else(|| tone(to))
+    };
+    let white = neutral(0.985);
+    match appearance {
+        Appearance::Dark => {
+            let plane = neutral(0.20);
+            let text = search(0.70, 0.95, &|c| contrast(c, plane) >= CUSTOM_CONTRAST);
+            // Hues whose vivid tones are light (yellows, greens) get a bright fill with dark
+            // text, like the presets; the rest a deeper fill with white text.
+            let bright = picked > 0.03 && max_chroma(0.56, h) < 0.6 * max_chroma(0.75, h);
+            if bright {
+                let ink = neutral(0.18);
+                let fill = search(0.72, 0.95, &|c| contrast(c, ink) >= CUSTOM_CONTRAST);
+                AccentTones {
+                    text,
+                    fill,
+                    on_fill: ink,
+                }
+            } else {
+                let fill = search(0.58, 0.30, &|c| contrast(white, c) >= CUSTOM_CONTRAST);
+                AccentTones {
+                    text,
+                    fill,
+                    on_fill: white,
+                }
+            }
+        }
+        Appearance::Light => {
+            let plane = neutral(0.88);
+            let tone = search(0.52, 0.25, &|c| {
+                contrast(c, plane) >= CUSTOM_CONTRAST && contrast(white, c) >= CUSTOM_CONTRAST
+            });
+            AccentTones {
+                text: tone,
+                fill: tone,
+                on_fill: white,
+            }
+        }
+    }
+}
 
 /// An accent's tones for one appearance (see [`AccentColor::tones`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -260,8 +326,8 @@ pub enum Surface {
     Opaque,
 }
 
-/// Paper tone of the light theme (#138): a low-chroma hue the light neutrals are mixed
-/// with. Dark mode ignores it.
+/// Background tone (#138): a low-chroma hue the neutrals are mixed with. Every tint has a
+/// light version (a paper tone) and a dark version (a deep tone of the same hue).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum Tint {
     /// Warm cream.
@@ -276,10 +342,15 @@ pub enum Tint {
     Cyan,
     Blue,
     Pink,
+    /// Rose paper in light, a deep dark red in dark.
+    Crimson,
+    /// A colour from the picker (`0xRRGGBB`): its hue, and chroma in proportion to its own.
+    Custom(u32),
 }
 
 impl Tint {
-    pub const ALL: [Self; 9] = [
+    /// The presets (everything but [`Tint::Custom`]).
+    pub const ALL: [Self; 10] = [
         Self::Paper,
         Self::Grey,
         Self::Indigo,
@@ -289,6 +360,7 @@ impl Tint {
         Self::Cyan,
         Self::Blue,
         Self::Pink,
+        Self::Crimson,
     ];
 
     pub fn label(self) -> &'static str {
@@ -302,35 +374,69 @@ impl Tint {
             Self::Cyan => "Cyan",
             Self::Blue => "Blue",
             Self::Pink => "Pink",
+            Self::Crimson => "Deep red",
+            Self::Custom(_) => "Custom",
         }
     }
 
-    /// (hue degrees, chroma of the content card). Amber needs more chroma than the
-    /// others to read as butter rather than Paper's cream.
-    fn hue_chroma(self) -> (f32, f32) {
+    /// (hue degrees, chroma of the light content card, chroma of the dark planes). Amber
+    /// needs more light chroma than the others to read as butter rather than Paper's cream;
+    /// Deep red carries the most in dark, where it is the point of the tint.
+    fn hue_chroma(self) -> (f32, f32, f32) {
         match self {
-            Self::Paper => (80.0, 0.014),
-            Self::Grey => (0.0, 0.0),
-            Self::Indigo => (277.0, 0.016),
-            Self::Orange => (48.0, 0.018),
-            Self::Amber => (88.0, 0.026),
-            Self::Green => (150.0, 0.016),
-            Self::Cyan => (212.0, 0.014),
-            Self::Blue => (255.0, 0.016),
-            Self::Pink => (352.0, 0.016),
+            Self::Paper => (80.0, 0.014, 0.008),
+            Self::Grey => (0.0, 0.0, 0.0),
+            Self::Indigo => (277.0, 0.016, 0.022),
+            Self::Orange => (48.0, 0.018, 0.016),
+            Self::Amber => (88.0, 0.026, 0.016),
+            Self::Green => (150.0, 0.016, 0.016),
+            Self::Cyan => (212.0, 0.014, 0.016),
+            Self::Blue => (255.0, 0.016, 0.022),
+            Self::Pink => (352.0, 0.016, 0.02),
+            Self::Crimson => (20.0, 0.018, 0.045),
+            Self::Custom(rgb) => {
+                let (_, c, h) = rgb_to_oklch(rgb);
+                (h, (c * 0.15).min(0.035), (c * 0.4).min(0.06))
+            }
         }
+    }
+
+    /// No hue at all: dark keeps its exact neutral greys.
+    fn is_neutral(self) -> bool {
+        self.hue_chroma().2 <= 0.0
     }
 
     /// A light-theme neutral at oklch lightness `l`, carrying `chroma_scale` times the
     /// tint's chroma (the shell takes a little more, text a little less).
     pub fn tone(self, l: f32, chroma_scale: f32) -> Hsla {
-        let (h, c) = self.hue_chroma();
+        let (h, c, _) = self.hue_chroma();
         oklch(l, c * chroma_scale, h)
     }
 
-    /// The tint at swatch strength, for the settings picker.
-    pub fn swatch(self) -> Hsla {
-        self.tone(0.86, 3.0)
+    /// A dark-theme plane at oklch lightness `l` in the tint's hue, its chroma kept inside
+    /// the sRGB gamut (deep tones hold little).
+    pub fn dark_tone(self, l: f32, chroma_scale: f32) -> Hsla {
+        let (h, _, c) = self.hue_chroma();
+        oklch(l, (c * chroma_scale).min(max_chroma(l, h) * 0.9), h)
+    }
+
+    /// The dark plane that replaces the neutral `grey(value)`; Grey keeps the grey exactly.
+    fn dark_grey(self, value: u8) -> Hsla {
+        if self.is_neutral() {
+            grey(value)
+        } else {
+            let v = u32::from(value);
+            self.dark_tone(rgb_to_oklch(v << 16 | v << 8 | v).0, 1.0)
+        }
+    }
+
+    /// The tint at swatch strength in `appearance`, for the settings picker.
+    pub fn swatch(self, appearance: Appearance) -> Hsla {
+        match appearance {
+            Appearance::Light => self.tone(0.86, 3.0),
+            Appearance::Dark if self.is_neutral() => neutral(0.32),
+            Appearance::Dark => self.dark_tone(0.30, 2.5),
+        }
     }
 }
 
@@ -452,8 +558,7 @@ impl Theme {
         )
     }
 
-    /// Build the palette for an appearance, accent, surface preference and (light-only)
-    /// tint.
+    /// Build the palette for an appearance, accent, surface preference and background tint.
     pub fn new(
         appearance: Appearance,
         accent_color: AccentColor,
@@ -471,13 +576,14 @@ impl Theme {
                 accent_color,
                 surface_style,
                 tint,
-                bg: grey(6),
-                surface: grey(13),
-                surface_raised: neutral(0.235),
-                surface_raised_hover: neutral(0.29),
-                surface_card: grey(14),
-                surface_dialog: grey(16),
-                surface_overlay: grey(22),
+                // The planes take the tint's dark tone; Grey keeps the exact neutrals.
+                bg: tint.dark_grey(6),
+                surface: tint.dark_grey(13),
+                surface_raised: tint.dark_tone(0.235, 1.0),
+                surface_raised_hover: tint.dark_tone(0.29, 1.0),
+                surface_card: tint.dark_grey(14),
+                surface_dialog: tint.dark_grey(16),
+                surface_overlay: tint.dark_grey(22),
                 element_hover: hsla(0.0, 0.0, 0.92, 0.11),
                 element_active: hsla(0.0, 0.0, 0.92, 0.16),
                 border: hsla(0.0, 0.0, 1.0, 0.08),
@@ -834,6 +940,85 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
     [channel(h + 1.0 / 3.0), channel(h), channel(h - 1.0 / 3.0)]
 }
 
+/// `0xRRGGBB` as oklch (L 0..1, C, H degrees); the inverse of [`oklch`].
+pub fn rgb_to_oklch(rgb: u32) -> Lch {
+    let channel = |shift: u32| {
+        let v = ((rgb >> shift) & 0xff) as f32 / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (channel(16), channel(8), channel(0));
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    let ok_l = 0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s;
+    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+    let bb = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+    let c = a.hypot(bb);
+    let h = if c < 1e-4 {
+        0.0
+    } else {
+        bb.atan2(a).to_degrees().rem_euclid(360.0)
+    };
+    (ok_l, c, h)
+}
+
+/// `0xRRGGBB` of a colour (alpha ignored).
+pub fn hsla_to_rgb24(c: Hsla) -> u32 {
+    let [r, g, b] = hsl_to_rgb(c.h, c.s, c.l);
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    byte(r) << 16 | byte(g) << 8 | byte(b)
+}
+
+/// `0xRRGGBB` as an opaque colour.
+pub fn rgb24(rgb: u32) -> Hsla {
+    gpui::Rgba {
+        r: ((rgb >> 16) & 0xff) as f32 / 255.0,
+        g: ((rgb >> 8) & 0xff) as f32 / 255.0,
+        b: (rgb & 0xff) as f32 / 255.0,
+        a: 1.0,
+    }
+    .into()
+}
+
+/// `#rrggbb` (or `rrggbb`, or the `#rgb` short form) as `0xRRGGBB`.
+pub fn parse_hex(text: &str) -> Option<u32> {
+    let hex = text.trim().trim_start_matches('#');
+    let full = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 => hex.to_string(),
+        _ => return None,
+    };
+    u32::from_str_radix(&full, 16).ok()
+}
+
+/// `0xRRGGBB` as `#rrggbb`.
+pub fn format_hex(rgb: u32) -> String {
+    format!("#{:06x}", rgb & 0xff_ffff)
+}
+
+/// The most chroma hue `h` holds at lightness `l` inside the sRGB gamut.
+pub fn max_chroma(l: f32, h: f32) -> f32 {
+    let inside = |c: f32| {
+        oklch_to_linear(l, c, h)
+            .iter()
+            .all(|v| (-1e-4..=1.0 + 1e-4).contains(v))
+    };
+    let (mut lo, mut hi) = (0.0_f32, 0.4_f32);
+    for _ in 0..20 {
+        let mid = (lo + hi) / 2.0;
+        if inside(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 /// Björn Ottosson's OKLab to sRGB (the matrices CSS Color 4 uses), gamut-clamped.
 fn oklch_to_srgb(l: f32, c: f32, h_deg: f32) -> [f32; 3] {
     oklch_to_linear(l, c, h_deg).map(gamma_encode)
@@ -919,16 +1104,31 @@ mod tests {
         assert!(c.s > 0.7);
     }
 
-    /// Every appearance, accent and tint combination.
+    /// Picker colours the palette must survive: the hue wheel at full strength, the
+    /// extremes, greys and a few deep and pale picks.
+    const PICKS: [u32; 16] = [
+        0xff0000, 0xff8000, 0xffff00, 0x80ff00, 0x00ff00, 0x00ffff, 0x0080ff, 0x0000ff, 0x8000ff,
+        0xff00ff, 0xffffff, 0x000000, 0x808080, 0x3a0a10, 0xf5d000, 0xd8e8ff,
+    ];
+
+    fn accents() -> impl Iterator<Item = AccentColor> + Clone {
+        AccentColor::ALL
+            .into_iter()
+            .chain(PICKS.into_iter().map(AccentColor::Custom))
+    }
+
+    fn tints() -> impl Iterator<Item = Tint> + Clone {
+        Tint::ALL
+            .into_iter()
+            .chain(PICKS.into_iter().map(Tint::Custom))
+    }
+
+    /// Every appearance, accent and tint combination, custom picks included.
     fn all_themes(surface: Surface) -> impl Iterator<Item = Theme> {
         [Appearance::Dark, Appearance::Light]
             .into_iter()
-            .flat_map(|a| AccentColor::ALL.into_iter().map(move |c| (a, c)))
-            .flat_map(move |(a, c)| {
-                Tint::ALL
-                    .into_iter()
-                    .map(move |t| Theme::new(a, c, surface, t))
-            })
+            .flat_map(|a| accents().map(move |c| (a, c)))
+            .flat_map(move |(a, c)| tints().map(move |t| Theme::new(a, c, surface, t)))
     }
 
     #[test]
@@ -998,7 +1198,7 @@ mod tests {
     #[test]
     fn light_has_no_pure_white_surface() {
         // #138: the light theme was too bright.
-        for tint in Tint::ALL {
+        for tint in tints() {
             let t = Theme::new(Appearance::Light, AccentColor::Zeron, Surface::Opaque, tint);
             for (name, c) in [
                 ("bg", t.bg),
@@ -1016,26 +1216,80 @@ mod tests {
     }
 
     #[test]
-    fn tints_are_distinct_and_dark_ignores_them() {
-        let dark = |tint| Theme::new(Appearance::Dark, AccentColor::Zeron, Surface::Frosted, tint);
-        assert_eq!(dark(Tint::Paper).bg, dark(Tint::Blue).bg);
-        assert!(Theme::light().bg.s > 0.0, "paper is not grey");
-        let bgs: Vec<Hsla> = Tint::ALL
-            .iter()
-            .map(|&tint| {
-                Theme::new(
-                    Appearance::Light,
-                    AccentColor::Zeron,
-                    Surface::Frosted,
-                    tint,
-                )
-                .bg
-            })
-            .collect();
-        for (i, a) in bgs.iter().enumerate() {
-            for b in &bgs[i + 1..] {
-                assert_ne!(a, b, "tints are distinct");
+    fn tints_are_distinct_in_both_appearances() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let bgs: Vec<Hsla> = Tint::ALL
+                .iter()
+                .map(|&tint| Theme::new(appearance, AccentColor::Zeron, Surface::Frosted, tint).bg)
+                .collect();
+            for (i, a) in bgs.iter().enumerate() {
+                for b in &bgs[i + 1..] {
+                    assert_ne!(a, b, "{appearance:?} tints are distinct");
+                }
             }
+        }
+        assert!(Theme::light().bg.s > 0.0, "paper is not grey");
+    }
+
+    #[test]
+    fn grey_keeps_the_neutral_dark_and_deep_red_is_red() {
+        let dark = |tint| Theme::new(Appearance::Dark, AccentColor::Zeron, Surface::Frosted, tint);
+        let grey_dark = dark(Tint::Grey);
+        assert_eq!((grey_dark.bg, grey_dark.surface), (grey(6), grey(13)));
+        let red = dark(Tint::Crimson);
+        let (l, c, h) = rgb_to_oklch(hsla_to_rgb24(red.surface));
+        assert!(c > 0.02 && !(40.0..=340.0).contains(&h), "{l} {c} {h}");
+        // Still a deep plane: the dark planes keep their lightness ladder.
+        assert!(red.bg.l < red.surface.l && red.surface.l < red.surface_overlay.l);
+    }
+
+    #[test]
+    fn custom_tint_follows_the_picked_hue() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let t = Theme::new(
+                appearance,
+                AccentColor::Zeron,
+                Surface::Opaque,
+                Tint::Custom(0x2060ff),
+            );
+            let (_, c, h) = rgb_to_oklch(hsla_to_rgb24(t.surface));
+            assert!(
+                c > 0.005 && (240.0..=280.0).contains(&h),
+                "{appearance:?} {c} {h}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_accent_keeps_its_hue() {
+        for pick in [0xff0000, 0x00b050, 0x2060ff, 0xc040ff, 0xf5d000] {
+            let (_, _, want) = rgb_to_oklch(pick);
+            for appearance in [Appearance::Dark, Appearance::Light] {
+                let tones = AccentColor::Custom(pick).tones(appearance);
+                for tone in [tones.text, tones.fill] {
+                    let (_, _, h) = rgb_to_oklch(hsla_to_rgb24(tone));
+                    let d = (h - want).abs();
+                    assert!(
+                        d.min(360.0 - d) < 12.0,
+                        "{pick:06x} {appearance:?} {h} vs {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hex_and_oklch_round_trip() {
+        assert_eq!(parse_hex("#3A0A10"), Some(0x3a0a10));
+        assert_eq!(parse_hex("f00"), Some(0xff0000));
+        assert_eq!(parse_hex(" #abcdef "), Some(0xabcdef));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("zzzzzz"), None);
+        assert_eq!(format_hex(0x0a0b0c), "#0a0b0c");
+        for rgb in PICKS {
+            let (l, c, h) = rgb_to_oklch(rgb);
+            assert_eq!(hsla_to_rgb24(oklch(l, c, h)), rgb, "{rgb:06x}");
+            assert_eq!(hsla_to_rgb24(rgb24(rgb)), rgb);
         }
     }
 

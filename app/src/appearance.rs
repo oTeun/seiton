@@ -1,5 +1,6 @@
 //! Appearance preferences applied live (UI-16..19, SET-APP-02): colour scheme
-//! (System/Light/Dark), accent preset, light-theme tint, frosted/opaque surfaces, UI font and base size,
+//! (System/Light/Dark), accent (preset or picked), background tint (light and dark),
+//! frosted/opaque surfaces, UI font and base size,
 //! and reduced motion (System/On/Off, paused while the window is in the background).
 //!
 //! The persisted choice lives in `settings.appearance`; this module keeps a global with
@@ -11,7 +12,7 @@ use seiton_store::settings::{
     AccentPreset, AppearanceSettings, BackgroundTint, ColorScheme, ReducedMotion, SurfaceStyle,
 };
 use seiton_ui::motion::{ReduceMotion, resolve_reduced_motion};
-use seiton_ui::theme::{AccentColor, Appearance, Surface, Theme, Tint};
+use seiton_ui::theme::{AccentColor, Appearance, Surface, Theme, Tint, parse_hex};
 use seiton_ui::typography::Typography;
 
 use crate::state::AppState;
@@ -25,7 +26,9 @@ pub fn resolve(scheme: ColorScheme, system: Appearance) -> Appearance {
     }
 }
 
-pub fn accent(preset: AccentPreset) -> AccentColor {
+/// The accent for a preset; `custom` (`#rrggbb`) is the picked colour, used by
+/// [`AccentPreset::Custom`] (indigo if it does not parse).
+pub fn accent(preset: AccentPreset, custom: &str) -> AccentColor {
     match preset {
         AccentPreset::Zeron => AccentColor::Zeron,
         AccentPreset::Orange => AccentColor::Orange,
@@ -34,10 +37,12 @@ pub fn accent(preset: AccentPreset) -> AccentColor {
         AccentPreset::Cyan => AccentColor::Cyan,
         AccentPreset::Blue => AccentColor::Blue,
         AccentPreset::Pink => AccentColor::Pink,
+        AccentPreset::Custom => parse_hex(custom).map_or(AccentColor::Zeron, AccentColor::Custom),
     }
 }
 
-pub fn tint(tint: BackgroundTint) -> Tint {
+/// The theme tint for a preset; `custom` as in [`accent`] (Paper if it does not parse).
+pub fn tint(tint: BackgroundTint, custom: &str) -> Tint {
     match tint {
         BackgroundTint::Paper => Tint::Paper,
         BackgroundTint::Grey => Tint::Grey,
@@ -48,6 +53,8 @@ pub fn tint(tint: BackgroundTint) -> Tint {
         BackgroundTint::Cyan => Tint::Cyan,
         BackgroundTint::Blue => Tint::Blue,
         BackgroundTint::Pink => Tint::Pink,
+        BackgroundTint::Crimson => Tint::Crimson,
+        BackgroundTint::Custom => parse_hex(custom).map_or(Tint::Paper, Tint::Custom),
     }
 }
 
@@ -142,9 +149,26 @@ pub fn window_activation_changed(active: bool, cx: &mut App) {
 
 /// Change the persisted preferences, save `settings.json` and apply live.
 pub fn update(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppearanceSettings)) {
+    change(state, cx, true, f);
+}
+
+/// Like [`update`] without writing `settings.json`: for a colour being dragged in the picker,
+/// which saves once on release.
+pub fn preview(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppearanceSettings)) {
+    change(state, cx, false, f);
+}
+
+fn change(
+    state: &Entity<AppState>,
+    cx: &mut App,
+    save: bool,
+    f: impl FnOnce(&mut AppearanceSettings),
+) {
     let prefs = state.update(cx, |s, cx| {
         f(&mut s.settings.appearance);
-        s.save_settings();
+        if save {
+            s.save_settings();
+        }
         cx.notify();
         s.settings.appearance.clone()
     });
@@ -165,9 +189,9 @@ fn apply(cx: &mut App) {
     };
     let wanted = (
         resolve(state.prefs.color_scheme, state.system),
-        accent(state.prefs.accent),
+        accent(state.prefs.accent, &state.prefs.accent_custom),
         surface(state.prefs.surface),
-        tint(state.prefs.background_tint),
+        tint(state.prefs.background_tint, &state.prefs.tint_custom),
     );
     let typography = Typography::new(&state.prefs.font_family, f32::from(state.prefs.font_size()));
     let mut changed = false;
@@ -247,8 +271,13 @@ mod tests {
             AccentPreset::Blue,
             AccentPreset::Pink,
         ];
-        let mapped: Vec<AccentColor> = presets.iter().map(|p| accent(*p)).collect();
+        let mapped: Vec<AccentColor> = presets.iter().map(|p| accent(*p, "")).collect();
         assert_eq!(mapped, AccentColor::ALL);
+        assert_eq!(
+            accent(AccentPreset::Custom, "#123456"),
+            AccentColor::Custom(0x123456)
+        );
+        assert_eq!(accent(AccentPreset::Custom, "nope"), AccentColor::Zeron);
     }
 
     #[test]
@@ -263,9 +292,15 @@ mod tests {
             BackgroundTint::Cyan,
             BackgroundTint::Blue,
             BackgroundTint::Pink,
+            BackgroundTint::Crimson,
         ];
-        let mapped: Vec<Tint> = tints.iter().map(|t| tint(*t)).collect();
+        let mapped: Vec<Tint> = tints.iter().map(|t| tint(*t, "")).collect();
         assert_eq!(mapped, Tint::ALL);
-        assert_eq!(tint(BackgroundTint::default()), Tint::default());
+        assert_eq!(tint(BackgroundTint::default(), ""), Tint::default());
+        assert_eq!(
+            tint(BackgroundTint::Custom, "#3a0a10"),
+            Tint::Custom(0x3a0a10)
+        );
+        assert_eq!(tint(BackgroundTint::Custom, ""), Tint::Paper);
     }
 }

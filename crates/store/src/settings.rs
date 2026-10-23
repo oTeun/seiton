@@ -371,9 +371,11 @@ pub enum AccentPreset {
     Cyan,
     Blue,
     Pink,
+    /// [`AppearanceSettings::accent_custom`], from the colour picker.
+    Custom,
 }
 
-/// Paper tone of the light theme (#138); dark mode ignores it.
+/// Background tone (#138), with a light and a dark version of each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundTint {
@@ -388,6 +390,10 @@ pub enum BackgroundTint {
     Cyan,
     Blue,
     Pink,
+    /// Deep dark red in dark, rose paper in light.
+    Crimson,
+    /// [`AppearanceSettings::tint_custom`], from the colour picker.
+    Custom,
 }
 
 /// Window and popover material (UI-17).
@@ -415,8 +421,12 @@ pub enum ReducedMotion {
 pub struct AppearanceSettings {
     pub color_scheme: ColorScheme,
     pub accent: AccentPreset,
-    /// Light-theme paper tone (#138).
+    /// The picked accent as `#rrggbb`, used when `accent` is `Custom`.
+    pub accent_custom: String,
+    /// Background tone (#138), applied in light and dark.
     pub background_tint: BackgroundTint,
+    /// The picked tint as `#rrggbb`, used when `background_tint` is `Custom`.
+    pub tint_custom: String,
     pub surface: SurfaceStyle,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
@@ -438,7 +448,9 @@ impl Default for AppearanceSettings {
         Self {
             color_scheme: ColorScheme::Dark,
             accent: AccentPreset::Zeron,
+            accent_custom: "#e0457b".to_owned(),
             background_tint: BackgroundTint::Paper,
+            tint_custom: "#2f6f8f".to_owned(),
             surface: SurfaceStyle::Frosted,
             font_family: String::new(),
             font_size: 16,
@@ -805,6 +817,19 @@ mod appearance_tests {
         assert_eq!(s.appearance.color_scheme, ColorScheme::Dark);
         assert_eq!(s.appearance.background_tint, BackgroundTint::Paper);
         assert!(s.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn custom_colours_round_trip() {
+        let mut s = Settings::default();
+        s.appearance.accent = AccentPreset::Custom;
+        s.appearance.accent_custom = "#123456".to_owned();
+        s.appearance.background_tint = BackgroundTint::Crimson;
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"accent\":\"custom\""));
+        assert!(json.contains("\"background_tint\":\"crimson\""));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.appearance, s.appearance);
     }
 
     #[test]

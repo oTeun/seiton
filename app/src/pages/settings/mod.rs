@@ -5,6 +5,7 @@
 mod about;
 mod account;
 mod appearance;
+mod color_picker;
 mod fields;
 mod general;
 mod kit;
@@ -34,6 +35,7 @@ use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use appearance::FontPicker;
+pub(crate) use color_picker::ColorPicker;
 pub(crate) use fields::{bind, bind_text_area};
 use kit::{Section, matches, search_words};
 pub(crate) use kit::{segmented, setting_row, settings_card};

@@ -528,15 +528,9 @@ pub const INK_FILL_SCALE: f32 = 1.0;
 pub const INK_HAIRLINE_SCALE: f32 = 1.35;
 
 impl Theme {
-    /// Window translucency over the blurred backdrop: Windows/macOS 0.80 (glass),
-    /// Linux opaque because compositor blur is not guaranteed.
-    pub const GLASS_ALPHA: f32 = if cfg!(any(target_os = "macos", target_os = "windows")) {
-        Self::BLURRED_GLASS_ALPHA
-    } else {
-        1.0
-    };
-
-    const BLURRED_GLASS_ALPHA: f32 = 0.80;
+    /// Base coverage of the window glass over the blurred desktop, before
+    /// [`Theme::see_through`].
+    const BASE_GLASS_ALPHA: f32 = 0.80;
 
     /// Zeron Dark with the default indigo accent and frost.
     pub fn dark() -> Self {
@@ -637,7 +631,8 @@ impl Theme {
                     input_bg: paper(0.945),
                     band: band_for(appearance),
                     text: ink(0.25),
-                    text_muted: ink(0.44),
+                    // Dark enough to hold 4.5:1 on the frosted card over a black desktop.
+                    text_muted: ink(0.41),
                     text_faint: ink(0.50),
                     text_dim: ink(0.48),
                     solid: ink(0.25),
@@ -693,7 +688,7 @@ impl Theme {
     pub fn glass(&self) -> Hsla {
         match self.surface_style {
             Surface::Opaque => self.surface,
-            Surface::Frosted => self.surface.opacity(Self::GLASS_ALPHA),
+            Surface::Frosted => self.surface.opacity(self.glass_alpha()),
         }
     }
 
@@ -704,6 +699,39 @@ impl Theme {
             Surface::Opaque => self.bg,
             Surface::Frosted => self.bg.opacity(self.panel_alpha()),
         }
+    }
+
+    /// Window translucency over the blurred backdrop: glass on Windows/macOS, opaque on
+    /// Linux because compositor blur is not guaranteed.
+    fn glass_alpha(&self) -> f32 {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            self.blurred_glass_alpha()
+        } else {
+            1.0
+        }
+    }
+
+    fn blurred_glass_alpha(&self) -> f32 {
+        self.frost_alpha(Self::BASE_GLASS_ALPHA)
+    }
+
+    /// How much more of the backdrop every frosted layer lets through than its base
+    /// alpha says. Light would want more (a wash over near-white reads fainter than over
+    /// near-black), but past ~1.55 the shell over a white desktop gets whiter than the
+    /// content card.
+    fn see_through(&self) -> f32 {
+        match self.appearance {
+            Appearance::Dark => 1.5,
+            Appearance::Light => 1.5,
+        }
+    }
+
+    /// Coverage of a frosted layer lying directly on a backdrop (desktop or blurred
+    /// page): its transparency `1 - base` scaled by [`Theme::see_through`]. Layers
+    /// stacked on another frosted layer (the content panel) keep their own alpha and
+    /// inherit the extra see-through from the layer below.
+    fn frost_alpha(&self, base: f32) -> f32 {
+        (1.0 - (1.0 - base) * self.see_through()).clamp(0.0, 1.0)
     }
 
     /// Content-panel translucency over the shell glass where the window is blurred
@@ -751,9 +779,9 @@ impl Theme {
     /// Fill of a floating card (popover, menu, dialog, tooltip).
     pub fn float_bg(&self) -> Hsla {
         match (self.is_frost(), self.appearance) {
-            (true, Appearance::Dark) => self.bg.opacity(0.55),
+            (true, Appearance::Dark) => self.bg.opacity(self.frost_alpha(0.55)),
             // Light frost keeps more coverage so menu text stays legible over posters.
-            (true, Appearance::Light) => self.surface_overlay.opacity(0.72),
+            (true, Appearance::Light) => self.surface_overlay.opacity(self.frost_alpha(0.72)),
             (false, _) => self.surface_overlay,
         }
     }
@@ -1383,7 +1411,7 @@ mod tests {
         let lum = |c: Hsla| contrast(c, black);
         for t in all_themes(Surface::Frosted) {
             for desktop in [black, hsla(0.0, 0.0, 1.0, 1.0)] {
-                let shell = over(t.surface.opacity(Theme::BLURRED_GLASS_ALPHA), desktop);
+                let shell = over(t.surface.opacity(t.blurred_glass_alpha()), desktop);
                 let card = over(t.bg.opacity(t.blurred_panel_alpha()), shell);
                 let id = format!(
                     "{:?} {:?} {:?} over {}",

@@ -1,5 +1,5 @@
-//! seiton-torrent: torrent feeds, Taiga's filter workflow with automatic downloads, Seanime's
-//! auto-downloader (being merged into filters, #165) and
+//! seiton-torrent: torrent feeds, Taiga's filter workflow with automatic downloads and
+//! per-anime Torrent preferences (#165, which replaced Seanime's auto-downloader) and
 //! BitTorrent client integration (TOR-01..15, SET-TOR-01..03, SET-ADV-02 torrent part,
 //! MEDIA-13, DATA-07 torrent part). Spec: `docs/specs/TORRENTS.md`.
 //!
@@ -17,8 +17,8 @@
 //! ```
 //!
 //! Wiring the app must do: `set_online` on `SyncEvent::Connectivity`, `list_changed` after
-//! list edits/pulls, `set_library_availability(index.available per anime)` after indexing and
-//! `library_scanned()` after a scan, `set_config` when the title language or user changes.
+//! list edits/pulls, `set_library_availability(index.available per anime)` after indexing,
+//! `set_config` when the title language or user changes.
 //!
 //! # Public API for the UI
 //!
@@ -31,10 +31,9 @@
 //!   Row helpers: [`examine::display_title`], [`examine::display_group`],
 //!   [`examine::episode_text`], [`examine::video_text`], [`util::format_size`],
 //!   [`util::format_local`].
-//! * Filters (TOR-03/04, SET-TOR-03): `filters`, `set_filters` (settings OK), `reset_filters`,
-//!   `fansub_groups`, `set_fansub_filter`; [`filter`] holds the types, labels, operator lists
-//!   per element ([`filter::Element::operators`]) and [`filter::presets`] for the wizard;
-//!   [`filter_io`] exports Seiton XML, Seiton JSON and the share string (no import, #153).
+//! * Filters (TOR-03/04, SET-TOR-03): `filters`, `set_filters` (settings OK), `reset_filters`;
+//!   [`filter`] holds the types, labels, operator lists
+//!   per element ([`filter::Element::operators`]) and [`filter::presets`] for the wizard.
 //! * Archive (16): `archive`, `archive_remove`, `archive_clear`.
 //! * Downloads (14): `downloads` ([`download::DownloadRequest`] rows), `retry_download`,
 //!   `cancel_download`, `remove_download`. Client transfers (15.4): `transfers`,
@@ -51,9 +50,10 @@
 //!   `skip_waiting` (wait for a better release), `last_check` ([`automatic::CheckSummary`]),
 //!   event `AutomaticChanged`; [`automatic::reason_label`] gives an item's skip reason from
 //!   [`model::Decision`].
-//! * Auto-downloader (13, being replaced by automatic downloads): `rules`/`save_rule`/`delete_rule`/`remove_finished_rules`,
-//!   `profiles`/`save_profile`/`delete_profile`, `autodl_items`/`download_autodl_item`/
-//!   `remove_autodl_item`, `run_autodl_now`, `simulate(rule_id)`.
+//! * Torrent preferences (8.12, #165): `torrent_prefs(id)` ([`prefs::PrefsInFilters`]) and
+//!   `set_torrent_prefs(id, prefs)` keep one anime's group, resolution, words and "Download new
+//!   episodes" choice as its "[Show]" filter. `rules_notice` / `dismiss_rules_notice`: the
+//!   one-time notice after the auto-downloader's rules were converted (13).
 //! * Settings (11): `settings`/`set_settings` ([`settings::TorrentSettings`], persisted in the
 //!   store's `kv`), `sources`/`save_source`/`delete_source` ([`feed::builtin_sources`],
 //!   [`feed::SUBSPLEASE_PRESETS`]), `test_feed(url)`, `test_client(kind)`,
@@ -65,8 +65,8 @@
 //!
 //! Pure: [`model`], [`feed`] (RSS + per-source extraction), [`magnet`] (hashes, bencode),
 //! [`examine`] (identification with `seiton-matching`, categories, filter passes),
-//! [`filter`], [`filter_io`], [`format`] (Taiga's `%var%`/`$func()` engine), [`search`],
-//! [`autodl`], [`automatic`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
+//! [`filter`], [`format`] (Taiga's `%var%`/`$func()` engine), [`search`],
+//! [`automatic`], [`prefs`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
 //! own migration counter), [`net`] (HTTP transport, launcher), [`clients`] (qBittorrent,
 //! Transmission), [`lookup`] (store -> anime views/identifier), [`service`].
 //!
@@ -84,7 +84,7 @@
 //!   mapping of the target only, no relation trees) and also skips files habari types as
 //!   OP/ED/PV..., which Seanime's NC patterns miss ("ED1").
 //! * Long jobs run one at a time on the service loop. A manual check or a feed search
-//!   preempts a running automatic check or auto-downloader run (2.3; the run starts over
+//!   preempts a running automatic check (2.3; the check starts over
 //!   afterwards); app shutdown preempts them too. Download jobs are never interrupted.
 //! * The weak-prefer sibling scan (8.7) is bucketed by the identity fields the filter does not
 //!   constrain (21.5), with identical results to the plain scan.
@@ -93,20 +93,19 @@
 //! * Transmission JSON-RPC 2.0 (U-4) is switched on per client instance when its
 //!   `session-get` reports `rpc-version-semver >= 6`; the classic protocol stays the default.
 
-pub mod autodl;
 pub mod automatic;
 pub mod clients;
 pub mod download;
 pub mod examine;
 pub mod feed;
 pub mod filter;
-pub mod filter_io;
 pub mod format;
 pub mod lookup;
 pub mod magnet;
 pub mod model;
 pub mod net;
 pub mod notify;
+pub mod prefs;
 pub mod repo;
 pub mod search;
 pub mod service;
@@ -121,7 +120,7 @@ pub use model::{
 pub use net::{Http, Launcher, ReqwestHttp, SystemLauncher};
 pub use notify::{Notification, NotificationKind};
 pub use service::{
-    Clock, RunSummary, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock,
-    TorrentEvent, TorrentService,
+    Clock, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock, TorrentEvent,
+    TorrentService,
 };
 pub use settings::{ClientKind, ClientSecrets, TorrentSettings};

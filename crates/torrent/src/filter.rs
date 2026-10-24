@@ -889,13 +889,13 @@ pub fn presets() -> Vec<FilterPreset> {
             vec![],
         ),
         preset(
-            "[Fansub] Anime",
-            "Lets you choose a fansub group for one or more anime",
+            "[Show] Anime",
+            "Lets you choose the release group of an anime (Torrent preferences do the same)",
             A::Prefer,
             M::All,
             O::Default,
             false,
-            vec![c(E::EpisodeGroup, Op::Equals, "TaigaSubs (change this)")],
+            vec![c(E::EpisodeGroup, Op::Equals, "SubsPlease (change this)")],
         ),
         preset(
             "Discard bad video keywords",

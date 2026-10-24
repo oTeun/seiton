@@ -61,7 +61,7 @@
 - Now Playing page and tray status
 
 **Torrents**
-- RSS feeds with filters and an auto-downloader
+- RSS feeds with filters and automatic downloads
 - Sends downloads to qBittorrent or Transmission
 - Finds torrents for a single anime or episode
 

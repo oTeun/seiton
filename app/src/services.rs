@@ -20,7 +20,7 @@ pub struct Services {
     pub store: Store,
     pub sync: SyncService,
     pub images: ImageCache,
-    /// Torrent feeds, filters, auto-downloader and clients (TOR-*).
+    /// Torrent feeds, filters, automatic downloads and clients (TOR-*).
     pub torrents: seiton_torrent::TorrentService,
 }
 

@@ -415,6 +415,7 @@ impl Shell {
             .child(self.anime_details(&theme, &anime, cx))
             .children(anime_tags(&theme, &anime))
             .children(self.anime_relations(&theme, &anime, cx))
+            .child(self.anime_downloads(&theme, &anime, cx))
             .child(self.anime_recognition(&theme, id, cx));
         let content = if measured <= 0.0 || measured >= SIDE_COLUMN_MIN_W {
             // Title, synopsis and episodes on the left; the list panel heads the side column,
@@ -1471,6 +1472,74 @@ impl Shell {
 
     /// MEDIA-11: display title, extra names and folder, folded to a one-line summary since
     /// they are set once and rarely changed.
+    /// "Automatic downloads" (#165): what happens to the next episode, the anime's Torrent
+    /// preferences in a few words, and the button that edits them.
+    fn anime_downloads(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Div {
+        let id = anime.id;
+        let s = self.state.read(cx);
+        let row = s.row(id);
+        // The episode after the progress; none once every known episode is watched.
+        let next = row.and_then(|r| {
+            let n = r.entry.progress + 1;
+            anime
+                .total_episodes()
+                .is_none_or(|t| t == 0 || n <= t)
+                .then_some(n)
+        });
+        let line = s
+            .torrent
+            .next_episode(id, next, row.is_some())
+            .line(AppState::now());
+        let p = seiton_torrent::prefs::find(&s.torrent.filters, id).prefs;
+        let mut summary: Vec<String> = Vec::new();
+        if p.new_episodes != seiton_torrent::prefs::NewEpisodes::Never {
+            if !p.group.is_empty() {
+                summary.push(p.group.clone());
+            }
+            if !p.resolution.is_empty() {
+                summary.push(p.resolution.clone());
+            }
+            if !p.exclude.is_empty() {
+                summary.push(format!("without {}", p.exclude.join(", ")));
+            }
+            if !p.require.is_empty() {
+                summary.push(format!("with {}", p.require.join(", ")));
+            }
+        }
+        if p.new_episodes != seiton_torrent::prefs::NewEpisodes::LikeOthers {
+            summary.push(p.new_episodes.label().to_string());
+        }
+        let summary = if summary.is_empty() {
+            "No torrent preferences".to_string()
+        } else {
+            summary.join(" · ")
+        };
+        let edit = btn_ghost(theme, "Torrent preferences...")
+            .id("anime-torrent-prefs")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_torrent_prefs(id, window, cx);
+            }));
+        card(theme)
+            .p(px(layout::SPACE_MD))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child("Automatic downloads"),
+            )
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .child(SharedString::from(line)),
+            )
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(SharedString::from(summary)),
+            )
+            .child(div().flex().flex_row().child(edit))
+    }
+
     fn anime_recognition(&self, theme: &Theme, id: AnimeId, cx: &mut Context<Self>) -> Div {
         let open = self.pages.anime.recognition_open;
         let user = self

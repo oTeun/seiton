@@ -1,12 +1,11 @@
 //! Torrent filters (TOR-03/04, SET-TOR-03): the filter list of Settings > Torrents (10.6,
-//! 11.3) with export (8.8; no import, #153), and the filter editor: preset page, options and
-//! conditions, anime scope (10.1-10.5). List changes save at once, like every other
-//! setting (#36).
+//! 11.3) and the filter editor: preset page, options and conditions, anime scope (10.1-10.5).
+//! List changes save at once, like every other setting (#36).
 
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::{FuzzyDate, ListStatus};
@@ -14,7 +13,6 @@ use seiton_torrent::automatic::{action_word, filter_sentence};
 use seiton_torrent::filter::{
     self, Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator,
 };
-use seiton_torrent::filter_io;
 use seiton_torrent::model::{MyStatus, SeriesStatus, SeriesType};
 use seiton_ui::badge::{badge, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
@@ -32,7 +30,6 @@ use crate::date_picker::date_popover;
 #[derive(Default)]
 pub struct FilterUi {
     pub editor: Option<FilterEditor>,
-    pub message: Option<String>,
 }
 
 /// Scope page groups (10.5): watching first, then the other list statuses.
@@ -287,39 +284,6 @@ impl TorrentsPage {
         self.tor_filters_save(filters, cx);
     }
 
-    fn export_filters(&mut self, json: bool, cx: &mut Context<Self>) {
-        let filters = self.tor_filters_current(cx);
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Export filters".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(dir) = paths.into_iter().next() else {
-                return;
-            };
-            let (name, body) = if json {
-                ("seiton-filters.json", filter_io::export_json(&filters))
-            } else {
-                ("seiton-filters.xml", filter_io::export_xml(&filters))
-            };
-            let path = dir.join(name);
-            let r = std::fs::write(&path, body);
-            let _ = this.update(cx, |this, cx| {
-                this.ui.filters.message = Some(match r {
-                    Ok(()) => format!("Exported {} filters to {}.", filters.len(), path.display()),
-                    Err(e) => format!("Could not write {}: {e}", path.display()),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// Settings > Torrents > Filters (11.3).
     pub(crate) fn torrent_filters_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let filters = self.tor_filters_current(cx);
@@ -437,32 +401,6 @@ impl TorrentsPage {
                         })),
                 )
                 .child(
-                    btn_ghost(theme, "Export XML...")
-                        .id("tf-export-xml")
-                        .on_click(cx.listener(|this, _, _, cx| this.export_filters(false, cx))),
-                )
-                .child(
-                    btn_ghost(theme, "Export JSON...")
-                        .id("tf-export-json")
-                        .on_click(cx.listener(|this, _, _, cx| this.export_filters(true, cx))),
-                )
-                .child(
-                    btn_ghost(theme, "Copy share string")
-                        .id("tf-share")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let filters = this.tor_filters_current(cx);
-                            this.ui.filters.message =
-                                Some(match filter_io::encode_share_string(&filters, "Seiton") {
-                                    Ok(s) => {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(s));
-                                        "Share string copied to the clipboard.".into()
-                                    }
-                                    Err(e) => e.to_string(),
-                                });
-                            cx.notify();
-                        })),
-                )
-                .child(
                     btn_ghost(theme, "Reset filters")
                         .id("tf-reset")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -503,13 +441,6 @@ impl TorrentsPage {
             ))
             .child(list)
             .child(toolbar)
-            .children(
-                self.ui
-                    .filters
-                    .message
-                    .clone()
-                    .map(|m| div().px(px(16.0)).pb(px(10.0)).child(caption(theme, m))),
-            )
     }
 
     // ---- editor --------------------------------------------------------------------------

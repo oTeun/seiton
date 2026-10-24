@@ -41,7 +41,7 @@ crates/
   player/     seiton-player    mpv IPC client + launcher, now-playing session state machine (DET-*, NP-*)
   platform/   seiton-platform  tray, notifications, single instance, keyring, autostart, open path,
                                network-change hint (SHELL-*, DATA-09)
-  torrent/    seiton-torrent   feeds, filters, auto-downloader, torrent clients (docs/specs/TORRENTS.md)
+  torrent/    seiton-torrent   feeds, filters, automatic downloads, torrent clients (docs/specs/TORRENTS.md)
   ui/         seiton-ui        theme tokens, motion, fonts/icons, component recipes (UI-*)
 app/          seiton           binary: AppState, pages, dialogs, wiring of services to UI
 ```

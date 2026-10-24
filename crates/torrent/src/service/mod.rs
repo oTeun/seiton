@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 mod autodl;
+mod automatic;
 mod check;
 mod clients;
 mod downloads;
@@ -119,6 +120,9 @@ pub enum TorrentEvent {
     AutoDlRunFinished(RunSummary),
     /// Rules, profiles or queue items changed.
     AutoDlChanged,
+    /// Automatic downloads (8.11): waiting releases or the last check's summary changed; read
+    /// `waiting()` and `last_check()`.
+    AutomaticChanged,
     Error(String),
 }
 
@@ -525,8 +529,12 @@ impl TorrentService {
             (feed, st.next_autodl)
         };
         let delay = crate::autodl::next_delay_due(&self.autodl_items()).map(|d| d + 1);
+        let waiting = self.next_waiting_due();
         let download = self.inner.db.next_download_due().ok().flatten();
-        [feed, autodl, delay, download].into_iter().flatten().min()
+        [feed, autodl, delay, waiting, download]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Everything due now.
@@ -574,6 +582,10 @@ impl TorrentService {
                 self.state().next_feed_check =
                     Some(self.now() + i64::from(s.discovery.check_interval_min) * 60);
             }
+        }
+        // 8.11.2: waiting releases whose time is up, between checks.
+        if self.next_waiting_due().is_some_and(|t| t <= now) {
+            self.run_due_waiting().await;
         }
         let autodl_due = self.state().next_autodl.is_some_and(|t| t <= now);
         if s.autodl.enabled && (autodl_due || autodl_now) {

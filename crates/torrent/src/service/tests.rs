@@ -126,6 +126,129 @@ async fn check_notify_download() {
     assert_eq!(svc.feed().items[0].state, ItemState::DiscardedNormal);
 }
 
+/// 8.11 (#165): with automatic downloads on, a check downloads what the filters select, once.
+#[tokio::test(start_paused = true)]
+async fn automatic_downloads_selected_episodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    s.automatic.enabled = true;
+    svc.set_settings(s);
+    svc.startup();
+    drain(&rx);
+    // A manual check counts too: Check now next to the switch.
+    svc.check_feed(true).await;
+    let downloads = svc.downloads();
+    assert_eq!(downloads.len(), 1);
+    assert_eq!(downloads[0].origin, DownloadOrigin::FilterAuto);
+    assert_eq!(downloads[0].episode, Some((12, 12)));
+    let summary = svc.last_check().unwrap();
+    assert!(summary.automatic);
+    assert_eq!(summary.downloaded, ["Sousou no Frieren · 12"]);
+    let events = drain(&rx);
+    assert!(
+        events.iter().any(|e| matches!(e, TorrentEvent::Notify(n)
+            if n.title == "New episode downloading" && n.body == "Sousou no Frieren · 12")),
+        "{events:?}"
+    );
+    // The next check finds it queued and leaves it.
+    svc.check_feed(false).await;
+    assert_eq!(svc.downloads().len(), 1);
+    let summary = svc.last_check().unwrap();
+    assert!(summary.downloaded.is_empty());
+    assert!(
+        summary
+            .skipped
+            .contains(&("Already downloading".to_string(), 1)),
+        "{summary:?}"
+    );
+}
+
+/// 8.11.2: "Wait for a better release" holds the first release, then downloads it when due.
+#[tokio::test(start_paused = true)]
+async fn automatic_downloads_wait_for_a_better_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    s.automatic.enabled = true;
+    s.automatic.wait_minutes = 30;
+    svc.set_settings(s);
+    svc.startup();
+    svc.check_feed(false).await;
+    assert!(svc.downloads().is_empty());
+    let waiting = svc.waiting();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].episode, (12, 12));
+    let summary = svc.last_check().unwrap();
+    assert_eq!(summary.waiting.len(), 1);
+    assert!(svc.next_waiting_due().is_some());
+
+    // Not due yet: nothing happens.
+    svc.run_due_waiting().await;
+    assert!(svc.downloads().is_empty());
+    tokio::time::advance(Duration::from_secs(31 * 60)).await;
+    drain(&rx);
+    svc.run_due_waiting().await;
+    assert_eq!(svc.downloads().len(), 1);
+    assert!(svc.waiting().is_empty());
+    let summary = svc.last_check().unwrap();
+    assert!(summary.waiting.is_empty());
+    assert_eq!(summary.downloaded, ["Sousou no Frieren · 12"]);
+    assert!(
+        drain(&rx)
+            .iter()
+            .any(|e| matches!(e, TorrentEvent::Notify(_)))
+    );
+}
+
+/// 8.11.2: "Download now" and "Skip" on a waiting release.
+#[tokio::test(start_paused = true)]
+async fn waiting_release_can_be_downloaded_now_or_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    s.automatic.enabled = true;
+    s.automatic.wait_minutes = 60;
+    svc.set_settings(s);
+    svc.startup();
+    svc.check_feed(false).await;
+    let id = svc.waiting()[0].id;
+    svc.download_waiting_now(id);
+    assert_eq!(svc.downloads().len(), 1);
+    assert!(svc.waiting().is_empty());
+
+    // Skip: archived, so the next check leaves it alone.
+    let id2 = {
+        svc.remove_download(svc.downloads()[0].id);
+        svc.check_feed(false).await;
+        svc.waiting()[0].id
+    };
+    svc.skip_waiting(id2);
+    assert!(svc.waiting().is_empty());
+    svc.reexamine();
+    assert_eq!(svc.feed().items[0].state, ItemState::DiscardedNormal);
+    svc.check_feed(false).await;
+    assert!(svc.waiting().is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn offline_keeps_cache() {
     let dir = tempfile::tempdir().unwrap();

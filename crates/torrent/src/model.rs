@@ -319,6 +319,20 @@ pub struct FilterTrace {
     pub note: String,
 }
 
+/// What last decided an item's state (#165): kept for every item, unlike the optional trace, so
+/// the Feed and the automatic downloads can say why without re-running the filters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Decision {
+    /// The filter that last changed the state (`id` 0 = not stored).
+    Filter { id: i64, name: String },
+    /// Already downloaded or discarded (7.7).
+    Archived,
+    /// Another release of this episode is selected (7.7a).
+    OtherRelease,
+    /// Checked or unchecked by hand in this session (7.8).
+    Marked,
+}
+
 /// An item after examination (7).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExaminedItem {
@@ -331,6 +345,9 @@ pub struct ExaminedItem {
     pub new_episode: bool,
     pub state: ItemState,
     pub trace: Vec<FilterTrace>,
+    /// `None` = no filter matched (Blank) or filters are off.
+    #[serde(default)]
+    pub decision: Option<Decision>,
 }
 
 impl ExaminedItem {

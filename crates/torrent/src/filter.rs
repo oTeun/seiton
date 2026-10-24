@@ -2,7 +2,9 @@
 //! weak/strong preferences, presets and the fansub/discard helpers.
 
 use crate::format::{FieldMap, replace, translate_number};
-use crate::model::{AnimeLookup, AnimeView, ExaminedItem, FilterTrace, ItemState, MediaId};
+use crate::model::{
+    AnimeLookup, AnimeView, Decision, ExaminedItem, FilterTrace, ItemState, MediaId,
+};
 use crate::util::{atoi, cmp_ignore_case_n, find_ci, parse_size, resolution_height};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -57,6 +59,10 @@ pub enum Element {
     FileDescription,
     FileLink,
     FileSize,
+    /// Seiton (#165): seeder count; unknown never matches.
+    Seeders,
+    /// Seiton (#165): feed source id (`nyaa`, `animetosho`, ...).
+    Source,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -122,6 +128,8 @@ codes!(Element {
     FileDescription => "file_description", "File description";
     FileLink => "file_link", "File link";
     FileSize => "file_size", "File size";
+    Seeders => "seeders", "Seeders";
+    Source => "source", "Source";
 });
 codes!(Operator {
     Equals => "equals", "is";
@@ -142,7 +150,8 @@ impl Element {
         use Element::*;
         use Operator::*;
         match self {
-            FileSize | MetaId | EpisodeNumber | MetaDateStart | MetaDateEnd | MetaEpisodes => &[
+            FileSize | MetaId | EpisodeNumber | MetaDateStart | MetaDateEnd | MetaEpisodes
+            | Seeders => &[
                 Equals,
                 NotEquals,
                 IsGreaterThan,
@@ -154,7 +163,7 @@ impl Element {
                 &[Equals, NotEquals]
             }
             UserNotes | EpisodeTitle | EpisodeGroup | EpisodeVideoType | FileTitle
-            | FileDescription | FileLink => &[
+            | FileDescription | FileLink | Source => &[
                 Equals,
                 NotEquals,
                 BeginsWith,
@@ -179,6 +188,7 @@ impl Element {
                 | EpisodeNumber
                 | EpisodeVersion
                 | LocalEpisodeAvailable
+                | Seeders
         )
     }
 }
@@ -401,6 +411,11 @@ pub fn element_string(
         FileDescription => item.item.description.clone(),
         FileLink => item.item.link.clone(),
         FileSize => item.item.size.to_string(),
+        Seeders => item
+            .item
+            .seeders
+            .map_or_else(String::new, |n| n.to_string()),
+        Source => item.item.source_id.clone(),
     }
 }
 
@@ -426,6 +441,10 @@ pub struct EvalCtx<'a> {
 pub fn evaluate(c: &Condition, item: &ExaminedItem, ctx: &EvalCtx<'_>) -> bool {
     let anime = item.media_id.and_then(|id| ctx.lookup.anime(id));
     let element = element_string(c.element, item, anime, ctx.lookup);
+    // Unknown seeders never match, so "Skip seeders < 5" keeps items whose feed has no count.
+    if c.element == Element::Seeders && element.is_empty() {
+        return false;
+    }
     let value = if c.value.contains('%') || c.value.contains('$') {
         replace(&c.value, &item_fields(item, anime, ctx.user))
     } else {
@@ -743,6 +762,10 @@ impl Run<'_, '_> {
                 }
             }
         }
+        feed[i].decision = Some(Decision::Filter {
+            id: f.id,
+            name: f.name.clone(),
+        });
         self.record(f, &mut feed[i], matched);
         true
     }
@@ -1146,6 +1169,7 @@ mod tests {
                     new_episode: false,
                     state: ItemState::Blank,
                     trace: Vec::new(),
+                    decision: None,
                 }
             })
             .collect()

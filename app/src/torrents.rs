@@ -9,6 +9,7 @@ use std::sync::Arc;
 use gpui::{App, Context, Entity, SharedString};
 use seiton_core::{AnimeId, TitleLanguage};
 use seiton_torrent::autodl::{AutoDlItem, AutoDlProfile, AutoDlRule};
+use seiton_torrent::automatic::{CheckSummary, Waiting};
 use seiton_torrent::download::{DownloadRequest, DownloadState};
 use seiton_torrent::examine::{display_group, display_title, episode_text, video_text};
 use seiton_torrent::filter::Filter;
@@ -109,6 +110,9 @@ pub struct TorrentRuntime {
     pub settings: TorrentSettings,
     pub autodl_running: bool,
     pub last_run: Option<RunSummary>,
+    /// Automatic downloads (8.11): releases waiting for a better one, and the last check.
+    pub waiting: Vec<Waiting>,
+    pub last_check: Option<CheckSummary>,
     /// Last "is the API client reachable" probe: (ok, version or error, checked at).
     pub client_status: Option<(bool, String, i64)>,
     pub client_probe_running: bool,
@@ -229,6 +233,8 @@ impl AppState {
         self.torrent.rules = svc.rules();
         self.torrent.profiles = svc.profiles();
         self.torrent.items = svc.autodl_items();
+        self.torrent.waiting = svc.waiting();
+        self.torrent.last_check = svc.last_check();
         self.torrent.archive = svc.archive();
         self.torrent.sources = svc.sources();
         self.rebuild_feed_rows();
@@ -329,6 +335,10 @@ impl AppState {
                 self.torrent.last_run = Some(summary);
                 self.torrent.items = svc.autodl_items();
                 self.torrent.downloads = svc.downloads();
+            }
+            TorrentEvent::AutomaticChanged => {
+                self.torrent.waiting = svc.waiting();
+                self.torrent.last_check = svc.last_check();
             }
             TorrentEvent::AutoDlChanged => {
                 self.torrent.rules = svc.rules();

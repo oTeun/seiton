@@ -107,6 +107,8 @@ fn value_suggestions(e: Element) -> Vec<String> {
         Element::EpisodeVersion => s(&["2", "3", "4", "0"]),
         Element::EpisodeVideoResolution => s(&["1080p", "720p", "480p", "400p"]),
         Element::EpisodeVideoType => s(&["h264", "x264", "XviD"]),
+        Element::Seeders => s(&["5", "10", "1"]),
+        Element::Source => s(&["nyaa", "animetosho", "subsplease", "tokyotosho"]),
         _ => Vec::new(),
     }
 }

@@ -3,6 +3,7 @@
 //! `torrent.schema_version`) so they never collide with `seiton-store` migrations.
 
 use crate::autodl::{AutoDlItem, AutoDlProfile, AutoDlRule, EpisodeType, TitleComparison};
+use crate::automatic::{CheckSummary, Rank, Waiting};
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, FileSelection};
 use crate::feed::upgrade_feed_url;
 use crate::filter::{Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator};
@@ -16,9 +17,12 @@ use std::path::PathBuf;
 const MIGRATIONS: &[&str] = &[
     include_str!("sql/001_torrents.sql"),
     include_str!("sql/002_download_add_to_list.sql"),
+    include_str!("sql/003_automatic_waiting.sql"),
 ];
 const VERSION_KEY: &str = "torrent.schema_version";
 const SETTINGS_KEY: &str = "torrent.settings";
+/// The last check's summary for the Torrents status card (8.11.4).
+const LAST_CHECK_KEY: &str = "torrent.last_check";
 /// Most search snapshots kept (LRU by fetch time).
 pub const MAX_QUERY_SNAPSHOTS: usize = 30;
 /// Notified-set cap (D-14).
@@ -930,6 +934,103 @@ impl TorrentDb {
         })
     }
 
+    // ---- automatic downloads (8.11) -------------------------------------------------------
+
+    /// Releases waiting for a better one, soonest first. Rows whose item no longer parses
+    /// are skipped.
+    pub fn waiting(&self) -> Result<Vec<Waiting>> {
+        self.store.read(|c| {
+            let mut st = c.prepare(
+                "SELECT id, media_id, episode_low, episode_high, item_json, rank_prefer, rank_seeders,
+                   created_at, due_at FROM auto_waiting ORDER BY due_at, id",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u32>(1)?,
+                    (r.get::<_, u32>(2)?, r.get::<_, u32>(3)?),
+                    r.get::<_, String>(4)?,
+                    Rank {
+                        prefer: r.get(5)?,
+                        seeders: r.get(6)?,
+                    },
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (id, media, episode, item, rank, created_at, due_at) = row?;
+                if let Ok(item) = serde_json::from_str(&item) {
+                    out.push(Waiting {
+                        id,
+                        media_id: MediaId(media),
+                        episode,
+                        item,
+                        rank,
+                        created_at,
+                        due_at,
+                    });
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Insert (id 0; replaces a row for the same episode) or update the release of a waiting
+    /// row, keeping its due time. Returns the id.
+    pub fn save_waiting(&self, w: &Waiting) -> Result<i64> {
+        let item = json(&w.item);
+        self.store.write(|tx| {
+            if w.id == 0 {
+                tx.execute(
+                    "INSERT INTO auto_waiting(media_id, episode_low, episode_high, item_json, rank_prefer,
+                       rank_seeders, created_at, due_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                     ON CONFLICT(media_id, episode_low, episode_high) DO UPDATE SET
+                       item_json = excluded.item_json, rank_prefer = excluded.rank_prefer,
+                       rank_seeders = excluded.rank_seeders",
+                    params![
+                        w.media_id.0,
+                        w.episode.0,
+                        w.episode.1,
+                        item,
+                        w.rank.prefer,
+                        w.rank.seeders,
+                        w.created_at,
+                        w.due_at
+                    ],
+                )?;
+                Ok(tx.query_row(
+                    "SELECT id FROM auto_waiting WHERE media_id=?1 AND episode_low=?2 AND episode_high=?3",
+                    params![w.media_id.0, w.episode.0, w.episode.1],
+                    |r| r.get(0),
+                )?)
+            } else {
+                tx.execute(
+                    "UPDATE auto_waiting SET item_json=?2, rank_prefer=?3, rank_seeders=?4 WHERE id=?1",
+                    params![w.id, item, w.rank.prefer, w.rank.seeders],
+                )?;
+                Ok(w.id)
+            }
+        })
+    }
+
+    pub fn delete_waiting(&self, id: i64) -> Result<()> {
+        self.store.write(|tx| {
+            tx.execute("DELETE FROM auto_waiting WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    pub fn last_check(&self) -> Option<CheckSummary> {
+        let s = self.store.kv_get(LAST_CHECK_KEY).ok().flatten()?;
+        serde_json::from_str(&s).ok()
+    }
+
+    pub fn set_last_check(&self, s: &CheckSummary) -> Result<()> {
+        self.store.kv_set(LAST_CHECK_KEY, &json(s))
+    }
+
     /// `CleanUpDownloadedItems`: delete downloaded items whose episode is in the library.
     pub fn cleanup_downloaded_items(
         &self,
@@ -1004,6 +1105,66 @@ mod tests {
 
     fn db() -> TorrentDb {
         TorrentDb::open(Store::open_in_memory().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn waiting_round_trips() {
+        let db = db();
+        let it = crate::model::ExaminedItem {
+            item: crate::model::TorrentItem {
+                key: "k".into(),
+                title: "[G] Show - 03".into(),
+                ..Default::default()
+            },
+            parsed: Default::default(),
+            media_id: Some(MediaId(9)),
+            episode: Some((3, 3)),
+            category: crate::model::TorrentCategory::Anime,
+            new_episode: true,
+            state: crate::model::ItemState::Selected,
+            trace: Vec::new(),
+            decision: None,
+        };
+        let w = Waiting {
+            id: 0,
+            media_id: MediaId(9),
+            episode: (3, 3),
+            item: it.clone(),
+            rank: Rank {
+                prefer: 1,
+                seeders: None,
+            },
+            created_at: 10,
+            due_at: 100,
+        };
+        let id = db.save_waiting(&w).unwrap();
+        // A second insert for the same episode replaces the release, not the due time.
+        let again = db
+            .save_waiting(&Waiting {
+                due_at: 999,
+                rank: Rank {
+                    prefer: 2,
+                    seeders: Some(4),
+                },
+                ..w.clone()
+            })
+            .unwrap();
+        assert_eq!(id, again);
+        let stored = db.waiting().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!((stored[0].due_at, stored[0].rank.prefer), (100, 2));
+        assert_eq!(stored[0].item, it);
+        db.delete_waiting(id).unwrap();
+        assert!(db.waiting().unwrap().is_empty());
+
+        assert_eq!(db.last_check(), None);
+        let summary = CheckSummary {
+            at: 5,
+            downloaded: vec!["A · 1".into()],
+            ..Default::default()
+        };
+        db.set_last_check(&summary).unwrap();
+        assert_eq!(db.last_check(), Some(summary));
     }
 
     #[test]

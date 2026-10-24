@@ -300,6 +300,35 @@ impl Default for AutoDlSettings {
     }
 }
 
+/// Automatic downloads (8.11, #165): the filter path downloads what the filters select, without a
+/// click. Replaces Taiga's `new_action = download` and, later, the Seanime auto-downloader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomaticSettings {
+    /// Off for new installs; on after migration for `new_action = download`.
+    pub enabled: bool,
+    /// Wait this many minutes after an episode's first release, then take the best one found.
+    /// 0 = download at once. 0..=1440.
+    pub wait_minutes: u32,
+    /// Also search the feed for release groups named in filters (8.11.3).
+    pub group_searches: bool,
+    pub notify: bool,
+    /// `discovery.new_action` was folded into `enabled`.
+    pub migrated: bool,
+}
+
+impl Default for AutomaticSettings {
+    fn default() -> Self {
+        AutomaticSettings {
+            enabled: false,
+            wait_minutes: 0,
+            group_searches: true,
+            notify: true,
+            migrated: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TorrentSettings {
@@ -309,11 +338,19 @@ pub struct TorrentSettings {
     pub identify: IdentifySettings,
     pub clients: ClientSettings,
     pub autodl: AutoDlSettings,
+    pub automatic: AutomaticSettings,
 }
 
 impl TorrentSettings {
-    /// Clamp values to their valid ranges (4.2).
+    /// Clamp values to their valid ranges (4.2) and fold old keys into new ones once.
     pub fn validated(mut self) -> Self {
+        if !self.automatic.migrated {
+            // "When there are new torrents: Download immediately" is now the switch (#165).
+            self.automatic.enabled |= self.discovery.new_action == NewAction::Download;
+            self.discovery.new_action = NewAction::Notify;
+            self.automatic.migrated = true;
+        }
+        self.automatic.wait_minutes = self.automatic.wait_minutes.min(1440);
         self.discovery.check_interval_min = self.discovery.check_interval_min.clamp(10, 3600);
         self.autodl.interval_min = self.autodl.interval_min.clamp(15, 10080);
         self.filter.archive_limit = self.filter.archive_limit.min(100_000);
@@ -365,5 +402,28 @@ mod tests {
         assert_eq!(parsed.download.client, ClientKind::External);
         let parsed: TorrentSettings = serde_json::from_str(r#"{"download":{}}"#).unwrap();
         assert_eq!(parsed.download.client, ClientKind::QBittorrent);
+    }
+
+    #[test]
+    fn download_immediately_becomes_automatic_downloads() {
+        let fresh = TorrentSettings::default().validated();
+        assert!(!fresh.automatic.enabled && fresh.automatic.migrated);
+        assert!(fresh.automatic.group_searches && fresh.automatic.notify);
+        assert_eq!(fresh.automatic.wait_minutes, 0);
+
+        let old: TorrentSettings =
+            serde_json::from_str(r#"{"discovery":{"new_action":"download"}}"#).unwrap();
+        let v = old.validated();
+        assert!(v.automatic.enabled && v.automatic.migrated);
+        assert_eq!(v.discovery.new_action, NewAction::Notify);
+
+        // Once migrated, turning the switch off sticks.
+        let mut off = v.clone();
+        off.automatic.enabled = false;
+        assert!(!off.validated().automatic.enabled);
+
+        let long: TorrentSettings =
+            serde_json::from_str(r#"{"automatic":{"wait_minutes":99999}}"#).unwrap();
+        assert_eq!(long.validated().automatic.wait_minutes, 1440);
     }
 }

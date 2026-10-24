@@ -12,7 +12,7 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use seiton_torrent::TorrentSettings;
 use seiton_torrent::model::FeedSource;
-use seiton_torrent::settings::{ClientKind, ExternalMode, NewAction, SortBy, SortOrder};
+use seiton_torrent::settings::{ClientKind, ExternalMode, SortBy, SortOrder};
 use seiton_torrent::util::format_size;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
@@ -663,23 +663,38 @@ impl Shell {
             |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_source_id = v),
             cx,
         );
-        let new_action = select_box(
+        // 8.11.2: "Wait for a better release" choices, in minutes (0 = don't wait).
+        let wait_options: Vec<(u32, SharedString)> = [0, 15, 30, 60, 120, 360]
+            .into_iter()
+            .chain(
+                (![0, 15, 30, 60, 120, 360].contains(&s.automatic.wait_minutes))
+                    .then_some(s.automatic.wait_minutes),
+            )
+            .map(|m| {
+                let label = match m {
+                    0 => "Don't wait".to_string(),
+                    m if m % 60 == 0 => {
+                        format!("{} hour{}", m / 60, if m == 60 { "" } else { "s" })
+                    }
+                    m => format!("{m} minutes"),
+                };
+                (m, label.into())
+            })
+            .collect();
+        let wait = select_box(
             theme,
             open.as_deref(),
-            "st-new-action",
-            200.0,
-            &s.discovery.new_action,
-            vec![
-                (NewAction::Notify, "Notify me".into()),
-                (NewAction::Download, "Download immediately".into()),
-            ],
-            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.new_action = v),
+            "st-auto-wait",
+            160.0,
+            &s.automatic.wait_minutes,
+            wait_options,
+            |this, v, _, cx| this.tor_set(cx, |s| s.automatic.wait_minutes = v),
             cx,
         );
         let custom_sources: Vec<FeedSource> =
             sources.iter().filter(|s| !s.builtin).cloned().collect();
         let mut discovery = Section::new("Feeds")
-            .keywords("rss nyaa source search check interval")
+            .keywords("rss nyaa source search check interval automatic download wait group notify")
             .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
             .row(
                 theme,
@@ -732,10 +747,49 @@ impl Shell {
             )
             .row(
                 theme,
-                "When there are new torrents",
-                "Notify, or download the selected torrents at once. Notifications can be turned \
-                 off under Notifications > Torrents.",
-                new_action,
+                "Download automatically",
+                "Download what your filters select as soon as a check finds it. Off: it is only \
+                 selected in the feed.",
+                self.tor_toggle(
+                    theme,
+                    "st-automatic",
+                    s.automatic.enabled,
+                    |s, v| s.automatic.enabled = v,
+                    cx,
+                ),
+            )
+            .row(
+                theme,
+                "Wait for a better release",
+                "Wait this long after an episode's first release, then download the best one \
+                 your filters prefer.",
+                wait,
+            )
+            .row(
+                theme,
+                "Also search for groups your filters name",
+                "For example \u{201c}SubsPlease 1080p\u{201d}, so releases that already left the \
+                 newest page are found.",
+                self.tor_toggle(
+                    theme,
+                    "st-group-searches",
+                    s.automatic.group_searches,
+                    |s, v| s.automatic.group_searches = v,
+                    cx,
+                ),
+            )
+            .row(
+                theme,
+                "Notify me",
+                "When episodes download, or when new selected torrents are found while automatic \
+                 downloads are off. Also see Notifications > Torrents.",
+                self.tor_toggle(
+                    theme,
+                    "st-auto-notify",
+                    s.automatic.notify,
+                    |s, v| s.automatic.notify = v,
+                    cx,
+                ),
             );
         for src in custom_sources {
             let id = src.id.clone();

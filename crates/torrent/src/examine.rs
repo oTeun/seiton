@@ -4,8 +4,8 @@
 
 use crate::filter::{EvalCtx, Filter, prefer_score, run_filters};
 use crate::model::{
-    AnimeLookup, ArchiveLookup, ExaminedItem, FilterTrace, ItemState, MediaId, ParsedRelease,
-    TorrentCategory, TorrentItem,
+    AnimeLookup, ArchiveLookup, Decision, ExaminedItem, FilterTrace, ItemState, MediaId,
+    ParsedRelease, TorrentCategory, TorrentItem,
 };
 use seiton_core::{Anime, AnimeUserSettings, FuzzyDate};
 use seiton_matching::{
@@ -287,6 +287,7 @@ pub fn examine_item(item: &TorrentItem, ctx: &ExamineContext<'_>) -> ExaminedIte
         new_episode: false,
         state: ItemState::Blank,
         trace: Vec::new(),
+        decision: None,
     }
 }
 
@@ -302,6 +303,7 @@ pub fn refilter(feed: &mut [ExaminedItem], ctx: &ExamineContext<'_>) {
     for it in feed.iter_mut() {
         it.state = ItemState::Blank;
         it.trace.clear();
+        it.decision = None;
         it.new_episode = it
             .media_id
             .and_then(|id| ctx.anime.anime(id))
@@ -334,6 +336,7 @@ pub fn filter_archived(feed: &mut [ExaminedItem], archive: &dyn ArchiveLookup, t
                 .is_some_and(|h| archive.contains_hash(h));
         if hit {
             it.state = ItemState::DiscardedNormal;
+            it.decision = Some(Decision::Archived);
             if trace {
                 it.trace.push(FilterTrace {
                     filter_id: 0,
@@ -385,6 +388,7 @@ pub fn select_one_per_episode(
             continue;
         }
         it.state = ItemState::Blank;
+        it.decision = Some(Decision::OtherRelease);
         if trace {
             it.trace.push(FilterTrace {
                 filter_id: 0,
@@ -403,8 +407,10 @@ pub fn apply_marks(feed: &mut [ExaminedItem], marks: &HashMap<String, bool>) {
         if let Some(&m) = marks.get(&it.item.key) {
             if m {
                 it.state = ItemState::Selected;
+                it.decision = Some(Decision::Marked);
             } else if it.state == ItemState::Selected || it.state == ItemState::Blank {
                 it.state = ItemState::DiscardedNormal;
+                it.decision = Some(Decision::Marked);
             }
         }
     }

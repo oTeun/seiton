@@ -2,12 +2,12 @@
 //! this crate and migrated with their own version counter (`kv` key
 //! `torrent.schema_version`) so they never collide with `seiton-store` migrations.
 
-use crate::autodl::{AutoDlItem, AutoDlProfile, AutoDlRule, EpisodeType, TitleComparison};
 use crate::automatic::{CheckSummary, Rank, Waiting};
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, FileSelection};
 use crate::feed::upgrade_feed_url;
 use crate::filter::{Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator};
 use crate::model::{ArchiveSet, FeedSource, MediaId, RawItem, SourceKind};
+use crate::prefs::{LegacyProfile, LegacyRule};
 use crate::settings::{ClientKind, TorrentSettings};
 use rusqlite::{OptionalExtension, Row, params};
 use seiton_store::{Result, Store, StoreError};
@@ -23,6 +23,8 @@ const VERSION_KEY: &str = "torrent.schema_version";
 const SETTINGS_KEY: &str = "torrent.settings";
 /// The last check's summary for the Torrents status card (8.11.4).
 const LAST_CHECK_KEY: &str = "torrent.last_check";
+/// The notice shown once after the auto-downloader's rules became Torrent preferences (#165).
+const RULES_NOTICE_KEY: &str = "torrent.rules_notice";
 /// Most search snapshots kept (LRU by fetch time).
 pub const MAX_QUERY_SNAPSHOTS: usize = 30;
 /// Notified-set cap (D-14).
@@ -56,7 +58,19 @@ pub struct ArchiveEntry {
     pub created_at: i64,
 }
 
-/// Per-anime torrent preferences (MEDIA-13).
+/// What happened to the auto-downloader's rules (#165), for the one-time notice.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RulesNotice {
+    /// Titles of the anime whose rules became Torrent preferences.
+    pub converted: Vec<String>,
+    /// What could not come along, in plain sentences.
+    pub notes: Vec<String>,
+    /// Automatic downloads were switched on because the auto-downloader was on.
+    pub turned_on: bool,
+}
+
+/// Per-anime search preferences (MEDIA-13).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimePrefs {
     /// Search title override (empty = default).
@@ -507,8 +521,6 @@ impl TorrentDb {
         Ok(DownloadRequest {
             id: r.get(0)?,
             origin: DownloadOrigin::parse(&r.get::<_, String>(1)?),
-            rule_id: r.get(2)?,
-            autodl_item_id: r.get(3)?,
             title: r.get(4)?,
             link: r.get(5)?,
             magnet: r.get(6)?,
@@ -532,6 +544,7 @@ impl TorrentDb {
         })
     }
 
+    // `rule_id` and `autodl_item_id` (columns 2 and 3) belonged to the removed auto-downloader.
     const DL_COLS: &'static str = "id, origin, rule_id, autodl_item_id, title, link, magnet, info_hash, info_link,
         source_id, media_id, episode_low, episode_high, file_selection, destination, client, state, attempts,
         last_error, next_attempt_at, torrent_file, created_at, updated_at, assign_folder, add_to_list";
@@ -577,14 +590,12 @@ impl TorrentDb {
                 return Ok(None);
             }
             tx.execute(
-                "INSERT INTO torrent_download(origin, rule_id, autodl_item_id, title, link, magnet, info_hash,
+                "INSERT INTO torrent_download(origin, title, link, magnet, info_hash,
                    info_link, source_id, media_id, episode_low, episode_high, file_selection, destination, client,
                    state, attempts, created_at, updated_at, assign_folder, add_to_list)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'queued',0,?16,?16,?17,?18)",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'queued',0,?14,?14,?15,?16)",
                 params![
                     d.origin.as_str(),
-                    d.rule_id,
-                    d.autodl_item_id,
                     d.title,
                     d.link,
                     d.magnet,
@@ -682,111 +693,50 @@ impl TorrentDb {
         })
     }
 
-    // ---- auto-downloader ----------------------------------------------------------------
+    // ---- the removed auto-downloader (13) -------------------------------------------------
 
-    fn rule_row(r: &Row<'_>) -> rusqlite::Result<AutoDlRule> {
-        let s = |i: usize| r.get::<_, String>(i);
-        Ok(AutoDlRule {
-            id: r.get(0)?,
-            enabled: r.get(1)?,
-            media_id: MediaId(r.get(2)?),
-            destination: PathBuf::from(s(3)?),
-            profile_id: r.get(4)?,
-            release_groups: from_json(&s(5)?),
-            resolutions: from_json(&s(6)?),
-            episode_numbers: from_json(&s(7)?),
-            episode_type: if s(8)? == "selected" {
-                EpisodeType::Selected
-            } else {
-                EpisodeType::Recent
-            },
-            comparison_title: s(9)?,
-            title_comparison: if s(10)? == "contains" {
-                TitleComparison::Contains
-            } else {
-                TitleComparison::Likely
-            },
-            additional_terms: from_json(&s(11)?),
-            exclude_terms: from_json(&s(12)?),
-            min_seeders: r.get(13)?,
-            min_size: s(14)?,
-            max_size: s(15)?,
-            custom_episode_offset: r.get(16)?,
-            providers: from_json(&s(17)?),
-        })
-    }
-
-    pub fn rules(&self) -> Result<Vec<AutoDlRule>> {
+    /// Rules of the removed auto-downloader, read once to turn them into Torrent preferences
+    /// (#165). The `autodl_*` tables stay for one release, then a later migration drops them.
+    pub fn legacy_rules(&self) -> Result<Vec<LegacyRule>> {
         self.store.read(|c| {
             let mut st = c.prepare(
-                "SELECT id, enabled, media_id, destination, profile_id, release_groups, resolutions, episode_numbers,
-                   episode_type, comparison_title, title_comparison, additional_terms, exclude_terms, min_seeders,
-                   min_size, max_size, custom_episode_offset, providers FROM autodl_rule ORDER BY id",
-            )?;
-            Ok(st.query_map([], Self::rule_row)?.collect::<rusqlite::Result<_>>()?)
-        })
-    }
-
-    /// Insert (id 0) or update a rule; returns its id.
-    pub fn save_rule(&self, r: &AutoDlRule, now: i64) -> Result<i64> {
-        self.store.write(|tx| {
-            tx.execute(
-                "INSERT INTO autodl_rule(id, enabled, media_id, destination, profile_id, release_groups, resolutions,
-                   episode_numbers, episode_type, comparison_title, title_comparison, additional_terms,
-                   exclude_terms, min_seeders, min_size, max_size, custom_episode_offset, providers,
-                   created_at, updated_at)
-                 VALUES (?19,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?18)
-                 ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, media_id=excluded.media_id,
-                   destination=excluded.destination, profile_id=excluded.profile_id,
-                   release_groups=excluded.release_groups, resolutions=excluded.resolutions,
-                   episode_numbers=excluded.episode_numbers, episode_type=excluded.episode_type,
-                   comparison_title=excluded.comparison_title, title_comparison=excluded.title_comparison,
-                   additional_terms=excluded.additional_terms, exclude_terms=excluded.exclude_terms,
-                   min_seeders=excluded.min_seeders, min_size=excluded.min_size, max_size=excluded.max_size,
-                   custom_episode_offset=excluded.custom_episode_offset, providers=excluded.providers,
-                   updated_at=excluded.updated_at",
-                params![
-                r.enabled,
-                r.media_id.0,
-                r.destination.to_string_lossy(),
-                r.profile_id,
-                json(&r.release_groups),
-                json(&r.resolutions),
-                json(&r.episode_numbers),
-                if r.episode_type == EpisodeType::Selected { "selected" } else { "recent" },
-                r.comparison_title,
-                if r.title_comparison == TitleComparison::Contains { "contains" } else { "likely" },
-                json(&r.additional_terms),
-                json(&r.exclude_terms),
-                r.min_seeders,
-                r.min_size,
-                r.max_size,
-                r.custom_episode_offset,
-                json(&r.providers),
-                now,
-                (r.id != 0).then_some(r.id)
-                ],
-            )?;
-            Ok(if r.id != 0 { r.id } else { tx.last_insert_rowid() })
-        })
-    }
-
-    pub fn delete_rule(&self, id: i64) -> Result<()> {
-        self.store.write(|tx| {
-            tx.execute("DELETE FROM autodl_rule WHERE id = ?1", [id])?;
-            Ok(())
-        })
-    }
-
-    pub fn profiles(&self) -> Result<Vec<AutoDlProfile>> {
-        self.store.read(|c| {
-            let mut st = c.prepare(
-                "SELECT id, name, global, release_groups, resolutions, conditions, minimum_score, min_seeders,
-                   min_size, max_size, delay_minutes, skip_delay_score, providers FROM autodl_profile ORDER BY id",
+                "SELECT enabled, media_id, destination, profile_id, release_groups, resolutions, episode_type,
+                   additional_terms, exclude_terms, min_seeders, min_size, max_size, custom_episode_offset,
+                   providers FROM autodl_rule ORDER BY id",
             )?;
             let rows = st.query_map([], |r| {
                 let s = |i: usize| r.get::<_, String>(i);
-                Ok(AutoDlProfile {
+                Ok(LegacyRule {
+                    enabled: r.get(0)?,
+                    media_id: MediaId(r.get(1)?),
+                    destination: s(2)?,
+                    profile_id: r.get(3)?,
+                    release_groups: from_json(&s(4)?),
+                    resolutions: from_json(&s(5)?),
+                    selected_episodes: s(6)? == "selected",
+                    additional_terms: from_json(&s(7)?),
+                    exclude_terms: from_json(&s(8)?),
+                    min_seeders: r.get(9)?,
+                    min_size: s(10)?,
+                    max_size: s(11)?,
+                    custom_episode_offset: r.get(12)?,
+                    providers: from_json(&s(13)?),
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Profiles of the removed auto-downloader (see [`Self::legacy_rules`]).
+    pub fn legacy_profiles(&self) -> Result<Vec<LegacyProfile>> {
+        self.store.read(|c| {
+            let mut st = c.prepare(
+                "SELECT id, name, global, release_groups, resolutions, conditions, minimum_score, min_seeders,
+                   min_size, max_size, delay_minutes FROM autodl_profile ORDER BY id",
+            )?;
+            let rows = st.query_map([], |r| {
+                let s = |i: usize| r.get::<_, String>(i);
+                Ok(LegacyProfile {
                     id: r.get(0)?,
                     name: s(1)?,
                     global: r.get(2)?,
@@ -798,140 +748,23 @@ impl TorrentDb {
                     min_size: s(8)?,
                     max_size: s(9)?,
                     delay_minutes: r.get(10)?,
-                    skip_delay_score: r.get(11)?,
-                    providers: from_json(&s(12)?),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 
-    pub fn save_profile(&self, p: &AutoDlProfile) -> Result<i64> {
-        self.store.write(|tx| {
-            tx.execute(
-                "INSERT INTO autodl_profile(id, name, global, release_groups, resolutions, conditions, minimum_score,
-                   min_seeders, min_size, max_size, delay_minutes, skip_delay_score, providers)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
-                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, global=excluded.global,
-                   release_groups=excluded.release_groups, resolutions=excluded.resolutions,
-                   conditions=excluded.conditions, minimum_score=excluded.minimum_score,
-                   min_seeders=excluded.min_seeders, min_size=excluded.min_size, max_size=excluded.max_size,
-                   delay_minutes=excluded.delay_minutes, skip_delay_score=excluded.skip_delay_score,
-                   providers=excluded.providers",
-                params![
-                    (p.id != 0).then_some(p.id),
-                    p.name,
-                    p.global,
-                    json(&p.release_groups),
-                    json(&p.resolutions),
-                    json(&p.conditions),
-                    p.minimum_score,
-                    p.min_seeders,
-                    p.min_size,
-                    p.max_size,
-                    p.delay_minutes,
-                    p.skip_delay_score,
-                    json(&p.providers)
-                ],
-            )?;
-            Ok(if p.id != 0 { p.id } else { tx.last_insert_rowid() })
-        })
+    /// The one-time notice about rules that became Torrent preferences (#165), if not dismissed.
+    pub fn rules_notice(&self) -> Option<RulesNotice> {
+        let s = self.store.kv_get(RULES_NOTICE_KEY).ok().flatten()?;
+        serde_json::from_str(&s).ok()
     }
 
-    /// Delete a profile; rules referencing it lose their profile.
-    pub fn delete_profile(&self, id: i64) -> Result<()> {
-        self.store.write(|tx| {
-            tx.execute(
-                "UPDATE autodl_rule SET profile_id = NULL WHERE profile_id = ?1",
-                [id],
-            )?;
-            tx.execute("DELETE FROM autodl_profile WHERE id = ?1", [id])?;
-            Ok(())
-        })
-    }
-
-    pub fn items(&self) -> Result<Vec<AutoDlItem>> {
-        self.store.read(|c| {
-            let mut st = c.prepare(
-                "SELECT id, rule_id, media_id, episode, link, hash, magnet, torrent_name, downloaded, is_delayed,
-                   delay_until, score, torrent_json, created_at, updated_at FROM autodl_item ORDER BY updated_at DESC, id DESC",
-            )?;
-            let rows = st.query_map([], |r| {
-                Ok(AutoDlItem {
-                    id: r.get(0)?,
-                    rule_id: r.get(1)?,
-                    media_id: MediaId(r.get(2)?),
-                    episode: r.get(3)?,
-                    link: r.get(4)?,
-                    hash: r.get(5)?,
-                    magnet: r.get(6)?,
-                    torrent_name: r.get(7)?,
-                    downloaded: r.get(8)?,
-                    is_delayed: r.get(9)?,
-                    delay_until: r.get(10)?,
-                    score: r.get(11)?,
-                    torrent_json: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
-                    created_at: r.get(13)?,
-                    updated_at: r.get(14)?,
-                })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
-    }
-
-    /// Insert (id 0) or update an item; returns its id.
-    pub fn save_item(&self, i: &AutoDlItem, now: i64) -> Result<i64> {
-        self.store.write(|tx| {
-            if i.id == 0 {
-                tx.execute(
-                    "INSERT INTO autodl_item(rule_id, media_id, episode, link, hash, magnet, torrent_name, downloaded,
-                       is_delayed, delay_until, score, torrent_json, created_at, updated_at)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)",
-                    params![
-                        i.rule_id,
-                        i.media_id.0,
-                        i.episode,
-                        i.link,
-                        i.hash,
-                        i.magnet,
-                        i.torrent_name,
-                        i.downloaded,
-                        i.is_delayed,
-                        i.delay_until,
-                        i.score,
-                        i.torrent_json,
-                        now
-                    ],
-                )?;
-                Ok(tx.last_insert_rowid())
-            } else {
-                tx.execute(
-                    "UPDATE autodl_item SET link=?2, hash=?3, magnet=?4, torrent_name=?5, downloaded=?6,
-                       is_delayed=?7, delay_until=?8, score=?9, torrent_json=?10, updated_at=?11 WHERE id=?1",
-                    params![
-                        i.id,
-                        i.link,
-                        i.hash,
-                        i.magnet,
-                        i.torrent_name,
-                        i.downloaded,
-                        i.is_delayed,
-                        i.delay_until,
-                        i.score,
-                        i.torrent_json,
-                        now
-                    ],
-                )?;
-                Ok(i.id)
-            }
-        })
-    }
-
-    pub fn delete_item(&self, id: i64) -> Result<()> {
-        self.store.write(|tx| {
-            tx.execute("DELETE FROM autodl_item WHERE id = ?1", [id])?;
-            Ok(())
-        })
+    pub fn set_rules_notice(&self, n: Option<&RulesNotice>) -> Result<()> {
+        match n {
+            Some(n) => self.store.kv_set(RULES_NOTICE_KEY, &json(n)),
+            None => self.store.kv_set(RULES_NOTICE_KEY, ""),
+        }
     }
 
     // ---- automatic downloads (8.11) -------------------------------------------------------
@@ -1029,23 +862,6 @@ impl TorrentDb {
 
     pub fn set_last_check(&self, s: &CheckSummary) -> Result<()> {
         self.store.kv_set(LAST_CHECK_KEY, &json(s))
-    }
-
-    /// `CleanUpDownloadedItems`: delete downloaded items whose episode is in the library.
-    pub fn cleanup_downloaded_items(
-        &self,
-        in_library: impl Fn(MediaId, u32) -> bool,
-    ) -> Result<usize> {
-        let ids: Vec<i64> = self
-            .items()?
-            .into_iter()
-            .filter(|i| i.downloaded && in_library(i.media_id, i.episode))
-            .map(|i| i.id)
-            .collect();
-        for id in &ids {
-            self.delete_item(*id)?;
-        }
-        Ok(ids.len())
     }
 
     // ---- per-anime prefs ----------------------------------------------------------------
@@ -1219,58 +1035,50 @@ mod tests {
         assert!(reopened.add_to_list);
         assert_eq!(reopened.media_id, Some(MediaId(7)));
 
-        let rid = db
-            .save_rule(
-                &AutoDlRule {
-                    media_id: MediaId(7),
-                    comparison_title: "x".into(),
-                    ..Default::default()
-                },
-                1,
-            )
-            .unwrap();
-        let mut r = db.rules().unwrap().pop().unwrap();
-        assert_eq!(r.id, rid);
-        r.release_groups = vec!["G".into()];
-        db.save_rule(&r, 2).unwrap();
-        assert_eq!(db.rules().unwrap()[0].release_groups, ["G"]);
-        let pid = db
-            .save_profile(&AutoDlProfile {
-                name: "p".into(),
-                ..Default::default()
+        // The removed auto-downloader's rows are still readable for the migration (#165).
+        db.store()
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO autodl_profile(id, name, global, resolutions, conditions, delay_minutes)
+                     VALUES (3, 'p', 1, '[\"1080p\"]', '[{\"term\":\"HEVC\",\"action\":\"block\"}]', 20)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO autodl_rule(media_id, destination, profile_id, release_groups, episode_type,
+                       comparison_title, created_at, updated_at)
+                     VALUES (7, 'D:/x', 3, '[\"G\"]', 'selected', 'x', 1, 1)",
+                    [],
+                )?;
+                Ok(())
             })
             .unwrap();
-        r.profile_id = Some(pid);
-        db.save_rule(&r, 3).unwrap();
-        db.delete_profile(pid).unwrap();
-        assert_eq!(db.rules().unwrap()[0].profile_id, None);
+        let rules = db.legacy_rules().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].enabled && rules[0].selected_episodes);
+        assert_eq!(rules[0].release_groups, ["G"]);
+        assert_eq!(rules[0].profile_id, Some(3));
+        let profiles = db.legacy_profiles().unwrap();
+        assert_eq!(profiles[0].conditions[0].term, "HEVC");
+        assert_eq!(profiles[0].conditions[0].action, "block");
+        assert_eq!(profiles[0].delay_minutes, 20);
 
-        let iid = db
-            .save_item(
-                &AutoDlItem {
-                    rule_id: rid,
-                    media_id: MediaId(7),
-                    episode: 3,
-                    downloaded: true,
-                    ..Default::default()
-                },
-                5,
-            )
-            .unwrap();
-        assert_eq!(db.items().unwrap()[0].id, iid);
-        assert_eq!(
-            db.cleanup_downloaded_items(|m, e| m.0 == 7 && e == 3)
-                .unwrap(),
-            1
-        );
+        assert!(db.rules_notice().is_none());
+        let notice = RulesNotice {
+            converted: vec!["x".into()],
+            ..Default::default()
+        };
+        db.set_rules_notice(Some(&notice)).unwrap();
+        assert_eq!(db.rules_notice(), Some(notice));
+        db.set_rules_notice(None).unwrap();
+        assert!(db.rules_notice().is_none());
 
         assert_eq!(db.notify_new(&["k".into()], 1).unwrap(), ["k"]);
         assert!(db.notify_new(&["k".into()], 2).unwrap().is_empty());
 
         let mut s = db.settings();
-        s.autodl.enabled = true;
+        s.automatic.enabled = true;
         db.save_settings(&s).unwrap();
-        assert!(db.settings().autodl.enabled);
+        assert!(db.settings().automatic.enabled);
 
         db.put_snapshot(&Snapshot {
             source_id: "nyaa".into(),

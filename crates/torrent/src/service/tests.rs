@@ -1,7 +1,6 @@
 //! Service tests against scripted HTTP and launcher fakes on tokio's paused clock.
 
 use super::*;
-use crate::autodl::AutoDlRule;
 use crate::download::{DownloadOrigin, DownloadState};
 use crate::model::ItemState;
 use crate::net::fake::{FakeHttp, FakeLauncher, resp};
@@ -278,51 +277,65 @@ async fn offline_keeps_cache() {
     );
 }
 
+/// #165: the auto-downloader's rules become Torrent preferences once, its switch carries over
+/// to automatic downloads, and a notice says what happened.
 #[tokio::test(start_paused = true)]
-async fn autodl_run_and_simulation() {
+async fn auto_downloader_rules_become_preferences() {
     let dir = tempfile::tempdir().unwrap();
+    let store = store();
+    store
+        .kv_set(
+            "torrent.settings",
+            r#"{"autodl":{"enabled":true},"automatic":{"migrated":true}}"#,
+        )
+        .unwrap();
     let (svc, _rx) = service(
-        store(),
+        store.clone(),
         http(),
         Arc::new(FakeLauncher::default()),
         dir.path(),
     );
-    let mut s = svc.settings();
-    s.autodl.enabled = true;
-    svc.set_settings(s);
-    let dest = dir.path().join("Frieren");
-    let id = svc
-        .save_rule(AutoDlRule {
-            enabled: true,
-            media_id: AnimeId(154587),
-            destination: dest.clone(),
-            comparison_title: "Sousou no Frieren".into(),
-            ..Default::default()
+    svc.db()
+        .store()
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO autodl_profile(id, name, global, delay_minutes) VALUES (1, 'p', 1, 45)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO autodl_rule(media_id, destination, release_groups, resolutions,
+                   comparison_title, created_at, updated_at)
+                 VALUES (154587, 'D:/Frieren', '[\"Erai-raws\"]', '[\"1080p\"]', 'x', 1, 1)",
+                [],
+            )?;
+            Ok(())
         })
         .unwrap();
-    let sim = svc.simulate(id).await;
-    assert_eq!(sim.len(), 1);
-    assert_eq!(sim[0].episode, 12);
-    assert!(svc.autodl_items().is_empty());
-    let (summary, _) = svc.autodl_run(false, None).await;
-    assert_eq!(summary.downloaded, 1);
-    let items = svc.autodl_items();
-    assert_eq!(items.len(), 1);
-    assert!(items[0].downloaded);
-    let d = svc.downloads();
-    assert_eq!(d[0].origin, DownloadOrigin::Rule);
-    assert_eq!(d[0].destination.as_deref(), Some(dest.as_path()));
-    // Already handled: a second run adds nothing.
-    let (summary, _) = svc.autodl_run(false, None).await;
-    assert_eq!(summary.downloaded, 0);
-    assert!(
-        svc.save_rule(AutoDlRule {
-            media_id: AnimeId(1),
-            destination: "relative".into(),
-            ..Default::default()
-        })
-        .is_err()
+    svc.startup();
+    let found = svc.torrent_prefs(AnimeId(154587));
+    assert_eq!(found.prefs.group, "Erai-raws");
+    assert_eq!(found.prefs.resolution, "1080p");
+    assert_eq!(found.prefs.new_episodes, crate::prefs::NewEpisodes::Always);
+    let filters = svc.filters();
+    assert_eq!(
+        filters[found.index.unwrap()].name,
+        "[Show] Sousou no Frieren"
     );
+    let s = svc.settings();
+    assert!(s.automatic.enabled && s.automatic.rules_migrated);
+    assert_eq!(s.automatic.wait_minutes, 60);
+    let notice = svc.rules_notice().unwrap();
+    assert_eq!(notice.converted, ["Sousou no Frieren"]);
+    assert!(notice.turned_on);
+    svc.dismiss_rules_notice();
+    assert!(svc.rules_notice().is_none());
+
+    // Once only: a restart does not convert again.
+    svc.set_torrent_prefs(AnimeId(154587), &crate::prefs::TorrentPrefs::default());
+    let (again, _rx) = service(store, http(), Arc::new(FakeLauncher::default()), dir.path());
+    again.startup();
+    assert!(again.torrent_prefs(AnimeId(154587)).index.is_none());
+    assert!(again.rules_notice().is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -340,7 +353,7 @@ async fn quick_filters_and_marks() {
     svc.mark(std::slice::from_ref(&key), false);
     assert_eq!(svc.feed().items[0].state, ItemState::DiscardedNormal);
     svc.select_fansub(&key);
-    assert_eq!(svc.fansub_groups(AnimeId(154587)), ["Erai-raws"]);
+    assert_eq!(svc.torrent_prefs(AnimeId(154587)).prefs.group, "Erai-raws");
     svc.discard_all_for_anime(&key);
     assert!(
         svc.filters()
@@ -415,60 +428,8 @@ fn slow_service(
     .unwrap();
     let mut s = svc.settings();
     s.download.client = crate::settings::ClientKind::External;
-    s.autodl.enabled = true;
     svc.set_settings(s);
     (svc, rx, http)
-}
-
-/// 2.3: a manual check interrupts a running auto-downloader run instead of waiting for it;
-/// the run starts over afterwards.
-#[tokio::test(start_paused = true)]
-async fn manual_check_preempts_autodl_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let (svc, rx, http) = slow_service(dir.path());
-    svc.save_rule(AutoDlRule {
-        enabled: true,
-        media_id: AnimeId(154587),
-        destination: dir.path().join("Frieren"),
-        comparison_title: "Sousou no Frieren".into(),
-        ..Default::default()
-    })
-    .unwrap();
-    drain(&rx);
-    svc.run_autodl_now();
-    let started = tokio::time::Instant::now();
-    let runner = svc.clone();
-    let pass = tokio::spawn(async move { runner.tick().await });
-    // The run is now waiting on its (hanging) fetch.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    http.slow.store(false, std::sync::atomic::Ordering::SeqCst);
-    svc.check_now();
-    pass.await.unwrap();
-    assert!(started.elapsed() < Duration::from_secs(60));
-    let events = drain(&rx);
-    assert!(
-        events.iter().any(|e| matches!(
-            e,
-            TorrentEvent::AutoDlRunFinished(s) if s.message == AUTODL_INTERRUPTED
-        )),
-        "{events:?}"
-    );
-    assert!(svc.autodl_items().is_empty());
-    assert!(svc.state().pending.manual_check);
-
-    // Next pass: the manual check first, then the run again.
-    svc.tick().await;
-    let events = drain(&rx);
-    let check = events
-        .iter()
-        .position(|e| matches!(e, TorrentEvent::CheckFinished { ok: true, .. }))
-        .expect("manual check ran");
-    let run = events
-        .iter()
-        .position(|e| matches!(e, TorrentEvent::AutoDlRunFinished(s) if s.downloaded == 1))
-        .expect("auto-downloader ran again");
-    assert!(check < run, "{events:?}");
-    assert_eq!(svc.autodl_items().len(), 1);
 }
 
 /// 2.3: an automatic check is interrupted by a manual one; manual presses while a manual
@@ -477,9 +438,6 @@ async fn manual_check_preempts_autodl_run() {
 async fn manual_check_preempts_auto_check_and_coalesces() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, rx, http) = slow_service(dir.path());
-    let mut s = svc.settings();
-    s.autodl.enabled = false;
-    svc.set_settings(s);
     svc.state().next_feed_check = Some(svc.now());
     drain(&rx);
     let started = tokio::time::Instant::now();
@@ -515,9 +473,6 @@ async fn manual_check_preempts_auto_check_and_coalesces() {
 async fn search_preempts_auto_check() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, rx, _http) = slow_service(dir.path());
-    let mut s = svc.settings();
-    s.autodl.enabled = false;
-    svc.set_settings(s);
     svc.state().next_feed_check = Some(svc.now());
     drain(&rx);
     let started = tokio::time::Instant::now();
@@ -539,9 +494,6 @@ async fn search_preempts_auto_check() {
 async fn shutdown_preempts_auto_check() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, rx, _http) = slow_service(dir.path());
-    let mut s = svc.settings();
-    s.autodl.enabled = false;
-    svc.set_settings(s);
     svc.state().next_feed_check = Some(svc.now());
     drain(&rx);
     let started = tokio::time::Instant::now();
@@ -562,9 +514,6 @@ async fn shutdown_preempts_auto_check() {
 async fn check_press_during_search_coalesces() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, rx, http) = slow_service(dir.path());
-    let mut s = svc.settings();
-    s.autodl.enabled = false;
-    svc.set_settings(s);
     drain(&rx);
     svc.check_now();
     svc.search("Sousou no Frieren");

@@ -1,5 +1,5 @@
 //! Torrent settings (spec 4.2). Defaults are normative; owner decisions: default feed Nyaa
-//! (D-2), auto-downloader off with `download_automatically` on (U-5). Passwords are never
+//! (D-2), automatic downloads off for new installs (#165). Passwords are never
 //! stored here (the app keeps them in the OS keyring and hands them to the service).
 //!
 //! Persisted by the service as JSON in the store's `kv` table (`torrent.settings`): the store
@@ -273,29 +273,21 @@ pub struct ClientSettings {
     pub transmission: TransmissionSettings,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The removed auto-downloader's settings (13), read once when its rules become Torrent
+/// preferences (#165) and never written back.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct AutoDlSettings {
+pub struct LegacyAutoDlSettings {
     pub enabled: bool,
-    /// Minutes, >= 15.
-    pub interval_min: u32,
-    /// false = items go to the manual queue.
+    /// false = items went to a manual-approval queue.
     pub download_automatically: bool,
-    pub strict_season_check: bool,
-    /// Default provider ids (first = default).
-    pub sources: Vec<String>,
-    pub notify: bool,
 }
 
-impl Default for AutoDlSettings {
+impl Default for LegacyAutoDlSettings {
     fn default() -> Self {
-        AutoDlSettings {
+        LegacyAutoDlSettings {
             enabled: false,
-            interval_min: 20,
             download_automatically: true,
-            strict_season_check: true,
-            sources: vec!["nyaa".into()],
-            notify: true,
         }
     }
 }
@@ -315,6 +307,8 @@ pub struct AutomaticSettings {
     pub notify: bool,
     /// `discovery.new_action` was folded into `enabled`.
     pub migrated: bool,
+    /// The auto-downloader's rules became Torrent preferences (#165).
+    pub rules_migrated: bool,
 }
 
 impl Default for AutomaticSettings {
@@ -325,6 +319,7 @@ impl Default for AutomaticSettings {
             group_searches: true,
             notify: true,
             migrated: false,
+            rules_migrated: false,
         }
     }
 }
@@ -337,7 +332,9 @@ pub struct TorrentSettings {
     pub filter: FilterSettings,
     pub identify: IdentifySettings,
     pub clients: ClientSettings,
-    pub autodl: AutoDlSettings,
+    /// Read for the migration only.
+    #[serde(skip_serializing)]
+    pub autodl: LegacyAutoDlSettings,
     pub automatic: AutomaticSettings,
 }
 
@@ -352,7 +349,6 @@ impl TorrentSettings {
         }
         self.automatic.wait_minutes = self.automatic.wait_minutes.min(1440);
         self.discovery.check_interval_min = self.discovery.check_interval_min.clamp(10, 3600);
-        self.autodl.interval_min = self.autodl.interval_min.clamp(15, 10080);
         self.filter.archive_limit = self.filter.archive_limit.min(100_000);
         if self.discovery.source_id.is_empty() {
             self.discovery.source_id = "nyaa".into();
@@ -382,14 +378,10 @@ mod tests {
         assert_eq!(s.download.client, ClientKind::QBittorrent);
         assert_eq!(s.clients.qbittorrent.host, "127.0.0.1");
         assert_eq!(s.clients.qbittorrent.port, 8080);
-        assert!(!s.autodl.enabled && s.autodl.download_automatically);
-        let parsed: TorrentSettings = serde_json::from_str(
-            r#"{"discovery":{"check_interval_min":1},"autodl":{"interval_min":3}}"#,
-        )
-        .unwrap();
+        let parsed: TorrentSettings =
+            serde_json::from_str(r#"{"discovery":{"check_interval_min":1}}"#).unwrap();
         let v = parsed.validated();
         assert_eq!(v.discovery.check_interval_min, 10);
-        assert_eq!(v.autodl.interval_min, 15);
         assert!(v.discovery.auto_check);
     }
 
@@ -425,5 +417,17 @@ mod tests {
         let long: TorrentSettings =
             serde_json::from_str(r#"{"automatic":{"wait_minutes":99999}}"#).unwrap();
         assert_eq!(long.validated().automatic.wait_minutes, 1440);
+    }
+
+    #[test]
+    fn the_auto_downloader_section_is_read_but_not_written() {
+        let old: TorrentSettings = serde_json::from_str(
+            r#"{"autodl":{"enabled":true,"download_automatically":false,"interval_min":20}}"#,
+        )
+        .unwrap();
+        assert!(old.autodl.enabled && !old.autodl.download_automatically);
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(!saved.contains("autodl"));
+        assert!(!TorrentSettings::default().autodl.enabled);
     }
 }

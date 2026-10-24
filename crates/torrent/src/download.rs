@@ -17,6 +17,7 @@ pub enum DownloadOrigin {
     Manual,
     Search,
     FilterAuto,
+    /// The removed auto-downloader (13); only rows from before #165.
     Rule,
 }
 
@@ -95,8 +96,6 @@ pub enum FileSelection {
 pub struct DownloadRequest {
     pub id: i64,
     pub origin: DownloadOrigin,
-    pub rule_id: Option<i64>,
-    pub autodl_item_id: Option<i64>,
     pub title: String,
     pub link: String,
     pub magnet: Option<String>,

@@ -144,7 +144,14 @@ impl TorrentService {
         if group.is_empty() {
             return;
         }
-        self.set_fansub_filter(id, &group, &item.parsed.video_resolution);
+        // The anime's Torrent preferences take this release's group and resolution (8.12).
+        let mut p = self.torrent_prefs(id).prefs;
+        p.group = group;
+        p.resolution = item.parsed.video_resolution.clone();
+        if p.new_episodes == crate::prefs::NewEpisodes::Never {
+            p.new_episodes = crate::prefs::NewEpisodes::LikeOthers;
+        }
+        self.set_torrent_prefs(id, &p);
     }
 
     /// Download items by key (Enter / double-click / context menu), whatever their state.
@@ -222,14 +229,17 @@ impl TorrentService {
         self.set_filters(filter::default_filters());
     }
 
-    pub fn fansub_groups(&self, id: MediaId) -> Vec<String> {
-        filter::fansub_groups(&self.filters(), id)
+    /// An anime's Torrent preferences (8.12) and the other filters that name it.
+    pub fn torrent_prefs(&self, id: MediaId) -> crate::prefs::PrefsInFilters {
+        crate::prefs::find(&self.filters(), id)
     }
 
-    pub fn set_fansub_filter(&self, id: MediaId, group: &str, resolution: &str) -> bool {
+    /// Save an anime's Torrent preferences as its "[Show]" filter. Returns whether the filter
+    /// list changed.
+    pub fn set_torrent_prefs(&self, id: MediaId, prefs: &crate::prefs::TorrentPrefs) -> bool {
         let mut filters = self.filters();
         let lookup = self.anime_lookup();
-        let changed = filter::set_fansub_filter(&mut filters, id, group, resolution, &lookup);
+        let changed = crate::prefs::save(&mut filters, id, prefs, &lookup);
         if changed {
             self.set_filters(filters);
         }

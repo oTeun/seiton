@@ -117,17 +117,7 @@ impl TorrentService {
                             job.state = DownloadState::Queued;
                             job.next_attempt_at = Some(now + d);
                         }
-                        None => {
-                            job.state = DownloadState::Failed;
-                            if let Some(item_id) = job.autodl_item_id
-                                && let Some(mut item) =
-                                    self.autodl_items().into_iter().find(|i| i.id == item_id)
-                            {
-                                item.downloaded = false;
-                                self.report(self.inner.db.save_item(&item, now));
-                                self.emit(TorrentEvent::AutoDlChanged);
-                            }
-                        }
+                        None => job.state = DownloadState::Failed,
                     }
                     self.report(self.inner.db.update_download(&job, now));
                     let message = format!("Torrent download error: {}", e.message());

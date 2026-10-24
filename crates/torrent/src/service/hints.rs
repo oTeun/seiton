@@ -1,6 +1,6 @@
 //! Released-episode hints (7.6) and library availability.
 
-use super::{TorrentEvent, TorrentService};
+use super::TorrentService;
 use crate::model::{AnimeLookup, MediaId};
 use std::collections::HashMap;
 
@@ -18,20 +18,6 @@ impl TorrentService {
         st.pending.reexamine = true;
         drop(st);
         self.wake();
-    }
-
-    /// A library scan finished: drop downloaded auto-downloader items that are now present
-    /// (`CleanUpDownloadedItems`).
-    pub fn library_scanned(&self) {
-        let available = self.state().available.clone();
-        if let Some(n) = self.report(
-            self.inner
-                .db
-                .cleanup_downloaded_items(|m, e| available.get(&m).is_some_and(|s| s.contains(&e))),
-        ) && n > 0
-        {
-            self.emit(TorrentEvent::AutoDlChanged);
-        }
     }
 
     /// 7.6: raise the persisted "released up to episode N" hint of identified items.

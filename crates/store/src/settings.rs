@@ -745,6 +745,10 @@ pub struct TorrentsViewState {
     pub show_hidden: bool,
     /// Auto-downloader anime picker: `airing`, `all`, else airing & upcoming.
     pub anime_filter: String,
+    /// Feed quick view (8.11.4): `download`, `skipped`, else all items.
+    pub feed_view: String,
+    /// The Feed's "Download new episodes automatically" card was closed with "Not now".
+    pub automatic_intro_dismissed: bool,
 }
 
 // ---- file io ----------------------------------------------------------------------------

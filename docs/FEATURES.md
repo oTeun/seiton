@@ -289,7 +289,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - TOR-02 [LATER] [done] Examine pipeline: habari parse, matcher identify, category Anime/Batch/Other, mark new episodes (episode > watched), then filters, archive filter, state sort.
 - TOR-03 [LATER] [done] Filter engine: elements (meta, user, episode, file; Seiton adds seeders and source, #165), operators, actions discard/select/prefer, match all/any, discard options, anime scope, weak/strong prefer, two passes.
 - TOR-04 [LATER] [done] Filter presets (fansub, bad video keywords, new versions, select watching, airing planned, discard dropped, deactivate not-in-list, discard watched, prefer 1080p), wizard UI, export (no import, #153), quick filters from context menu.
-- TOR-05 [LATER] [done] Torrents page: grouped checkable list, columns, mark/discard/download-marked, countdown, status messages, alt-row tints, context menu.
+- TOR-05 [LATER] [done] Torrents page: grouped checkable list, columns, mark/skip/download-marked, status messages, alt-row tints, context menu. #165: automatic downloads status card (last and next check as clock times, details), setup card, verdict column (Will download / Waiting until / why skipped), quick views, plain-sentence "Why?", waiting releases in Downloads (spec 8.11.5).
 - TOR-06 [LATER] [done] Auto-check interval 10-3600 min (default 60), notification. "Download immediately" became Automatic downloads (#165, spec 8.11): after every check, download what the filters select (never watched, owned or already downloading episodes), optionally waiting for a better release, with group searches widening the feed and a stored check summary.
 - TOR-07 [LATER] [done] Download: queued, magnet-or-.torrent validation, sort by episode/date, save path, archive of downloaded titles (cap 1000).
 - TOR-08 [LATER] [done] Client launch with per-anime save path (aria2, Deluge, PicoTorrent, qBittorrent, Transmission, uTorrent) -> repl: `Command`, `xdg-open`/`open`, or SEA-style qBittorrent/Transmission API. Checked against real clients (#6); .bat/.cmd magnets escaped (#53).
@@ -334,9 +334,9 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-REC-06 [SKIP] Streaming page (browsers, providers) — streaming skipped by decision.
 - SET-SHARE-01 [SKIP] Discord and HTTP announce settings — sharing skipped by decision.
 - SET-SHARE-02 [SKIP] mIRC page (service name, channels, /me, multiserver) and Twitter keys.
-- SET-TOR-01 [LATER] [done] Discovery: feed picker/presets, search feed, auto-check, interval, new-item action.
+- SET-TOR-01 [LATER] [done] Automatic downloads tab (#165: switch, background checks, interval, wait, group searches, notify, "What gets downloaded" in sentences) and Feeds tab (was Discovery: feed picker/presets, search feed, custom feeds).
 - SET-TOR-02 [LATER] [done] Downloads: sort, use anime folder, fallback folder, subfolder, open client (default/custom), magnet.
-- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/export/reset (no import, #153).
+- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/export/reset (no import, #153); action pills, sentences and live match counts in the list and the editor (#165).
 - SET-ADV-01 [CORE] [done] Proxy: type (HTTP/SOCKS5), host, port, username, password (masked).
 - SET-ADV-02 [LATER] [done] Advanced list: episode notification format, library file-size threshold, torrent archive limit, download path, use magnet links.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.

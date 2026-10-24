@@ -60,11 +60,31 @@ pub(crate) fn reset_settings(page: SettingsPage, s: &mut Settings) {
     }
 }
 
+/// Default automatic download settings, keeping the one-time migration mark so a reset does
+/// not fold "Download immediately" in again.
+pub(crate) fn automatic_defaults(
+    current: &seiton_torrent::settings::AutomaticSettings,
+) -> seiton_torrent::settings::AutomaticSettings {
+    seiton_torrent::settings::AutomaticSettings {
+        migrated: current.migrated,
+        ..Default::default()
+    }
+}
+
 /// Reset one tab of Settings > Torrents.
 pub(crate) fn reset_torrents(tab: TorrentTab, t: &mut TorrentSettings) {
     let d = TorrentSettings::default();
     match tab {
-        TorrentTab::Discovery => t.discovery = d.discovery,
+        TorrentTab::Automatic => {
+            t.automatic = automatic_defaults(&t.automatic);
+            t.discovery.auto_check = d.discovery.auto_check;
+            t.discovery.check_interval_min = d.discovery.check_interval_min;
+        }
+        TorrentTab::Discovery => {
+            t.discovery.source_id = d.discovery.source_id;
+            t.discovery.search_source_id = d.discovery.search_source_id;
+            t.discovery.search_url_override = d.discovery.search_url_override;
+        }
         TorrentTab::Downloads => {
             t.download = d.download;
             t.filter.archive_limit = d.filter.archive_limit;
@@ -147,5 +167,22 @@ mod tests {
         assert_ne!(t.filter.enabled, TorrentSettings::default().filter.enabled);
         assert!(!resettable(SettingsPage::Torrents, TorrentTab::Filters));
         assert!(resettable(SettingsPage::Library, TorrentTab::Filters));
+    }
+
+    #[test]
+    fn automatic_tab_reset_keeps_the_feeds_and_the_migration() {
+        let mut t = TorrentSettings::default();
+        t.automatic.enabled = true;
+        t.automatic.wait_minutes = 30;
+        t.automatic.migrated = true;
+        t.discovery.check_interval_min = 15;
+        t.discovery.source_id = "animetosho".into();
+        reset_torrents(TorrentTab::Automatic, &mut t);
+        assert!(!t.automatic.enabled && t.automatic.migrated);
+        assert_eq!(t.automatic.wait_minutes, 0);
+        assert_eq!(t.discovery.check_interval_min, 60);
+        assert_eq!(t.discovery.source_id, "animetosho");
+        reset_torrents(TorrentTab::Discovery, &mut t);
+        assert_eq!(t.discovery.source_id, "nyaa");
     }
 }

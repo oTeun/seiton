@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt as _, AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _,
+    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, InteractiveElement as _,
     IntoElement as _, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
@@ -57,6 +57,8 @@ const SYNOPSIS_COLLAPSE_CHARS: usize = 240;
 const SYNOPSIS_LINES: usize = 3;
 /// Keeps synopsis lines readable on wide windows.
 const SYNOPSIS_MAX_W: f32 = 680.0;
+/// Notes save this long after the last keystroke, or right away when the field loses focus.
+const NOTES_SAVE_DELAY: Duration = Duration::from_millis(800);
 
 /// Editable recognition settings and notes (MEDIA-11).
 struct AnimeForm {
@@ -108,6 +110,10 @@ pub struct AnimePage {
     entry_open: bool,
     /// Recognition settings unfolded.
     recognition_open: bool,
+    /// Anime whose notes were typed in but not saved yet.
+    notes_dirty: Option<AnimeId>,
+    /// Bumped on every notes keystroke; only the last pending save runs.
+    notes_generation: u64,
 }
 
 impl AnimePage {
@@ -118,7 +124,16 @@ impl AnimePage {
                 display_title: text_field(window, cx, "Use the AniList title"),
                 synonyms: text_field(window, cx, "Other names, separated by ;"),
                 folder: text_field(window, cx, "Folder with the episodes"),
-                notes: text_field(window, cx, "Notes"),
+                notes: {
+                    let field = text_field(window, cx, "Notes");
+                    cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                        InputEvent::Change => this.notes_changed(cx),
+                        InputEvent::Blur => this.flush_notes(cx),
+                        _ => {}
+                    })
+                    .detach();
+                    field
+                },
             },
             hints: HashMap::new(),
             links: HashMap::new(),
@@ -147,6 +162,8 @@ impl AnimePage {
             synopsis_open: false,
             entry_open: false,
             recognition_open: false,
+            notes_dirty: None,
+            notes_generation: 0,
         }
     }
 
@@ -203,6 +220,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.pages.anime.shown != Some(id) {
+            self.flush_notes(cx);
             self.pages.anime.shown = Some(id);
             self.pages.anime.episode_page = None;
             self.pages
@@ -336,15 +354,34 @@ impl Shell {
         });
     }
 
-    /// MEDIA-10: the entry notes, through the store and the sync queue.
-    fn save_notes(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+    /// MEDIA-10: notes save by themselves once typing pauses, so a sentence is one edit
+    /// in the sync queue instead of one per keystroke.
+    fn notes_changed(&mut self, cx: &mut Context<Self>) {
+        let page = &mut self.pages.anime;
+        page.notes_dirty = page.shown;
+        page.notes_generation += 1;
+        let generation = page.notes_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTES_SAVE_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.pages.anime.notes_generation == generation {
+                    this.flush_notes(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Save notes typed since the last save (pause, focus lost, another anime opened).
+    pub(crate) fn flush_notes(&mut self, cx: &mut App) {
+        let Some(id) = self.pages.anime.notes_dirty.take() else {
+            return;
+        };
         let notes = self.pages.anime.form.notes.read(cx).value().to_string();
         self.state.update(cx, |s, cx| {
             if s.row(id).is_some_and(|r| r.entry.notes != notes) {
                 s.edit_entry(id, |e| e.notes = notes, cx);
             }
-            s.flash("Saved.", false);
-            cx.notify();
         });
     }
 
@@ -1101,24 +1138,16 @@ impl Shell {
                 text_input(theme, &self.pages.anime.form.notes).into_any_element(),
             ))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        btn_ghost(theme, "Remove from list")
-                            .text_color(theme.danger)
-                            .id("anime-remove")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.remove(id, cx));
-                            })),
-                    )
-                    .child(
-                        btn_ghost(theme, "Save notes")
-                            .id("anime-save-notes")
-                            .on_click(cx.listener(move |this, _, _, cx| this.save_notes(id, cx))),
-                    ),
+                div().flex().flex_row().child(
+                    btn_ghost(theme, "Remove from list")
+                        .text_color(theme.danger)
+                        .id("anime-remove")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // A pending notes save must not bring the entry back.
+                            this.pages.anime.notes_dirty = None;
+                            this.state.update(cx, |s, cx| s.remove(id, cx));
+                        })),
+                ),
             )
     }
 

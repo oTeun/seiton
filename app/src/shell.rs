@@ -171,6 +171,8 @@ impl Shell {
             },
         )
         .detach();
+        // Notes typed just before the window closes still save (MEDIA-10).
+        cx.on_release(|this, cx| this.flush_notes(cx)).detach();
         // The focused control left the frame (its menu or dialog closed, its page changed):
         // hand focus back to the menu's opener, else to the shell, so the shortcuts and
         // Tab keep working (#14).

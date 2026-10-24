@@ -1,5 +1,5 @@
-//! Settings > Appearance (SET-APP-02, UI-16..19): colour scheme, accent, light tint, surface, UI
-//! font and size, reduced motion. Every change applies live through
+//! Settings > Appearance (SET-APP-02, UI-16..19): theme presets, background and accent
+//! colours, surface, UI font and size, reduced motion. Every change applies live through
 //! `crate::appearance::update`.
 
 use gpui::{
@@ -8,16 +8,14 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
-use seiton_store::settings::{
-    AccentPreset, AppearanceSettings, BackgroundTint, ColorScheme, ReducedMotion, SurfaceStyle,
-};
-use seiton_ui::icons::{Icon, icon};
+use seiton_store::settings::{AppearanceSettings, ReducedMotion, SurfaceStyle};
 use seiton_ui::input::search_field;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
-use seiton_ui::theme::{Appearance, Theme, grey, hairline, layout};
+use seiton_ui::theme::{Theme, ThemePreset, hairline, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
 
+use super::color_picker::PickTarget;
 use super::kit::Section;
 use crate::shell::Shell;
 
@@ -30,105 +28,70 @@ pub struct FontPicker {
     pub families: Vec<String>,
 }
 
-const ACCENTS: [AccentPreset; 7] = [
-    AccentPreset::Zeron,
-    AccentPreset::Orange,
-    AccentPreset::Amber,
-    AccentPreset::Green,
-    AccentPreset::Cyan,
-    AccentPreset::Blue,
-    AccentPreset::Pink,
-];
-
-const TINTS: [BackgroundTint; 9] = [
-    BackgroundTint::Paper,
-    BackgroundTint::Grey,
-    BackgroundTint::Indigo,
-    BackgroundTint::Orange,
-    BackgroundTint::Amber,
-    BackgroundTint::Green,
-    BackgroundTint::Cyan,
-    BackgroundTint::Blue,
-    BackgroundTint::Pink,
-];
-
 impl Shell {
     fn set_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppearanceSettings)) {
         crate::appearance::update(&self.state, cx, f);
     }
 
-    /// The theme as three picture tiles (System, Light, Dark).
-    fn theme_tiles(
-        &mut self,
-        theme: &Theme,
-        current: ColorScheme,
-        os: &str,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let system = format!("System ({os})");
-        let options: [(ColorScheme, SharedString); 3] = [
-            (ColorScheme::System, system.into()),
-            (ColorScheme::Light, "Light".into()),
-            (ColorScheme::Dark, "Dark".into()),
-        ];
+    /// The built-in themes as picture tiles, four to a row. One is selected while both
+    /// colours are exactly its own.
+    fn theme_tiles(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let tile = |preset: ThemePreset| {
+            let selected =
+                theme.background == preset.background && theme.accent_pick == preset.accent;
+            div()
+                .id(ElementId::from(SharedString::from(format!(
+                    "theme-tile-{}",
+                    preset.name
+                ))))
+                .w(gpui::relative(0.25))
+                .px(px(6.0))
+                .pb(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .h(px(64.0))
+                        .w_full()
+                        .rounded(px(9.0))
+                        .overflow_hidden()
+                        .when(selected, |el| el.border_2().border_color(theme.accent))
+                        .when(!selected, |el| {
+                            el.border_1().border_color(theme.border_strong)
+                        })
+                        .child(mini_window(&preset.theme(theme.surface_style))),
+                )
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(if selected {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
+                        .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                        .child(preset.name),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_appearance(cx, |a| {
+                        PickTarget::Background.set_rgb(a, preset.background);
+                        PickTarget::Accent.set_rgb(a, preset.accent);
+                    })
+                }))
+        };
         div()
             .flex()
             .flex_row()
-            .gap(px(16.0))
-            .px(px(20.0))
-            .py(px(20.0))
+            .flex_wrap()
+            .px(px(14.0))
+            .pt(px(20.0))
+            .pb(px(8.0))
             .border_b_1()
             .border_color(hairline(0.06))
             .mb(px(-1.0))
-            .children(options.into_iter().map(|(scheme, label)| {
-                let selected = scheme == current;
-                let shot = match scheme {
-                    ColorScheme::Light => mini_window(theme, false),
-                    ColorScheme::Dark => mini_window(theme, true),
-                    ColorScheme::System => div()
-                        .flex()
-                        .flex_row()
-                        .size_full()
-                        .child(mini_window(theme, false).w_1_2())
-                        .child(mini_window(theme, true).w_1_2()),
-                };
-                div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "theme-tile-{scheme:?}"
-                    ))))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .h(px(76.0))
-                            .w_full()
-                            .rounded(px(9.0))
-                            .overflow_hidden()
-                            .when(selected, |el| el.border_2().border_color(theme.accent))
-                            .when(!selected, |el| {
-                                el.border_1().border_color(theme.border_strong)
-                            })
-                            .child(shot),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(if selected {
-                                theme.text
-                            } else {
-                                theme.text_muted
-                            })
-                            .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                            .child(label),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_appearance(cx, |a| a.color_scheme = scheme)
-                    }))
-            }))
+            .children(ThemePreset::ALL.into_iter().map(tile))
     }
 
     /// A segmented control bound to one appearance field (two or three choices).
@@ -198,93 +161,6 @@ impl Shell {
                         )));
                 el.child(float((key, 1usize), card, 34.0, Shell::dismiss_select(cx)))
             })
-            .into_any_element()
-    }
-
-    fn accent_swatches(
-        &mut self,
-        theme: &Theme,
-        current: AccentPreset,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(8.0))
-            .children(ACCENTS.into_iter().map(|preset| {
-                let color = crate::appearance::accent(preset);
-                let (primary, _) = color.pair(theme.appearance);
-                let selected = preset == current;
-                div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "accent-{}",
-                        color.label()
-                    ))))
-                    .size(px(22.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .border_2()
-                    .border_color(if selected {
-                        theme.text
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .tooltip(seiton_ui::dialog::text_tooltip(color.label()))
-                    .child(div().size(px(14.0)).rounded_full().bg(primary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_appearance(cx, |a| a.accent = preset);
-                    }))
-            }))
-            .into_any_element()
-    }
-
-    /// Light-theme paper tones (#138), one swatch each.
-    fn tint_swatches(
-        &mut self,
-        theme: &Theme,
-        current: BackgroundTint,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(8.0))
-            .children(TINTS.into_iter().map(|preset| {
-                let tint = crate::appearance::tint(preset);
-                let selected = preset == current;
-                div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "tint-{}",
-                        tint.label()
-                    ))))
-                    .size(px(22.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .border_2()
-                    .border_color(if selected {
-                        theme.text
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .tooltip(seiton_ui::dialog::text_tooltip(tint.label()))
-                    .child(
-                        div()
-                            .size(px(14.0))
-                            .rounded_full()
-                            .bg(tint.swatch())
-                            .border_1()
-                            .border_color(hairline(0.12)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_appearance(cx, |a| a.background_tint = preset);
-                    }))
-            }))
             .into_any_element()
     }
 
@@ -449,36 +325,35 @@ impl Shell {
             |s, v| s.appearance.mpv_thumbnails = v,
             cx,
         );
-        let os = if crate::appearance::system_appearance(cx).is_dark() {
-            "dark"
-        } else {
-            "light"
-        };
         let os_motion = if crate::appearance::system_reduces_motion(cx) {
             "Windows animations are off, so System reduces motion."
         } else {
             "System follows Windows' animation effects setting."
         };
-        let accents = self.accent_swatches(theme, a.accent, cx);
-        let tints = self.tint_swatches(theme, a.background_tint, cx);
+        let background = self.colour_control(theme, PickTarget::Background, cx);
+        let accent = self.colour_control(theme, PickTarget::Accent, cx);
         let font = self.font_picker(theme, &a.font_family, cx);
         let colours = Section::new("Colours")
-            .keywords("dark light mode tint paper background")
+            .keywords(
+                "theme dark light mode tint background colour color picker custom saturation \
+                 vivid grey hue brightness hex midnight graphite crimson forest ember paper sky rose",
+            )
             .row_el(
-                format!("Theme light dark system follow (currently {os})"),
-                self.theme_tiles(theme, a.color_scheme, os, cx),
+                "Theme presets midnight graphite crimson forest ember paper sky rose",
+                self.theme_tiles(theme, cx),
             )
             .row(
                 theme,
-                "Accent colour",
-                "Highlights, selection and toggles.",
-                accents,
+                "Background",
+                "Any colour. A dark one makes a dark theme, a light one a light theme; text \
+                 and panels follow it.",
+                background,
             )
             .row(
                 theme,
-                "Background tint",
-                "Paper tone of the light theme.",
-                tints,
+                "Accent",
+                "Highlights, selection and toggles. Text in the accent stays readable.",
+                accent,
             )
             .row(
                 theme,
@@ -507,26 +382,6 @@ impl Shell {
                 "Stop spinners and transitions while Seiton is not focused.",
                 pause,
             );
-        let preview = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.text_muted)
-            .child(icon(Icon::Info).size(px(13.0)).text_color(theme.text_faint))
-            .child(
-                match crate::keymap::Keymap::of(cx)
-                    .keys_for("seiton::ToggleAppearance")
-                    .first()
-                {
-                    Some(k) => format!(
-                        "{} switches between light and dark.",
-                        crate::keymap::display(k)
-                    ),
-                    None => "The command palette can switch between light and dark.".into(),
-                },
-            );
         // #145, #147
         let episodes = Section::new("Episodes")
             .keywords("stills pictures images thumbnails spoilers blur mpv")
@@ -548,42 +403,30 @@ impl Shell {
                 "For episodes without a still. mpv saves one frame per file; needs mpv.",
                 thumbs,
             );
-        vec![colours.footer(preview), text, motion, episodes]
+        vec![colours, text, motion, episodes]
     }
 }
 
-/// A tiny picture of the app window in light or dark, for the theme tiles. Light shows
-/// the chosen tint (#138).
-fn mini_window(theme: &Theme, dark: bool) -> Div {
-    let (sidebar, main, line, title) = if dark {
-        (grey(0x1b), grey(0x07), grey(0x2a), grey(0xdd))
-    } else {
-        let light = Theme::new(
-            Appearance::Light,
-            theme.accent_color,
-            theme.surface_style,
-            theme.tint,
-        );
-        (light.surface, light.bg, light.surface_raised, light.text)
-    };
+/// A tiny picture of the app window in `shown`'s colours, for the theme tiles.
+fn mini_window(shown: &Theme) -> Div {
     let bar = |w: f32, c: gpui::Hsla| div().h(px(4.0)).w(gpui::relative(w)).rounded(px(2.0)).bg(c);
     div()
         .size_full()
         .flex()
         .flex_row()
-        .child(div().w(px(18.0)).h_full().bg(sidebar))
+        .child(div().w(px(18.0)).h_full().bg(shown.surface))
         .child(
             div()
                 .flex_1()
                 .h_full()
-                .bg(main)
+                .bg(shown.bg)
                 .p(px(8.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(bar(0.5, title))
-                .child(bar(0.8, line))
-                .child(bar(0.3, theme.accent))
-                .child(bar(0.65, line)),
+                .child(bar(0.5, shown.text))
+                .child(bar(0.8, shown.surface_raised))
+                .child(bar(0.3, shown.accent_strong))
+                .child(bar(0.65, shown.surface_raised)),
         )
 }

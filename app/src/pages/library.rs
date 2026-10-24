@@ -17,6 +17,8 @@ use seiton_ui::anime::{AnimeRowModel, ROW_H, RowSlots, anime_row};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_row, menu_separator, popover_card};
+use seiton_ui::page::page_header;
+use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -27,7 +29,7 @@ use super::settings::SettingsPage;
 use crate::shell::Shell;
 
 /// Side padding of the Library page (wider than the shared page frame).
-const GUTTER: f32 = 32.0;
+const GUTTER: f32 = layout::PAGE_GUTTER;
 /// Longest series that still gets an episode strip; longer ones show the range only.
 const MAX_STRIP: u32 = 60;
 /// Most Not recognized rows drawn at once.
@@ -571,42 +573,17 @@ impl Shell {
             (None, None) => None,
         };
 
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_end()
-            .justify_between()
-            .gap(px(16.0))
-            .px(px(GUTTER))
-            .pt(px(32.0))
-            .pb(px(24.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Library"),
-                    )
-                    .child(stats),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(8.0))
-                    .child(actions)
-                    .children(scan_line.map(|l| {
-                        l.text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                    })),
-            )
+        let mut header = page_header("Library")
+            .subtitle(stats)
+            .action(actions)
+            .bottom(layout::SPACE_XL);
+        if let Some(line) = scan_line {
+            header = header.subtitle(
+                line.text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint),
+            );
+        }
+        div().child(header)
     }
 
     /// LIBR-01: one card per folder plus "All folders"; a card sets what the views show.
@@ -845,7 +822,7 @@ impl Shell {
             (None, _) => (None, None),
         };
         let current = self.pages.browser.view;
-        let mut tabs = div().flex().flex_row().items_end().gap(px(24.0));
+        let mut tabs = underline_bar(theme, "library-tabs").border_b_0();
         for (n, (view, label, count)) in [
             (LibraryView::Anime, "Anime", anime),
             (LibraryView::Files, "Files", None),
@@ -854,40 +831,9 @@ impl Shell {
         .into_iter()
         .enumerate()
         {
-            let active = view == current;
-            let text = theme.text;
             tabs = tabs.child(
-                div()
+                underline_tab(theme, "library-tabs", n, label, count, view == current)
                     .id(("library-tab", n))
-                    .flex()
-                    .flex_col()
-                    .cursor_pointer()
-                    .text_color(if active { text } else { theme.text_muted })
-                    .hover(move |s| s.text_color(text))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(7.0))
-                            .py(px(11.0))
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .when(active, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                            .child(label)
-                            .children(count.map(|c| {
-                                div()
-                                    .text_size(ui_size(layout::TEXT_SMALL))
-                                    .font_weight(gpui::FontWeight::NORMAL)
-                                    .text_color(theme.text_faint)
-                                    .child(thousands(c))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .h(px(2.0))
-                            .rounded_full()
-                            .when(active, |el| el.bg(text)),
-                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pages.browser.view = view;
                         cx.notify();

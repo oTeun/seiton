@@ -384,6 +384,25 @@ impl AnimeQuery {
         !self.text.trim().is_empty()
     }
 
+    /// How many filters besides text, list and sort are on, one per genre and tag (the
+    /// compact bar's "Filters (3)").
+    pub fn filter_count(&self) -> usize {
+        [
+            self.format.is_some(),
+            self.status.is_some(),
+            self.year.is_some(),
+            self.season.is_some(),
+            self.min_score.is_some(),
+            self.on_disk,
+            self.adult,
+        ]
+        .into_iter()
+        .filter(|on| *on)
+        .count()
+            + self.genres.len()
+            + self.tags.len()
+    }
+
     /// Any filter besides text, list and sort (what "Clear all" resets).
     pub fn has_filters(&self) -> bool {
         self.format.is_some()
@@ -970,6 +989,16 @@ pub fn group_items<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn filter_count_counts_each_genre() {
+        let mut q = AnimeQuery::default();
+        assert_eq!(q.filter_count(), 0);
+        q.genres = vec!["Action".into(), "Drama".into()];
+        q.on_disk = true;
+        assert_eq!(q.filter_count(), 3);
+        assert_eq!(q.has_filters(), q.filter_count() > 0);
+    }
+
     use super::*;
     use crate::anime::Tag;
     use crate::enums::ListStatus;

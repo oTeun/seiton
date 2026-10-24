@@ -22,7 +22,9 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::Theme;
 
 use super::anime_item::{Collection, ItemScope};
-use super::list_library::{highlight_row, is_next_available, is_playing, progress_segments};
+use super::list_library::{
+    highlight_row, is_next_available, is_next_new, is_playing, progress_segments,
+};
 use crate::shell::Shell;
 use crate::state::{AppState, Row};
 
@@ -283,8 +285,10 @@ impl Shell {
             list: group.filter(|_| spec.foot == Foot::Status),
             progress,
             new: row.is_some_and(|r| highlight_row(state, r)),
+            fresh: row.is_some_and(|r| is_next_new(state, r)),
             playing: is_playing(state, id),
             waiting: state.queued.contains(&id),
+            flash: state.edit_flash(id),
             state: item,
             width: spec.width,
         }

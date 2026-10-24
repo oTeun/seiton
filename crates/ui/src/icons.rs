@@ -84,6 +84,8 @@ icons! {
     User => "user-circle",
     SidebarLeft => "sidebar-minimalistic-left",
     Spinner => "spinner",
+    Copy => "copy",
+    Link => "link",
 }
 
 /// An SVG element for `icon`, `16px` square; chain `.size(..)` / `.text_color(..)`.

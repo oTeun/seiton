@@ -1,54 +1,27 @@
-//! Appearance preferences applied live (UI-16..19, SET-APP-02): colour scheme
-//! (System/Light/Dark), accent preset, light-theme tint, frosted/opaque surfaces, UI font and base size,
-//! and reduced motion (System/On/Off, paused while the window is in the background).
+//! Appearance preferences applied live (UI-16..19, SET-APP-02): the background and accent
+//! colours the whole palette is derived from (#161), frosted/opaque surfaces, UI font and
+//! base size, and reduced motion (System/On/Off, paused while the window is in the
+//! background).
 //!
 //! The persisted choice lives in `settings.appearance`; this module keeps a global with
-//! that choice plus what the OS last reported, and re-installs the theme, typography
-//! and gpui's reduce-motion flag whenever either side changes.
+//! that choice and re-installs the theme, typography and gpui's reduce-motion flag whenever
+//! it changes.
 
-use gpui::{App, Entity, Global, Window};
-use seiton_store::settings::{
-    AccentPreset, AppearanceSettings, BackgroundTint, ColorScheme, ReducedMotion, SurfaceStyle,
-};
+use gpui::{App, Entity, Global};
+use seiton_store::settings::{AppearanceSettings, ReducedMotion, SurfaceStyle};
 use seiton_ui::motion::{ReduceMotion, resolve_reduced_motion};
-use seiton_ui::theme::{AccentColor, Appearance, Surface, Theme, Tint};
+use seiton_ui::theme::{Surface, Theme, ThemePreset, parse_hex};
 use seiton_ui::typography::Typography;
 
 use crate::state::AppState;
 
-/// Combine the user's scheme with the OS appearance.
-pub fn resolve(scheme: ColorScheme, system: Appearance) -> Appearance {
-    match scheme {
-        ColorScheme::System => system,
-        ColorScheme::Light => Appearance::Light,
-        ColorScheme::Dark => Appearance::Dark,
-    }
-}
-
-pub fn accent(preset: AccentPreset) -> AccentColor {
-    match preset {
-        AccentPreset::Zeron => AccentColor::Zeron,
-        AccentPreset::Orange => AccentColor::Orange,
-        AccentPreset::Amber => AccentColor::Amber,
-        AccentPreset::Green => AccentColor::Green,
-        AccentPreset::Cyan => AccentColor::Cyan,
-        AccentPreset::Blue => AccentColor::Blue,
-        AccentPreset::Pink => AccentColor::Pink,
-    }
-}
-
-pub fn tint(tint: BackgroundTint) -> Tint {
-    match tint {
-        BackgroundTint::Paper => Tint::Paper,
-        BackgroundTint::Grey => Tint::Grey,
-        BackgroundTint::Indigo => Tint::Indigo,
-        BackgroundTint::Orange => Tint::Orange,
-        BackgroundTint::Amber => Tint::Amber,
-        BackgroundTint::Green => Tint::Green,
-        BackgroundTint::Cyan => Tint::Cyan,
-        BackgroundTint::Blue => Tint::Blue,
-        BackgroundTint::Pink => Tint::Pink,
-    }
+/// The (background, accent) colours of `prefs`; the default theme's for any that does not
+/// parse.
+pub fn colours(prefs: &AppearanceSettings) -> (u32, u32) {
+    (
+        parse_hex(&prefs.background_color).unwrap_or(ThemePreset::DEFAULT.background),
+        parse_hex(&prefs.accent_color).unwrap_or(ThemePreset::DEFAULT.accent),
+    )
 }
 
 pub fn surface(style: SurfaceStyle) -> Surface {
@@ -66,17 +39,8 @@ pub fn motion(pref: ReducedMotion) -> ReduceMotion {
     }
 }
 
-/// The scheme that flips the currently shown appearance (palette / Ctrl+Shift+L).
-pub fn toggled(current: Appearance) -> ColorScheme {
-    match current {
-        Appearance::Dark => ColorScheme::Light,
-        Appearance::Light => ColorScheme::Dark,
-    }
-}
-
 struct AppearanceState {
     prefs: AppearanceSettings,
-    system: Appearance,
     system_reduces_motion: bool,
     window_active: bool,
 }
@@ -87,43 +51,16 @@ impl Global for AppearanceState {}
 pub fn init(prefs: &AppearanceSettings, cx: &mut App) {
     cx.set_global(AppearanceState {
         prefs: prefs.clone(),
-        system: Appearance::from_window(cx.window_appearance()),
         system_reduces_motion: seiton_platform::accessibility::system_reduces_motion(),
         window_active: true,
     });
     apply(cx);
 }
 
-/// The OS appearance as last reported.
-pub fn system_appearance(cx: &App) -> Appearance {
-    cx.try_global::<AppearanceState>()
-        .map_or(Appearance::Dark, |s| s.system)
-}
-
 /// Whether the OS currently asks for reduced motion (for the settings hint).
 pub fn system_reduces_motion(cx: &App) -> bool {
     cx.try_global::<AppearanceState>()
         .is_some_and(|s| s.system_reduces_motion)
-}
-
-/// Follow the window's OS appearance from now on.
-pub fn observe_window(window: &mut Window, cx: &mut App) {
-    set_system(Appearance::from_window(window.appearance()), cx);
-    window
-        .observe_window_appearance(|window, cx| {
-            set_system(Appearance::from_window(window.appearance()), cx);
-        })
-        .detach();
-}
-
-fn set_system(system: Appearance, cx: &mut App) {
-    let Some(state) = cx.try_global::<AppearanceState>() else {
-        return;
-    };
-    if state.system != system {
-        cx.global_mut::<AppearanceState>().system = system;
-        apply(cx);
-    }
 }
 
 /// Main-window focus changed: pause or resume animations, and re-read the OS motion
@@ -142,9 +79,26 @@ pub fn window_activation_changed(active: bool, cx: &mut App) {
 
 /// Change the persisted preferences, save `settings.json` and apply live.
 pub fn update(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppearanceSettings)) {
+    change(state, cx, true, f);
+}
+
+/// Like [`update`] without writing `settings.json`: for a colour being dragged in the picker,
+/// which saves once on release.
+pub fn preview(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppearanceSettings)) {
+    change(state, cx, false, f);
+}
+
+fn change(
+    state: &Entity<AppState>,
+    cx: &mut App,
+    save: bool,
+    f: impl FnOnce(&mut AppearanceSettings),
+) {
     let prefs = state.update(cx, |s, cx| {
         f(&mut s.settings.appearance);
-        s.save_settings();
+        if save {
+            s.save_settings();
+        }
         cx.notify();
         s.settings.appearance.clone()
     });
@@ -163,20 +117,16 @@ fn apply(cx: &mut App) {
     let Some(state) = cx.try_global::<AppearanceState>() else {
         return;
     };
-    let wanted = (
-        resolve(state.prefs.color_scheme, state.system),
-        accent(state.prefs.accent),
-        surface(state.prefs.surface),
-        tint(state.prefs.background_tint),
-    );
+    let (background, accent) = colours(&state.prefs);
+    let wanted = (background, accent, surface(state.prefs.surface));
     let typography = Typography::new(&state.prefs.font_family, f32::from(state.prefs.font_size()));
     let mut changed = false;
     let current = cx
         .try_global::<Theme>()
-        .map(|t| (t.appearance, t.accent_color, t.surface_style, t.tint));
+        .map(|t| (t.background, t.accent_pick, t.surface_style));
     if current != Some(wanted) {
         let old_surface = current.map(|c| c.2);
-        Theme::new(wanted.0, wanted.1, wanted.2, wanted.3).install(cx);
+        Theme::new(wanted.0, wanted.1, wanted.2).install(cx);
         if old_surface != Some(wanted.2) {
             reapply_window_background(cx);
         }
@@ -222,50 +172,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_scheme_follows_the_os_and_pinned_ignores_it() {
-        for os in [Appearance::Light, Appearance::Dark] {
-            assert_eq!(resolve(ColorScheme::System, os), os);
-            assert_eq!(resolve(ColorScheme::Light, os), Appearance::Light);
-            assert_eq!(resolve(ColorScheme::Dark, os), Appearance::Dark);
-        }
-    }
-
-    #[test]
-    fn toggle_flips_what_is_shown() {
-        assert_eq!(toggled(Appearance::Dark), ColorScheme::Light);
-        assert_eq!(toggled(Appearance::Light), ColorScheme::Dark);
-    }
-
-    #[test]
-    fn every_preset_maps_to_a_distinct_accent() {
-        let presets = [
-            AccentPreset::Zeron,
-            AccentPreset::Orange,
-            AccentPreset::Amber,
-            AccentPreset::Green,
-            AccentPreset::Cyan,
-            AccentPreset::Blue,
-            AccentPreset::Pink,
-        ];
-        let mapped: Vec<AccentColor> = presets.iter().map(|p| accent(*p)).collect();
-        assert_eq!(mapped, AccentColor::ALL);
-    }
-
-    #[test]
-    fn every_background_tint_maps_to_its_theme_tint() {
-        let tints = [
-            BackgroundTint::Paper,
-            BackgroundTint::Grey,
-            BackgroundTint::Indigo,
-            BackgroundTint::Orange,
-            BackgroundTint::Amber,
-            BackgroundTint::Green,
-            BackgroundTint::Cyan,
-            BackgroundTint::Blue,
-            BackgroundTint::Pink,
-        ];
-        let mapped: Vec<Tint> = tints.iter().map(|t| tint(*t)).collect();
-        assert_eq!(mapped, Tint::ALL);
-        assert_eq!(tint(BackgroundTint::default()), Tint::default());
+    fn colours_fall_back_to_the_default_theme() {
+        let mut prefs = AppearanceSettings::default();
+        assert_eq!(
+            colours(&prefs),
+            (ThemePreset::DEFAULT.background, ThemePreset::DEFAULT.accent)
+        );
+        prefs.background_color = "#ffd000".to_owned();
+        prefs.accent_color = "nope".to_owned();
+        assert_eq!(colours(&prefs), (0xffd000, ThemePreset::DEFAULT.accent));
     }
 }

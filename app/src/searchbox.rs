@@ -1,4 +1,5 @@
-//! The global search box per page (NAV-05: remembered text, placeholder, clear), power-user
+//! The page filter field (NAV-05: remembered text per page, placeholder, clear; UX.md N4 moved
+//! it from the titlebar into the page toolbars), power-user
 //! shortcuts (NAV-08: Alt+1..9 library folders, Ctrl+Tab status tabs) and the AniList
 //! profile links (NAV-11).
 
@@ -6,8 +7,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use seiton_core::ListGroup;
 use seiton_ui::dialog::text_tooltip;
@@ -50,14 +52,39 @@ impl PageTexts {
     }
 }
 
-/// Context placeholder of the search box (NAV-05).
+/// Placeholder of the page's filter field (NAV-05). The field lives in the page's toolbar and
+/// does one thing there; the titlebar box is the stable "Search or jump" launcher (UX.md N4).
 pub fn placeholder(page: Page) -> &'static str {
     match page {
-        Page::AnimeList(_) => "Filter your list · Enter searches AniList",
-        Page::Schedule => "Filter the schedule · Enter searches AniList",
-        Page::Search => "Search AniList · Ctrl+Enter searches this computer",
+        Page::AnimeList(_) => "Filter this list",
+        Page::Seasons => "Filter this season",
+        Page::Schedule => "Filter the schedule",
         _ => "Search AniList",
     }
+}
+
+/// Pages that draw the filter field in their toolbar (UX.md N4). Ctrl+F focuses it there and
+/// opens the palette everywhere else.
+pub fn has_filter_field(page: Page) -> bool {
+    matches!(
+        page,
+        Page::AnimeList(_) | Page::Seasons | Page::Schedule | Page::Search
+    )
+}
+
+/// Searches kept for Search's empty state.
+pub const RECENT_SEARCHES: usize = 6;
+
+/// `text` becomes the newest recent search: trimmed, once (case-insensitively), at most
+/// [`RECENT_SEARCHES`] kept. Empty text changes nothing.
+pub fn remember_search(recent: &mut Vec<String>, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    recent.retain(|r| !r.eq_ignore_ascii_case(text));
+    recent.insert(0, text.to_string());
+    recent.truncate(RECENT_SEARCHES);
 }
 
 /// Ctrl+Tab / Ctrl+Shift+Tab: the next or previous status tab, wrapping (NAV-08).
@@ -163,6 +190,59 @@ impl Shell {
                     })),
             )
         })
+    }
+
+    /// The page's filter field (UX.md N4): the shared search box, drawn in the toolbar of the
+    /// pages [`has_filter_field`] names. On Search it carries the Enter / Ctrl+Enter hints.
+    pub(crate) fn page_filter_field(
+        &self,
+        theme: &Theme,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on_search = self.state.read(cx).page() == Page::Search;
+        div()
+            .id("page-filter")
+            .flex_none()
+            .w(px(width))
+            .child(
+                seiton_ui::input::search_field(theme, &self.search)
+                    .child(self.search_clear_button(theme, cx))
+                    .when(on_search, |el| el.child(search_key_hints(theme))),
+            )
+            .into_any_element()
+    }
+
+    /// Ctrl+F / F3: the page's filter field where there is one, else the palette (UX.md N4).
+    pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if has_filter_field(self.state.read(cx).page()) {
+            self.search.update(cx, |i, cx| i.focus(window, cx));
+        } else if !self.palette_open() {
+            self.toggle_palette(window, cx);
+        }
+    }
+
+    /// Search AniList (or this computer, `local`) for `text` from anywhere: the Search page's
+    /// box takes the text, and the page opens if it isn't shown (NAV-05, UX.md N4).
+    pub(crate) fn search_for(
+        &mut self,
+        text: String,
+        local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.read(cx).page() == Page::Search {
+            self.search
+                .update(cx, |i, cx| i.set_value(text.clone(), window, cx));
+        } else {
+            self.page_texts.set(Page::Search, text.clone());
+            self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+        }
+        if local {
+            self.run_local_search(text, cx);
+        } else {
+            self.run_search(text, cx);
+        }
     }
 
     fn open_library_folder(&mut self, n: usize, cx: &mut Context<Self>) {
@@ -312,7 +392,7 @@ impl Shell {
 }
 
 /// SRCH-05 on the Search page: which key searches where, inside the search box.
-pub(crate) fn search_key_hints(theme: &Theme) -> Div {
+fn search_key_hints(theme: &Theme) -> Div {
     let key = |label: &'static str| {
         div()
             .px(px(5.0))
@@ -347,6 +427,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recent_searches_are_newest_first_without_repeats() {
+        let mut recent = Vec::new();
+        for q in [
+            "frieren", "  ", "dandadan", "Frieren", "a", "b", "c", "d", "e",
+        ] {
+            remember_search(&mut recent, q);
+        }
+        assert_eq!(recent, ["e", "d", "c", "b", "a", "Frieren"]);
+    }
+
+    #[test]
     fn text_is_remembered_per_page_and_list_tabs_share_it() {
         let mut t = PageTexts::default();
         let list = Page::AnimeList(ListGroup::Watching);
@@ -372,9 +463,22 @@ mod tests {
 
     #[test]
     fn placeholders_depend_on_the_page() {
-        assert!(placeholder(Page::AnimeList(ListGroup::Dropped)).starts_with("Filter your list"));
-        assert!(placeholder(Page::Search).contains("Ctrl+Enter"));
-        assert_eq!(placeholder(Page::Home), "Search AniList");
+        assert_eq!(
+            placeholder(Page::AnimeList(ListGroup::Dropped)),
+            "Filter this list"
+        );
+        assert_eq!(placeholder(Page::Schedule), "Filter the schedule");
+        assert_eq!(placeholder(Page::Search), "Search AniList");
+        // Short enough that the Search page's key hints never cover it.
+        for page in [
+            Page::AnimeList(ListGroup::Watching),
+            Page::Seasons,
+            Page::Search,
+        ] {
+            assert!(placeholder(page).len() <= 20);
+        }
+        assert!(has_filter_field(Page::Seasons));
+        assert!(!has_filter_field(Page::Home));
     }
 
     #[test]

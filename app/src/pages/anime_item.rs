@@ -30,6 +30,16 @@ pub enum Collection {
 }
 
 impl Collection {
+    /// Its key for [`crate::shell::Shell::first_load`].
+    pub fn surface(self) -> &'static str {
+        match self {
+            Collection::List => "list",
+            Collection::Search => "search",
+            Collection::Seasons => "seasons",
+            Collection::Library => "library",
+        }
+    }
+
     /// The collection `page` shows, if any.
     pub fn of(page: Page) -> Option<Collection> {
         match page {

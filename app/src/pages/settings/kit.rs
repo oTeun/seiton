@@ -10,7 +10,7 @@ use gpui::{
 use seiton_store::Settings;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
-use seiton_ui::theme::{Theme, hairline, ink, layout};
+use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
@@ -229,7 +229,6 @@ pub(crate) struct Section {
     description: Option<SharedString>,
     notices: Vec<AnyElement>,
     items: Vec<Item>,
-    footer: Vec<AnyElement>,
     fold: Option<Fold>,
     bare: bool,
 }
@@ -242,7 +241,6 @@ impl Section {
             description: None,
             notices: Vec::new(),
             items: Vec::new(),
-            footer: Vec::new(),
             fold: None,
             bare: false,
         }
@@ -365,12 +363,6 @@ impl Section {
     /// A message above the card (errors, warnings).
     pub fn notice(mut self, el: impl IntoElement) -> Self {
         self.notices.push(el.into_any_element());
-        self
-    }
-
-    /// Something below the card.
-    pub fn footer(mut self, el: impl IntoElement) -> Self {
-        self.footer.push(el.into_any_element());
         self
     }
 
@@ -500,8 +492,7 @@ impl Section {
                         }),
                 )
                 .children(self.notices)
-                .child(body)
-                .when(whole, |el| el.children(self.footer)),
+                .child(body),
         )
     }
 }
@@ -666,33 +657,14 @@ pub(crate) fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
     pick: impl Fn(&mut V, T, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let (text, muted, active_bg) = (theme.text, theme.text_muted, theme.surface_card);
-    div()
-        .flex_none()
-        .flex()
-        .flex_row()
-        .p(px(2.0))
-        .gap(px(2.0))
-        .rounded(px(8.0))
-        .bg(ink(0.06))
-        .border_1()
-        .border_color(theme.border_strong)
-        .children(options.iter().map(|&(v, label)| {
+    seiton_ui::tabs::segment_track(theme, key)
+        .children(options.iter().enumerate().map(|(ix, &(v, label))| {
             let active = v == current;
             let pick = pick.clone();
-            div()
+            seiton_ui::tabs::segment(theme, key, ix, label, active)
                 .id(ElementId::from(SharedString::from(format!(
                     "{key}-seg-{label}"
                 ))))
-                .px(px(10.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .cursor_pointer()
-                .text_color(if active { text } else { muted })
-                .when(active, |el| el.bg(active_bg).shadow_sm())
-                .when(!active, |el| el.hover(move |s| s.text_color(text)))
-                .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !active {
                         pick(this, v, cx);

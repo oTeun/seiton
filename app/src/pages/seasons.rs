@@ -15,14 +15,15 @@ use gpui::{
 use seiton_core::format::{format_relative_time, format_season};
 use seiton_core::{Anime, AnimeId, FuzzyDate, Season};
 use seiton_sync::Connectivity;
-use seiton_ui::anime::CARD_W;
-use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::{float, menu_heading, menu_row, popover_card, select_row};
+use seiton_ui::notice::{Severity, notice};
+use seiton_ui::page::page_header;
 use seiton_ui::tabs::tab;
+use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -163,41 +164,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// One season chip of the year strip (SEAS-02): solid when shown, a dot on the current one.
-    fn season_chip(
-        theme: &Theme,
-        label: &'static str,
-        active: bool,
-        now: bool,
-        id: ElementId,
-    ) -> gpui::Stateful<Div> {
-        let text = theme.text;
-        div()
-            .id(id)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(3.0))
-            .rounded_full()
-            .cursor_pointer()
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(if active {
-                theme.on_solid
-            } else {
-                theme.text_muted
-            })
-            .when(active, |el| el.bg(theme.solid))
-            .when(!active, |el| {
-                el.hover(move |s| s.bg(wash(0.06)).text_color(text))
-            })
-            .child(label)
-            .when(now, |el| {
-                el.child(div().size(px(5.0)).rounded_full().bg(theme.accent))
-            })
-    }
-
     /// One row of a year with its season chips (selector popover).
     fn year_chips(
         &mut self,
@@ -255,7 +221,7 @@ impl Shell {
                 .hover(move |s| s.bg(hover))
                 .child(
                     div()
-                        .text_size(ui_size(layout::TEXT_PAGE_TITLE + 8.0))
+                        .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(format_season(&shown, "Season")),
                 )
@@ -358,12 +324,12 @@ impl Shell {
         let st = &self.pages.seasons;
         let (busy, fetched_at, failed) = (st.busy, st.fetched_at, st.error.is_some());
 
-        let title_row = div()
+        // The title is the season between its arrows (C1).
+        let title = div()
             .flex()
             .flex_row()
-            .flex_wrap()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(layout::SPACE_XS))
             .child(
                 icon_button(theme, Icon::ChevronLeft, true)
                     .id("season-prev")
@@ -376,101 +342,73 @@ impl Shell {
                     .id("season-next")
                     .tooltip(text_tooltip("Next season"))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_season(shown.next(), cx))),
-            )
-            .when_some(month_span(&shown), |el, span| {
-                el.child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_faint)
-                        .child(span),
-                )
-            })
-            .child(div().flex_1())
-            .child(self.freshness_pill(theme, offline, busy, fetched_at, failed, now, cx));
-
-        // The four seasons of the shown year, one click apart.
-        let mut years = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .mr(px(6.0))
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(shown.year.to_string()),
             );
-        for name in [
+
+        // The four seasons of the shown year, as underline tabs (C2).
+        let mut tabs = underline_bar(theme, "season-tabs");
+        for (ix, name) in [
             seiton_core::SeasonName::Winter,
             seiton_core::SeasonName::Spring,
             seiton_core::SeasonName::Summer,
             seiton_core::SeasonName::Fall,
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let s = Season::new(name, shown.year);
-            years = years.child(
-                Self::season_chip(
-                    theme,
-                    SEASON_LABELS[name as usize],
-                    s == shown,
-                    s == current,
-                    ElementId::from(SharedString::from(format!(
+            let label = if s == current {
+                format!("{} \u{b7} now", SEASON_LABELS[name as usize])
+            } else {
+                SEASON_LABELS[name as usize].to_string()
+            };
+            tabs = tabs.child(
+                underline_tab(theme, "season-tabs", ix, label, None, s == shown)
+                    .id(ElementId::from(SharedString::from(format!(
                         "season-year-{}",
                         s.to_key().unwrap_or_default()
-                    ))),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_season(s, cx))),
+                    ))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_season(s, cx))),
             );
-        }
-        if shown != current {
-            years = years
-                .child(
-                    div()
-                        .mx(px(6.0))
-                        .w(px(1.0))
-                        .h(px(16.0))
-                        .bg(theme.border_strong),
-                )
-                .child(
-                    Self::season_chip(theme, "This season", false, false, "season-current".into())
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_season(current, cx))),
-                );
         }
 
-        let mut header = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(title_row)
-            .child(years);
-        if let Some(summary) = summary {
-            header = header.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(summary),
+        let mut header = page_header("Seasons")
+            .title_slot(title)
+            .action(self.freshness_pill(theme, offline, busy, fetched_at, failed, now, cx))
+            .tabs(tabs)
+            .bottom(layout::SPACE_MD);
+        if let Some(span) = month_span(&shown) {
+            header = header.summary(span);
+        }
+        if shown != current {
+            header = header.action(
+                btn_ghost(theme, "This season")
+                    .id("season-current")
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_season(current, cx))),
             );
         }
+        if let Some(summary) = summary {
+            header = header.subtitle(summary);
+        }
+        let mut out = div().flex().flex_col().child(header);
         // Only a failed download while online is a warning; offline is the grey pill.
         if let Some(e) = &self.pages.seasons.error {
-            header = header.child(
-                notice_chip(
-                    theme,
-                    true,
-                    format!(
-                        "Couldn't download {}: {e}",
-                        format_season(&shown, "this season")
+            out = out.child(
+                div().px(px(PAGE_X)).pb(px(layout::SPACE_MD)).child(
+                    notice(
+                        theme,
+                        Severity::Warning,
+                        format!("Couldn't download {}", format_season(&shown, "this season")),
+                        Some(e.clone().into()),
+                    )
+                    .child(
+                        btn_ghost(theme, "Try again")
+                            .id("season-retry")
+                            .on_click(cx.listener(|this, _, _, cx| this.load_season(true, cx))),
                     ),
-                )
-                .child(
-                    btn_ghost(theme, "Try again")
-                        .id("season-retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.load_season(true, cx))),
                 ),
             );
         }
-        header
+        out
     }
 
     /// "Updated from AniList 2 hours ago"; grey "Offline · saved ..." without a network,
@@ -492,9 +430,14 @@ impl Shell {
             (true, _, None) => (Icon::Offline, "Offline · not downloaded".to_string()),
             (false, true, None) => (Icon::Spinner, "Downloading from AniList".to_string()),
             (false, true, Some(_)) => (Icon::Spinner, "Updating from AniList".to_string()),
-            (false, false, Some(w)) if failed => (Icon::Sync, format!("Saved {w}")),
-            (false, false, Some(w)) => (Icon::Sync, format!("Updated from AniList {w}")),
-            (false, false, None) => (Icon::Sync, "Not downloaded yet".to_string()),
+            (false, false, Some(w)) if failed => (Icon::Sync, format!("Saved {w} \u{b7} Refresh")),
+            (false, false, _) => (
+                Icon::Sync,
+                format!(
+                    "{} \u{b7} Refresh",
+                    seiton_core::format::freshness(fetched_at, now)
+                ),
+            ),
         };
         let (text, strong) = (theme.text, theme.border_strong);
         let glyph_el = if glyph == Icon::Spinner {
@@ -531,34 +474,6 @@ impl Shell {
     }
 
     /// First download: grey poster shapes where the tiles will be (SEAS-04).
-    fn season_skeleton(theme: &Theme) -> Div {
-        let bar = |w: f32| div().w(px(w)).h(px(10.0)).rounded(px(4.0)).bg(ink(0.05));
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_x(px(26.0))
-            .gap_y(px(32.0))
-            .children((0..12).map(|_| {
-                div()
-                    .w(px(CARD_W))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w(px(CARD_W))
-                            .h(px(CARD_W * 1.5))
-                            .rounded(px(9.0))
-                            .bg(ink(0.05))
-                            .border_1()
-                            .border_color(theme.border),
-                    )
-                    .child(bar(CARD_W * 0.85))
-                    .child(bar(CARD_W * 0.55))
-            }))
-    }
-
     /// The season's anime, filtered and sorted by the query; its season picks the list, so
     /// it is not a filter here.
     pub(crate) fn season_items(&mut self, cx: &mut Context<Self>) -> Shown {
@@ -590,10 +505,7 @@ impl Shell {
         let total = anime.len();
         let on_list = anime.iter().filter(|a| state.row(a.id).is_some()).count();
         let summary = (total > 0).then(|| format!("{total} anime \u{b7} {on_list} on your list"));
-        div()
-            .px(px(PAGE_X))
-            .pt(px(24.0))
-            .child(self.season_header(theme, shown, summary, cx))
+        self.season_header(theme, shown, summary, cx)
             .into_any_element()
     }
 
@@ -616,7 +528,7 @@ impl Shell {
             return Some(
                 div()
                     .px(px(PAGE_X))
-                    .child(Self::season_skeleton(theme))
+                    .child(super::card_skeleton(theme, "season-skeleton"))
                     .into_any_element(),
             );
         }
@@ -629,11 +541,8 @@ impl Shell {
                     .to_string(),
             )
         } else if failed {
-            (
-                Icon::Warning,
-                format!("{season_label} couldn't be downloaded"),
-                "Try again in a moment.".to_string(),
-            )
+            // The notice in the header holds the error and Try again (C4).
+            return Some(div().into_any_element());
         } else {
             (
                 Icon::Grid,

@@ -112,6 +112,17 @@ impl Selection {
         }
     }
 
+    /// A marquee drag (MOTION.md G5): `base` (the selection kept with Shift) plus `hits`,
+    /// in display order. The first hit anchors later Shift+clicks.
+    pub fn set_marquee(&mut self, base: &[AnimeId], hits: &[AnimeId], order: &[AnimeId]) {
+        self.ids = order
+            .iter()
+            .copied()
+            .filter(|id| base.contains(id) || hits.contains(id))
+            .collect();
+        self.anchor = hits.first().or(base.first()).copied();
+    }
+
     /// Ctrl+A: everything shown.
     pub fn select_all(&mut self, order: &[AnimeId]) {
         self.ids = order.to_vec();

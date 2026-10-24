@@ -16,8 +16,10 @@ use gpui::{
 use seiton_core::format::format_relative_time;
 use seiton_core::{Anime, AnimeId, ListGroup, ListStatus};
 use seiton_sync::AuthState;
+use seiton_ui::button::icon_button;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
+use seiton_ui::scroll::Sideways;
 use seiton_ui::theme::{Theme, ink, layout};
 
 use super::anime_item::ItemScope;
@@ -58,6 +60,9 @@ struct Done {
     scored: bool,
 }
 
+/// The shelf's glide key.
+const SHELF_GLIDE: &str = "home-shelf";
+
 impl Watch {
     fn finished(&self) -> bool {
         self.total.is_some_and(|t| self.progress >= t)
@@ -70,11 +75,12 @@ impl Watch {
             .map(|t| (self.progress as f32 / t as f32).min(1.0))
     }
 
+    /// What comes next; the cover already shows watched / total (UX.md D4).
     fn caption(&self) -> String {
-        match self.total {
+        match () {
             _ if self.finished() => "Finished".to_string(),
-            Some(t) => format!("Ep {} of {t}", self.next),
-            None => format!("Ep {}", self.next),
+            _ if self.next_on_disk => format!("Next: ep {} \u{b7} on disk", self.next),
+            _ => format!("Next: ep {}", self.next),
         }
     }
 }
@@ -91,7 +97,11 @@ impl Shell {
         seiton_ui::scroll::scroll_column(
             "page-scroll",
             &self.scroll,
-            div().px(px(40.0)).pt(px(36.0)).pb(px(44.0)).child(body),
+            div()
+                .px(px(layout::PAGE_GUTTER))
+                .pt(px(layout::PAGE_TOP + 8.0))
+                .pb(px(44.0))
+                .child(body),
         )
         .into_any_element()
     }
@@ -320,7 +330,7 @@ impl Shell {
             actions
         };
         actions = actions.child(
-            hero_button("Open anime page", None, false)
+            hero_button("Details", Some(Icon::Info), false)
                 .id("home-open-anime")
                 .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
         );
@@ -439,10 +449,21 @@ impl Shell {
                     .child("Nothing in Watching. Start something from Planning or Search."),
             );
         }
+        let entrance = self.first_load("home");
         let cards: Vec<AnyElement> = watching
             .iter()
-            .map(|w| self.shelf_card(theme, w, cx))
+            .enumerate()
+            .map(|(i, w)| {
+                let card = self.shelf_card(theme, w, cx);
+                if entrance {
+                    let id = gpui::ElementId::NamedInteger("home-in".into(), w.id.0 as u64);
+                    seiton_ui::motion::stagger_in(id, i, card)
+                } else {
+                    card
+                }
+            })
             .collect();
+        let handle = self.pages.home_shelf.clone();
         let mut shelf = div()
             .id("home-shelf")
             .w_full()
@@ -451,10 +472,75 @@ impl Shell {
             .gap(px(22.0))
             .pb(px(10.0))
             .overflow_x_scroll()
+            .track_scroll(&handle)
             .children(cards);
         // The mouse wheel keeps scrolling the page; sideways scrolling moves the shelf.
         shelf.style().restrict_scroll_to_axis = Some(true);
-        section.child(shelf)
+        // Arrows and an edge fade on the sides with more to see (UX.md 4.4, Home).
+        let x = -f32::from(handle.offset().x);
+        let max = f32::from(handle.max_offset().x).max(0.0);
+        let (more_left, more_right) = (x > 1.0, x < max - 1.0);
+        let panel = theme.panel();
+        let fade = |left: bool| {
+            let el = div()
+                .absolute()
+                .top_0()
+                .bottom(px(10.0))
+                .w(px(56.0))
+                .bg(linear_gradient(
+                    if left { 90.0 } else { 270.0 },
+                    linear_color_stop(panel, 0.0),
+                    linear_color_stop(panel.opacity(0.0), 1.0),
+                ));
+            if left { el.left_0() } else { el.right_0() }
+        };
+        let arrow = |left: bool, cx: &mut Context<Self>| {
+            let handle = handle.clone();
+            div()
+                .absolute()
+                .top(px(SHELF_W * 0.75 - 16.0))
+                .when(left, |el| el.left(px(-4.0)))
+                .when(!left, |el| el.right(px(-4.0)))
+                .rounded_full()
+                .bg(theme.float_bg())
+                .border_1()
+                .border_color(theme.border_strong)
+                .shadow_md()
+                .child(
+                    icon_button(
+                        theme,
+                        if left {
+                            Icon::ChevronLeft
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        true,
+                    )
+                    .id(if left { "shelf-left" } else { "shelf-right" })
+                    .size(px(32.0))
+                    .rounded_full()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let page = f32::from(handle.bounds().size.width) * 0.8;
+                        let x = f32::from(handle.offset().x);
+                        let to = if left { x + page } else { x - page };
+                        seiton_ui::scroll::glide_to(SHELF_GLIDE, &Sideways(handle.clone()), to, cx);
+                        cx.notify();
+                    })),
+                )
+        };
+        section.child(
+            div()
+                .relative()
+                .child(shelf)
+                .child(seiton_ui::scroll::glide_layer(
+                    SHELF_GLIDE,
+                    Sideways(handle.clone()),
+                ))
+                .when(more_left, |el| el.child(fade(true)).child(arrow(true, cx)))
+                .when(more_right, |el| {
+                    el.child(fade(false)).child(arrow(false, cx))
+                }),
+        )
     }
 
     /// A shelf card (#109): the shared poster card with progress along its foot and the
@@ -870,7 +956,11 @@ fn hero_button(label: impl Into<SharedString>, glyph: Option<Icon>, primary: boo
             .font_weight(gpui::FontWeight::MEDIUM)
             .hover(|s| s.opacity(0.9))
     } else {
-        base.hover(move |s| s.bg(white.opacity(0.12)).text_color(white))
+        // A real button over the art, not bare text (R3).
+        base.bg(white.opacity(0.14))
+            .border_1()
+            .border_color(white.opacity(0.28))
+            .hover(move |s| s.bg(white.opacity(0.22)).text_color(white))
     };
     base.when_some(glyph, |el, glyph| {
         el.child(icon(glyph).size(px(12.0)).text_color(fg))

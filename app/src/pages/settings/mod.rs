@@ -5,6 +5,7 @@
 mod about;
 mod account;
 mod appearance;
+mod color_picker;
 mod fields;
 mod general;
 mod kit;
@@ -29,11 +30,12 @@ use seiton_ui::button::icon_button;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::menu::{float, menu_heading, menu_row, popover_card};
-use seiton_ui::tabs::{tab, tab_bar};
+use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use appearance::FontPicker;
+pub(crate) use color_picker::ColorPicker;
 pub(crate) use fields::{bind, bind_text_area};
 use kit::{Section, matches, search_words};
 pub(crate) use kit::{segmented, setting_row, settings_card};
@@ -491,22 +493,28 @@ impl Shell {
 
     fn torrent_tabs(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let current = self.pages.settings.torrent_tab;
-        // Hug the tabs: the column would stretch the outlined track to full width.
-        tab_bar(theme)
-            .self_start()
-            .children(TorrentTab::ALL.map(|t| {
-                tab(theme, t.label(), t == current)
-                    .id(ElementId::from(SharedString::from(format!(
-                        "settings-tor-tab-{t:?}"
-                    ))))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.commit_settings_fields(window, cx);
-                        this.pages.settings.torrent_tab = t;
-                        this.select_open = None;
-                        this.pages.tor_settings.open = None;
-                        cx.notify();
-                    }))
-            }))
+        underline_bar(theme, "settings-tor-tabs").children(
+            TorrentTab::ALL.into_iter().enumerate().map(|(ix, t)| {
+                underline_tab(
+                    theme,
+                    "settings-tor-tabs",
+                    ix,
+                    t.label(),
+                    None,
+                    t == current,
+                )
+                .id(ElementId::from(SharedString::from(format!(
+                    "settings-tor-tab-{t:?}"
+                ))))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_settings_fields(window, cx);
+                    this.pages.settings.torrent_tab = t;
+                    this.select_open = None;
+                    this.pages.tor_settings.open = None;
+                    cx.notify();
+                }))
+            }),
+        )
     }
 
     /// The account at the top of the page list: who is logged in and whether every change

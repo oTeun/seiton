@@ -4,9 +4,9 @@
 //! Esc on an open filter menu clears that filter (SRCH-02).
 
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, MouseButton,
-    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
+    MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::format::{format_name, season_name};
@@ -19,6 +19,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{
     float, menu_heading, menu_list, menu_row, menu_separator, popover_card, select_row,
 };
+use seiton_ui::tabs::{segment_icon, segment_track};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -281,20 +282,6 @@ fn season_tile(theme: &Theme, title: &str, months: &str, selected: bool) -> Div 
         )
 }
 
-/// A segmented switch track.
-fn seg_track(theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .flex_none()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(8.0))
-        .bg(ink(0.04))
-        .border_1()
-        .border_color(theme.border_strong)
-}
-
 impl Shell {
     /// Esc with a filter's menu open (or the pill's clear button) clears that filter
     /// (SRCH-02). Returns whether `key` was a collection menu.
@@ -320,38 +307,14 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let pills = self.filter_pills(c, theme, cx);
+        // The list and Seasons filter as you type in their own field, first in the pill row
+        // (UX.md N4); Search's box is in its header.
+        let field = (c != Collection::Search).then(|| self.page_filter_field(theme, 220.0, cx));
+        let pills = self.filter_pills(c, theme, field, cx);
         let query = self.collection_query(c, cx);
         let (shown, total) = self.collection_counts(c);
         let text = query.text.trim().to_string();
         let filtered = !text.is_empty() || query.has_filters();
-        let text_chip = (!text.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .pl(px(9.0))
-                .pr(px(4.0))
-                .py(px(3.0))
-                .rounded_full()
-                .bg(theme.accent.opacity(0.14))
-                .border_1()
-                .border_color(theme.accent.opacity(0.45))
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text)
-                .child(div().truncate().child(format!("\u{201c}{text}\u{201d}")))
-                .child(
-                    icon_button(theme, Icon::Close, true)
-                        .size(px(16.0))
-                        .rounded_full()
-                        .id("collection-text-clear")
-                        .tooltip(text_tooltip("Clear (Esc)"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear_search_box(window, cx);
-                        })),
-                )
-        });
         let count = (filtered && total > 0 && c != Collection::Search).then(|| {
             div()
                 .flex_none()
@@ -375,32 +338,25 @@ impl Shell {
                     }),
                 )
         });
+        // One row (UX.md D1, W2): the filters wrap on the left, the view controls keep
+        // their place on the right.
         div()
             .flex_none()
             .flex()
-            .flex_col()
-            .gap(px(12.0))
+            .flex_row()
+            .items_start()
+            .gap(px(layout::SPACE_LG))
             .px(px(PAGE_X))
-            .pt(px(18.0))
-            .pb(px(14.0))
-            .child(pills)
+            .pt(px(layout::SPACE_XS))
+            .pb(px(layout::SPACE_MD))
+            .child(pills.flex_1().min_w_0().children(count))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .children(text_chip)
-                            .children(count),
-                    )
                     .child(self.sort_select(c, theme, cx))
                     .child(self.group_select(c, theme, cx))
                     .children(columns_button)
@@ -410,8 +366,14 @@ impl Shell {
             )
     }
 
-    /// One pill per supported filter, then Clear all.
-    fn filter_pills(&mut self, c: Collection, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// `lead` (the filter field), one pill per supported filter, then Clear all.
+    fn filter_pills(
+        &mut self,
+        c: Collection,
+        theme: &Theme,
+        lead: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let caps = caps(c);
         let q = self.collection_query(c, cx);
         let mut bar = div()
@@ -419,7 +381,8 @@ impl Shell {
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0));
+            .gap(px(8.0))
+            .children(lead);
         if caps.supports(QueryField::List) {
             let mut options = vec![
                 (ListScope::InList, "On my list".to_string()),
@@ -946,29 +909,17 @@ impl Shell {
         view: ViewMode,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut track = seg_track(theme);
-        for &mode in modes(c) {
+        let bar = SharedString::from(format!("view-{c:?}"));
+        let mut track = segment_track(theme, bar.clone());
+        for (ix, &mode) in modes(c).iter().enumerate() {
             let (id, glyph, label) = match mode {
                 ViewMode::Cards => ("view-cards", Icon::Grid, "Cards"),
                 ViewMode::Table => ("view-table", Icon::List, "Table"),
                 ViewMode::Details => ("view-details", Icon::Info, "Details"),
             };
-            let active = mode == view;
-            let text = theme.text;
             track = track.child(
-                div()
+                segment_icon(theme, bar.clone(), ix, glyph, mode == view)
                     .id(id)
-                    .w(px(28.0))
-                    .h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .text_color(if active { text } else { theme.text_faint })
-                    .when(active, |el| el.bg(theme.surface_raised).shadow_sm())
-                    .hover(move |s| s.text_color(text))
-                    .child(icon(glyph).size(px(14.0)))
                     .tooltip(text_tooltip(label))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_view(c, mode, cx))),
             );

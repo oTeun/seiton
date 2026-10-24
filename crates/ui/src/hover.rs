@@ -7,11 +7,17 @@
 //! hover colors with [`blend`]. Frames are only requested while a fade is in
 //! flight, so there is no timer when nothing moves.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use gpui::{App, Global, Hsla, Rgba, SharedString, Window};
+use gpui::{
+    App, Bounds, DispatchPhase, Element, ElementId, Global, GlobalElementId, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Position, Rgba, SharedString, Style, Window, fill, px,
+};
 
-use crate::motion::{Animated, HOVER_FADE, lerp};
+use crate::motion::{Animated, HOVER_FADE, MICRO, lerp};
 
 /// Per-key hover state. Retargeting mid-fade continues from the current amount,
 /// so a quick in-out never jumps.
@@ -39,16 +45,20 @@ impl HoverFades {
     }
 }
 
-/// The `on_hover` listener for the element keyed `key`.
+/// The `on_hover` listener for the element keyed `key`. Call from the owning view's render:
+/// a hover change redraws only that view, not the whole window (a `refresh` would also
+/// throw away every cached view, the sidebar and Torrents included).
 pub fn hover_listener(
     key: impl Into<SharedString>,
+    window: &Window,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     let key = key.into();
-    move |hovered, window, cx| {
+    let view = window.current_view();
+    move |hovered, _window, cx| {
         let reduced = cx.reduce_motion();
         cx.default_global::<HoverFades>()
             .set(key.clone(), *hovered, reduced);
-        window.refresh();
+        cx.notify(view);
     }
 }
 
@@ -87,6 +97,188 @@ pub fn blend(rest: Hsla, hover: Hsla, t: f32) -> Hsla {
 /// A wash that fades in from fully transparent: `color` at `t` of its alpha.
 pub fn fade_wash(color: Hsla, t: f32) -> Hsla {
     color.opacity(t.clamp(0.0, 1.0))
+}
+
+/// Hover and press feedback as a layer (MOTION.md 4.1): an absolutely positioned child
+/// that fills its parent (which must be `relative`) with `hover` while the pointer is over
+/// it, easing in and out over [`HOVER_FADE`], and eases towards `press` while a button is
+/// held over it ([`MICRO`]). Add it as the parent's *first* child so text and icons paint on
+/// top. It keeps its own state, so a widget adds it once and every call site fades,
+/// including inside cached views; it never takes clicks from the parent.
+pub fn wash_layer(id: impl Into<ElementId>, hover: Hsla, press: Hsla, radius: f32) -> WashLayer {
+    WashLayer {
+        id: id.into(),
+        hover,
+        press,
+        radius: px(radius),
+        state: None,
+    }
+}
+
+/// See [`wash_layer`].
+pub struct WashLayer {
+    id: ElementId,
+    hover: Hsla,
+    press: Hsla,
+    radius: Pixels,
+    state: Option<Rc<RefCell<WashState>>>,
+}
+
+struct WashState {
+    hovered: bool,
+    pressed: bool,
+    hover: Animated,
+    press: Animated,
+}
+
+impl Default for WashState {
+    fn default() -> Self {
+        Self {
+            hovered: false,
+            pressed: false,
+            hover: Animated::new(0.0, HOVER_FADE),
+            press: Animated::new(0.0, MICRO),
+        }
+    }
+}
+
+impl IntoElement for WashLayer {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for WashLayer {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Default::default()
+        };
+        style.inset.top = px(0.0).into();
+        style.inset.right = px(0.0).into();
+        style.inset.bottom = px(0.0).into();
+        style.inset.left = px(0.0).into();
+        if let Some(id) = global_id {
+            let state =
+                window.with_element_state(id, |state: Option<Rc<RefCell<WashState>>>, _| {
+                    let state = state.unwrap_or_default();
+                    (state.clone(), state)
+                });
+            self.state = Some(state);
+        }
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        let reduced = cx.reduce_motion();
+        let (h, p) = {
+            let mut s = state.borrow_mut();
+            // Mounted under the pointer (a list redrew, a page opened): start from here.
+            let now = hitbox.is_hovered(window);
+            if now != s.hovered {
+                s.hovered = now;
+                s.hover.set_target(if now { 1.0 } else { 0.0 }, reduced);
+            }
+            let (h, h_moving) = s.hover.value(reduced);
+            let (p, p_moving) = s.press.value(reduced);
+            if h_moving || p_moving {
+                window.request_animation_frame();
+            }
+            (h, p)
+        };
+        let color = blend(fade_wash(self.hover, h), self.press, p);
+        if color.a > 0.0 {
+            window.paint_quad(fill(bounds, color).corner_radii(self.radius));
+        }
+        let view = window.current_view();
+        {
+            let (state, hitbox) = (state.clone(), hitbox.clone());
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let hovered = hitbox.is_hovered(window);
+                let mut s = state.borrow_mut();
+                if hovered != s.hovered {
+                    let reduced = cx.reduce_motion();
+                    s.hovered = hovered;
+                    s.hover.set_target(if hovered { 1.0 } else { 0.0 }, reduced);
+                    drop(s);
+                    cx.notify(view);
+                }
+            });
+        }
+        {
+            let (state, hitbox) = (state.clone(), hitbox.clone());
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && ev.button == MouseButton::Left
+                    && hitbox.is_hovered(window)
+                {
+                    let mut s = state.borrow_mut();
+                    s.pressed = true;
+                    s.press.set_target(1.0, cx.reduce_motion());
+                    drop(s);
+                    cx.notify(view);
+                }
+            });
+        }
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            let mut s = state.borrow_mut();
+            if s.pressed {
+                s.pressed = false;
+                s.press.set_target(0.0, cx.reduce_motion());
+                drop(s);
+                cx.notify(view);
+            }
+        });
+    }
 }
 
 #[cfg(test)]

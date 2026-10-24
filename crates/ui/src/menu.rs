@@ -2,7 +2,7 @@
 
 use crate::typography::ui_size;
 use gpui::{
-    Anchor, AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement as _,
+    Anchor, AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
     MouseDownEvent, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
@@ -121,9 +121,16 @@ pub fn menu_row(theme: &Theme, active: bool) -> Div {
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { text.opacity(0.9) })
+        .relative()
         .when(active, |el| el.bg(theme.selected_bg()))
         .when(!active, |el| {
-            el.hover(move |s| s.bg(wash(0.08)).text_color(text))
+            el.child(crate::hover::wash_layer(
+                "wash",
+                wash(0.08),
+                wash(0.12),
+                layout::MENU_ITEM_RADIUS,
+            ))
+            .hover(move |s| s.text_color(text))
         })
 }
 
@@ -133,7 +140,7 @@ pub fn menu_heading(theme: &Theme, label: &str) -> Div {
         .px(px(8.0))
         .pb(px(4.0))
         .pt(px(6.0))
-        .text_size(ui_size(10.0))
+        .text_size(ui_size(layout::TEXT_TINY))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.text_muted)
         .child(SharedString::from(tracked_upper(label)))
@@ -164,15 +171,39 @@ pub fn menu_separator() -> Div {
 /// the border. The caller wires `.id(..)`, click, and mounts [`float`] as a
 /// child of a `relative` wrapper when open.
 pub fn select_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
+    field_trigger(theme, label.into(), open, Icon::ChevronDown)
+}
+
+/// A colour field (#161): a swatch of `colour` and its `hex`, opening a picker.
+pub fn colour_trigger(
+    theme: &Theme,
+    colour: Hsla,
+    hex: impl Into<SharedString>,
+    open: bool,
+) -> Div {
+    let label = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .size(px(16.0))
+                .rounded_full()
+                .border_1()
+                .border_color(hairline(0.2))
+                .bg(colour),
+        )
+        .child(hex.into());
     field_trigger(theme, label, open, Icon::ChevronDown)
 }
 
 /// A date picker field: like [`select_trigger`] with a calendar glyph.
 pub fn date_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
-    field_trigger(theme, label, open, Icon::Calendar)
+    field_trigger(theme, label.into(), open, Icon::Calendar)
 }
 
-fn field_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool, glyph: Icon) -> Div {
+fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon) -> Div {
     focus::control(div(), theme)
         .h(px(30.0))
         .px(px(10.0))
@@ -189,10 +220,17 @@ fn field_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool, glyp
             hairline(0.08)
         })
         .bg(crate::theme::ink(0.04))
+        .relative()
+        .child(crate::hover::wash_layer(
+            "wash",
+            wash(0.04),
+            wash(0.08),
+            8.0,
+        ))
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .cursor_pointer()
-        .child(label.into())
+        .child(label)
         .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
 }
 

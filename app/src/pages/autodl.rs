@@ -21,7 +21,7 @@ use seiton_ui::dialog::{dialog_card, dialog_title, modal, text_tooltip};
 use seiton_ui::icons::Icon;
 use seiton_ui::input::{search_field, text_input};
 use seiton_ui::menu::{menu_row, popover_card};
-use seiton_ui::tabs::{tab, tab_bar};
+use seiton_ui::tabs::{segment, segment_track};
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
@@ -676,7 +676,7 @@ impl TorrentsPage {
             (t.items.len(), t.rules.len(), t.profiles.len())
         };
         let pill = |label: String, t: AdTab, cx: &mut Context<Self>| {
-            tab(theme, label, current == t)
+            segment(theme, "ad-tabs", t as usize, label, current == t)
                 .id(ElementId::from(SharedString::from(format!("ad-tab-{t:?}"))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ui.autodl.tab = t;
@@ -690,7 +690,8 @@ impl TorrentsPage {
                 label.to_string()
             }
         };
-        let tabs = tab_bar(theme)
+        let tabs = segment_track(theme, "ad-tabs")
+            .self_start()
             .child(pill(count("Rules", rules_len), AdTab::Rules, cx))
             .child(pill(count("Profiles", profiles_len), AdTab::Profiles, cx))
             .child(pill(count("Queue", queue_len), AdTab::Queue, cx))

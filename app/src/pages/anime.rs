@@ -1520,7 +1520,7 @@ impl Shell {
                 this.open_torrent_prefs(id, window, cx);
             }));
         card(theme)
-            .p(px(12.0))
+            .p(px(layout::SPACE_MD))
             .child(
                 div()
                     .font_weight(gpui::FontWeight::MEDIUM)

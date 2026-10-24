@@ -1157,8 +1157,8 @@ impl TorrentsPage {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
-                .p(px(16.0))
+                .gap(px(layout::SPACE_SM))
+                .p(px(layout::SPACE_LG))
                 .rounded(px(layout::CARD_RADIUS))
                 .border_1()
                 .border_color(theme.accent.opacity(0.35))
@@ -1173,7 +1173,7 @@ impl TorrentsPage {
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(8.0))
+                        .gap(px(layout::SPACE_SM))
                         .child(
                             icon(Icon::Info)
                                 .size(px(12.0))
@@ -1186,8 +1186,8 @@ impl TorrentsPage {
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(8.0))
-                        .pt(px(4.0))
+                        .gap(px(layout::SPACE_SM))
+                        .pt(px(layout::SPACE_XS))
                         .child(got_it)
                         .child(settings),
                 ),
@@ -3640,7 +3640,7 @@ impl TorrentsPage {
                     .flex()
                     .flex_row()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(px(layout::SPACE_SM))
                     .when_some(media_id, |el, id| {
                         el.child(
                             btn_ghost(&theme, "Torrent preferences...")

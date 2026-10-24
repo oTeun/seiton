@@ -208,9 +208,9 @@ impl TorrentsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .px(px(12.0))
-            .py(px(8.0))
+            .gap(px(layout::SPACE_XS))
+            .px(px(layout::SPACE_MD))
+            .py(px(layout::SPACE_SM))
             .rounded(px(layout::CONTROL_RADIUS))
             .bg(wash(0.04))
             .child(
@@ -278,7 +278,7 @@ impl TorrentsPage {
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(12.0))
+                        .gap(px(layout::SPACE_MD))
                         .child(input_field(&theme, "Release group", &group).flex_1().child(
                             caption(&theme, "For example SubsPlease. Empty = any group."),
                         ))
@@ -288,7 +288,7 @@ impl TorrentsPage {
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(12.0))
+                        .gap(px(layout::SPACE_MD))
                         .child(input_field(&theme, "Words to leave out", &exclude).flex_1())
                         .child(input_field(&theme, "Words that must appear", &require).flex_1()),
                 )
@@ -313,7 +313,7 @@ impl TorrentsPage {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(layout::SPACE_SM))
                         .child(
                             caption(
                                 &theme,
@@ -342,7 +342,7 @@ impl TorrentsPage {
                     .flex()
                     .flex_row()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(px(layout::SPACE_SM))
                     .child(btn_ghost(&theme, "Cancel").id("tor-prefs-cancel").on_click(
                         cx.listener(|this, _, _, cx| {
                             this.ui.prefs = None;

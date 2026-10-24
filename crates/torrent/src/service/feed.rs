@@ -4,8 +4,9 @@ use super::{TorrentEvent, TorrentService};
 use crate::download::{DownloadOrigin, DownloadRequest, download_path, sort_for_download};
 use crate::examine::{ExamineContext, apply_marks, refilter};
 use crate::filter::{self, Filter};
-use crate::model::{AnimeLookup, ArchiveSet, ExaminedFeed, MediaId, TorrentItem};
+use crate::model::{AnimeLookup, AnimeView, ArchiveSet, ExaminedFeed, MediaId, TorrentItem};
 use crate::repo::ArchiveEntry;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 impl TorrentService {
@@ -169,6 +170,12 @@ impl TorrentService {
         self.enqueue_examined(&items, DownloadOrigin::Manual);
     }
 
+    /// Where a download of `anime` goes (14.3, [`download_path`]); the drawer shows the same.
+    pub fn destination(&self, anime: Option<&AnimeView>, title: &str) -> Option<(PathBuf, bool)> {
+        let st = self.state();
+        download_path(anime, title, &st.settings.download, &st.library.roots)
+    }
+
     pub(super) fn enqueue_examined(
         &self,
         items: &[&crate::model::ExaminedItem],
@@ -181,7 +188,7 @@ impl TorrentService {
         for it in items {
             let anime = it.media_id.and_then(|id| lookup.anime(id));
             let mut req = DownloadRequest::from_item(&it.item, it.media_id, it.episode, origin);
-            if let Some((p, assign)) = download_path(anime, &it.parsed.title, &s.download) {
+            if let Some((p, assign)) = self.destination(anime, &it.parsed.title) {
                 req.destination = Some(p);
                 req.assign_folder = assign;
             }

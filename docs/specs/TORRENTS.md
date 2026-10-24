@@ -456,9 +456,8 @@ Defaults are normative. Taiga key in parentheses. Passwords are never in this fi
     "sort_by": "episode_number",    // (downloadsortby) "episode_number" | "release_date"
     "sort_order": "ascending",      // (downloadsortorder) "ascending" | "descending"
     "use_anime_folder": true,       // (autosetfolder)
-    "fallback_on_folder": false,    // (autousefolder)
-    "fallback_folder": "",          // (downloadpath)
-    "create_subfolder": false,      // (autocreatefolder)
+    "fallback_folder": "",          // (downloadpath) "" = the first library folder (D-52)
+    "create_subfolder": true,       // (autocreatefolder) only for a set fallback_folder (D-52)
     "use_magnet": false,            // (downloadusemagnet) advanced
     "torrent_file_dir": "",         // (filedownloadpath) advanced; "" = <data_dir>/torrents/<source_id>/
     "subfolder_template": "%romaji%", // P2 (14.3.1); Taiga used the romaji title
@@ -1339,7 +1338,7 @@ Zeron settings pattern (`settings/widgets.rs`: section cards with `card_row`, `t
 
 Card **Automatic downloads** ("Your filters decide what is wanted; this decides whether it downloads on its own."): **Download new episodes automatically** (`automatic.enabled`), **Check for new torrents in the background** (`discovery.auto_check`), sub-row **Check every (minutes)** (10-3600, default 60; dimmed while background checks are off), sub-rows **Wait for a better release** and **Also search for groups your filters name** (dimmed while automatic downloads are off), **Notify me**. Reset puts these back (keeping `automatic.migrated`) and leaves the feeds alone.
 
-Card **What gets downloaded**: every enabled filter as a pill (**Select**, **Prefer**, **Skip**) with its name and its sentence (`automatic::filter_sentence`, e.g. "Skip torrents when episode number is less than or equal to your progress"), selects first, then prefers, then skips, under the line "A torrent downloads when a Select filter matches and no Skip filter does; Prefer picks the best release of an episode."; then **Change what gets downloaded** > **Edit filters** (Filters tab) and **Where files go** ("{client}, into the anime's folder, else your download folder." from 14.3) > **Change** (Downloads tab).
+Card **What gets downloaded**: every enabled filter as a pill (**Select**, **Prefer**, **Skip**) with its name and its sentence (`automatic::filter_sentence`, e.g. "Skip torrents when episode number is less than or equal to your progress"), selects first, then prefers, then skips, under the line "A torrent downloads when a Select filter matches and no Skip filter does; Prefer picks the best release of an episode."; then **Change what gets downloaded** > **Edit filters** (Filters tab) and **Where files go** ("{client}, into the anime's folder, else your download folder / a new folder in your library / the client's default folder." from 14.3) > **Change** (Downloads tab).
 
 ### 11.1 Feeds, was Discovery (`IDD_SETTINGS_TORRENTS_DISCOVERY`)
 
@@ -1358,10 +1357,9 @@ Group **Automation**:
 Group **Download queue** (two selects side by side): sort by `Sort by episode number` (default) | `Sort by release date`; order `In ascending order` (default) | `In descending order`.
 
 Group **Download location**:
-- Checkbox "Use anime folders as the download folder" (default on).
-- Checkbox "If no anime folder is set, use this folder instead:" (default off; enabled only when the previous is on).
-- Folder combo (editable; drop-down lists the library folders) + browse button `...` (dialog "Select Download Folder"); enabled only when both checkboxes are on. Default empty.
-- Checkbox "Create a subfolder using the anime title as its name" (default off; enabled like the folder combo).
+- Checkbox "Use anime folders as the download folder" (default on; off = the client's default folder for every torrent).
+- **Download folder** (shown when the previous is on): folder field + browse button, placeholder "First library folder", default empty. Empty means a new folder per anime in the first library folder (D-52); Taiga's "If no anime folder is set, use this folder instead" checkbox is gone.
+- Checkbox "Create a subfolder using the anime title as its name" (default on; shown only when a download folder is set).
 - Static note: "Note: This feature is only supported by aria2, Deluge (deluge-console), PicoTorrent, qBittorrent, Transmission (transmission-remote) and uTorrent." (shown for External client mode; hidden for API clients, which always honour the destination.)
 
 Group **BitTorrent client** (Taiga only had the External mode; Seiton adds a client selector first):
@@ -1632,25 +1630,25 @@ Rationale: API clients do not need the OS handler and magnets avoid an extra HTT
 
 ### 14.3 Destination (`T1:track/feed_aggregator.cpp:GetTorrentDownloadPath`)
 
+One function, `download::download_path`, for feed downloads (manual and automatic) and the Find torrents drawer's suggested destination (14.6, D-52). It returns the path and whether it becomes the anime's folder after success:
+
 ```rust
-fn download_path(media: Option<&AnimeView>, parsed_title: &str, s: &DownloadSettings) -> Option<PathBuf> {
-    let mut path = None;
-    // 1. anime folder
-    if let Some(m) = media { if let Some(f) = &m.folder { if f.is_dir() { path = Some(f.clone()) } } }
-    // 2. fallback folder
-    if path.is_none() && s.fallback_on_folder {
-        let mut p = PathBuf::from(&s.fallback_folder);
-        if !p.as_os_str().is_empty() && s.create_subfolder {
-            let name = sanitize_file_name(&subfolder_name(media, parsed_title, s));     // 14.3.1
-            p = p.join(name);
-            if create_dir_all(&p).is_ok() { if let Some(m) = media { set_anime_folder(m.id, &p) } }   // side effect: the new folder becomes the anime's folder
-        }
-        path = Some(p)  // note: empty fallback_folder yields an empty path -> treated as None below
-    }
-    path.filter(|p| !p.as_os_str().is_empty()).map(strip_trailing_separator)
+fn download_path(media: Option<&AnimeView>, parsed_title: &str, s: &DownloadSettings,
+                 library_roots: &[PathBuf]) -> Option<(PathBuf, bool)> {
+    if !s.use_anime_folder { return None }                          // client default
+    // 1. anime folder: set by hand, else the folder the library scan found (LibraryInfo)
+    if let Some(f) = media.and_then(|m| m.folder.as_ref()).filter(|f| f.is_dir()) { return Some((f, false)) }
+    // 2. download folder, else 3. the first library folder (always with a subfolder)
+    let (root, subfolder) = match s.fallback_folder.trim() {
+        "" => (library_roots.first()?, true),                        // no library: client default
+        f => (f, s.create_subfolder),
+    };
+    if !subfolder { return Some((root, false)) }
+    Some((root.join(subfolder_name(media, parsed_title, &s.subfolder_template)), media.is_some()))  // 14.3.1
 }
 ```
-- The whole computation is skipped when `use_anime_folder` is false (Taiga only computed it inside `if (GetTorrentDownloadUseAnimeFolder())` in `HandleFeedDownloadOpen`; so with the option off no destination is passed to the client at all). For API clients (which need an explicit save path) Seiton computes it whenever any of `use_anime_folder`/`fallback_on_folder` yields a path, and otherwise omits `savepath` so the client's own default applies.
+- The whole computation is skipped when `use_anime_folder` is false (Taiga only computed it inside `if (GetTorrentDownloadUseAnimeFolder())` in `HandleFeedDownloadOpen`; so with the option off no destination is passed to the client at all). Without a path Seiton omits `savepath` so the client's own default applies.
+- The app hands the service a `LibraryInfo` (availability, each anime's folder from `LibraryIndex::folders`, the library folders) after every index and whenever the library folders change.
 - Side effect on folders: creating the subfolder and assigning it as the anime's folder MUST happen only after the user-visible download succeeded, not at enqueue time (D-37; Taiga assigned at computation time).
 - `strip_trailing_separator`: remove a trailing `\` or `/` (Taiga: "gets mixed up as an escape character" in command lines). With Rust argv arrays this is defensive only.
 
@@ -1679,7 +1677,7 @@ On successful hand-off: `state = HandedOff`; the item's UI state becomes `Discar
 
 ### 14.6 Download dialog (search drawer, P1)
 
-Fields: **Destination** (directory selector with suggestions: anime folder, library folders + sanitized title), for single batch torrents when the anime is FINISHED with missing episodes a switch **Smart select** ("Automatically select the missing episodes"; enabled only if exactly one torrent selected, `torrent.is_batch`, media not a movie, `episodes > 1`, `episodes_to_download` non-empty and not the whole series), a **Select files...** view (shows the file list; user unchecks files -> `Deselect` indices), and actions **Download** / **Cancel**. For API clients only; External mode shows just the destination note. Media not in the user's list is added to the list as PLANNING after a successful download (Seanime adds it, `SEA:handlers/torrent_client.go:HandleTorrentClientDownload`); in Seiton this is an explicit checkbox "Add to my list (Planning)" default on when the anime is not in the list, since MATCH-22 forbids silent list mutation (D-38).
+Fields: **Destination** (directory selector prefilled with `download_path` for the anime, 14.3; keeping the suggested new subfolder makes it the anime's folder after success like a feed download, D-37), for single batch torrents when the anime is FINISHED with missing episodes a switch **Smart select** ("Automatically select the missing episodes"; enabled only if exactly one torrent selected, `torrent.is_batch`, media not a movie, `episodes > 1`, `episodes_to_download` non-empty and not the whole series), a **Select files...** view (shows the file list; user unchecks files -> `Deselect` indices), and actions **Download** / **Cancel**. For API clients only; External mode shows just the destination note. Media not in the user's list is added to the list as PLANNING after a successful download (Seanime adds it, `SEA:handlers/torrent_client.go:HandleTorrentClientDownload`); in Seiton this is an explicit checkbox "Add to my list (Planning)" default on when the anime is not in the list, since MATCH-22 forbids silent list mutation (D-38).
 
 ### 14.7 Persistence, retries and queue UI
 
@@ -2266,7 +2264,7 @@ TOR-01 -> 5, 6; TOR-02 -> 7; TOR-03 -> 8; TOR-04 -> 8.10, 10; TOR-05 -> 9; TOR-0
 
 ### 25.1 Deviations (each is intentional; tests cover both behaviours where relevant)
 
-D-1 AniList CANCELLED maps to FinishedAiring. D-2 default discovery source is Nyaa (Taiga: TokyoTosho for latest, Nyaa for search). D-3 no default custom client path. D-4 strict season check default on. D-5 "Complete" batch heuristic. D-6 source detection falls back to request host. D-7 Nyaa info hash/magnet built from `nyaa:infoHash`. D-8 generic sources get size/magnet/info link extraction. D-9 `<br>` handled in description tidy. D-10 size parser accepts `B/K/M/G/T`. D-11 `extract_resolution_int` bug fixed. D-12 conditional GET. D-13 search title uses romaji, not the display-language title. D-14 notification dedupe by item key. D-15 archive also matches by info hash. D-16 duplicate discard filters suppressed. D-17 "Discard all torrents for this anime" uses the clicked row's anime. D-18 ASCII case folding kept for parity. D-19 invalid shortcodes rejected. D-20 missing `enabled` attribute = enabled. D-21 Taiga anime ids on import are dropped/flagged. D-22 file export alongside the u16-limited share string (filter export removed in #165). D-23 `filters_initialized` flag prevents re-seeding defaults after the user clears the list. D-24 button label "Discard marked". D-25 auto-check never replaces a visible search list. D-26 startup feed check when overdue. D-27 condition editor preserves ids not in the pick list. D-28 rules reject episodes < 1 after absolute offset. D-29 offline search cache use. D-30 hashes derived from magnets so hash-less providers work in rules. D-31 empty alternatives in term lists ignored. D-32 delay skip requires `skip_delay_score > 0`. D-33 bencode validation of `.torrent` downloads. D-34 delayed items are woken at their due time. D-35 stable download sort. D-36 the download queue continues after failures. D-37 anime folder assignment after successful download. D-38 explicit "Add to my list" instead of silent add. D-39 queued rule items retried against the client. D-40 client removal after failed selection does not delete data unless downloaded. D-41 qBittorrent login tolerance for bypass/`Ok.`. D-42 `autoTMM=false` sent with `savepath`. D-43 the drawer's Batch switch starts off when more than one episode is already downloaded (the gaps are then single episodes, issue #103). D-44 filter elements Seeders and Source (unknown seeders never match). D-45 automatic downloads (8.11) replace `new_action == download`: they run after manual checks too, never fetch episodes at or below progress, in the library or already downloading, and can wait for a better release. D-46 every examined item records the decision that set its state (8.9). D-47 group searches widen the latest feed (8.11.3). D-48 the UI says "Skip" where Taiga says "Discard" (menu, marked bar, filter editor, Archive); stored values keep `discard`. D-49 the Torrents header shows clock times (feed from, last and next check) instead of Taiga's `[MM:SS]` countdown, so the page does not redraw every second. D-50 the Seanime auto-downloader is removed (13); its rules become Torrent preferences once (13.2). D-51 Torrent preferences (8.12) are one "[Show]" filter per anime; "Like my other anime" is stored as a scoped Skip filter (match Any of the negated conditions) instead of Taiga's strong Prefer, so preferences never select an anime the other filters leave out.
+D-1 AniList CANCELLED maps to FinishedAiring. D-2 default discovery source is Nyaa (Taiga: TokyoTosho for latest, Nyaa for search). D-3 no default custom client path. D-4 strict season check default on. D-5 "Complete" batch heuristic. D-6 source detection falls back to request host. D-7 Nyaa info hash/magnet built from `nyaa:infoHash`. D-8 generic sources get size/magnet/info link extraction. D-9 `<br>` handled in description tidy. D-10 size parser accepts `B/K/M/G/T`. D-11 `extract_resolution_int` bug fixed. D-12 conditional GET. D-13 search title uses romaji, not the display-language title. D-14 notification dedupe by item key. D-15 archive also matches by info hash. D-16 duplicate discard filters suppressed. D-17 "Discard all torrents for this anime" uses the clicked row's anime. D-18 ASCII case folding kept for parity. D-19 invalid shortcodes rejected. D-20 missing `enabled` attribute = enabled. D-21 Taiga anime ids on import are dropped/flagged. D-22 file export alongside the u16-limited share string (filter export removed in #165). D-23 `filters_initialized` flag prevents re-seeding defaults after the user clears the list. D-24 button label "Discard marked". D-25 auto-check never replaces a visible search list. D-26 startup feed check when overdue. D-27 condition editor preserves ids not in the pick list. D-28 rules reject episodes < 1 after absolute offset. D-29 offline search cache use. D-30 hashes derived from magnets so hash-less providers work in rules. D-31 empty alternatives in term lists ignored. D-32 delay skip requires `skip_delay_score > 0`. D-33 bencode validation of `.torrent` downloads. D-34 delayed items are woken at their due time. D-35 stable download sort. D-36 the download queue continues after failures. D-37 anime folder assignment after successful download. D-38 explicit "Add to my list" instead of silent add. D-39 queued rule items retried against the client. D-40 client removal after failed selection does not delete data unless downloaded. D-41 qBittorrent login tolerance for bypass/`Ok.`. D-42 `autoTMM=false` sent with `savepath`. D-43 the drawer's Batch switch starts off when more than one episode is already downloaded (the gaps are then single episodes, issue #103). D-44 filter elements Seeders and Source (unknown seeders never match). D-45 automatic downloads (8.11) replace `new_action == download`: they run after manual checks too, never fetch episodes at or below progress, in the library or already downloading, and can wait for a better release. D-46 every examined item records the decision that set its state (8.9). D-47 group searches widen the latest feed (8.11.3). D-48 the UI says "Skip" where Taiga says "Discard" (menu, marked bar, filter editor, Archive); stored values keep `discard`. D-49 the Torrents header shows clock times (feed from, last and next check) instead of Taiga's `[MM:SS]` countdown, so the page does not redraw every second. D-50 the Seanime auto-downloader is removed (13); its rules become Torrent preferences once (13.2). D-51 Torrent preferences (8.12) are one "[Show]" filter per anime; "Like my other anime" is stored as a scoped Skip filter (match Any of the negated conditions) instead of Taiga's strong Prefer, so preferences never select an anime the other filters leave out. D-52 downloads of an anime without a folder go to a new folder in the first library folder unless a download folder is set; Taiga's opt-in fallback checkbox is dropped, and the feed and the Find torrents drawer share one destination function (#172).
 
 ### 25.2 Uncertainties to resolve during implementation
 

@@ -82,7 +82,7 @@ impl TorSettingsForm {
                 "https://example.org/rss (use %title% for search)",
             ),
             search_override: text_field(window, cx, "Custom search URL with %title%"),
-            fallback_folder: text_field(window, cx, "Download folder"),
+            fallback_folder: text_field(window, cx, "First library folder"),
             app_path: text_field(window, cx, "Path to the torrent application"),
             app_args: text_field(window, cx, "Extra arguments"),
             archive_limit: text_field(window, cx, "1000"),
@@ -624,8 +624,12 @@ impl Shell {
     ) -> Section {
         use seiton_torrent::automatic::{action_word, filter_sentence};
         use seiton_torrent::filter::FilterAction;
-        let (filters, lookup) = self.state.update(cx, |st, _| {
-            (st.torrent.filters.clone(), st.torrent_lookup())
+        let (filters, lookup, has_library) = self.state.update(cx, |st, _| {
+            (
+                st.torrent.filters.clone(),
+                st.torrent_lookup(),
+                !st.settings.library.folders.is_empty(),
+            )
         });
         let enabled: Vec<_> = filters.iter().filter(|f| f.enabled).collect();
         let line = |f: &seiton_torrent::filter::Filter| {
@@ -684,11 +688,13 @@ impl Shell {
             );
         }
         let client = s.download.client;
-        let fallback = s.download.fallback_on_folder && !s.download.fallback_folder.is_empty();
-        let folder = match (s.download.use_anime_folder, fallback) {
-            (true, true) => "the anime's folder, else your download folder",
-            (true, false) => "the anime's folder, else the client's default folder",
-            (false, _) => "the client's default folder",
+        let custom = !s.download.fallback_folder.trim().is_empty();
+        // Mirrors seiton_torrent::download::download_path.
+        let folder = match (s.download.use_anime_folder, custom, has_library) {
+            (false, _, _) => "the client's default folder",
+            (true, true, _) => "the anime's folder, else your download folder",
+            (true, false, true) => "the anime's folder, else a new folder in your library",
+            (true, false, false) => "the anime's folder, else the client's default folder",
         };
         let tab_button = |label: &'static str, id: &'static str, tab: TorrentTab| {
             btn_ghost(theme, label)
@@ -1005,7 +1011,8 @@ impl Shell {
             cx,
         );
         let use_folder = s.download.use_anime_folder;
-        let fallback_on = use_folder && s.download.fallback_on_folder;
+        let custom_folder = use_folder && !s.download.fallback_folder.trim().is_empty();
+        let has_library = !self.state.read(cx).settings.library.folders.is_empty();
         let folder_input = self.pages.tor_settings.fallback_folder.clone();
         let app_input = self.pages.tor_settings.app_path.clone();
         let app_args = self.pages.tor_settings.app_args.clone();
@@ -1027,7 +1034,7 @@ impl Shell {
             .row(
                 theme,
                 "Use anime folders as the download folder",
-                "Torrents of a known anime go to its folder.",
+                "Off: the client's default folder for every torrent.",
                 self.tor_toggle(
                     theme,
                     "st-anime-folder",
@@ -1039,26 +1046,20 @@ impl Shell {
             .when(use_folder, |el| {
                 el.row(
                     theme,
-                    "If no anime folder is set, use this folder instead",
-                    "Otherwise the client's default folder is used.",
-                    self.tor_toggle(
-                        theme,
-                        "st-fallback",
-                        s.download.fallback_on_folder,
-                        |s, v| s.download.fallback_on_folder = v,
-                        cx,
-                    ),
-                )
-            })
-            .when(fallback_on, |el| {
-                el.row(
-                    theme,
                     "Download folder",
-                    "",
+                    if has_library {
+                        "For anime without a folder. Empty: a new folder per anime in your \
+                         first library folder."
+                    } else {
+                        "For anime without a folder. Empty: the client's default folder, \
+                         until you add a library folder."
+                    },
                     self.path_field(theme, &folder_input, true, cx)
                         .into_any_element(),
                 )
-                .row(
+            })
+            .when(custom_folder, |el| {
+                el.row(
                     theme,
                     "Create a subfolder using the anime title as its name",
                     "Template below (default %romaji%).",

@@ -386,28 +386,6 @@ pub fn sanitize_file_name(s: &str) -> String {
     out
 }
 
-/// Seanime rule-editor folder sanitizing (13.9): unsafe chars, `.`, `!`, `` ` `` become
-/// spaces; `Untitled` when empty.
-pub fn sanitize_folder_title(s: &str) -> String {
-    let replaced: String = s
-        .chars()
-        .map(|c| {
-            if matches!(
-                c,
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '.' | '!' | '`'
-            ) || c.is_control()
-            {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    let t = collapsed.trim_matches('.').trim().to_string();
-    if t.is_empty() { "Untitled".into() } else { t }
-}
-
 /// Case-insensitive Levenshtein distance (unit costs).
 pub fn levenshtein_ci(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.to_lowercase().chars().collect();
@@ -519,8 +497,6 @@ mod tests {
         assert_eq!(decode_entities("&记忆管理局;", true), "&记忆管理局;");
         assert_eq!(sanitize_file_name("  a:b??  c.. "), "ab c");
         assert_eq!(sanitize_file_name("con"), "con_");
-        assert_eq!(sanitize_folder_title("Re:Zero!"), "Re Zero");
-        assert_eq!(sanitize_folder_title("..."), "Untitled");
         assert_eq!(levenshtein_ci("Kitten", "SITTING"), 3);
     }
 }

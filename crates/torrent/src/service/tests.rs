@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::download::{DownloadOrigin, DownloadState};
-use crate::model::ItemState;
+use crate::model::{AnimeLookup, ItemState};
 use crate::net::fake::{FakeHttp, FakeLauncher, resp};
 use crate::net::{HttpError, HttpRequest, HttpResponse};
 use crate::settings::ClientKind;
@@ -659,4 +659,55 @@ async fn smart_search_falls_back_to_plain_search() {
     let r = svc.search_torrents(req).await.unwrap();
     assert!(!r.broadened);
     assert_eq!(r.torrents.len(), 1);
+}
+
+/// #172: a feed download goes to the folder the library scan found for the anime, else to a
+/// new folder in the first library folder, never silently to the client's default.
+#[tokio::test(start_paused = true)]
+async fn feed_downloads_go_to_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    svc.startup();
+    svc.check_feed(false).await;
+    let key = crate::feed::item_key(&svc.feed().items[0].item);
+    let id = AnimeId(154587);
+    let lib = dir.path().join("Anime");
+    let found = lib.join("Frieren");
+    std::fs::create_dir_all(&found).unwrap();
+
+    // Scan-found folder, nothing set by hand on the anime page.
+    svc.set_library(LibraryInfo {
+        folders: HashMap::from([(id, found.clone())]),
+        roots: vec![lib.clone()],
+        ..Default::default()
+    });
+    svc.download(std::slice::from_ref(&key));
+    let d = &svc.downloads()[0];
+    assert_eq!(d.destination.as_deref(), Some(found.as_path()));
+    assert!(!d.assign_folder);
+    svc.remove_download(d.id);
+
+    // No folder yet: a subfolder of the first library folder that becomes the anime's.
+    svc.set_library(LibraryInfo {
+        roots: vec![lib.clone()],
+        ..Default::default()
+    });
+    svc.download(std::slice::from_ref(&key));
+    let d = &svc.downloads()[0];
+    assert_eq!(
+        d.destination.as_deref(),
+        Some(lib.join("Sousou no Frieren").as_path())
+    );
+    assert!(d.assign_folder);
+    let view = svc.anime_lookup().anime(id).cloned();
+    assert_eq!(
+        svc.destination(view.as_ref(), ""),
+        Some((lib.join("Sousou no Frieren"), true)),
+        "the Find torrents drawer suggests the same"
+    );
 }

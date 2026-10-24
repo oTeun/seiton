@@ -8,7 +8,7 @@
 use crate::clients::ClientCache;
 use crate::examine::ReleaseIdentifier;
 use crate::filter;
-use crate::model::{ArchiveSet, ExaminedFeed, MediaId, TorrentItem};
+use crate::model::{ArchiveSet, ExaminedFeed, LibraryInfo, MediaId, TorrentItem};
 use crate::net::{Http, Launcher};
 use crate::notify::Notification;
 use crate::repo::TorrentDb;
@@ -17,7 +17,7 @@ use crate::settings::{ClientSecrets, TorrentSettings};
 use seiton_core::TitleLanguage;
 use seiton_store::Store;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -208,7 +208,7 @@ struct State {
     search: Option<FeedData>,
     feed: Arc<ExaminedFeed>,
     marks: HashMap<String, bool>,
-    available: HashMap<MediaId, HashSet<u32>>,
+    library: LibraryInfo,
     identifier: Option<Arc<dyn ReleaseIdentifier>>,
     next_feed_check: Option<i64>,
     pending: Pending,
@@ -284,7 +284,7 @@ impl TorrentService {
                     search: None,
                     feed: Arc::new(ExaminedFeed::default()),
                     marks: HashMap::new(),
-                    available: HashMap::new(),
+                    library: LibraryInfo::default(),
                     identifier: None,
                     next_feed_check: None,
                     pending: Pending::default(),
@@ -533,8 +533,8 @@ impl TorrentService {
             }
             if rules.iter().any(|r| !r.destination.trim().is_empty()) {
                 notes.push(
-                    "Downloads go to the anime's folder, else your download folder (Settings > \
-                     Torrents > Downloads), not to a folder per rule."
+                    "Downloads go to the anime's folder, else your download folder or library \
+                     (Settings > Torrents > Downloads), not to a folder per rule."
                         .into(),
                 );
             }

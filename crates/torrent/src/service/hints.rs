@@ -1,20 +1,20 @@
 //! Released-episode hints (7.6) and library availability.
 
 use super::TorrentService;
-use crate::model::{AnimeLookup, MediaId};
+use crate::model::{AnimeLookup, LibraryInfo, MediaId};
 use std::collections::HashMap;
 
 /// `kv` key of the released-episode hints (7.6): JSON `{media id: episode}`.
 const RELEASED_KEY: &str = "torrent.released_episodes";
 
 impl TorrentService {
-    /// Library episode availability (`LibraryIndex::available`) by anime.
-    pub fn set_library_availability(&self, available: HashMap<MediaId, Vec<u32>>) {
+    /// The library after an index: episode availability, anime folders and library folders.
+    pub fn set_library(&self, library: LibraryInfo) {
         let mut st = self.state();
-        st.available = available
-            .into_iter()
-            .map(|(k, v)| (k, v.into_iter().collect()))
-            .collect();
+        if st.library == library {
+            return;
+        }
+        st.library = library;
         st.pending.reexamine = true;
         drop(st);
         self.wake();

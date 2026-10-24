@@ -3,7 +3,9 @@
 
 use crate::clients::ClientFile;
 use crate::examine::{MatchingIdentifier, is_invalid_anime_type};
-use crate::model::{AnimeView, MediaId, MyStatus, SeriesStatus, SeriesType, SnapshotLookup};
+use crate::model::{
+    AnimeView, LibraryInfo, MediaId, MyStatus, SeriesStatus, SeriesType, SnapshotLookup,
+};
 use crate::repo::AnimePrefs;
 use seiton_core::{AiringStatus, Anime, AnimeUserSettings, FuzzyDate, ListEntry, TitleLanguage};
 use seiton_library::StoreEpisodeData;
@@ -84,23 +86,25 @@ impl StoreSnapshot {
         }
     }
 
-    pub fn lookup(
-        &self,
-        lang: TitleLanguage,
-        available: &HashMap<MediaId, HashSet<u32>>,
-    ) -> SnapshotLookup {
+    /// Views of every cached anime; an anime without a folder of its own gets the one the
+    /// library scan found.
+    pub fn lookup(&self, lang: TitleLanguage, library: &LibraryInfo) -> SnapshotLookup {
         let mut l = SnapshotLookup {
-            available: available.clone(),
+            available: library.available.clone(),
             ..Default::default()
         };
         for a in &self.anime {
-            l.insert(anime_view(
+            let mut v = anime_view(
                 a,
                 self.entries.get(&a.id),
                 self.users.get(&a.id),
                 self.prefs.get(&a.id),
                 lang,
-            ));
+            );
+            if v.folder.is_none() {
+                v.folder = library.folders.get(&a.id).cloned();
+            }
+            l.insert(v);
         }
         l
     }

@@ -420,6 +420,36 @@ impl LibraryIndex {
         })
     }
 
+    /// [`Self::folder_of`] for every anime at once, in one pass over the files.
+    pub fn folders(&self) -> HashMap<AnimeId, PathBuf> {
+        let mut counts: HashMap<(AnimeId, &Path), usize> = HashMap::new();
+        for f in &self.files {
+            if let Some(dir) = f.path.parent() {
+                *counts.entry((f.anime_id, dir)).or_default() += 1;
+            }
+        }
+        let mut best: HashMap<AnimeId, (&Path, usize)> = HashMap::new();
+        for ((anime, dir), n) in counts {
+            let e = best.entry(anime).or_insert((dir, n));
+            if n > e.1 || (n == e.1 && dir < e.0) {
+                *e = (dir, n);
+            }
+        }
+        let mut out: HashMap<AnimeId, PathBuf> = best
+            .into_iter()
+            .map(|(anime, (dir, _))| (anime, dir.to_path_buf()))
+            .collect();
+        for d in &self.dirs {
+            if let std::collections::hash_map::Entry::Vacant(e) = out.entry(d.media_id) {
+                let p = PathBuf::from(&d.path);
+                if p.is_dir() {
+                    e.insert(p);
+                }
+            }
+        }
+        out
+    }
+
     fn files_folder(&self, anime: AnimeId) -> Option<PathBuf> {
         let mut counts: HashMap<&Path, usize> = HashMap::new();
         for f in self.files.iter().filter(|f| f.anime_id == anime) {
@@ -515,6 +545,10 @@ mod tests {
         assert!(p.to_string_lossy().contains("- 02"));
         assert!(idx.find_episode(AnimeId(154587), 4).is_none());
         assert!(idx.folder_of(AnimeId(154587)).unwrap().ends_with("Frieren"));
+        assert_eq!(
+            idx.folders().get(&AnimeId(154587)),
+            idx.folder_of(AnimeId(154587)).as_ref()
+        );
 
         let mut e = ListEntry::new(AnimeId(1));
         assert_eq!(next_episode_number(None, Some(12)), 1);

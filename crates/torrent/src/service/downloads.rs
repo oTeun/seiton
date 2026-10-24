@@ -9,7 +9,7 @@ use crate::download::{
 };
 use crate::lookup::{analyzer_media, smart_select};
 use crate::magnet::{build_magnet, extract_info_hash};
-use crate::model::{MediaId, TorrentItem};
+use crate::model::{AnimeLookup, MediaId, TorrentItem};
 use crate::net::HttpRequest;
 use crate::notify;
 use crate::search::ProviderTorrent;
@@ -62,10 +62,15 @@ impl TorrentService {
     ) {
         let s = self.settings_snapshot();
         let now = self.now();
+        // D-37: the suggested new subfolder becomes the anime's folder, as for feed downloads.
+        let assign = media_id
+            .and_then(|id| self.destination(self.anime_lookup().anime(id), ""))
+            .is_some_and(|(p, assign)| assign && destination.as_ref() == Some(&p));
         for t in torrents {
             let mut req =
                 DownloadRequest::from_item(&t.item, media_id, None, DownloadOrigin::Search);
             req.destination = destination.clone();
+            req.assign_folder = assign;
             req.file_selection = selection.clone();
             req.add_to_list = add_to_list && media_id.is_some();
             req.client = s.download.client;

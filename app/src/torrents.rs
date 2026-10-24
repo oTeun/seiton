@@ -4,6 +4,7 @@
 //! keyring.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{App, Context, Entity, SharedString};
@@ -527,25 +528,33 @@ pub fn start(
     })
     .detach();
 
-    // Library availability (7.2 LocalEpisodeAvailable, automatic downloads) follows the index.
-    let mut seen: Option<usize> = None;
+    // The library follows the index: availability (7.2 LocalEpisodeAvailable, automatic
+    // downloads), each anime's folder and the library folders (download destination, #172).
+    let mut seen: Option<(Option<usize>, Vec<PathBuf>)> = None;
     cx.observe(state, move |state, cx| {
         let s = state.read(cx);
-        let ptr = s.library.as_ref().map(|l| Arc::as_ptr(l) as usize);
-        if ptr == seen {
+        let key = (
+            s.library.as_ref().map(|l| Arc::as_ptr(l) as usize),
+            s.settings.library.folders.clone(),
+        );
+        if seen.as_ref() == Some(&key) {
             return;
         }
-        seen = ptr;
-        let available: HashMap<AnimeId, Vec<u32>> = s
-            .library
-            .as_ref()
-            .map(|l| {
-                l.anime_ids()
-                    .map(|id| (id, l.episodes(id).to_vec()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        s.services.torrents.set_library_availability(available);
+        let mut library = seiton_torrent::LibraryInfo {
+            roots: key.1.clone(),
+            ..Default::default()
+        };
+        if let Some(l) = &s.library {
+            library.available = l
+                .anime_ids()
+                .map(|id| (id, l.episodes(id).iter().copied().collect()))
+                .collect();
+            library.folders = l.folders();
+        }
+        seen = Some(key);
+        s.services.torrents.set_library(library);
+        // The cached views carry the anime folders.
+        state.update(cx, |s, _| s.torrent.lookup = None);
     })
     .detach();
 }

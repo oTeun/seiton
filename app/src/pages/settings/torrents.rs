@@ -639,7 +639,7 @@ impl Shell {
                 .flex_row()
                 .items_start()
                 .gap(px(10.0))
-                .px(px(16.0))
+                .px(px(layout::SPACE_LG))
                 .py(px(5.0))
                 .child(div().w(px(64.0)).flex_none().flex().child(
                     crate::pages::torrents::state_pill(theme, action_word(f.action), color),
@@ -678,8 +678,8 @@ impl Shell {
         if enabled.is_empty() {
             section = section.child(
                 div()
-                    .px(px(16.0))
-                    .py(px(8.0))
+                    .px(px(layout::SPACE_LG))
+                    .py(px(layout::SPACE_SM))
                     .child(caption(theme, "No filters are on, so nothing is selected.")),
             );
         }
@@ -891,7 +891,12 @@ impl Shell {
                     )
                     .into_any_element(),
             )
-            .children(feed_test.map(|t| div().px(px(16.0)).py(px(6.0)).child(caption(theme, t))))
+            .children(feed_test.map(|t| {
+                div()
+                    .px(px(layout::SPACE_LG))
+                    .py(px(6.0))
+                    .child(caption(theme, t))
+            }))
             .row(
                 theme,
                 "RSS feed for searching releases for a title",

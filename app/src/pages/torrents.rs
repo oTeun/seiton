@@ -1255,7 +1255,7 @@ impl TorrentsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(layout::SPACE_MD))
             .child(automatic)
             .child(
                 div()
@@ -1263,7 +1263,7 @@ impl TorrentsPage {
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(layout::SPACE_SM))
                     .child(div().flex_1().min_w_0().child(status))
                     .child(client)
                     .child(source)
@@ -1421,8 +1421,8 @@ impl TorrentsPage {
             .flex_wrap()
             .items_center()
             .gap(px(14.0))
-            .px(px(16.0))
-            .py(px(12.0))
+            .px(px(layout::SPACE_LG))
+            .py(px(layout::SPACE_MD))
             .rounded(px(layout::CARD_RADIUS))
             .border_1()
             .border_color(if on {
@@ -1460,7 +1460,7 @@ impl TorrentsPage {
     ) -> gpui::Stateful<Div> {
         let heading = |text: String| {
             div()
-                .pt(px(8.0))
+                .pt(px(layout::SPACE_SM))
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(SharedString::from(text))
@@ -1469,7 +1469,7 @@ impl TorrentsPage {
             div()
                 .flex()
                 .flex_row()
-                .gap(px(12.0))
+                .gap(px(layout::SPACE_MD))
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .child(
                     div()
@@ -1496,7 +1496,7 @@ impl TorrentsPage {
             .flex()
             .flex_col()
             .gap(px(3.0))
-            .p(px(12.0))
+            .p(px(layout::SPACE_MD))
             .child(caption(theme, intro));
         if !c.automatic {
             body = body.child(caption(
@@ -1536,7 +1536,7 @@ impl TorrentsPage {
                     .flex()
                     .flex_row()
                     .justify_end()
-                    .gap(px(4.0))
+                    .gap(px(layout::SPACE_XS))
                     .p(px(6.0))
                     .child(
                         btn_ghost(theme, "Automatic download settings")
@@ -1817,7 +1817,7 @@ impl TorrentsPage {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(layout::SPACE_SM))
                 .child(icon(Icon::Check).size(px(12.0)).text_color(theme.accent))
                 .child(caption(theme, text))
         };
@@ -1852,7 +1852,7 @@ impl TorrentsPage {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .p(px(16.0))
+            .p(px(layout::SPACE_LG))
             .rounded(px(layout::CARD_RADIUS))
             .border_1()
             .border_color(theme.accent.opacity(0.35))
@@ -1882,8 +1882,8 @@ impl TorrentsPage {
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(8.0))
-                    .pt(px(4.0))
+                    .gap(px(layout::SPACE_SM))
+                    .pt(px(layout::SPACE_XS))
                     .child(turn_on)
                     .child(review)
                     .child(div().flex_1())
@@ -3029,7 +3029,7 @@ impl TorrentsPage {
             let actions = div()
                 .flex()
                 .flex_row()
-                .gap(px(4.0))
+                .gap(px(layout::SPACE_XS))
                 .flex_none()
                 .child(
                     btn_ghost(theme, "Download now")
@@ -3053,9 +3053,9 @@ impl TorrentsPage {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(12.0))
-                    .px(px(16.0))
-                    .py(px(12.0))
+                    .gap(px(layout::SPACE_MD))
+                    .px(px(layout::SPACE_LG))
+                    .py(px(layout::SPACE_MD))
                     .border_b_1()
                     .border_color(hairline(0.05))
                     .child(

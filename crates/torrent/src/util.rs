@@ -221,7 +221,9 @@ const NAMED: &[(&str, char)] = &[
 
 /// Decode one entity at the start of `s` (which starts with `&`): (bytes consumed, char).
 pub(crate) fn decode_entity(s: &str, html: bool) -> Option<(usize, char)> {
-    let end = s[..s.len().min(12)].find(';')?;
+    // Entities are short; look no further than 12 bytes, cut on a char boundary because the
+    // text after a bare `&` can be CJK (`EAC-3&AAC MKV][简英内嵌`).
+    let end = s[..s.floor_char_boundary(12)].find(';')?;
     let name = &s[1..end];
     let ch = if let Some(num) = name.strip_prefix('#') {
         let code = if let Some(hex) = num.strip_prefix(['x', 'X']) {
@@ -509,6 +511,12 @@ mod tests {
             decode_entities("&lt;a&gt; &amp;amp; &#39;x&#x27; &bogus;", true),
             "<a> &amp; 'x' &bogus;"
         );
+        // A bare `&` with multi-byte text inside the 12-byte look-ahead used to panic.
+        assert_eq!(
+            decode_entities("EAC-3&AAC MKV][简英内嵌 CHS&ENG Sub]", true),
+            "EAC-3&AAC MKV][简英内嵌 CHS&ENG Sub]"
+        );
+        assert_eq!(decode_entities("&记忆管理局;", true), "&记忆管理局;");
         assert_eq!(sanitize_file_name("  a:b??  c.. "), "ab c");
         assert_eq!(sanitize_file_name("con"), "con_");
         assert_eq!(sanitize_folder_title("Re:Zero!"), "Re Zero");

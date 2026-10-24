@@ -73,26 +73,6 @@ pub fn format_size(bytes: u64) -> String {
     format!("{bytes} bytes")
 }
 
-/// Seanime `util.StringToBytes` (all units binary). `None` = unparsable.
-pub fn parse_bytes(s: &str) -> Option<i64> {
-    let s = s.trim().to_ascii_uppercase().replace("IB", "B");
-    if s.is_empty() {
-        return Some(0);
-    }
-    for (suffix, mult) in [
-        ("TB", 1024f64.powi(4)),
-        ("GB", 1024f64.powi(3)),
-        ("MB", 1024f64.powi(2)),
-        ("KB", 1024.0),
-        ("B", 1.0),
-    ] {
-        if let Some(n) = s.strip_suffix(suffix) {
-            return n.trim().parse::<f64>().ok().map(|v| (v * mult) as i64);
-        }
-    }
-    s.parse::<f64>().ok().map(|v| v as i64)
-}
-
 fn all_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
@@ -127,22 +107,6 @@ pub fn normalize_video_resolution(s: &str) -> String {
     match resolution_height(s) {
         0 => s.to_string(),
         h => format!("{h}p"),
-    }
-}
-
-/// Seanime `ExtractResolutionInt` with the D-11 fix (`^\d{3,4}[pP]$` returns the digits).
-pub fn rule_resolution_int(s: &str) -> u32 {
-    match seiton_matching::extract_resolution_int(s) {
-        0 => {
-            let t = s.trim();
-            let digits = t.strip_suffix(['p', 'P']).unwrap_or("");
-            if (3..=4).contains(&digits.len()) && all_digits(digits) {
-                digits.parse().unwrap_or(0)
-            } else {
-                0
-            }
-        }
-        n => n,
     }
 }
 
@@ -459,18 +423,6 @@ pub fn levenshtein_ci(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Seanime `util.IntegerToOrdinal`.
-pub fn ordinal(n: u32) -> String {
-    let suffix = match (n % 100, n % 10) {
-        (11..=13, _) => "th",
-        (_, 1) => "st",
-        (_, 2) => "nd",
-        (_, 3) => "rd",
-        _ => "th",
-    };
-    format!("{n}{suffix}")
-}
-
 /// sha1 hex of bytes.
 pub fn sha1_hex(data: &[u8]) -> String {
     sha1_smol::Sha1::from(data).digest().to_string()
@@ -510,20 +462,6 @@ mod tests {
     }
 
     #[test]
-    fn string_to_bytes() {
-        assert_eq!(parse_bytes("1GB"), Some(1073741824));
-        assert_eq!(parse_bytes("1 GB"), Some(1073741824));
-        assert_eq!(parse_bytes("1.5 GB"), Some(1610612736));
-        assert_eq!(parse_bytes("1 GiB"), Some(1073741824));
-        assert_eq!(parse_bytes("500MB"), Some(524288000));
-        assert_eq!(parse_bytes("500 MiB"), Some(524288000));
-        assert_eq!(parse_bytes("100KB"), Some(102400));
-        assert_eq!(parse_bytes("1024 B"), Some(1024));
-        assert_eq!(parse_bytes(""), Some(0));
-        assert_eq!(parse_bytes("invalid"), None);
-    }
-
-    #[test]
     fn resolutions() {
         for (s, h) in [
             ("1080p", 1080),
@@ -543,10 +481,6 @@ mod tests {
         ] {
             assert_eq!(resolution_height(s), h, "{s}");
         }
-        assert_eq!(rule_resolution_int("576p"), 576);
-        assert_eq!(rule_resolution_int("360p"), 360);
-        assert_eq!(rule_resolution_int("4K"), 2160);
-        assert_eq!(rule_resolution_int("This is a test"), 0);
     }
 
     #[test]
@@ -580,15 +514,5 @@ mod tests {
         assert_eq!(sanitize_folder_title("Re:Zero!"), "Re Zero");
         assert_eq!(sanitize_folder_title("..."), "Untitled");
         assert_eq!(levenshtein_ci("Kitten", "SITTING"), 3);
-        let o: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 101]
-            .iter()
-            .map(|&n| ordinal(n))
-            .collect();
-        assert_eq!(
-            o,
-            [
-                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st"
-            ]
-        );
     }
 }

@@ -60,13 +60,14 @@ pub(crate) fn reset_settings(page: SettingsPage, s: &mut Settings) {
     }
 }
 
-/// Default automatic download settings, keeping the one-time migration mark so a reset does
-/// not fold "Download immediately" in again.
+/// Default automatic download settings, keeping the one-time migration marks so a reset does
+/// not fold "Download immediately" or the auto-downloader's rules in again.
 pub(crate) fn automatic_defaults(
     current: &seiton_torrent::settings::AutomaticSettings,
 ) -> seiton_torrent::settings::AutomaticSettings {
     seiton_torrent::settings::AutomaticSettings {
         migrated: current.migrated,
+        rules_migrated: current.rules_migrated,
         ..Default::default()
     }
 }
@@ -175,10 +176,11 @@ mod tests {
         t.automatic.enabled = true;
         t.automatic.wait_minutes = 30;
         t.automatic.migrated = true;
+        t.automatic.rules_migrated = true;
         t.discovery.check_interval_min = 15;
         t.discovery.source_id = "animetosho".into();
         reset_torrents(TorrentTab::Automatic, &mut t);
-        assert!(!t.automatic.enabled && t.automatic.migrated);
+        assert!(!t.automatic.enabled && t.automatic.migrated && t.automatic.rules_migrated);
         assert_eq!(t.automatic.wait_minutes, 0);
         assert_eq!(t.discovery.check_interval_min, 60);
         assert_eq!(t.discovery.source_id, "animetosho");

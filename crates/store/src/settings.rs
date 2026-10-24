@@ -457,7 +457,7 @@ pub struct NotificationSettings {
     pub new_episodes: bool,
     /// An update was rejected by AniList (click retries).
     pub failed_updates: bool,
-    /// Torrent notifications: new torrents, auto-downloader, download errors (TOR-06).
+    /// Torrent notifications: new torrents, automatic downloads, download errors (TOR-06).
     pub torrents: bool,
 }
 
@@ -743,8 +743,6 @@ pub struct TorrentsViewState {
     pub columns: Vec<ColumnState>,
     /// "Show hidden (N)": list items discarded by a "hide" filter.
     pub show_hidden: bool,
-    /// Auto-downloader anime picker: `airing`, `all`, else airing & upcoming.
-    pub anime_filter: String,
     /// Feed quick view (8.11.4): `download`, `skipped`, else all items.
     pub feed_view: String,
     /// The Feed's "Download new episodes automatically" card was closed with "Not now".

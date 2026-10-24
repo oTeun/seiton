@@ -141,7 +141,7 @@ impl Shell {
             .row(
                 theme,
                 "Torrents",
-                "Notify about new torrents, the auto-downloader, download errors and an \
+                "Notify about new torrents, automatic downloads, download errors and an \
                  unreachable torrent client.",
                 self.setting_toggle(
                     theme,

@@ -272,6 +272,34 @@ fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
 }
 
 impl TorrentsPage {
+    /// Default destination (14.6): the anime's folder, else `<library>/<title>`.
+    fn default_destination(&self, id: AnimeId, cx: &gpui::App) -> PathBuf {
+        let s = self.state.read(cx);
+        if let Some(f) = s
+            .user
+            .get(&id)
+            .map(|u| u.folder.trim().to_string())
+            .filter(|f| !f.is_empty())
+        {
+            return PathBuf::from(f);
+        }
+        if let Some(f) = s.library.as_ref().and_then(|l| l.folder_of(id)) {
+            return f;
+        }
+        let title = s
+            .row(id)
+            .map(|r| r.anime.titles.romaji.clone())
+            .filter(|t| !t.is_empty())
+            .or_else(|| s.row(id).map(|r| r.title.to_string()))
+            .unwrap_or_default();
+        match s.settings.library.folders.first() {
+            Some(root) if !title.is_empty() => {
+                root.join(seiton_torrent::util::sanitize_folder_title(&title))
+            }
+            _ => PathBuf::new(),
+        }
+    }
+
     /// Open the drawer for an anime (anime page button, anime context menu).
     pub(crate) fn open_find_torrents(
         &mut self,
@@ -1396,6 +1424,28 @@ impl TorrentsPage {
                     .on_click(cx.listener(|this, _, window, cx| this.find_in_feed(window, cx))),
             )
             .child(div().flex_1())
+            .when_some(d.selected.first().map(|t| t.torrent.clone()), |el, t| {
+                // #165: the picked release's group and resolution become the anime's Torrent
+                // preferences, set to Always.
+                let media_id = d.media_id;
+                el.child(
+                    sized(btn_ghost(&theme, "Get future episodes like this"))
+                        .id("find-prefs")
+                        .tooltip(text_tooltip(
+                            "Open Torrent preferences with this release's group and resolution, \
+                             so new episodes download automatically",
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let seed = super::torrent_prefs::PrefsSeed {
+                                group: t.release_group.clone(),
+                                resolution: t.resolution.clone(),
+                                always: true,
+                            };
+                            this.ui.find = None;
+                            this.open_torrent_prefs(media_id, Some(seed), window, cx);
+                        })),
+                )
+            })
             .child(
                 sized(btn_primary_enabled(
                     &theme,

@@ -1,4 +1,4 @@
-# Seiton torrents subsystem specification (feeds, filters, auto-downloader, clients)
+# Seiton torrents subsystem specification (feeds, filters, automatic downloads, clients)
 
 Status: implementation-ready draft v1. Owner crate: `seiton-torrent` (LATER milestone). Feature IDs covered: TOR-01..TOR-15, SET-TOR-01..03, SET-ADV-02 (torrent part), MEDIA-13, DATA-07 (torrent part), STAT-03, SHELL-04 (torrent notifications). Master index: `docs/FEATURES.md`. Architecture: `docs/ARCHITECTURE.md`. Matching port: `docs/recon/seanime_matching.md`.
 
@@ -14,7 +14,7 @@ Source path abbreviations used throughout (paths inside the upstream repositorie
 Priority tiers used in this document (they map to implementation order inside the LATER milestone):
 
 - **P0** = Taiga base: feeds, examine, filters, Torrents page, download to external client, archive, settings. Everything Taiga had that is not excluded in section 24.
-- **P1** = Seanime parity chosen by the product owner: auto-downloader rules, qBittorrent/Transmission API clients, per-anime smart search, batch handling.
+- **P1** = Seanime parity chosen by the product owner: auto-downloader rules (removed in #165, section 13), qBittorrent/Transmission API clients, per-anime smart search, batch handling.
 - **P2** = optional refinements listed explicitly (marked "P2"). Nothing marked P2 blocks P0/P1.
 
 Conventions: "MUST/SHOULD/MAY" are normative. `T1:file:function` cites Taiga, `SEA:path:function` cites Seanime. "Quirk" marks a behaviour ported on purpose even though it looks odd. "Deviation D-n" marks an intentional difference from the sources (collected in section 25).
@@ -26,11 +26,11 @@ Conventions: "MUST/SHOULD/MAY" are normative. `T1:file:function` cites Taiga, `S
 ### 1.1 Goals
 
 1. Reproduce Taiga's feed/filter workflow completely: fetch an RSS feed, identify each release against the user's anime, classify (Anime/Batch/Other), pre-select what the user wants via ordered filters (discard/select/prefer, all/any, options, per-anime scope), let the user tick/untick, then download selected items. Every filter element, operator, action, option, preset, column, menu item, setting and default in `T1` is specified (sections 7-11).
-2. Add Seanime's auto-downloader as a second, independent automation path: per-anime rules (title comparison contains/likely, season check, episode type recent/selected, resolutions, release groups, additional terms, excluded terms, constraints, destination, providers, profiles with scoring and delay) with Seanime's exact matching logic (section 13).
+2. ~~Add Seanime's auto-downloader as a second, independent automation path~~ (removed in #165: automatic downloads on the filter path, 8.11, with per-anime Torrent preferences, 8.12, replace it; section 13). Originally: per-anime rules (title comparison contains/likely, season check, episode type recent/selected, resolutions, release groups, additional terms, excluded terms, constraints, destination, providers, profiles with scoring and delay) with Seanime's exact matching logic (section 13).
 3. Match torrent names to episodes with Seiton's port of Seanime matching (habari parser + matcher + hydrator + episode mapping provider), not with Taiga's Anitomy/trigram code (sections 7 and 12).
 4. Download through: OS default handler or a custom application (magnet or `.torrent`), qBittorrent Web API v2, Transmission RPC (sections 14, 15).
 5. Feeds supported: Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex, plus user-defined generic RSS URLs (section 5).
-6. Offline-first (DATA-09): last feed results, filters, archive, download queue and auto-downloader queue are persisted in SQLite and render without network; nothing is lost across restarts; queued downloads resume when the network or the client returns (section 19).
+6. Offline-first (DATA-09): last feed results, filters, archive, download queue and waiting releases are persisted in SQLite and render without network; nothing is lost across restarts; queued downloads resume when the network or the client returns (section 19).
 7. Pure-core testability: parsing, examine, filter engine, rule matching, query building and format variables are pure Rust with no IO or gpui (architecture principle 3). Ported fixtures from Taiga and Seanime tests run headless (section 22).
 8. Lightweight: zero background work when the feature is disabled; one timer task per enabled scheduler; no polling while the Torrents page is hidden except explicit P2 monitors.
 
@@ -62,9 +62,9 @@ seiton-torrent/src/
     element.rs operator.rs eval.rs prefer.rs preset.rs xml.rs json.rs helpers.rs translate.rs
   format/           // pure: section 20 (format variables/functions)
   search/           // pure: section 12 (query builders, batch logic, previews)
-  autodl/           // pure: section 13 (matching, scoring, state machine decisions)
+  automatic.rs prefs.rs  // pure: 8.11 automatic downloads, 8.12 Torrent preferences (#165)
   service/          // IO (feature "net"): fetch, cache, scheduler, downloads, clients
-    http.rs feed_service.rs download_service.rs autodl_service.rs scheduler.rs
+    http.rs feed_service.rs download_service.rs scheduler.rs
     client/{mod.rs, external.rs, qbittorrent.rs, transmission.rs}
     monitor.rs      // P2 availability monitor
   repo/             // rusqlite repositories over seiton-store::Store (section 4)
@@ -131,12 +131,9 @@ pub trait MappingProvider { /* seiton-mapping: offset(media) -> u32, episodes ma
                                  v
                     ExaminedFeed  --event--> UI (Torrents page)
                                  |
-              new selected items & new_action==Download
+              selected items & automatic downloads on (8.11: plan, wait, group searches)
                                  v
  UI "Download marked" ---> DownloadService (persistent queue) --> ClientBackend {External|qBittorrent|Transmission}
-                                 ^
- Timer (autodl interval) -> AutoDlService: fetch(latest + per-group searches) -> rule matching -> autodl_item rows
-                                 -> DownloadService (when download_automatically) or manual queue
 ```
 
 Rules:
@@ -293,13 +290,13 @@ pub struct Filter {
 pub struct FilterPreset { pub description: String, pub filter: Filter, pub is_default: bool }
 ```
 
-### 3.4 Download and auto-downloader types
+### 3.4 Download types
 
 ```rust
 pub enum ClientKind { External, QBittorrent, Transmission }
 
 pub struct DownloadRequest {          // one unit of work for DownloadService
-    pub id: i64, pub origin: DownloadOrigin,          // Manual | Search | FilterAuto | Rule{rule_id, item_id}
+    pub id: i64, pub origin: DownloadOrigin,          // Manual | Search | FilterAuto | Rule (old rows of the removed auto-downloader)
     pub title: String, pub link: String, pub magnet: Option<String>, pub info_hash: Option<String>,
     pub info_link: Option<String>, pub source_id: String,
     pub media_id: Option<MediaId>, pub episode: Option<(u32,u32)>,
@@ -310,39 +307,8 @@ pub struct DownloadRequest {          // one unit of work for DownloadService
 }
 pub enum DownloadState { Queued, Fetching, Adding, HandedOff, Failed, Cancelled }
 
-pub enum TitleComparison { Contains, Likely }
-pub enum EpisodeType { Recent, Selected }
-pub enum ConditionAction { Score, Block, Require }
-
-pub struct AutoDlRule {
-    pub id: i64, pub enabled: bool, pub media_id: MediaId, pub destination: PathBuf,
-    pub profile_id: Option<i64>,
-    pub release_groups: Vec<String>, pub resolutions: Vec<String>,
-    pub episode_numbers: Vec<u32>, pub episode_type: EpisodeType,
-    pub comparison_title: String, pub title_comparison: TitleComparison,
-    pub additional_terms: Vec<String>, pub exclude_terms: Vec<String>,   // each entry may be comma-separated alternatives
-    pub min_seeders: u32, pub min_size: String, pub max_size: String,    // "" = unset; strings like "500MB", "1.5GiB"
-    pub custom_episode_offset: u32,                                       // Seanime customEpisodeNumberAbsoluteOffset
-    pub providers: Vec<String>,                                           // source ids; empty = default sources
-}
-pub struct AutoDlProfile {
-    pub id: i64, pub name: String, pub global: bool,
-    pub release_groups: Vec<String>, pub resolutions: Vec<String>,        // resolutions ordered by preference
-    pub conditions: Vec<ProfileCondition>,
-    pub minimum_score: i32, pub min_seeders: u32, pub min_size: String, pub max_size: String,
-    pub delay_minutes: u32, pub skip_delay_score: i32,
-    pub providers: Vec<String>,
-}
-pub struct ProfileCondition { pub id: String, pub term: String, pub is_regex: bool, pub action: ConditionAction, pub score: i32 }
-
-pub struct AutoDlItem {   // "queue" row of the auto-downloader (Seanime models.AutoDownloaderItem)
-    pub id: i64, pub rule_id: i64, pub media_id: MediaId, pub episode: u32,
-    pub link: String, pub hash: String, pub magnet: String, pub torrent_name: String,
-    pub downloaded: bool, pub is_delayed: bool, pub delay_until: Option<DateTime<Utc>>, pub score: i32,
-    pub torrent_json: String,             // serialized NormalizedTorrent (so delayed items survive)
-    pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>,
-}
-pub struct NormalizedTorrent { pub item: TorrentItem, pub parsed: ParsedRelease, pub source_id: String }
+// The auto-downloader's rule, profile and item types were removed in #165 (13); its rows are read
+// once as prefs::LegacyRule / LegacyProfile for the migration (13.2).
 ```
 
 Client configuration types are in section 11.4/15.
@@ -416,6 +382,8 @@ CREATE TABLE torrent_download (
 );
 CREATE INDEX torrent_download_state ON torrent_download(state, next_attempt_at);
 
+-- autodl_profile, autodl_rule, autodl_item and torrent_download.rule_id / autodl_item_id: the removed
+-- auto-downloader (13). Read once for the migration (13.2), dropped by a later migration.
 CREATE TABLE autodl_profile (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, global INTEGER NOT NULL DEFAULT 0,
   release_groups TEXT NOT NULL DEFAULT '[]', resolutions TEXT NOT NULL DEFAULT '[]', conditions TEXT NOT NULL DEFAULT '[]',
@@ -464,7 +432,7 @@ CREATE TABLE auto_waiting (
 );
 ```
 
-Retention: `torrent_download` rows in `handed_off`/`cancelled` states are pruned after 30 days; `failed` rows stay until the user removes them or retries. `autodl_item` rows with `downloaded=1` are deleted after a library scan matches the episode (Seanime `CleanUpDownloadedItems`, `SEA:library/autoscanner/autoscanner.go:343`, triggers `DeleteDownloadedAutoDownloaderItems`); Seiton triggers the same cleanup after every library scan/index refresh completes and once at startup.
+Retention: `torrent_download` rows in `handed_off`/`cancelled` states are pruned after 30 days; `failed` rows stay until the user removes them or retries. (The auto-downloader's `autodl_item` cleanup after library scans went with it in #165.)
 
 Archive trimming (Taiga `TorrentArchive::Save`): after every insert, if `archive_limit > 0` delete the oldest rows so at most `archive_limit` remain (insertion order = `id`). If `archive_limit == 0` the archive is not persisted (Taiga writes an empty file) but the in-memory set for the current session is kept (Taiga keeps `files_` in memory). Seiton: with limit 0 keep an in-memory `HashSet` only.
 
@@ -512,28 +480,24 @@ Defaults are normative. Taiga key in parentheses. Passwords are never in this fi
     "qbittorrent": { "host": "127.0.0.1", "port": 8080, "username": "", "path": "", "category": "", "tags": "", "add_paused": false, "auto_tmm": false, "sequential": false },
     "transmission": { "host": "127.0.0.1", "port": 9091, "username": "", "path": "", "tls": false }
   },
-  "autodl": {
-    "enabled": false,
-    "interval_min": 20,             // Seanime: values < 15 are ignored and 20 is used; Seiton clamps to >= 15
-    "download_automatically": true, // false = items go to the manual queue ("Manual action required")
-    "strict_season_check": true,    // Seanime EnableSeasonCheck; D-4 default true (Seanime UI default false)
-    "sources": ["nyaa"],            // default provider(s); Seanime "Default Provider"
-    "per_rule_search": false,       // P2
-    "notify": true
+  "autodl": {                      // the removed auto-downloader (13): read once for the migration
+    "enabled": false,               // (13.2), never written back
+    "download_automatically": true
   },
   "automatic": {                   // 8.11 (#165): the filter path downloads by itself
     "enabled": false,               // "Download automatically"; on after migration for new_action == "download"
     "wait_minutes": 0,              // "Wait for a better release", 0..=1440, 0 = download at once
     "group_searches": true,         // also search the feed for groups named in filters (8.11.3)
     "notify": true,                 // 18.1 and 18.4
-    "migrated": false               // new_action was folded in
+    "migrated": false,              // new_action was folded in
+    "rules_migrated": false         // the auto-downloader's rules became Torrent preferences (13.2)
   },
   "monitor": { "availability_enabled": true },   // P2
   "transfers": { "show_active_count": false }    // P2 (15.4)
 }
 ```
 
-Validation on load: unknown/invalid enum strings fall back to defaults; `automatic.wait_minutes` clamped to 0..1440; `check_interval_min` clamped to 10..3600; `autodl.interval_min` to 15..10080; `archive_limit` to 0..100000.
+Validation on load: unknown/invalid enum strings fall back to defaults; `automatic.wait_minutes` clamped to 0..1440; `check_interval_min` clamped to 10..3600; `archive_limit` to 0..100000.
 
 Migration from Taiga settings.xml (optional importer): `rss/torrent/*` keys map 1:1 as noted in parentheses; `rss/torrent/filter/item` elements import through the filter XML importer (8.8) with `anime` ids dropped unless the file is a Seiton export.
 
@@ -1036,7 +1000,7 @@ Worked example ("Prefer high-resolution files": Prefer/Any, `resolution = 1080p`
 
 ### 8.8 Serialization, import and export
 
-> **Seiton does not import filters (#153).** Only the export half of this section is implemented: Seiton XML, Seiton JSON and the share string. The import rules below are kept as reference only.
+> **Seiton neither imports (#153) nor exports (#165) filters.** The XML format below is the reference for reading Taiga's filter shapes; the share string and Seiton JSON are not implemented and are kept as reference only.
 
 **Storage** is relational (4.1). **Shortcodes** for element/operator/action/match/option are the strings in the tables above (`GetShortcodeFromIndex`/`GetIndexFromShortcode`, case-insensitive on read; unknown shortcode = `-1` cast to enum: Seiton MUST reject the filter with a warning instead of storing an invalid enum, D-19).
 
@@ -1083,7 +1047,7 @@ Enum labels (`ui/translate`): `MyStatus`: Not in list / Currently watching / Com
 | # | Name | Description (shown in wizard) | Action | Match | Option | Default? | Conditions (element, operator, value) |
 |---|---|---|---|---|---|---|---|
 | 1 | `(Custom)` | Lets you create a custom filter from scratch | Discard | All | Default | no | none |
-| 2 | `[Fansub] Anime` | Lets you choose a fansub group for one or more anime | Prefer | All | Default | no | `episode_group` `equals` `TaigaSubs (change this)` |
+| 2 | `[Show] Anime` (Taiga: `[Fansub] Anime`) | Lets you choose the release group of an anime (Torrent preferences do the same) (Taiga: "Lets you choose a fansub group for one or more anime") | Prefer | All | Default | no | `episode_group` `equals` `SubsPlease (change this)` (Taiga: `TaigaSubs (change this)`) |
 | 3 | `Discard bad video keywords` | Discards everything that is AVI, DIVX, LQ, RMVB, SD, WMV or XVID | Discard | Any | Default | no | `episode_video_type` `contains` `AVI`; `...` `DIVX`; `...` `LQ`; `...` `RMVB`; `...` `SD`; `...` `WMV`; `...` `XVID` |
 | 4 | `Prefer new versions` | Prefers v2 files and above when there are earlier releases of the same episode as well | Prefer | Any | Default | no | `episode_version` `gt` `1` |
 | 5 | `Select currently watching` | Selects files that belong to anime that you're currently watching | Select | Any | Default | **yes** | `user_status` `equals` `1` |
@@ -1139,7 +1103,7 @@ Multiple "[Fansub]" filters: `GetFansubFilter` returns all groups; UI shows "Fan
 
 ### 8.11 Automatic downloads (Seiton, #165)
 
-The filter list is the one place that says what the user wants. **Automatic downloads** (`settings.automatic.enabled`, off for new installs) downloads what it selects without a click. It replaces Taiga's "When there are new torrents: Download immediately" (`new_action`, folded in on load, 4.2) and, from a later change in #165, the Seanime auto-downloader (13). Pure logic: `crates/torrent/src/automatic.rs`; service: `service/automatic.rs`.
+The filter list is the one place that says what the user wants. **Automatic downloads** (`settings.automatic.enabled`, off for new installs) downloads what it selects without a click. It replaces Taiga's "When there are new torrents: Download immediately" (`new_action`, folded in on load, 4.2) and the Seanime auto-downloader (13, removed in #165; per-anime choices are Torrent preferences, 8.12). Pure logic: `crates/torrent/src/automatic.rs`; service: `service/automatic.rs`.
 
 #### 8.11.1 After every check
 
@@ -1151,7 +1115,7 @@ For each `Selected` item, in feed order:
    - the torrent client already has its info hash (the client's list, read once per check; an unreachable client gives an empty set) -> "Already in your torrent client";
    - it is identified with an episode range `(lo, hi)`, `hi > 0`, and `hi <= progress` -> "Already watched" (also when the user turned off "Discard watched and available episodes": automatic downloads never fetch watched episodes);
    - every episode `max(lo,1)..=hi` is in the library (ranges up to 500 episodes) -> "Already in your library";
-   - a download that is queued, being added or handed off (any origin, manual and auto-downloader ones included, #37) covers the whole range -> "Already downloading";
+   - a download that is queued, being added or handed off (any origin, manual ones included, #37) covers the whole range -> "Already downloading";
    - another selected item of the same `(anime, range)` or the same info hash was picked earlier in this check -> "Another release picked".
 2. Otherwise, with `wait_minutes == 0`, or when the item is unidentified or has no episode number: **download** it now (origin `filter_auto`, destination from the download location settings, 14.3; queue order 14.1).
 3. Otherwise **wait** (8.11.2).
@@ -1166,11 +1130,11 @@ Due releases (`due_at <= now`, or every waiting release once `wait_minutes` is s
 
 User actions (Downloads tab): **Download now** (drop the row, download the stored release) and **Skip** (drop the row and archive the release as `discarded`, so the next check skips it).
 
-This replaces the auto-downloader's profile delay and skip-delay score (13.8). It is deliberately simpler: one global wait, always taken, and the best release by the user's own prefer filters.
+This replaces the auto-downloader's profile delay and skip-delay score (13). It is deliberately simpler: one global wait, always taken, and the best release by the user's own prefer filters.
 
 #### 8.11.3 Group searches
 
-With `group_searches` on (default) and a source whose `search_url` contains `%title%`, each check also searches that source for the release groups named in filters (`group_queries`): for every enabled select or prefer filter, each `EpisodeGroup equals X` condition gives `"X {resolution}"` when the same filter also has `EpisodeVideoResolution equals {resolution}`, else `"X"`. Values with `%` and the preset placeholder "(change this)" are left out; duplicates are compared case-insensitively; at most 8 searches, 0.5 s apart (as 13.4). Results not already in the latest feed (by item key) are appended to it with `extra["seiton:via_search"] = query`, so they are examined, filtered, shown in the Feed and planned like the rest. A failed search is logged and skipped. This brings over the auto-downloader's per-group searches (13.4 d) without its rules: releases of a followed group that have already left the newest page are still found.
+With `group_searches` on (default) and a source whose `search_url` contains `%title%`, each check also searches that source for the release groups named in filters (`group_queries`): for every enabled select or prefer filter, each `EpisodeGroup equals X` condition gives `"X {resolution}"` when the same filter also has `EpisodeVideoResolution equals {resolution}`, else `"X"`; Torrent preferences filters (8.12, also the Skip-shaped ones) give `"{group} {resolution}"` from their preferences. Values with `%` and the preset placeholder "(change this)" are left out; duplicates are compared case-insensitively; at most 8 searches, 0.5 s apart (the auto-downloader's rate). Results not already in the latest feed (by item key) are appended to it with `extra["seiton:via_search"] = query`, so they are examined, filtered, shown in the Feed and planned like the rest. A failed search is logged and skipped. This brings over the auto-downloader's per-group searches without its rules: releases of a followed group that have already left the newest page are still found.
 
 #### 8.11.4 Check summary
 
@@ -1187,6 +1151,30 @@ Every place shows times as clock times ("14:05", "Mon 14:05", "Oct 21 14:05"), n
 - **"Why?" dialog** (row menu; the item reads "Why will this download?", "Why is this selected?", "Why is this waiting?", "Why won't this download?" or "Why was this skipped?"): the verdict in one plain sentence, then the filter trace under "Filters, top to bottom".
 - **Downloads tab**: a **Waiting for a better release** group first (title "Title · 19", "Best so far: {torrent} · N seeders", **Download now**, **Skip**, pill "Until {time}"); every download names who started it: **Automatic**, **You, from the feed**, **You, from search**, **Auto-downloader rule**.
 - **Settings > Torrents > Automatic downloads** (first tab, 11.0).
+- **Anime page** "Automatic downloads" card and **Torrent preferences** (8.12).
+
+### 8.12 Torrent preferences (Seiton, #165)
+
+One anime's choices for automatic downloads: **release group**, **resolution** (Any, 2160p, 1080p, 720p, 480p; compared by height), **words to leave out** and **words that must appear** (comma-separated, looked for in the torrent name, case-insensitive), and **Download new episodes**: *Like my other anime* (default), *Always* or *Never*. Pure logic: `crates/torrent/src/prefs.rs`; service `torrent_prefs(id)` / `set_torrent_prefs(id, prefs)`.
+
+They are stored as **one filter scoped to the anime**, named `[Show] {preferred title}` (`TorrentPrefs::to_filter`), so the filter list stays the one place that decides and the "Why?" trace names it:
+
+| Download new episodes | Filter | Effect |
+|---|---|---|
+| Like my other anime | **Skip**, match **Any**: `episode_group notequals G`, `episode_video_resolution notequals R`, `file_title notcontains W` per required word, `file_title contains W` per excluded word | Releases that are not the preferred one are skipped; nothing is selected, so the other filters still decide whether the anime downloads (an on-hold anime stays unselected). |
+| Always | **Prefer**, match **All**, the same conditions with `equals` / `contains` / `notcontains` | Taiga's strong preference (8.6 point 4): releases that fit are Selected even when no Select filter picks the anime, the others are skipped. Skip filters of pass 1 (dropped, watched, not in list) still win, and the planner (8.11.1) never downloads watched, available or downloading episodes. |
+| Never | **Skip**, match All, no conditions | Every release of the anime is skipped. The release fields are cleared. |
+
+Only fields that are set become conditions; with nothing set and *Like my other anime* there is no filter (saving removes it). `TorrentPrefs::from_filter` reads these three shapes back, and also a Taiga `[Fansub] …` filter scoped to only this anime (read as *Always* with its group and resolution). Any other filter, including a hand-edited "[Show]" filter the dialog cannot show, is left alone and listed under "Other filters also decide for this anime" (enabled filters scoped to the anime or naming its id, `prefs::find`).
+
+`prefs::save` replaces the first preferences filter of the anime in place (keeping its id and position), removes further ones, appends a new one at the end, and takes the anime out of multi-anime Prefer filters with a group condition (Taiga `SetFansubFilter`), which would otherwise fight it. Group searches (8.11.3) also search the preferences' group. The verdict reason for a release the filter skipped reads "Not your preferred release" (*Never*: "Never download this anime").
+
+**Dialog** ("Torrent preferences", 600 px): the anime title; **Download new episodes** (segmented, with one sentence on the choice); when not *Never*: **Release group** (text, "Empty = any group"), **Resolution** (segmented), **Words to leave out**, **Words that must appear**; a preview "Saved as the filter "[Show] Title": {filter sentence}." and "{n} of {m} releases of this anime in the feed fit now."; the other filters with **Edit filters** (Settings > Torrents > Filters); **Cancel** / **Save**. Esc does not close it (typed edits, like the filter editor). Opened from:
+
+- the **anime page**, card **Automatic downloads** in the side column: one line on the next episode (progress + 1): "Never: every release of this anime is skipped.", "Episode 5 is downloading.", "Episode 5 waits for a better release until 14:30.", "Episode 5 is in the feed and downloads at the next check.", "… is in the feed and selected; automatic downloads are off.", "Episode 5: Already in your library.", "… is in the feed but skipped: {reason}.", "Episode 5 is not in the feed yet." (plus "Automatic downloads are off." when off), "No episode left to download.", or for an anime not in the list "Not in your list. Your filters decide; the default ones skip anime not in the list, even with Always."; then the preferences in a few words on their own line ("SubsPlease · 1080p · without HEVC · Always", or "No torrent preferences") and **Torrent preferences...** below them;
+- the **Feed row menu**: **Torrent preferences...** (filled in with the row's group and resolution) and **Prefer this group for this anime** (`select_fansub`: sets the preferences' group and resolution, keeping the rest; *Never* becomes *Like my other anime*);
+- the **"Why?" dialog**: **Torrent preferences...** next to Close for identified items;
+- the **Find torrents drawer**: **Get future episodes like this** (footer, with a selected result): the result's group and resolution and *Always*.
 
 ---
 
@@ -1274,7 +1262,7 @@ Shown on right-click or the context-menu key for the selected row (first selecte
 | Search for more torrents with this title | `MoreTorrents` | always | `Search(search_url, parsed.title)` (parsed title string, not the anime title), 9.6 |
 | Search for anime with this title | `SearchService` | always | go to the Search page with `parsed.title` (AniList search) |
 
-Seiton additions (P1/P2, listed so nothing is ambiguous): **Copy magnet link** / **Copy torrent link** (P1), **Why is this item selected?** (opens the trace, 8.9, P1), **Create auto-download rule...** (P1, enabled when identified; opens the rule editor pre-filled: comparison title = media romaji title, release group and resolution taken from the clicked row, destination default 14.3), **Open download page** = `info_link` alias (no). Context menu also opens on Shift+F10 and the Menu key.
+Seiton additions (P1/P2, listed so nothing is ambiguous): **Copy magnet link** / **Copy torrent link** (P1), **Why is this item selected?** (opens the trace, 8.9, P1), **Torrent preferences...** (#165, identified rows; opens the dialog of 8.12 filled in with the row's release group and resolution; was "Create auto-download rule..."), "Select this fansub group for this anime" reads **Prefer this group for this anime** and sets the Torrent preferences' group and resolution (8.12), **Open download page** = `info_link` alias (no). Context menu also opens on Shift+F10 and the Menu key.
 
 ### 9.6 Search (feed search) and status strings
 
@@ -1304,7 +1292,7 @@ Navigation: Next from page 1 requires at least one condition, else an error dial
 
 ### 10.2 Page 0: presets
 
-Tile list (2 columns: Title 200 px, Details 350 px; tile size 660x40) showing only presets with `is_default == false`, in table order: (Custom), [Fansub] Anime, Discard bad video keywords, Prefer new versions (8.10). Icon by action: Discard = funnel with cross, Select = funnel with tick, Prefer = funnel with plus, and a funnel with pencil for the empty (Custom) preset. First item preselected; double-click = Next. "Next" copies the preset's filter into the working filter (a cleared filter for (Custom)), and on entering page 1 the selection is cleared. Choosing the same preset repeatedly never mutates the preset table (copy).
+Tile list (2 columns: Title 200 px, Details 350 px; tile size 660x40) showing only presets with `is_default == false`, in table order: (Custom), [Show] Anime, Discard bad video keywords, Prefer new versions (8.10). Icon by action: Discard = funnel with cross, Select = funnel with tick, Prefer = funnel with plus, and a funnel with pencil for the empty (Custom) preset. First item preselected; double-click = Next. "Next" copies the preset's filter into the working filter (a cleared filter for (Custom)), and on entering page 1 the selection is cleared. Choosing the same preset repeatedly never mutates the preset table (copy).
 
 ### 10.3 Page 1: options and conditions
 
@@ -1385,11 +1373,11 @@ Group **BitTorrent client** (Taiga only had the External mode; Seiton adds a cli
 
 Checkbox **Enable torrent filters** (default on) with caption "Filters allow you to download the files you want and ignore the others."; when off, the list and toolbar are disabled (filters are skipped entirely in examine, 7.2).
 
-List (checkbox per row = `enabled`, funnel icon by action: cross/tick/plus): columns **Name** (400 px) and **Applies to** (100 px, right): `All` when `anime_ids` empty else `{N} anime`. Seiton (#165): the action is a pill (**Skip**, **Select**, **Prefer**), the name has the filter's sentence under it (11.0), and the right column reads "Matches N now" / "No matches now" (`filter::filter_matches` over the current feed: scope and conditions, whatever the action). The editor (10.3) shows the same pill, sentence and count for the filter being edited, updated as values are typed; its labels read "Skip matched items", "Skipped items" (was "Discard type"), "Dim skipped items" and "Hide skipped items". Toolbar (tooltips verbatim): `Add new filter...`, `Delete filter`, separator, `Move up`, `Move down`, separator, `Import filters...`, `Export filters...`, separator, `Reset filters`. Row behaviours: double-click opens the editor at page 1 (`Edit Filter`); Delete key deletes the selected row; toolbar enable rules: Delete when a row is selected, Up when index > 0, Down when index < count-1. **Add**: opens the wizard with an empty filter; on OK with >= 1 condition appends it (empty name -> "New Filter"). **Reset filters**: confirmation dialog (title "Reset Torrent Filters", info icon) main instruction "Are you sure you want to reset the filters?" content "All custom filters will be lost." buttons Yes/No; Yes -> clear and install the default presets (8.10). Import/Export per 8.8. Deleting/reordering applies to the working copy until OK.
+List (checkbox per row = `enabled`, funnel icon by action: cross/tick/plus): columns **Name** (400 px) and **Applies to** (100 px, right): `All` when `anime_ids` empty else `{N} anime`. Seiton (#165): the action is a pill (**Skip**, **Select**, **Prefer**), the name has the filter's sentence under it (11.0), and the right column reads "Matches N now" / "No matches now" (`filter::filter_matches` over the current feed: scope and conditions, whatever the action). The editor (10.3) shows the same pill, sentence and count for the filter being edited, updated as values are typed; its labels read "Skip matched items", "Skipped items" (was "Discard type"), "Dim skipped items" and "Hide skipped items". Toolbar (tooltips verbatim): `Add new filter...`, `Delete filter`, separator, `Move up`, `Move down`, separator, `Import filters...`, `Export filters...`, separator, `Reset filters` (Seiton has neither import nor export, #153 and #165). Row behaviours: double-click opens the editor at page 1 (`Edit Filter`); Delete key deletes the selected row; toolbar enable rules: Delete when a row is selected, Up when index > 0, Down when index < count-1. **Add**: opens the wizard with an empty filter; on OK with >= 1 condition appends it (empty name -> "New Filter"). **Reset filters**: confirmation dialog (title "Reset Torrent Filters", info icon) main instruction "Are you sure you want to reset the filters?" content "All custom filters will be lost." buttons Yes/No; Yes -> clear and install the default presets (8.10). Deleting/reordering applies to the working copy until OK.
 
-### 11.4 Auto-downloader and Clients tabs (P1)
+### 11.4 Clients tab (P1)
 
-*Auto-downloader tab* is specified in 13.9. *Clients tab*: qBittorrent group: Host (default `127.0.0.1`), Port (default `8080`), Username, Password (masked, keyring), Executable path (optional; when set Seiton starts qBittorrent if not running, 15.1), Category, Tags, "Add paused", "Automatic Torrent Management" (default off, see 15.1), "Sequential download" (off); Transmission group: Host, Port (`9091`), Username, Password, "Use HTTPS", Executable path (optional); each with **Test connection** (calls `app/version` or `session-get`, reports version or the error) and a status dot.
+(The Auto-downloader tab was removed in #165, section 13.) *Clients tab*: qBittorrent group: Host (default `127.0.0.1`), Port (default `8080`), Username, Password (masked, keyring), Executable path (optional; when set Seiton starts qBittorrent if not running, 15.1), Category, Tags, "Add paused", "Automatic Torrent Management" (default off, see 15.1), "Sequential download" (off); Transmission group: Host, Port (`9091`), Username, Password, "Use HTTPS", Executable path (optional); each with **Test connection** (calls `app/version` or `session-get`, reports version or the error) and a status dot.
 
 ### 11.5 Advanced list additions (SET-ADV-02, `T1:ui/dlg/dlg_settings_advanced.cpp`)
 
@@ -1397,11 +1385,11 @@ Name/Value rows (double-click edits via an input dialog titled "Advanced Setting
 
 ### 11.6 Cache page (DATA-07, STAT-03)
 
-Checkbox rows with counts (`RefreshCache`): `Torrent files`: `{N} item(s), {size}` (count and size of stored `.torrent` files); `Torrent history`: `{N} item(s)` (archive size); Seiton adds `Torrent feed cache` (snapshots) and `Torrent search cache`. **Clear** button enabled when any box is checked; clearing Torrent files deletes files in `torrent_file_dir`; clearing Torrent history empties the archive (`archive.Clear(); Save()`); clearing feed cache deletes snapshots (never while offline without a confirmation warning: offline caches are the only data source). The download queue and auto-downloader queue are never cleared silently (ARCHITECTURE).
+Checkbox rows with counts (`RefreshCache`): `Torrent files`: `{N} item(s), {size}` (count and size of stored `.torrent` files); `Torrent history`: `{N} item(s)` (archive size); Seiton adds `Torrent feed cache` (snapshots) and `Torrent search cache`. **Clear** button enabled when any box is checked; clearing Torrent files deletes files in `torrent_file_dir`; clearing Torrent history empties the archive (`archive.Clear(); Save()`); clearing feed cache deletes snapshots (never while offline without a confirmation warning: offline caches are the only data source). The download queue and the waiting releases are never cleared silently (ARCHITECTURE).
 
 ### 11.7 Per-anime settings (MEDIA-13)
 
-In the anime details dialog **Settings** tab (group Titles): "Torrent search" line edit (`torrent_search_title` override; empty = default), checkbox "Use the first alternative title to search for torrents" (`torrent_use_first_synonym`), and the line `Fansub group preference: "A" or "B" (Change)` / `None (Change)` (8.10). A "Auto-download" button (P1) opens the rule list/editor for that anime (13.8).
+In the anime details dialog **Settings** tab (group Titles): "Torrent search" line edit (`torrent_search_title` override; empty = default), checkbox "Use the first alternative title to search for torrents" (`torrent_use_first_synonym`), and the line `Fansub group preference: "A" or "B" (Change)` / `None (Change)` (8.10). Seiton (#165): the anime page's **Automatic downloads** card and **Torrent preferences** dialog (8.12) take the place of the fansub line and the old "Auto-download" button.
 
 ---
 
@@ -1576,258 +1564,45 @@ Purpose: mark recently aired episodes in the schedule/dashboard with `available 
 
 ---
 
-## 13. Auto-downloader (TOR-14)
+## 13. Auto-downloader (TOR-14): removed in #165
 
-> **Being replaced (#165).** Automatic downloads on the filter path (8.11) take over this section's job. The auto-downloader below still runs alongside until its rules and profiles are migrated to filters and it is removed in a later change of #165; downloads it starts and the filter path's count as "Already downloading" for each other (#37).
+Seiton first ported Seanime's auto-downloader: per-anime **rules** (title comparison, season check, episode type, groups, resolutions, terms, size and seeder limits, a folder), reusable **profiles** with scores and a delay, a queue of items with a manual-approval state, simulation, and its own timer. It ran beside Taiga's filters with different words and different matching, so the same intent had to be set up twice and the two could disagree (a dropped show could still be downloaded by a rule).
 
-Independent from the Taiga filter path: rules act per anime, do not use filters, and run in the background even when the Torrents page is closed. Both paths share: the source fetch layer (5, 6), the download service (14), the archive (dedupe by hash) and notifications.
+Since #165 the filter list is the only source of truth: **Automatic downloads** (8.11) download what the filters select, and per-anime choices are **Torrent preferences** (8.12), stored as one "[Show]" filter. The auto-downloader's tab, service, pure engine, settings and notification are gone.
 
-### 13.1 Concepts
+### 13.1 What replaced what
 
-- **Rule**: "for anime X, look for torrents matching these text/quality constraints and download new episodes to folder D" (3.4 `AutoDlRule`). One anime may have several rules (e.g. different groups).
-- **Profile**: reusable constraints and scoring (`AutoDlProfile`); *global* profiles apply to every rule; a rule may additionally reference one profile.
-- **Item**: a queue record (`AutoDlItem`) created when a torrent is chosen for an episode; states: **delayed** (waiting for a better release), **queued/manual** (`downloaded=false`, needs the user), **downloaded** (handed to the client; kept until the library scan sees the file).
-- **Run**: one execution of the algorithm below (timer, manual "Check RSS feed", or startup).
+| Auto-downloader | Now |
+|---|---|
+| A rule for an anime | Torrent preferences of the anime, "Download new episodes: Always" (8.12) |
+| Release groups, resolutions | Preferences group and resolution (one each) |
+| Additional terms / exclude terms; profile Require / Block conditions | "Words that must appear" / "Words to leave out" |
+| Profile delay and skip-delay score | "Wait for a better release" (8.11.2), one global wait; the best release is the one the user's Prefer filters rank highest |
+| Per-group searches (13.4 d of the old spec) | Group searches (8.11.3) for groups named in filters and preferences |
+| Minimum seeders | The Seeders filter element (8.3) |
+| Rule folder | Download location settings (14.3) |
+| Its own interval and "Check RSS feed" | The feed check interval (17) and Check now |
+| Queue of items | Downloads tab, with the Waiting for a better release group (8.11.5) |
+| "Auto Downloader" notification | "New episode downloading" (18.4) |
 
-### 13.2 Settings (`torrents.autodl`, 4.2)
+Given up (the issue's decision): score points and minimum score, a per-rule folder that differs from the anime folder, the manual-approval queue, title comparison and episode offsets (identification, 7.3, decides the anime and episode), fixed episode lists, per-rule sources, simulation.
 
-`enabled` (default off), `interval_min` (default 20, minimum 15: values below 15 are ignored and 20 used, `SEA:autodownloader.go:start`), `download_automatically` (default on: hand torrents to the client immediately; off: create queue items with "Manual action required"), `strict_season_check` (default on; Seanime `EnableSeasonCheck` default off, D-4), `sources` (default provider ids), `per_rule_search` (P2), `notify`. Changing settings restarts the timer; disabling stops it; enabling starts a run after 30 s (not immediately) so the app can finish startup.
+### 13.2 Migration (once, at service start)
 
-### 13.3 Run algorithm
+When `automatic.rules_migrated` is false, the service reads `autodl_rule` and `autodl_profile` (`TorrentDb::legacy_rules`, `legacy_profiles`) and runs `prefs::migrate_rules`:
 
-```
-run(is_simulation, rule_ids: Option<Vec<i64>>):
-  if !settings.enabled -> return
-  if offline (Connectivity::Offline) -> skip fetch+match; still execute delayed-item promotion and the queued-item retry that need only the local client; return          // 13.11
-  data = fetch_run_data()                   // 13.4
-  if data.rules.is_empty() -> done
-  candidates = group_candidates(data)       // 13.5-13.6  rule -> episode -> [Candidate]
-  result = select_and_download(candidates)  // 13.7-13.8
-  result += download_delayed_items()        // 13.8
-  retry queued (client was down) items      // 14.7
-  if !simulation && result.handled > 0 -> notify (18.2)
-```
+1. Each **enabled** rule becomes "Always" preferences for its anime (`prefs::save`, so an existing "[Show]" or Taiga "[Fansub]" filter of the anime is replaced in place). Group = the rule's first release group, else the first group of its profiles (global ones and its own); resolution likewise. Single-word additional terms and profile Require terms (not regex) become words that must appear; every exclude-term alternative and profile Block term (not regex) becomes a word to leave out. A paused rule and a second rule for the same anime are not carried over.
+2. `automatic.enabled` turns on when the auto-downloader was on with "download automatically" (not the approval queue) and at least one rule was converted. `wait_minutes`, when 0, becomes the shortest option (15, 30, 60, 120, 360 min) that waits at least the longest delay of the converted rules' profiles.
+3. A **notice** (kv `torrent.rules_notice`: converted titles, notes, whether the switch was turned on) is stored when there were rules. The Torrents page shows it above the tabs ("Auto-downloader rules are now filters", one line per note: dropped extra groups or resolutions, terms that could not become words, paused or duplicate rules, fixed episode lists, offsets, scores, seeder and size limits, per-rule sources, per-rule folders, the approval queue) until **Got it** (`dismiss_rules_notice`).
+4. `automatic.rules_migrated = true`; the `autodl` settings section is read but no longer written. Settings > Torrents > Automatic downloads > Reset keeps the mark.
 
-### 13.4 Data fetch (`fetchRunData`, `fetchTorrentsFromProviders`)
-
-1. Load enabled rules (filtered by `rule_ids` when given) and all profiles. Drop provider ids that no longer exist from rules/profiles.
-2. Local index snapshot: `LibraryIndex` (per media: main-file episode numbers), list entries (progress, status), queue items.
-3. Providers to use: the default sources (`autodl.sources`, first = default) plus every provider referenced by an enabled rule (`rule.providers`), by the rule's profile, or by a global profile. If the default source id is not found: pick the provider referenced by the most rules; else the first enabled source.
-4. For each provider, concurrently:
-   a. `get_latest()` -> normalize each torrent (parse with habari).
-   b. Determine relevant rules: rules whose `providers` contains this provider; else (no rule providers) rules whose profile lists this provider; else (no providers anywhere) rules when this provider is the default.
-   c. Build `release_group -> [resolutions]` from the relevant rules (`getReleaseGroupToResolutionsMap`): effective resolutions = rule's, else union of (global profiles + rule profile) resolutions; effective groups = rule's, else same union of profile groups; if no resolutions use the sentinel `"-"`; per group dedupe.
-   d. For each `(group, resolutions)` concurrently: for the first **two** resolutions (stop at a `"-"`): one search `query = "{group} {resolution}"` (2 requests/s per provider); if none of these returned anything (or only `"-"`), search `query = "{group}"` once. Search results are added to the pool. (Providers without search, e.g. SubsPlease, skip step d.)
-   e. **P2 `per_rule_search`**: additionally for each relevant rule with `episode_type = recent`, one smart search for `next_episode = max(progress, highest_queued) + 1` with the rule's resolution/terms (12.4). Not in Seanime.
-5. Merge pools of all providers: drop items without a known info hash (`InfoHash == ""`, as Seanime does; D-30: Seiton additionally derives the hash from the magnet or a fetched `.torrent`, so AnimeTosho/SubsPlease/TokyoTosho items qualify, Nyaa provides it natively); dedupe by lowercase hash (first wins). Normalized torrent = `{item, parsed, source_id}`.
-6. Existing hashes = lowercase hashes from the torrent client list (if reachable; failures are ignored with a warning) ∪ archive hashes ∪ hashes in `torrent_download` (HandedOff) ∪ hashes of non-delayed `autodl_item` rows.
-
-### 13.5 Candidate grouping (`groupTorrentCandidates`)
-
-```
-for rule in rules (skip if rule.media_id == 0):
-    rule_profiles = global profiles ∪ {rule.profile} (deduplicated by id)
-    entry = list entry for rule.media_id; if not in the user's list -> skip the rule ("This anime is not in your library" in the UI)
-    queued = autodl_item rows of that media
-    for t in torrents:
-        if t.hash in existing_hashes -> continue
-        (episode, follows) = torrent_follows_rule(t, rule, entry, rule_profiles)             // 13.6
-        if !follows || episode <= 0 -> continue
-        if is_episode_already_handled(episode, rule.custom_episode_offset, rule.id, rule.media_id, library, queued) -> continue
-        (score, required_min) = calculate_candidate_score(t, rule_profiles)                   // 13.7
-        if score < required_min -> continue
-        candidates[rule.id][episode].push(Candidate{t, score})
-```
-
-### 13.6 `torrent_follows_rule` (`SEA:autodownloader.go:torrentFollowsRule`)
-
-Checks run **in this order; the first failure rejects**:
-
-1. **Provider match**: `rule.providers` empty or contains `t.source_id`.
-2. **Release group**: `groups = rule.release_groups` if non-empty else the union of all `release_groups` of the rule's profiles (global + specific), deduplicated. Empty = any. Otherwise `eq_ignore_case(parsed.release_group, g)` for some `g`; a torrent with no group fails when groups are set.
-3. **Resolution**: `res = rule.resolutions` if non-empty else union of profile resolutions. Empty = any. If `res` set and `parsed.video_resolution` empty -> reject. Else `extract_resolution_int(normalize_resolution(parsed))` equals that of some entry (5.6; bug-fixed variant).
-4. **Title** (`is_title_match`, 13.6.1).
-5. **Additional terms** (13.6.2).
-6. **Excluded terms** (13.6.3).
-7. **Constraints** (13.6.4).
-8. **Profile validity checks** for every rule profile (`is_profile_valid_checks`, 13.6.5).
-9. **Season and episode** (`is_season_and_episode_match`, 13.6.6) -> `(episode, ok)`.
-
-#### 13.6.1 Title match
-
-```rust
-match rule.title_comparison {
-  Contains => parsed.title.to_lowercase().contains(&rule.comparison_title.to_lowercase())
-           || torrent.name.to_lowercase().contains(&rule.comparison_title.to_lowercase()),
-  Likely => {
-     let torrent_title = parsed.title;
-     let comparison = rule.comparison_title.replace('[', "").replace(']', "");
-     // 1. compare with the rule's comparison title minus its season
-     let pc = habari::parse(&comparison);
-     if !pc.title.is_empty() && !pc.season_numbers.is_empty() {
-         let mut ct = pc.title;
-         if !pc.release_group.is_empty() { ct = format!("{} {}", pc.release_group, ct).trim() }   // habari may read "[X]" as a group
-         if levenshtein_ci(&torrent_title, &ct) < 4 { return true }
-     }
-     // 2. compare with the media's titles (romaji, english, synonyms-with-season when > 1 synonyms)
-     let mut variations = vec![torrent_title.clone()];
-     if let Some(season) = parsed.season_numbers.first().and_then(|s| s.parse::<u32>().ok()) {
-         if season > 1 {
-             variations = vec![ format!("{title} Season {season}"), format!("{title} S{season}"), format!("{title} {ordinal(season)} Season") ];
-         }
-     }
-     let best = variations.iter().filter_map(|v| best_sorensen_dice(v, &media_titles)).max_by(rating);
-     match best { Some(b) => b.rating > 0.8,
-                  None => sorensen_dice_ci(&torrent_title, &comparison) > 0.8 }      // fallback; unreachable when the media has titles
-  }
-}
-```
-`0.8` = `ComparisonThreshold`. `levenshtein_ci`: case-insensitive edit distance, unit costs. `sorensen_dice_ci`: adrg/strutil semantics: lowercase, n-gram size 2 on runes, similarity = `2*|A∩B| / (|A|+|B|)` over bigram **multisets** (U-2: verify against adrg source; any string shorter than 2 runes yields 0 unless both are equal/empty). `best_sorensen_dice(a, titles)` = max rating over `titles` (plain scan; do not port Seanime's leading-nil quirk, recon gotcha 4).
-
-Consequences worth keeping in tests: `Contains` requires the *rule's comparison title* to be a substring of the parsed title OR raw torrent name (so a season-suffixed comparison title fails against releases that omit the season). `Likely` passes "Oshi no Ko 3rd Season" releases for a season-2 rule at this stage; the season check (13.6.6) rejects them when enabled.
-
-#### 13.6.2 Additional terms (`isAdditionalTermsMatch`)
-
-`rule.additional_terms` is a list; **every entry must be satisfied (AND)**; an entry is a comma-separated list of alternatives, satisfied when the lowercase torrent name contains ANY alternative (lowercase, trimmed). Empty list = pass. Example: `["H265,H.265,H 265,x265", "10bit,10-bit,10 bit"]` = (any h265 spelling) AND (any 10-bit spelling). Empty alternatives (e.g. trailing comma) are ignored in Seiton (D-31: Seanime's `Contains(name, "")` is true, making an entry with an empty alternative always pass).
-
-#### 13.6.3 Excluded terms
-
-For each entry split on `,`, trim, lowercase; if the lowercase torrent name contains any non-empty alternative -> reject (empty alternatives ignored, D-31). Empty list = pass. Case-insensitive.
-
-#### 13.6.4 Constraints
-
-`min_seeders`: reject if `t.seeders >= 0 && rule.min_seeders > 0 && t.seeders < rule.min_seeders` (unknown seeders = pass). `min_size`: reject if `t.size > 0 && rule.min_size != "" && parse_bytes(min_size) ok && t.size < min`. `max_size` likewise with `>`. Unparsable size strings are ignored. `parse_bytes` (`StringToBytes`): trim, uppercase; empty -> 0; replace `IB`->`B`; suffix `TB|GB|MB|KB|B` with **binary** multipliers 1024^4..1024 (all units 1024-based); otherwise parse the whole string as a float (bytes); result truncated to i64.
-
-#### 13.6.5 Profile validity (`isProfileValidChecks`)
-
-For each profile: (a) `min_seeders`: reject if `seeders >= 0 && min_seeders > 0 && seeders < min_seeders`; (b) `min_size`/`max_size` as 13.6.4 when `size > 0`; (c) conditions: for each condition compute `is_match`: regex (`Regex::new(term)` on the ORIGINAL-case name; invalid regex = no match) or comma-separated case-insensitive substring alternatives; `Block` + match -> reject immediately; `Require` + match -> mark that condition id satisfied; after the loop every `Require` condition must be satisfied (identified by condition `id`; ids MUST be unique within a profile) else reject. `Score` conditions do not affect validity.
-
-#### 13.6.6 Season and episode (`isSeasonAndEpisodeMatch`)
-
-Inputs: parsed data, rule, list entry/media (`current = media.current_episode_count()`, -1 unknown), settings.
-
-```
-if parsed.episode_numbers.len() > 1 -> reject                     // ranges/batches are never auto-downloaded
-episode = 1; has_number = false
-if len == 1 { if let Ok(n) = parse(number) { episode = n; has_number = true } }
-if !has_number:
-    if current == 1 || media.format == MOVIE -> return (1, ok)    // single-episode works/movies
-    return reject
-has_absolute = false
-if rule.custom_episode_offset > 0 {
-    episode -= offset; has_absolute = true
-    if episode < 1 { episode = 1; has_absolute = false }          // Seanime: clamps to 1 (D-28: Seiton rejects instead when episode < 1 after offset)
-} else if current != -1 && episode > current {
-    // absolute numbering from mapping
-    let off = mapping.offset(media)   // first episode's absolute number - 1
-    if off > 0 { has_absolute = true; episode -= off }
-}
-if !has_absolute && episode > current -> reject                   // (with current == -1 this passes: unknown count means anything goes)
-if settings.strict_season_check && !has_absolute && rule.title_comparison == Likely {
-    if let Some(season) = parsed.season_numbers.first() parsed as int, season > 1 {
-        let pc = habari::parse(rule.comparison_title);            // NOT bracket-stripped
-        if pc.season_numbers.is_empty() -> reject
-        if season != pc.season_numbers[0] -> reject
-    }
-}
-match rule.episode_type {
-    Recent   => if entry.progress > episode { reject } else { (episode, ok) }
-    Selected => if rule.episode_numbers.contains(episode) { (episode, ok) } else { reject }
-}
-```
-(`entry.progress > episode` uses the list progress; equality passes here but is caught by `is_episode_already_handled`, 13.5.) The `episode` returned is the season-relative number used for queue items and library checks.
-
-`is_episode_already_handled(episode, offset, rule_id, media_id, library, queued)`: true if the library has the episode for that media (`episode`, or `episode - offset` when `offset != 0`); or `list.progress >= episode`; or a queued item of the same media exists with `item.episode == episode` (or `== episode - offset` when `offset != 0`), from *any* rule, except this rule's own delayed item (upgraded/promoted instead, 13.8). Seiton also skips episodes covered by a download that is queued, being added or handed to the client (manual and batch downloads included, by their episode range), and episodes another rule already picked in the same run, so each episode of an anime is downloaded once (#37; Seanime checks per rule).
-
-### 13.7 Scoring and best-candidate selection
-
-- `calculate_candidate_score(t, profiles) -> (score, required_min)`: score = the sum, over the active profiles, of `condition.score` for every condition with action Score that matches (same matching as 13.6.5: regex on original-case name or case-insensitive comma alternatives); `required_min = max(profile.minimum_score)` over active profiles (the strictest wins; default 0). Reject candidates with `score < required_min`.
-- `select_best_candidate(cands)`: sort by score descending, then by `seeders` descending (stable; unknown seeders = -1); take the first.
-- Multiple candidates for one `(rule, episode)`: only the best is acted on per run.
-
-### 13.8 Decision, delay and item state machine
-
-Per `(rule, episode)`: `stored = item with (episode, rule_id)` among the media's items.
-
-```
-delay settings from the rule's profiles: has_delay = any p.delay_minutes > 0; delay = max(delay_minutes); skip_score = max(skip_delay_score)
-   D-32: skip applies only when skip_score > 0:  score >= skip_score.  (Seanime: `score < skip` with skip=0 is false for any score >= 0, silently disabling delays.)
-
-A. stored exists and !stored.is_delayed  -> nothing (already handled)
-B. stored exists and stored.is_delayed:
-     1. if best.score > stored.score: upgrade the stored row (torrent_json, link, hash, magnet, name, score) WITHOUT resetting delay_until
-     2. if skip_score > 0 && stored.score >= skip_score -> download now (promote)
-     3. else if now > stored.delay_until -> download now (promote)
-     4. else keep waiting
-C. no stored item (new episode):
-     if has_delay && !(skip_score > 0 && best.score >= skip_score): insert delayed item (delay_until = now + delay minutes, torrent_json serialized, magnet if known)   -> counts as "delayed"
-     else download_torrent(...)
-download_torrent(t, rule, episode, score, existing_item):
-     recheck: if no existing item and a non-delayed item for (media, episode) exists now -> skip
-     magnet = existing_item.magnet if present else provider.magnet_link(t); on failure derive `magnet:?xt=urn:btih:{hash}` from the hash; else skip with error log
-     if simulation -> record SimulationResult; return (downloaded = download_automatically, queued = !download_automatically)
-     if download_automatically:
-         hand to DownloadService with destination = rule.destination (14): on success downloaded = true; on any failure (client not running, add error) fall back to queued (downloaded = false, log warn)
-         if the torrent already exists in the client (hash) -> return without creating an item (Seanime returns empty result)
-     insert or update item: downloaded flag, is_delayed=false, score, torrent_json; emit "item added" event
-```
-`download_delayed_items()` (end of every run): for all items with `is_delayed` and `now > delay_until`: find the rule (skip if missing or disabled), deserialize `torrent_json` (skip if missing/invalid), call `download_torrent(..., existing_item)`. This lets delayed items complete even when the feed no longer contains the torrent.
-
-Item lifecycle summary: `delayed --(expires or skip score)--> queued/manual --(user clicks Download or auto)--> downloaded --(library scan sees the file)--> deleted`. Manual queue actions (13.9): **Download** (adds the stored magnet to the client with the rule's destination; on success marks `downloaded=true`) and **Remove**.
-
-### 13.9 UI (Zeron style; `SEAWEB/auto-downloader/*`)
-
-Page **Auto Downloader** (sidebar entry under Torrents or a tab in the Torrents page; NAV decision left to the app shell) with pill tabs **Rules**, **Profiles**, **Queue** (with count badge), **Settings**.
-
-**Rules tab.** Warning alert when disabled ("The auto downloader is currently disabled. Enable it here."). Intro line "Rules allow you to programmatically download new episodes based on the parameters you set." Toolbar: **New Rule** dropdown (`One series`, `Multiple series at once`), **Check RSS feed** button (disabled when the auto-downloader is disabled; triggers a run), overflow menu with **Remove no longer airing media** (confirm dialog title "Remove no longer airing media", text "This action will remove all rules that no longer have media airing (finished). Are you sure you want to continue?"; deletes rules whose media status is FINISHED). Empty state "No rules". Rule cards, sorted: rules whose media is missing from the list last; then RELEASING first, FINISHED after, NOT_YET_RELEASED last; then title. Card content: cover thumbnail (opens preview), title line `Rule for "{comparison_title}"`, an RSS icon (green when enabled, grey when disabled, red when the media is not in the list), then divider-separated chips: provider names (rule providers + global profile providers), release groups, resolutions, episode type ("Recent releases" / "Select episodes"), profile names (tooltip "Profiles"), status text ("No longer airing" in orange when FINISHED; "This anime is not in your library" in red). Clicking a card opens the **Edit rule** modal.
-
-**Rule editor** (modal, max width ~896 px; same form for create and edit; anime cannot be changed when editing):
-- Switch **Enabled** (default on).
-- **Anime** combobox (create only; hidden when opened from an anime): options = user list anime with cover, title, status text; filter toggle button cycling `Showing airing only` / `Showing airing & upcoming` (default) / `Showing all` (persisted); sorted by title.
-- Banner "No longer airing" (orange) when the media is FINISHED.
-- **Destination** directory selector (label "Destination", help "Folder in your local library where the files will be saved"; folder may not exist yet; must be an absolute path, validated on save: errors "destination is required", "destination must be an absolute path"). Default: the anime's existing library folder; else `<primary library folder>/<sanitized anime title>`. Sanitizing: replace each of `< > : " / \ | ? *`, control chars, `.`, `!`, `` ` `` with a space; trim; strip leading/trailing dots; collapse whitespace; empty -> `Untitled`.
-- Section **Title**: text **Comparison title** (required; default = romaji title when empty); radio cards **Type of search**: `Most likely` ("The torrent name will be parsed and analyzed using a comparison algorithm", default) and `Exact match` ("The torrent name must contain the comparison title you set (case insensitive)"); for "Most likely" a preview lists "Will also use these titles:" (English, romaji, synonyms).
-- Section **Episodes** (dimmed and disabled for movies / single-episode anime): radio cards **Episodes to look for**: `Recent releases` ("New episodes you have not yet watched", default) / `Select` ("Only the specified episodes that aren't in your library"); for Select an **Episode numbers** chip input (numbers; saving with none shows "You must specify at least one episode number"); for Recent a number field **Episode number absolute offset** (help "For example, if the release group starts numbering at 13 instead of 1, set this to 12.", default 0).
-- **Profile** select (single, optional, "Select a profile").
-- **Release groups** chip list (placeholder "e.g. SubsPlease"); **Resolutions** chip list (placeholder "e.g. 1080p").
-- Section **Constraints**: **Min Seeders** (number >= 0), **Min Size** (placeholder "e.g. 100MB"), **Max Size** (placeholder "e.g. 2GB or 10GiB").
-- **Providers** multi-select (sources; empty = defaults).
-- **Additional terms** (collapsible; each entry placeholder "e.g. H265,H.265,H 265,x265"; help: entries are ANDed, commas inside an entry are ORed) and **Exclude terms** (same placeholder style; commas OR).
-- Footer: **Run simulation** (edit only): runs the algorithm for this rule in simulation mode and shows a modal "Result" (`Simulation results for rule "{title}" (ID: {id})`) with a table (episode, torrent name, score, source, delayed) and a "Copy JSON" button; **Create**/**Update**; **Delete this rule** danger zone (edit only).
-
-**Multiple series at once** (batch form): shared fields (enabled, release groups, resolutions, additional/exclude terms, title comparison type, min seeders/sizes, providers, profile) + a repeatable list of entries `{anime, destination, comparison title}`; creates one rule per entry with `episode_type = recent`; entries with empty destination or media are skipped.
-
-**Anime details shortcut**: an "Auto Downloader" icon button on the anime page (visible only when the auto-downloader is enabled and the anime is in the list; primary style when rules exist) opens a modal listing that anime's rules and a "New rule" form pre-filled.
-
-**Profiles tab.** List with create/edit/delete. Profile form fields: **Name** (required), **Global** switch (applies to all rules), **Release groups**, **Resolutions** (ordered = preference order), **Conditions** list (each: **Term** (help "Comma-separated case insensitive values or regex pattern"), **Regex** switch, **Action** select `Score`/`Block`/`Require`, **Score** number when Score), **Minimum score**, **Min seeders**, **Min size**, **Max size**, **Delay** ("Wait this many minutes before downloading"), **Skip delay score** ("Skip the delay if torrent score exceeds this value"; empty/0 = never skip, D-32), **Providers**. Deleting a profile sets rules' `profile_id` to null.
-
-**Queue tab.** Help text "The queue shows items waiting to be downloaded or scanned." Items sorted by `updated_at` descending; each row: cover, torrent name (click opens `link`), status (`File downloaded` green + "Not yet scanned"; `Manual action required` blue italic; `Delayed` indigo italic + "for {relative time}."), "Added {relative time}", buttons **Download** (only when `!downloaded`) and **Remove**. Empty state "Queue is empty".
-
-**Settings tab.** Cards: (1) **Enabled** switch, **Default provider** combobox; (2) **Download episodes immediately** (help "If disabled, torrents will be added to the queue."), **Interval** ("Every [ n ] minutes", min 15, toast "Interval changed to be at least 15 minutes" when lowered), (3) **Strict season check** (help "If enabled, the torrents and media titles should contain the same season number. This can lead to false negatives."). The Debrid switch is omitted (24).
-
-### 13.10 Simulation
-
-`run(is_simulation = true)` executes 13.3-13.8 without writing items or contacting the client; `SimulationResult{rule_id, media_id, episode, link, hash, torrent_name, score, source_id, is_delayed}` rows are returned. `download_automatically` decides whether a simulated result reports "would download" or "would queue". Simulation ignores `existing_hashes` from the client only if the client is unreachable.
-
-### 13.11 Offline and failure behaviour
-
-- No connectivity: skip fetch; status text "Auto-downloader waiting for connection"; the timer keeps running and the first successful connectivity change triggers a run after 10 s.
-- Provider failure: log and continue with other providers; if all fail the run ends without changes; rules never fire on stale caches (a cached snapshot is not "new").
-- Client unreachable: items become queued (manual) instead of downloaded; `retry_queued` (14.7) hands them over later.
-- Feeds that return zero items or garbage: ignored.
-
-### 13.12 Integration points
-
-- **Library scan** completion -> `CleanUpDownloadedItems` (4.1).
-- **List change** (progress updated, anime removed) -> rules referencing removed anime stay but show the red "not in your library" marker and are skipped.
-- **Filters**: unrelated; but a torrent downloaded by a rule is added to the archive (`reason='rule'`) so it will appear discarded in the Torrents page.
-- **Notifications**: 18.2.
+The `autodl_rule`, `autodl_profile` and `autodl_item` tables and the `torrent_download.rule_id` / `autodl_item_id` columns stay for one release (existing migrations are never edited); a later migration drops them. Old downloads keep origin `rule` ("Auto-downloader rule") and archive reason `rule` ("Auto-downloaded").
 
 ---
 
 ## 14. Download pipeline (TOR-07, TOR-08)
 
-One `DownloadService` serves manual downloads (Torrents page, search drawer, context menu), filter-driven automatic downloads (`new_action = Download`) and auto-downloader rules. It replaces Taiga's in-memory `download_queue_` (`T1:track/feed_aggregator.cpp:Aggregator::Download`, `HandleFeedDownload`) with a persistent FIFO (`torrent_download`, 4.1).
+One `DownloadService` serves manual downloads (Torrents page, search drawer, context menu), and automatic downloads (8.11; `new_action = Download` before #165). It replaces Taiga's in-memory `download_queue_` (`T1:track/feed_aggregator.cpp:Aggregator::Download`, `HandleFeedDownload`) with a persistent FIFO (`torrent_download`, 4.1).
 
 ### 14.1 Enqueue
 
@@ -1876,7 +1651,6 @@ fn download_path(media: Option<&AnimeView>, parsed_title: &str, s: &DownloadSett
 }
 ```
 - The whole computation is skipped when `use_anime_folder` is false (Taiga only computed it inside `if (GetTorrentDownloadUseAnimeFolder())` in `HandleFeedDownloadOpen`; so with the option off no destination is passed to the client at all). For API clients (which need an explicit save path) Seiton computes it whenever any of `use_anime_folder`/`fallback_on_folder` yields a path, and otherwise omits `savepath` so the client's own default applies.
-- Auto-downloader rules use `rule.destination` (absolute, validated) and never this function.
 - Side effect on folders: creating the subfolder and assigning it as the anime's folder MUST happen only after the user-visible download succeeded, not at enqueue time (D-37; Taiga assigned at computation time).
 - `strip_trailing_separator`: remove a trailing `\` or `/` (Taiga: "gets mixed up as an escape character" in command lines). With Rust argv arrays this is defensive only.
 
@@ -1911,7 +1685,7 @@ Fields: **Destination** (directory selector with suggestions: anime folder, libr
 
 `torrent_download.state` machine: `Queued -> Fetching -> Adding -> HandedOff`; failures: transient (transport error, client unreachable, HTTP 5xx/429, DDoS challenge) -> back to `Queued` with `attempts += 1` and `next_attempt_at = now + [30 s, 2 min, 10 min, 1 h][min(attempts-1, 3)]`; after 8 transient attempts -> `Failed`. Permanent failures (404, invalid torrent, client rejected the torrent, destination invalid) -> `Failed` immediately with `last_error`. On app start: rows in `Fetching`/`Adding` reset to `Queued`; the service resumes when connectivity allows (19).
 
-`retry_queued` for the auto-downloader (13.3): `autodl_item` rows with `downloaded=0`, not delayed, and non-empty hash+magnet whose rule is enabled are re-attempted after a run when `download_automatically` is on and the client is reachable (Seanime does this only for debrid; Seiton generalizes to the torrent client because the client may have been offline, D-39).
+(`retry_queued` belonged to the auto-downloader and went with it in #165.)
 
 Queue UI (P1): a "Downloads" popover from the Torrents toolbar listing queued/failed jobs with state, attempts, error text and actions **Retry now**, **Cancel/Remove**, **Open folder**. Badge on the toolbar button with the count of jobs not HandedOff.
 
@@ -2017,13 +1791,12 @@ Passwords in the OS keyring; never logged. Non-loopback hosts over plain HTTP sh
 
 The archive is the "already handled" memory that keeps downloaded and manually discarded items from reappearing as candidates (7.7).
 
-- **Adds** (`TorrentArchive::Add`, no-op if the exact title is present): after a successful download hand-off (any origin); "Discard" context action; toolbar "Discard marked"; auto-downloader downloads (`reason='rule'`). NOT: unchecking a row, quick-filter discards (those create filters instead), filter discards.
+- **Adds** (`TorrentArchive::Add`, no-op if the exact title is present): after a successful download hand-off (any origin); "Discard" context action; toolbar "Discard marked"; the removed auto-downloader's downloads (`reason='rule'`, old rows). NOT: unchecking a row, quick-filter discards (those create filters instead), filter discards.
 - **Contains**: exact case-sensitive title match (`std::find` on the vector) plus (Seiton) info hash match.
 - **Size cap**: `archive_limit` (default 1000; 0 = memory-only). On insert beyond the cap the oldest rows are removed. Taiga trims only on `Save` and keeps the in-memory list growing; Seiton trims on every insert (equivalent persisted result).
 - **Clear**: Settings > Cache > "Torrent history" (11.6) -> empties the archive; the current list is re-examined.
 - **Archive dialog (P1)** (Torrents toolbar overflow "Archive..."): searchable list (Title, Reason, Date, Anime) with **Remove** (un-archive selected) and **Clear all**; removing an entry re-examines the feed so the item returns.
-- **Export/import** with the app data export (SETTINGS backup) as a plain list; not part of the filter share string.
-- The archive is independent of the auto-downloader's `autodl_item` rows (which are deleted after library scans); duplicates across both are prevented by the hash checks in 13.4.
+- **Export/import** with the app data export (SETTINGS backup) as a plain list.
 
 ---
 
@@ -2035,7 +1808,6 @@ One `Scheduler` task with monotonic deadlines (`tokio::time::sleep_until`), no f
 |---|---|---|
 | Feed auto-check | `auto_check` on; every `check_interval_min` minutes (10-3600) | Taiga `timer_torrents` default 60 min, counts from app start. Seiton: at startup compute `next = last_snapshot_time + interval`; if already past (or no snapshot) run 15 s after start (D-26). Changing the settings or toggling `auto_check` reschedules immediately (`UpdateIntervalsFromSettings`). Skipped (and rescheduled) when offline, when a check is in flight, or while the settings dialog is applying. Countdown text for the toolbar (`next - now`) is derived on demand; the UI ticks only while the Torrents page is visible. |
 | Manual check | button, F5, sidebar re-click, `Ctrl+click` (cache only) | 9.1 |
-| Auto-downloader run | `autodl.enabled`; every `autodl.interval_min` (>= 15, default 20); startup after 30 s; manual "Check RSS feed"; connectivity restored (+10 s) | 13.3 |
 | Delayed-item wake-up | earliest `delay_until` among delayed items | runs only `download_delayed_items()` (no fetch) at that time (D-34) |
 | Download queue | on enqueue; `next_attempt_at` of failed rows; connectivity restored | 14.7 |
 | Availability monitor (P2) | every 5 min while tracked episodes exist | 12.7 |
@@ -2069,7 +1841,7 @@ With automatic downloads on, the check downloads instead and 18.4 applies.
 
 ### 18.2 Auto-downloader
 
-After a non-simulated run with `handled = downloaded + queued > 0` and `autodl.notify`: title "Auto Downloader"; body `"{n} {episode|episodes} {has|have} been downloaded."` when `download_automatically`, else `"{n} {episode|episodes} {has|have} been added to the queue."` (pluralized on `n == 1`). Delayed items produce no toast.
+Removed with the auto-downloader in #165 (13); automatic downloads notify as in 18.4.
 
 ### 18.3 Other
 
@@ -2093,13 +1865,13 @@ Offline is a normal state, not an error. Connectivity comes from the app-level `
 | Archive, discard, marks | Local. |
 | Downloads | Enqueue always works (persisted). Magnets to a local client or the OS handler run offline (no network needed by Seiton). `.torrent` fetches need the source host: the job stays `Queued` (`next_attempt_at` per 14.7) and resumes on reconnect. External handler open needs nothing. API client reachable but internet down: allowed. |
 | Feed search / smart search | Uses cached result for the same key regardless of TTL (12.3) with an "offline" banner; otherwise "You're offline. Search results need a connection." |
-| Auto-downloader | No fetch; delayed-item promotion and manual queue "Download" (magnet to a local client) still work; the run summary shows "waiting for connection". |
+| Waiting releases (8.11.2) | Due releases are still handed to the download queue, which waits for the connection like every download. |
 | Availability monitor | Uses cached feeds only; never network. |
 | Notifications | None generated while offline (no new data). |
-| Queue durability | `torrent_download` and `autodl_item` survive restarts and crashes (SQLite WAL); nothing is cleared silently; killed-in-flight jobs restart from `Queued`. |
+| Queue durability | `torrent_download` and `auto_waiting` survive restarts and crashes (SQLite WAL); nothing is cleared silently; killed-in-flight jobs restart from `Queued`. |
 | Metadata (titles, progress) | From the anime cache (DATA-10); identification works fully offline against cached anime; mapping-based absolute redirects work when the mapping is cached, otherwise fall back to the raw parsed number (and `allow_sequels` redirect is skipped). |
 
-Connectivity flips MUST NOT fire duplicate work: coalesce triggers (feed check, autodl run, queue drain) into single runs with 5 s debounce.
+Connectivity flips MUST NOT fire duplicate work: coalesce triggers (feed check, queue drain) into single runs with 5 s debounce.
 
 ---
 
@@ -2192,8 +1964,8 @@ Folder-only extras (P2): `%romaji%`, `%english%`, `%native%`, `%year%` (14.3.1).
 18. **Cloudflare challenge pages**: detected by status/`Server` header or HTML body; message per 6.2; never retried more than once per interval.
 19. **Filter list edited while a check is in flight**: the examine step uses a snapshot of filters taken when the response is processed; settings apply on OK only.
 20. **Very long titles/descriptions**: UI truncates (255 description chars, ellipsis in UI cells); storage untouched.
-21. **Auto-downloader and manual download race**: `existing_hashes` plus the `download_torrent` re-check (13.8) prevent double adds; duplicate adds are harmless at the client.
-22. **Rule references a media with no episode count** (`current == -1`): `episode > current` guard passes (13.6.6); `recent` type relies on progress and the library index.
+21. **Automatic and manual download race**: the planner's "Already downloading" and "Already in your torrent client" checks (8.11.1) plus `enqueue_download`'s active-duplicate check prevent double adds; duplicate adds are harmless at the client.
+22. (Removed with the auto-downloader, #165.)
 23. **Season 0 / specials via rules**: `season_numbers = [0]` is not > 1, treated as no season; ep numbering as given.
 24. **Two feeds produce the same torrent (hash)**: merged (first source wins); UI shows the first source's name.
 25. **Time zones**: `pub_date` stored UTC; display local; airing-date validation uses local calendar day + 1-day slack.
@@ -2205,7 +1977,7 @@ Folder-only extras (P2): `%romaji%`, `%english%`, `%native%`, `%year%` (14.3.1).
 
 ## 22. Test plan
 
-Layout: `crates/torrent/tests/{fixtures/*.xml, fixtures/*.json, filter_eval.rs, filter_apply.rs, feed_parse.rs, examine.rs, autodl_match.rs, autodl_run.rs, search.rs, clients_qbit.rs, clients_transmission.rs, external_args.rs, format.rs, share_string.rs}`. Pure tests run with `cargo test -p seiton-torrent --no-default-features`; client tests use a local mock HTTP server (`wiremock`) under the `net` feature. Taiga has **no** automated tests (`taiga/` contains none), so Taiga behaviours are pinned by the fixtures below, derived line-by-line from the cited source; Seanime fixtures are ported from its Go tests (paths given).
+Layout: `crates/torrent/tests/{fixtures/*.xml, fixtures/*.json, filter_eval.rs, filter_apply.rs, feed_parse.rs, examine.rs, search.rs, clients_qbit.rs, clients_transmission.rs, external_args.rs, format.rs, share_string.rs}`. Pure tests run with `cargo test -p seiton-torrent --no-default-features`; client tests use a local mock HTTP server (`wiremock`) under the `net` feature. Taiga has **no** automated tests (`taiga/` contains none), so Taiga behaviours are pinned by the fixtures below, derived line-by-line from the cited source; Seanime fixtures are ported from its Go tests (paths given).
 
 Unless stated, "Show A" = `media_id 1`, MyStatus Watching, airing status Airing, type TV, 12 episodes, start `2024-04-06`, watched 3, library has episodes 1-2. "Show B" = id 2 Plan to watch, Airing, watched 0. "Show C" = id 3 Dropped. "Show D" = id 4 On hold, watched 2, 12 eps. Unidentified item = no media.
 
@@ -2269,7 +2041,7 @@ Expected states: 1 Selected, 2 Selected, 3 DiscardedNormal (weak-prefer sibling 
 
 **Helper tests:** `set_fansub_filter(1,"SubsPlease","")` on empty list -> one filter `[Fansub] Show A` (Prefer/All/Default, enabled, `episode_group equals SubsPlease`, scope [1]); again with `("Erai-raws","1080p")` -> same filter mutated (group replaced, resolution condition appended, count stays 1); again with `("Erai-raws","720p")` -> resolution value replaced; with `("", "")` -> filter removed, returns true; a second `("","")` -> false; multi-anime filter scope [1,2] with a group condition: `set_fansub_filter(1,"X","")` removes 1 from the scope and returns true; with `"X"` non-empty creates a new single-anime filter for 1 leaving the multi filter scoped to [2]; unknown media with non-empty group -> false. `fansub_groups(1)` over two filters returns both values in filter order. `add_discard_filter(1)` -> name `Discard "Show A"`, Discard/All/Default, `meta_id equals 1`, empty scope; second call is a no-op (D-16); unknown media -> false.
 
-**Serialization tests:** round-trip of the six default presets through Taiga XML, Seiton JSON and the share string; a hand-built Taiga XML with `enabled` missing (-> enabled, D-20) and a foreign file lacking `service="anilist"` (anime ids dropped, Prefer filters become disabled); invalid shortcode -> rejected with warning. Share string decode failures: empty string, base64 garbage, magic `TAX`, version 2, truncated header, `data_size = 0`, inflated size mismatch, corrupt zlib stream. Encode then decode a >65535-byte XML must fail gracefully (`FilterError::TooLarge`) and offer file export.
+**Serialization tests** (reference only: Seiton has no filter import or export, #153, #165): round-trip of the six default presets through Taiga XML, Seiton JSON and the share string; a hand-built Taiga XML with `enabled` missing (-> enabled, D-20) and a foreign file lacking `service="anilist"` (anime ids dropped, Prefer filters become disabled); invalid shortcode -> rejected with warning. Share string decode failures: empty string, base64 garbage, magic `TAX`, version 2, truncated header, `data_size = 0`, inflated size mismatch, corrupt zlib stream. Encode then decode a >65535-byte XML must fail gracefully (`FilterError::TooLarge`) and offer file export.
 
 ### 22.2 Feed parsing (`feed_parse.rs`, fixtures in Appendix A)
 
@@ -2301,46 +2073,9 @@ Golden snapshots (`insta`): for each Appendix A feed produce `Vec<ExaminedItem>`
 
 Identification acceptance (against the matching crate, fixtures with hand-built media): Frieren `[SubsPlease] Sousou no Frieren - 12 (1080p) [ABCD1234].mkv` -> 154587 ep 12; `[Erai-raws] Oshi no Ko 2nd Season - 03 [720p][Multiple Subtitle] [ENG][FRE]` -> S2 ep 3; `[SubsPlease] Oshi no Ko - 16 (1080p)` -> S2 ep 3 via mapping offset 13; unknown title -> None; a title that matches a media whose airing date is in the future -> rejected; episode 30 for a 12-episode show with no redirect -> rejected; single-episode movie without number -> accepted; `NCOP` -> rejected by type.
 
-### 22.4 Auto-downloader matching (`autodl_match.rs`) - ported from Seanime
+### 22.4 Auto-downloader matching: removed (#165)
 
-Mock providers replace the extension runtime; `metadata offset` is injected.
-
-**`TestComparison`** (`SEA:library/autodownloader/comparison_test.go`): media `id 166531`, romaji `[Oshi no Ko] 2nd Season`, english `Oshi no Ko Season 2`, 13 episodes, TV; rule: groups `[SubsPlease, Erai-raws]`, resolutions `[1080p]`, `Likely`, `Recent`, comparison title `[Oshi no Ko] 2nd Season` (progress 0, mapping offset 13). Rows `(name, title_ok, season_episode_ok, strict_season)`:
-
-1. `[Erai-raws] Oshi no Ko 2nd Season - 03 [720p][Multiple Subtitle] [ENG][FRE]`, true, true, true
-2. `[SubsPlease] Oshi no Ko - 16 (1080p)`, true, true, true (absolute -> 3)
-3. `[Erai-raws] Oshi no Ko 3rd Season - 03 [720p][Multiple Subtitle] [ENG][FRE]`, true, **false**, true
-4. row 1 with `strict_season=false`: true, true
-5. row 2 with false: true, true
-6. row 3 with false: true, **true**
-
-**`TestComparison2`** (Dandadan additional terms; media romaji `DANDADAN`, english `Dandadan`, 12 eps, rule comparison title `Dandadan`, `Likely`): title match true for all; additional-terms result:
-
-| Torrent name | additional_terms | Result |
-|---|---|---|
-| `[Anime Time] Dandadan - 04 [Dual Audio][1080p][HEVC 10bit x265][AAC][Multi Sub] [Weekly]` | `[]` | true |
-| same | `["H265,H.265, H 265,x265", "10bit,10-bit,10 bit"]` | true |
-| `[Raze] Dandadan - 04 x265 10bit 1080p 143.8561fps.mkv` | same two entries | true |
-| same | plus `"AAC"` | false |
-
-**`TestComparison3`**: media romaji `Dandadan`, english `DAN DA DAN`, 12 eps: `[Salieri] Zom 100 Bucket List of the Dead - S1 - BD (1080p) (HDR) [Dual Audio]` -> title false, season/episode false.
-
-**`TestIsConstraintsMatch`**: `min_seeders 5`: seeders 10 pass, -1 pass, 2 fail; `min_size "1KB"`: size 2048 pass, 0 pass, 512 fail; `max_size "2KB"`: 1024 pass, 3072 fail.
-**`TestIsExcludedTermsMatch`**: `[]` pass; `["French"]` with `One Piece - 1000 - French` fail; with `- English` pass; with `- french` fail.
-**`TestIsResolutionMatch`**: (`1080p`,[1080p]) true; (`720p`,[1080p,720p]) true; (`480p`,[1080p,720p]) false; (`480p`,[]) true; (`1080P`,[1080p]) true; plus empty parsed resolution with a non-empty list -> false; **bug-fix rows** (D-11): (`576p`,[`360p`]) false, (`360p`,[`360p`]) true.
-**`TestGetRuleProfiles`**: rule profile 1 + globals 2,3 -> [1,2,3]; no profile -> [2,3]; profile 2 which is global -> [2,3] (no duplicate).
-**`TestIsEpisodeAlreadyHandled`**: library files: media1 eps 5,6; media2 ep 1; media21 ep 1. Queue: (rule1,media1,ep7), (rule1,media1,ep8), (rule2,media1,ep8), (rule1,media10,ep42,delayed), (rule3,media20,ep13), (rule5,media20,ep1). Rows `(episode, offset, rule, media) -> handled`: (5,0,1,1) true; (7,0,1,1) true; (8,0,3,1) false; (10,0,1,1) false; (5,0,1,99) false; (42,0,1,10) false (delayed); (13,12,1,2) true; (13,12,3,20) true; (14,12,3,20) false; (13,12,4,21) true; (13,12,5,20) true.
-**`TestCalculateCandidateScore`**: one profile, `1080p` +15, minimum 10, name `[SubsPlease] One Piece - 1000 (1080p) [ABCD].mkv` -> score 15, required 10.
-**`TestSelectBestCandidate`**: scores 10/25/15 -> the 25; equal 20 with seeders 50/150/100 -> 150; single.
-**`TestReleaseGroupMapping`** and **`TestReleaseGroupInheritanceMap`** (5 rows) as in the Go tests: `SubsPlease` -> `{1080p, 4k}`; `Erai-Raws` -> `{720p, 4k}`; inheritance rows (own resolutions win; global inherited; ignored when explicit; specific + global combine = `{2160p,720p,1080p}` as a set).
-**`TestTorrentScoring`** (5 rows): preferred fansub `SubsPlease, Erai-raws` +50 & `1080p` +20 (min 60) -> 70 ok; batch penalty `Batch, Dual-Audio, Dub` -100 with `1080p` +30 (min 10) -> -70 fails; regex `(BD|Blu-?ray|BDRip)` +100 & `HEVC, x265` +20 (min 110) -> 120 ok; global 1080p +20 plus encoder profile `Nippon-Yasan, MTBB` +40 (min 50) -> 60 ok; regex `v[2-9]` +15 & 1080p +10 (min 20) on `... - 01v2 (1080p).mkv` -> 25 ok.
-**`TestTorrentRanking`** (4 rows): FLAC/BDRip archival profile picks the CoalGirls BDRip; codec profile (`HEVC...` -500) picks the SubsPlease AVC release; `Dual Audio` +150 picks EMBER; `v2` +100 picks `01v2`.
-**`TestIsProfileValidChecks`** (5 rows): valid standard release (min seeders 100, min size 500MB, require `1080p`); low seeders fail; blocked group `SubsPlease` fail; missing required `AV1` fail; undersized 150000000 vs min 500MB fail.
-**`TestDelayIntegration`** (5 rows, adapted to Seiton's in-memory store): standard (no delay) -> 1 queued (`download_automatically=false`), not delayed; delay 10/skip 50 with score 10 -> delayed item with magnet; score 100 (skip 50) -> downloaded/not delayed; expired delayed item -> promoted; upgrade of a non-expired delayed item by a higher-scoring candidate (hash, magnet, score updated, still delayed, `delay_until` unchanged). Extra Seiton rows for D-32: delay 10 with `skip_delay_score 0` and score 10 -> delayed (not immediate); `skip 5`, score 10 -> immediate.
-**`StringToBytes`** (`SEA:util/parsing_test.go`): `1GB`=1073741824, `1 GB`, `1.5 GB`=1610612736, `1 GiB`=1073741824, `500MB`=524288000, `500 MiB`, `100KB`=102400, `1024 B`=1024, `""`=0, `invalid` -> error.
-**`NormalizeResolution`** (`SEA:util/comparison/filtering_test.go`): `1080p`, `1080P`->`1080p`, `1920x1080`->`1080p`, `4k`->`2160p`, `2160p`, `720p`, `540p`, `480p`, `Unknown`->`Unknown`, `1080`->`1080p`. **`ExtractResolutionInt`**: `4K`,`4k`,`2160` -> 2160, `1080`, `720`, `480`, `This is a test` -> 0; plus D-11 rows.
-**Title "likely" unit rows:** torrent `[Erai-raws] Oshi no Ko 3rd Season - 03` vs comparison `[Oshi no Ko] 2nd Season` -> true (Levenshtein 0 on base); `Contains` with comparison title `Oshi no Ko 2nd Season` against `[Erai-raws] Oshi no Ko - 03` -> false; ordinal helper rows `1st,2nd,3rd,4th,11th,12th,13th,21st,22nd,101st`.
-**Sorensen-Dice** rows (validate against adrg output, U-2): `("Dandadan","DANDADAN")`=1.0; `("Zom 100 Bucket List of the Dead","Dandadan")` < 0.8; `("a","a")` and `("","")` behaviour documented by test.
+The auto-downloader and its ported Seanime tests went in #165 (13). Its replacements are tested in `automatic.rs` (planner, waiting, group queries, reasons), `prefs.rs` (preferences round trip, the three "Download new episodes" choices against the default filters, Taiga "[Fansub]" filters, the rule migration) and the service test `auto_downloader_rules_become_preferences`.
 
 ### 22.5 Search (`search.rs`) - ported from Seanime
 
@@ -2443,6 +2178,8 @@ Fields: `title=Show A`, `episode=4`, `total=`(empty), `group=SubsPlease`. Rows: 
 
 ### 23.2 Seanime `SEA` (path prefix `seanime/internal/`)
 
+Rows pointing at 13.2-13.12 and 22.4 refer to the auto-downloader sections removed in #165 (git history before it has them).
+
 | Source (file: function/feature) | Spec |
 |---|---|
 | `library/anime/autodownloader_types.go`: rule, profile, condition, comparison/episode/action enums | 3.4, 4.1 |
@@ -2529,7 +2266,7 @@ TOR-01 -> 5, 6; TOR-02 -> 7; TOR-03 -> 8; TOR-04 -> 8.10, 10; TOR-05 -> 9; TOR-0
 
 ### 25.1 Deviations (each is intentional; tests cover both behaviours where relevant)
 
-D-1 AniList CANCELLED maps to FinishedAiring. D-2 default discovery source is Nyaa (Taiga: TokyoTosho for latest, Nyaa for search). D-3 no default custom client path. D-4 strict season check default on. D-5 "Complete" batch heuristic. D-6 source detection falls back to request host. D-7 Nyaa info hash/magnet built from `nyaa:infoHash`. D-8 generic sources get size/magnet/info link extraction. D-9 `<br>` handled in description tidy. D-10 size parser accepts `B/K/M/G/T`. D-11 `extract_resolution_int` bug fixed. D-12 conditional GET. D-13 search title uses romaji, not the display-language title. D-14 notification dedupe by item key. D-15 archive also matches by info hash. D-16 duplicate discard filters suppressed. D-17 "Discard all torrents for this anime" uses the clicked row's anime. D-18 ASCII case folding kept for parity. D-19 invalid shortcodes rejected. D-20 missing `enabled` attribute = enabled. D-21 Taiga anime ids on import are dropped/flagged. D-22 file export alongside the u16-limited share string. D-23 `filters_initialized` flag prevents re-seeding defaults after the user clears the list. D-24 button label "Discard marked". D-25 auto-check never replaces a visible search list. D-26 startup feed check when overdue. D-27 condition editor preserves ids not in the pick list. D-28 rules reject episodes < 1 after absolute offset. D-29 offline search cache use. D-30 hashes derived from magnets so hash-less providers work in rules. D-31 empty alternatives in term lists ignored. D-32 delay skip requires `skip_delay_score > 0`. D-33 bencode validation of `.torrent` downloads. D-34 delayed items are woken at their due time. D-35 stable download sort. D-36 the download queue continues after failures. D-37 anime folder assignment after successful download. D-38 explicit "Add to my list" instead of silent add. D-39 queued rule items retried against the client. D-40 client removal after failed selection does not delete data unless downloaded. D-41 qBittorrent login tolerance for bypass/`Ok.`. D-42 `autoTMM=false` sent with `savepath`. D-43 the drawer's Batch switch starts off when more than one episode is already downloaded (the gaps are then single episodes, issue #103). D-44 filter elements Seeders and Source (unknown seeders never match). D-45 automatic downloads (8.11) replace `new_action == download`: they run after manual checks too, never fetch episodes at or below progress, in the library or already downloading, and can wait for a better release. D-46 every examined item records the decision that set its state (8.9). D-47 group searches widen the latest feed (8.11.3). D-48 the UI says "Skip" where Taiga says "Discard" (menu, marked bar, filter editor, Archive); stored values keep `discard`. D-49 the Torrents header shows clock times (feed from, last and next check) instead of Taiga's `[MM:SS]` countdown, so the page does not redraw every second.
+D-1 AniList CANCELLED maps to FinishedAiring. D-2 default discovery source is Nyaa (Taiga: TokyoTosho for latest, Nyaa for search). D-3 no default custom client path. D-4 strict season check default on. D-5 "Complete" batch heuristic. D-6 source detection falls back to request host. D-7 Nyaa info hash/magnet built from `nyaa:infoHash`. D-8 generic sources get size/magnet/info link extraction. D-9 `<br>` handled in description tidy. D-10 size parser accepts `B/K/M/G/T`. D-11 `extract_resolution_int` bug fixed. D-12 conditional GET. D-13 search title uses romaji, not the display-language title. D-14 notification dedupe by item key. D-15 archive also matches by info hash. D-16 duplicate discard filters suppressed. D-17 "Discard all torrents for this anime" uses the clicked row's anime. D-18 ASCII case folding kept for parity. D-19 invalid shortcodes rejected. D-20 missing `enabled` attribute = enabled. D-21 Taiga anime ids on import are dropped/flagged. D-22 file export alongside the u16-limited share string (filter export removed in #165). D-23 `filters_initialized` flag prevents re-seeding defaults after the user clears the list. D-24 button label "Discard marked". D-25 auto-check never replaces a visible search list. D-26 startup feed check when overdue. D-27 condition editor preserves ids not in the pick list. D-28 rules reject episodes < 1 after absolute offset. D-29 offline search cache use. D-30 hashes derived from magnets so hash-less providers work in rules. D-31 empty alternatives in term lists ignored. D-32 delay skip requires `skip_delay_score > 0`. D-33 bencode validation of `.torrent` downloads. D-34 delayed items are woken at their due time. D-35 stable download sort. D-36 the download queue continues after failures. D-37 anime folder assignment after successful download. D-38 explicit "Add to my list" instead of silent add. D-39 queued rule items retried against the client. D-40 client removal after failed selection does not delete data unless downloaded. D-41 qBittorrent login tolerance for bypass/`Ok.`. D-42 `autoTMM=false` sent with `savepath`. D-43 the drawer's Batch switch starts off when more than one episode is already downloaded (the gaps are then single episodes, issue #103). D-44 filter elements Seeders and Source (unknown seeders never match). D-45 automatic downloads (8.11) replace `new_action == download`: they run after manual checks too, never fetch episodes at or below progress, in the library or already downloading, and can wait for a better release. D-46 every examined item records the decision that set its state (8.9). D-47 group searches widen the latest feed (8.11.3). D-48 the UI says "Skip" where Taiga says "Discard" (menu, marked bar, filter editor, Archive); stored values keep `discard`. D-49 the Torrents header shows clock times (feed from, last and next check) instead of Taiga's `[MM:SS]` countdown, so the page does not redraw every second. D-50 the Seanime auto-downloader is removed (13); its rules become Torrent preferences once (13.2). D-51 Torrent preferences (8.12) are one "[Show]" filter per anime; "Like my other anime" is stored as a scoped Skip filter (match Any of the negated conditions) instead of Taiga's strong Prefer, so preferences never select an anime the other filters leave out.
 
 ### 25.2 Uncertainties to resolve during implementation
 

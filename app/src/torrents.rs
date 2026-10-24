@@ -8,16 +8,15 @@ use std::sync::Arc;
 
 use gpui::{App, Context, Entity, SharedString};
 use seiton_core::{AnimeId, TitleLanguage};
-use seiton_torrent::autodl::{AutoDlItem, AutoDlProfile, AutoDlRule};
 use seiton_torrent::automatic::{CheckSummary, Verdict, Waiting, verdicts};
 use seiton_torrent::download::{DownloadRequest, DownloadState};
 use seiton_torrent::examine::{display_group, display_title, episode_text, video_text};
 use seiton_torrent::filter::Filter;
-use seiton_torrent::repo::ArchiveEntry;
+use seiton_torrent::repo::{ArchiveEntry, RulesNotice};
 use seiton_torrent::util::format_size;
 use seiton_torrent::{
     AnimeLookup as _, ClientSecrets, ExaminedFeed, FeedSource, ItemState, NotificationKind,
-    RunSummary, ServiceConfig, SnapshotLookup, TorrentCategory, TorrentEvent, TorrentSettings,
+    ServiceConfig, SnapshotLookup, TorrentCategory, TorrentEvent, TorrentSettings,
 };
 
 use crate::nav::Page;
@@ -102,14 +101,11 @@ pub struct TorrentRuntime {
     pub new_results: bool,
     pub downloads: Vec<DownloadRequest>,
     pub filters: Vec<Filter>,
-    pub rules: Vec<AutoDlRule>,
-    pub profiles: Vec<AutoDlProfile>,
-    pub items: Vec<AutoDlItem>,
     pub archive: Vec<ArchiveEntry>,
     pub sources: Vec<FeedSource>,
     pub settings: TorrentSettings,
-    pub autodl_running: bool,
-    pub last_run: Option<RunSummary>,
+    /// The one-time notice after the auto-downloader's rules became Torrent preferences.
+    pub rules_notice: Option<RulesNotice>,
     /// Automatic downloads (8.11): releases waiting for a better one, and the last check.
     pub waiting: Vec<Waiting>,
     pub last_check: Option<CheckSummary>,
@@ -132,7 +128,115 @@ pub struct TorrentRuntime {
     lookup: Option<Arc<SnapshotLookup>>,
 }
 
+/// Covers episode `n`: `lo..=hi` with `lo` 0 read as 1; numberless releases never do.
+fn covers((lo, hi): (u32, u32), n: u32) -> bool {
+    hi > 0 && lo.max(1) <= n && n <= hi
+}
+
+/// What the anime page's "Automatic downloads" line knows about the next episode.
+pub struct NextEpisode<'a> {
+    /// The next episode to watch; `None` when the anime is not in the list or nothing is left.
+    pub episode: Option<u32>,
+    pub in_list: bool,
+    pub automatic: bool,
+    pub new_episodes: seiton_torrent::prefs::NewEpisodes,
+    /// Due time of a release of the episode waiting for a better one.
+    pub waiting: Option<i64>,
+    pub downloading: bool,
+    /// Feed verdicts of the releases covering the episode.
+    pub verdicts: Vec<&'a Verdict>,
+}
+
+impl NextEpisode<'_> {
+    /// One sentence on what happens to the next episode (#165).
+    pub fn line(&self, now: i64) -> String {
+        use seiton_torrent::prefs::NewEpisodes;
+        if self.new_episodes == NewEpisodes::Never {
+            return "Never: every release of this anime is skipped.".into();
+        }
+        let Some(n) = self.episode else {
+            return if self.in_list {
+                "No episode left to download.".into()
+            } else {
+                "Not in your list. Your filters decide; the default ones skip anime not in the \
+                 list, even with Always."
+                    .into()
+            };
+        };
+        if self.downloading {
+            return format!("Episode {n} is downloading.");
+        }
+        if let Some(at) = self.waiting {
+            return format!(
+                "Episode {n} waits for a better release until {}.",
+                crate::pages::torrents::clock_time(at, now)
+            );
+        }
+        let any = |f: &dyn Fn(&Verdict) -> bool| self.verdicts.iter().find(|v| f(v));
+        if any(&|v| *v == Verdict::WillDownload).is_some() {
+            return format!("Episode {n} is in the feed and downloads at the next check.");
+        }
+        if any(&|v| *v == Verdict::Selected).is_some() {
+            return format!(
+                "Episode {n} is in the feed and selected; automatic downloads are off."
+            );
+        }
+        if let Some(Verdict::Held(h)) = any(&|v| matches!(v, Verdict::Held(_))) {
+            return format!("Episode {n}: {}.", h.label());
+        }
+        if let Some(Verdict::Skipped(r)) = any(&|v| matches!(v, Verdict::Skipped(_))) {
+            return format!("Episode {n} is in the feed but skipped: {r}.");
+        }
+        if self.automatic {
+            format!("Episode {n} is not in the feed yet.")
+        } else {
+            format!("Episode {n} is not in the feed yet. Automatic downloads are off.")
+        }
+    }
+}
+
 impl TorrentRuntime {
+    /// The anime page's view of the next episode (#165), from the caches.
+    pub fn next_episode(
+        &self,
+        id: AnimeId,
+        episode: Option<u32>,
+        in_list: bool,
+    ) -> NextEpisode<'_> {
+        let new_episodes = seiton_torrent::prefs::find(&self.filters, id)
+            .prefs
+            .new_episodes;
+        let mut out = NextEpisode {
+            episode,
+            in_list,
+            automatic: self.settings.automatic.enabled,
+            new_episodes,
+            waiting: None,
+            downloading: false,
+            verdicts: Vec::new(),
+        };
+        let Some(n) = episode else {
+            return out;
+        };
+        out.waiting = self
+            .waiting
+            .iter()
+            .find(|w| w.media_id == id && covers(w.episode, n))
+            .map(|w| w.due_at);
+        out.downloading = self.downloads.iter().any(|d| {
+            d.media_id == Some(id)
+                && d.episode.is_some_and(|e| covers(e, n))
+                && (d.state.is_active() || d.state == DownloadState::HandedOff)
+        });
+        out.verdicts = self
+            .rows
+            .iter()
+            .filter(|r| r.media_id == Some(id) && covers(r.episode_range, n))
+            .filter_map(|r| self.verdicts.get(&r.key))
+            .collect();
+        out
+    }
+
     /// Downloads not handed off yet (toolbar badge).
     pub fn pending_downloads(&self) -> usize {
         self.downloads
@@ -277,9 +381,7 @@ impl AppState {
         self.torrent.settings = svc.settings();
         self.torrent.downloads = svc.downloads();
         self.torrent.filters = svc.filters();
-        self.torrent.rules = svc.rules();
-        self.torrent.profiles = svc.profiles();
-        self.torrent.items = svc.autodl_items();
+        self.torrent.rules_notice = svc.rules_notice();
         self.torrent.waiting = svc.waiting();
         self.torrent.last_check = svc.last_check();
         self.torrent.archive = svc.archive();
@@ -291,6 +393,7 @@ impl AppState {
     pub fn refresh_torrent_settings(&mut self) {
         self.torrent.settings = self.services.torrents.settings();
         self.torrent.sources = self.services.torrents.sources();
+        self.torrent.rules_notice = self.services.torrents.rules_notice();
         self.refresh_verdicts();
         self.torrent.version += 1;
     }
@@ -380,25 +483,10 @@ impl AppState {
             }
             TorrentEvent::ArchiveChanged => self.torrent.archive = svc.archive(),
             TorrentEvent::SettingsChanged => self.refresh_torrent_settings(),
-            TorrentEvent::AutoDlRunStarted => self.torrent.autodl_running = true,
-            TorrentEvent::AutoDlRunFinished(summary) => {
-                self.torrent.autodl_running = false;
-                if !summary.message.is_empty() {
-                    self.torrent_status(summary.message.clone(), true);
-                }
-                self.torrent.last_run = Some(summary);
-                self.torrent.items = svc.autodl_items();
-                self.torrent.downloads = svc.downloads();
-            }
             TorrentEvent::AutomaticChanged => {
                 self.torrent.waiting = svc.waiting();
                 self.torrent.last_check = svc.last_check();
                 self.refresh_verdicts();
-            }
-            TorrentEvent::AutoDlChanged => {
-                self.torrent.rules = svc.rules();
-                self.torrent.profiles = svc.profiles();
-                self.torrent.items = svc.autodl_items();
             }
             TorrentEvent::Error(e) => {
                 tracing::warn!("torrents: {e}");
@@ -439,7 +527,7 @@ pub fn start(
     })
     .detach();
 
-    // Library availability (7.2 LocalEpisodeAvailable, auto-downloader) follows the index.
+    // Library availability (7.2 LocalEpisodeAvailable, automatic downloads) follows the index.
     let mut seen: Option<usize> = None;
     cx.observe(state, move |state, cx| {
         let s = state.read(cx);
@@ -457,9 +545,58 @@ pub fn start(
                     .collect()
             })
             .unwrap_or_default();
-        let svc = s.services.torrents.clone();
-        svc.set_library_availability(available);
-        svc.library_scanned();
+        s.services.torrents.set_library_availability(available);
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seiton_torrent::automatic::Held;
+    use seiton_torrent::prefs::NewEpisodes;
+
+    fn next(verdicts: Vec<&Verdict>) -> NextEpisode<'_> {
+        NextEpisode {
+            episode: Some(5),
+            in_list: true,
+            automatic: true,
+            new_episodes: NewEpisodes::LikeOthers,
+            waiting: None,
+            downloading: false,
+            verdicts,
+        }
+    }
+
+    #[test]
+    fn the_next_episode_line_says_what_happens() {
+        let will = Verdict::WillDownload;
+        let held = Verdict::Held(Held::InLibrary);
+        let skipped = Verdict::Skipped("Not your preferred release".into());
+        assert!(
+            next(vec![&skipped, &will])
+                .line(0)
+                .contains("downloads at the next check")
+        );
+        assert!(
+            next(vec![&skipped, &held])
+                .line(0)
+                .contains("Already in your library")
+        );
+        assert!(
+            next(vec![&skipped])
+                .line(0)
+                .contains("skipped: Not your preferred release")
+        );
+        assert_eq!(next(vec![]).line(0), "Episode 5 is not in the feed yet.");
+        let mut n = next(vec![&will]);
+        n.downloading = true;
+        assert_eq!(n.line(0), "Episode 5 is downloading.");
+        n.new_episodes = NewEpisodes::Never;
+        assert!(n.line(0).starts_with("Never"));
+        let mut done = next(vec![]);
+        done.episode = None;
+        assert_eq!(done.line(0), "No episode left to download.");
+        assert!(covers((1, 12), 5) && covers((0, 5), 5) && !covers((0, 0), 5));
+    }
 }

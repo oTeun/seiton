@@ -3,7 +3,6 @@
 mod anime;
 mod anime_episodes;
 mod anime_item;
-mod autodl;
 mod cards;
 mod collection;
 mod history;
@@ -22,6 +21,7 @@ mod selection;
 pub(crate) mod settings;
 mod statistics;
 mod torrent_find;
+mod torrent_prefs;
 pub(crate) mod torrents;
 mod torrents_filters;
 
@@ -76,7 +76,7 @@ pub struct PageState {
     pub shortcuts: settings::ShortcutsState,
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
     pub history_remove: Option<i64>,
-    /// Torrents page, filter editor, auto-downloader and find drawer (TOR-*).
+    /// Torrents page, filter editor, Torrent preferences and find drawer (TOR-*).
     /// Torrent settings fields (Settings > Torrents).
     pub tor_settings: settings::TorSettingsForm,
     /// The anime page (issue #2).
@@ -553,6 +553,20 @@ impl Shell {
         self.torrents.update(cx, |t, cx| {
             t.open_find_torrents(id, episode, window, cx);
             cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Open an anime's Torrent preferences over the current page (anime page). The dialog
+    /// belongs to the Torrents page, like the Find drawer.
+    pub(crate) fn open_torrent_prefs(
+        &mut self,
+        id: AnimeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.torrents.update(cx, |t, cx| {
+            t.open_torrent_prefs(id, None, window, cx);
         });
         cx.notify();
     }

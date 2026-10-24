@@ -1,11 +1,10 @@
-//! `TorrentService`: wires the pure modules to IO (sections 2.2, 6, 13, 14, 17, 19).
+//! `TorrentService`: wires the pure modules to IO (sections 2.2, 6, 8.11, 14, 17, 19).
 //!
 //! Spawn [`TorrentService::run`] once on tokio; call the other methods from anywhere. Long
-//! work (feed checks, auto-downloader runs, the download queue) happens on the run loop, one
+//! work (feed checks, automatic downloads, the download queue) happens on the run loop, one
 //! job at a time; commands only update state and wake it. The UI listens to
 //! [`TorrentEvent`]s and reads snapshots ([`TorrentService::feed`], `downloads()`, ...).
 
-use crate::autodl::plan_delayed;
 use crate::clients::ClientCache;
 use crate::examine::ReleaseIdentifier;
 use crate::filter;
@@ -24,7 +23,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
-mod autodl;
 mod automatic;
 mod check;
 mod clients;
@@ -76,16 +74,6 @@ impl Clock for TokioClock {
 
 // ---- events -------------------------------------------------------------------------------
 
-/// Auto-downloader run summary.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunSummary {
-    pub downloaded: usize,
-    pub queued: usize,
-    pub delayed: usize,
-    /// Status text ("Auto-downloader waiting for connection", errors...).
-    pub message: String,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum TorrentEvent {
     /// The visible feed changed; read [`TorrentService::feed`].
@@ -116,10 +104,6 @@ pub enum TorrentEvent {
     FiltersChanged,
     ArchiveChanged,
     SettingsChanged,
-    AutoDlRunStarted,
-    AutoDlRunFinished(RunSummary),
-    /// Rules, profiles or queue items changed.
-    AutoDlChanged,
     /// Automatic downloads (8.11): waiting releases or the last check's summary changed; read
     /// `waiting()` and `last_check()`.
     AutomaticChanged,
@@ -211,7 +195,6 @@ struct FeedData {
 struct Pending {
     manual_check: bool,
     search: Option<String>,
-    autodl: bool,
     reexamine: bool,
 }
 
@@ -228,7 +211,6 @@ struct State {
     available: HashMap<MediaId, HashSet<u32>>,
     identifier: Option<Arc<dyn ReleaseIdentifier>>,
     next_feed_check: Option<i64>,
-    next_autodl: Option<i64>,
     pending: Pending,
     /// A manual check is running: further manual checks coalesce into it (2.3).
     manual_running: bool,
@@ -266,12 +248,8 @@ pub enum TransferAction {
     Remove,
 }
 
-/// Status of an auto-downloader run interrupted by a manual check or search (2.3).
-pub const AUTODL_INTERRUPTED: &str = "Auto-downloader run interrupted; it runs again shortly.";
-
-/// Seconds after startup before the first overdue feed check (D-26) / auto-downloader run.
+/// Seconds after startup before the first overdue feed check (D-26).
 const STARTUP_FEED_DELAY: i64 = 15;
-const STARTUP_AUTODL_DELAY: i64 = 30;
 
 impl TorrentService {
     /// `http` fetches feeds (the app's proxied client); `local_http` talks to local clients.
@@ -309,7 +287,6 @@ impl TorrentService {
                     available: HashMap::new(),
                     identifier: None,
                     next_feed_check: None,
-                    next_autodl: None,
                     pending: Pending::default(),
                     manual_running: false,
                     memory_archive: ArchiveSet::default(),
@@ -335,7 +312,7 @@ impl TorrentService {
         self.inner.wake.notify_one();
     }
 
-    /// Wake the loop and interrupt a running automatic feed check or auto-downloader run.
+    /// Wake the loop and interrupt a running automatic feed check.
     fn wake_preempting(&self) {
         self.inner.preempt.notify_waiters();
         self.wake();
@@ -389,19 +366,11 @@ impl TorrentService {
         let now = self.now();
         {
             let mut st = self.state();
-            let autodl_was = st.settings.autodl.enabled;
             st.settings = s.clone();
             st.next_feed_check = s
                 .discovery
                 .auto_check
                 .then(|| now + i64::from(s.discovery.check_interval_min) * 60);
-            st.next_autodl = if !s.autodl.enabled {
-                None
-            } else if !autodl_was {
-                Some(now + STARTUP_AUTODL_DELAY)
-            } else {
-                Some(now + i64::from(s.autodl.interval_min) * 60)
-            };
             st.identifier = None;
             st.pending.reexamine = true;
         }
@@ -423,19 +392,17 @@ impl TorrentService {
     }
 
     /// Connectivity from the app (`SyncEvent::Connectivity`). Coming back online triggers
-    /// overdue checks after a short delay (13.11, 19).
+    /// overdue checks after a short delay (19).
     pub fn set_online(&self, online: bool) {
         let now = self.now();
         let mut st = self.state();
         let was = st.online;
         st.online = online;
-        if online && !was {
-            if let Some(n) = st.next_feed_check.filter(|n| *n <= now) {
-                st.next_feed_check = Some(n.max(now + 10));
-            }
-            if st.settings.autodl.enabled {
-                st.next_autodl = Some(now + 10);
-            }
+        if online
+            && !was
+            && let Some(n) = st.next_feed_check.filter(|n| *n <= now)
+        {
+            st.next_feed_check = Some(n.max(now + 10));
         }
         drop(st);
         self.wake();
@@ -467,7 +434,7 @@ impl TorrentService {
 
     // ---- the loop (17) -------------------------------------------------------------------------
 
-    /// Background loop: feed auto-check, auto-downloader, delayed items, download queue. Sleeps
+    /// Background loop: feed auto-check, waiting releases, download queue. Sleeps
     /// until the next deadline or a command.
     pub async fn run(&self) {
         self.startup();
@@ -504,6 +471,9 @@ impl TorrentService {
             self.report(self.inner.db.save_settings(&s));
             self.state().settings = s.clone();
         }
+        if !s.automatic.rules_migrated {
+            s = self.migrate_rules(s);
+        }
         self.report(self.inner.db.prune_downloads(self.now()));
         let now = self.now();
         let last = self
@@ -518,28 +488,93 @@ impl TorrentService {
                 _ => now + STARTUP_FEED_DELAY,
             }
         });
-        st.next_autodl = s.autodl.enabled.then_some(now + STARTUP_AUTODL_DELAY);
         st.pending.reexamine = true;
     }
 
-    fn next_wake(&self) -> Option<i64> {
-        let (feed, autodl) = {
-            let st = self.state();
-            let feed = if st.online { st.next_feed_check } else { None };
-            (feed, st.next_autodl)
+    /// #165: turn the removed auto-downloader's rules into Torrent preferences, once. Its
+    /// switch carries over to automatic downloads (unless it only queued for approval), the
+    /// longest profile delay to "Wait for a better release", and a notice says what happened.
+    fn migrate_rules(&self, mut s: TorrentSettings) -> TorrentSettings {
+        let db = &self.inner.db;
+        let (Some(rules), Some(profiles)) = (
+            self.report(db.legacy_rules()),
+            self.report(db.legacy_profiles()),
+        ) else {
+            return s;
         };
-        let delay = crate::autodl::next_delay_due(&self.autodl_items()).map(|d| d + 1);
+        if !rules.is_empty() {
+            let lookup = self.anime_lookup();
+            let m = crate::prefs::migrate_rules(&rules, &profiles, &lookup);
+            let mut filters = self.filters();
+            let mut converted = Vec::new();
+            for (id, p) in &m.prefs {
+                crate::prefs::save(&mut filters, *id, p, &lookup);
+                converted.push(
+                    crate::model::AnimeLookup::anime(&lookup, *id)
+                        .map_or_else(|| format!("Anime {}", id.0), |a| a.preferred_title.clone()),
+                );
+            }
+            self.report(db.replace_filters(&filters));
+            let turned_on = s.autodl.enabled
+                && s.autodl.download_automatically
+                && !m.prefs.is_empty()
+                && !s.automatic.enabled;
+            s.automatic.enabled |= turned_on;
+            if s.automatic.wait_minutes == 0 && !m.prefs.is_empty() {
+                s.automatic.wait_minutes = crate::prefs::wait_option(m.delay_minutes);
+            }
+            let mut notes = m.notes;
+            if s.autodl.enabled && !s.autodl.download_automatically {
+                notes.push(
+                    "The auto-downloader only queued episodes for your approval; automatic \
+                     downloads stay off until you turn them on."
+                        .into(),
+                );
+            }
+            if rules.iter().any(|r| !r.destination.trim().is_empty()) {
+                notes.push(
+                    "Downloads go to the anime's folder, else your download folder (Settings > \
+                     Torrents > Downloads), not to a folder per rule."
+                        .into(),
+                );
+            }
+            self.report(db.set_rules_notice(Some(&crate::repo::RulesNotice {
+                converted,
+                notes,
+                turned_on,
+            })));
+            self.emit(TorrentEvent::FiltersChanged);
+        }
+        s.automatic.rules_migrated = true;
+        self.report(db.save_settings(&s));
+        self.state().settings = s.clone();
+        self.emit(TorrentEvent::SettingsChanged);
+        s
+    }
+
+    /// The one-time notice about rules that became Torrent preferences (#165).
+    pub fn rules_notice(&self) -> Option<crate::repo::RulesNotice> {
+        self.inner.db.rules_notice()
+    }
+
+    pub fn dismiss_rules_notice(&self) {
+        self.report(self.inner.db.set_rules_notice(None));
+        self.emit(TorrentEvent::SettingsChanged);
+    }
+
+    fn next_wake(&self) -> Option<i64> {
+        let feed = {
+            let st = self.state();
+            if st.online { st.next_feed_check } else { None }
+        };
         let waiting = self.next_waiting_due();
         let download = self.inner.db.next_download_due().ok().flatten();
-        [feed, autodl, delay, waiting, download]
-            .into_iter()
-            .flatten()
-            .min()
+        [feed, waiting, download].into_iter().flatten().min()
     }
 
     /// Everything due now.
     pub async fn tick(&self) {
-        let (search, manual, reexamine, autodl_now) = {
+        let (search, manual, reexamine) = {
             let mut st = self.state();
             let manual = std::mem::take(&mut st.pending.manual_check);
             // Marked together with the take, so a press while a feed search runs first
@@ -549,7 +584,6 @@ impl TorrentService {
                 st.pending.search.take(),
                 manual,
                 std::mem::take(&mut st.pending.reexamine),
-                std::mem::take(&mut st.pending.autodl),
             )
         };
         if reexamine {
@@ -586,36 +620,6 @@ impl TorrentService {
         // 8.11.2: waiting releases whose time is up, between checks.
         if self.next_waiting_due().is_some_and(|t| t <= now) {
             self.run_due_waiting().await;
-        }
-        let autodl_due = self.state().next_autodl.is_some_and(|t| t <= now);
-        if s.autodl.enabled && (autodl_due || autodl_now) {
-            self.emit(TorrentEvent::AutoDlRunStarted);
-            match self.preemptable(self.autodl_run(false, None)).await {
-                Some((summary, _)) => {
-                    self.emit(TorrentEvent::AutoDlRunFinished(summary));
-                    self.state().next_autodl =
-                        Some(self.now() + i64::from(s.autodl.interval_min) * 60);
-                }
-                None => {
-                    // Interrupted while fetching (nothing written yet): run again after the
-                    // user's check or search.
-                    self.emit(TorrentEvent::AutoDlRunFinished(RunSummary {
-                        message: AUTODL_INTERRUPTED.into(),
-                        ..Default::default()
-                    }));
-                    self.state().next_autodl = Some(self.now());
-                }
-            }
-        } else if crate::autodl::next_delay_due(&self.autodl_items()).is_some_and(|d| d < now) {
-            // D-34: delayed items wake at their due time (no fetch).
-            let items = self.autodl_items();
-            let rules = self.rules();
-            let mut summary = RunSummary::default();
-            let mut sim = Vec::new();
-            for a in plan_delayed(&items, &rules, now, &[]) {
-                self.execute(a, &rules, &items, false, &s, &mut summary, &mut sim);
-            }
-            self.emit(TorrentEvent::AutoDlChanged);
         }
         self.process_downloads().await;
     }

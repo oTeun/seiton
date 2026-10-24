@@ -316,10 +316,27 @@ pub fn verdicts(
 pub fn group_queries(filters: &[Filter]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for f in filters
-        .iter()
-        .filter(|f| f.enabled && f.action != FilterAction::Discard)
-    {
+    for f in filters.iter().filter(|f| f.enabled) {
+        // Torrent preferences (8.12) name their group in a Skip filter too.
+        if let Some(p) = f
+            .anime_ids
+            .first()
+            .and_then(|id| crate::prefs::TorrentPrefs::from_filter(f, *id))
+        {
+            if !p.group.is_empty() {
+                let q = match p.resolution.as_str() {
+                    "" => p.group.clone(),
+                    r => format!("{} {r}", p.group),
+                };
+                if seen.insert(q.to_lowercase()) {
+                    out.push(q);
+                }
+            }
+            continue;
+        }
+        if f.action == FilterAction::Discard {
+            continue;
+        }
         let equals = |e: Element| {
             f.conditions
                 .iter()
@@ -370,6 +387,9 @@ pub fn reason_label(decision: Option<&Decision>, filters: &[Filter]) -> String {
 /// Plain words for the default discard filters, recognised by their conditions so a renamed
 /// copy still reads well.
 fn filter_words(f: &Filter) -> Option<String> {
+    if let Some(w) = crate::prefs::skip_words(f) {
+        return Some(w.into());
+    }
     if f.action != FilterAction::Discard {
         return None;
     }
@@ -756,10 +776,29 @@ mod tests {
             fansub("Skipped", None, FilterAction::Discard),
             fansub("%group%", None, FilterAction::Prefer),
             off,
-            presets()[1].filter.clone(), // "[Fansub] Anime" placeholder
+            presets()[1].filter.clone(), // "[Show] Anime" placeholder
         ];
         assert_eq!(group_queries(&filters), ["SubsPlease 1080p", "Erai-raws"]);
         assert!(group_queries(&default_filters()).is_empty());
+
+        // Torrent preferences name their group in a Skip filter ("Like my other anime", 8.12).
+        let prefs = crate::prefs::TorrentPrefs {
+            group: "Judas".into(),
+            resolution: "720p".into(),
+            ..Default::default()
+        };
+        let f = prefs.to_filter(MediaId(1), "Show").unwrap();
+        assert_eq!(f.action, FilterAction::Discard);
+        assert_eq!(group_queries(std::slice::from_ref(&f)), ["Judas 720p"]);
+        // ... and in reasons it reads as plain words.
+        let reason = reason_label(
+            Some(&Decision::Filter {
+                id: 0,
+                name: f.name.clone(),
+            }),
+            &[f],
+        );
+        assert_eq!(reason, "Not your preferred release");
     }
 
     #[test]

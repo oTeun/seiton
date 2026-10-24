@@ -1,7 +1,7 @@
-//! Torrents page (TOR-05..07, TOR-14 queue UI): the feed table with marking, grouping,
-//! sorting and the row context menu (9.1-9.6), the persistent download queue (14.7), the
-//! archive (16) and the auto-downloader tab (13.9, `autodl.rs`). Also hosts the shared
-//! widgets of the torrent pages and every torrent overlay (menus and dialogs).
+//! Torrents page (TOR-05..07): the feed table with marking, grouping, sorting and the row
+//! context menu (9.1-9.6), the persistent download queue (14.7) and the archive (16). Also
+//! hosts the shared widgets of the torrent pages and every torrent overlay (menus, dialogs,
+//! Torrent preferences in `torrent_prefs.rs`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -107,17 +107,6 @@ pub(crate) fn labeled(theme: &Theme, label: &str, control: impl gpui::IntoElemen
                 .child(SharedString::from(label.to_string())),
         )
         .child(control)
-}
-
-/// "3 min ago" style relative time.
-pub(crate) fn ago(secs: i64) -> String {
-    let secs = secs.max(0);
-    match secs {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", secs / 60),
-        3600..=86_399 => format!("{} h ago", secs / 3600),
-        _ => format!("{} d ago", secs / 86_400),
-    }
 }
 
 /// A local clock time: "14:05" today, "Mon 14:05" within a week, else "Oct 21 14:05". The
@@ -350,7 +339,6 @@ pub enum TorTab {
     #[default]
     Feed,
     Downloads,
-    AutoDownloader,
     Archive,
 }
 
@@ -537,9 +525,6 @@ impl Render for NoGhost {
 pub enum TorConfirm {
     ClearArchive,
     ResetFilters,
-    RemoveFinishedRules,
-    DeleteRule(i64),
-    DeleteProfile(i64),
     /// Remove a transfer from the API client (files are kept).
     RemoveTransfer(String),
 }
@@ -564,8 +549,8 @@ pub struct TorrentsUi {
     /// Height of the last drawn selected row, for the PageUp/PageDown step (#7).
     row_h: Rc<Cell<f32>>,
     transfers_polling: bool,
-    /// The "Why?" dialog: raw title, filter trace and the row's verdict (8.11.4).
-    explain: Option<(String, Vec<FilterTrace>, Option<Verdict>)>,
+    /// The "Why?" dialog: raw title, filter trace, the row's verdict (8.11.4) and its anime.
+    explain: Option<Explain>,
     pub confirm: Option<TorConfirm>,
     archive_filter: Entity<InputState>,
     /// The Feed tab's search field (9.6, #103 item 6): shows the active feed search; Enter
@@ -574,7 +559,8 @@ pub struct TorrentsUi {
     /// Archive reason filter (redesign): None = all.
     archive_reason: Option<&'static str>,
     pub filters: super::torrents_filters::FilterUi,
-    pub autodl: super::autodl::AutoDlUi,
+    /// The Torrent preferences dialog (8.12).
+    pub prefs: Option<super::torrent_prefs::PrefsDialog>,
     pub find: Option<super::torrent_find::FindDrawer>,
 }
 
@@ -600,21 +586,20 @@ impl TorrentsUi {
             feed_search: feed_search_field(window, cx),
             archive_reason: None,
             filters: Default::default(),
-            autodl: super::autodl::AutoDlUi::new(window, cx),
+            prefs: None,
             find: None,
         }
     }
 
-    /// Esc on the Torrents page (#14): the open select or menu first, then the explain,
-    /// confirm and simulation dialogs. The filter, rule and profile editors keep their
-    /// Cancel button so Esc cannot drop typed edits; `ClearSearch` closes the Find drawer.
+    /// Esc on the Torrents page (#14): the open select or menu first, then the explain and
+    /// confirm dialogs. The filter editor and Torrent preferences keep their Cancel button so
+    /// Esc cannot drop typed edits; `ClearSearch` closes the Find drawer.
     pub(crate) fn close_on_escape(&mut self) -> bool {
         self.open.take().is_some()
             || self.menu.take().is_some()
             || self.col_menu.take().is_some()
             || self.explain.take().is_some()
             || self.confirm.take().is_some()
-            || self.autodl.close_simulation()
     }
 
     /// Leaving the page: drop the overlays that `close_on_escape` would close, so Esc on
@@ -625,7 +610,6 @@ impl TorrentsUi {
         self.col_menu = None;
         self.explain = None;
         self.confirm = None;
-        self.autodl.close_simulation();
     }
 
     /// A menu, dialog or the Find drawer is open over the feed. The table then ignores the
@@ -635,8 +619,21 @@ impl TorrentsUi {
             || self.col_menu.is_some()
             || self.explain.is_some()
             || self.confirm.is_some()
+            || self.prefs.is_some()
             || self.find.is_some()
     }
+}
+
+/// What the "Why?" dialog shows.
+#[derive(Clone)]
+struct Explain {
+    title: String,
+    trace: Vec<FilterTrace>,
+    verdict: Option<Verdict>,
+    media_id: Option<seiton_core::AnimeId>,
+    /// The release's group and resolution, to fill in Torrent preferences.
+    group: String,
+    resolution: String,
 }
 
 /// What the Torrents page asks of the [`Shell`] (#126). Emitted rather than called, so the
@@ -711,14 +708,6 @@ impl TorrentsPage {
 
     fn focus_shell(&self, window: &mut Window, cx: &mut gpui::App) {
         window.focus(&self.shell_focus, cx);
-    }
-
-    pub(crate) fn poster_of(
-        &self,
-        anime: &seiton_core::Anime,
-        cx: &mut gpui::App,
-    ) -> Option<gpui::ImageSource> {
-        crate::posters::poster_for(&self.state, anime, cx)
     }
 
     pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
@@ -1059,7 +1048,7 @@ impl TorrentsPage {
         cx.notify();
     }
 
-    fn tor_svc(&self, cx: &gpui::App) -> seiton_torrent::TorrentService {
+    pub(crate) fn tor_svc(&self, cx: &gpui::App) -> seiton_torrent::TorrentService {
         self.state.read(cx).services.torrents.clone()
     }
 
@@ -1070,10 +1059,7 @@ impl TorrentsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let current = self.ui.tab;
-        let (pending, queue) = {
-            let t = &self.state.read(cx).torrent;
-            (t.pending_downloads(), t.items.len())
-        };
+        let pending = self.state.read(cx).torrent.pending_downloads();
         let some = |n: usize| (n > 0).then_some(n);
         let tabs = underline_bar(theme, "tor-tabs")
             .child(
@@ -1106,22 +1092,6 @@ impl TorrentsPage {
                     theme,
                     "tor-tabs",
                     2,
-                    "Auto-downloader",
-                    some(queue),
-                    current == TorTab::AutoDownloader,
-                )
-                .id("tor-tab-autodl")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.ui.tab = TorTab::AutoDownloader;
-                    this.release_feed_focus(window, cx);
-                    cx.notify();
-                })),
-            )
-            .child(
-                underline_tab(
-                    theme,
-                    "tor-tabs",
-                    3,
                     "Archive",
                     None,
                     current == TorTab::Archive,
@@ -1136,17 +1106,92 @@ impl TorrentsPage {
         let body: AnyElement = match current {
             TorTab::Feed => self.feed_tab(theme, window, cx).into_any_element(),
             TorTab::Downloads => self.downloads_tab(theme, cx).into_any_element(),
-            TorTab::AutoDownloader => self.autodl_tab(theme, window, cx).into_any_element(),
             TorTab::Archive => self.archive_tab(theme, cx).into_any_element(),
         };
         let header = self.torrents_header(theme, cx);
+        let notice = self.rules_notice_card(theme, cx);
         div()
             .flex()
             .flex_col()
             .gap(px(16.0))
             .child(header)
+            .children(notice)
             .child(tabs)
             .child(div().pt(px(4.0)).child(body))
+    }
+
+    /// Once after updating (#165): the auto-downloader is gone and its rules became Torrent
+    /// preferences. Lists the anime and what could not come along, until "Got it".
+    fn rules_notice_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let n = self.state.read(cx).torrent.rules_notice.clone()?;
+        let mut text = match n.converted.as_slice() {
+            [] => "The auto-downloader is gone: your filters now decide what downloads, and \
+                   Automatic downloads (Settings > Torrents) download it."
+                .to_string(),
+            titles => format!(
+                "The auto-downloader is gone. Its rules became Torrent preferences for {}: \
+                 right-click a torrent of the anime, or open the anime's page, to change them.",
+                titles.join(", ")
+            ),
+        };
+        if n.turned_on {
+            text.push_str(" Automatic downloads are on, as the auto-downloader was.");
+        }
+        let got_it = btn_primary(theme, "Got it")
+            .id("tor-rules-notice-ok")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |s, _| {
+                    s.services.torrents.dismiss_rules_notice();
+                    s.torrent.rules_notice = None;
+                });
+                cx.notify();
+            }));
+        let settings = btn_ghost(theme, "Open settings")
+            .id("tor-rules-notice-settings")
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(PageEvent::OpenTorrentSettings(
+                    super::settings::TorrentTab::Automatic,
+                ));
+            }));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(layout::SPACE_SM))
+                .p(px(layout::SPACE_LG))
+                .rounded(px(layout::CARD_RADIUS))
+                .border_1()
+                .border_color(theme.accent.opacity(0.35))
+                .bg(theme.surface_card)
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Auto-downloader rules are now filters"),
+                )
+                .child(caption(theme, text))
+                .children(n.notes.into_iter().map(|note| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(layout::SPACE_SM))
+                        .child(
+                            icon(Icon::Info)
+                                .size(px(12.0))
+                                .flex_none()
+                                .text_color(theme.text_faint),
+                        )
+                        .child(caption(theme, note))
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(layout::SPACE_SM))
+                        .pt(px(layout::SPACE_XS))
+                        .child(got_it)
+                        .child(settings),
+                ),
+        )
     }
 
     /// Status line and controls above the tabs (redesign): where the feed came from and
@@ -2679,7 +2724,7 @@ impl TorrentsPage {
                     item(
                         "fansub",
                         Some(Icon::Filter),
-                        "Select this fansub group for this anime",
+                        "Prefer this group for this anime",
                         !row.release_group.is_empty(),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2712,8 +2757,16 @@ impl TorrentsPage {
                             .find(|r| r.key == k)
                             .map(|r| r.raw_title.to_string())
                             .unwrap_or_default();
-                        let verdict = this.state.read(cx).torrent.verdicts.get(&k).cloned();
-                        this.ui.explain = Some((title, trace, verdict));
+                        let s = this.state.read(cx);
+                        let row = s.torrent.rows.iter().find(|r| r.key == k);
+                        this.ui.explain = Some(Explain {
+                            title,
+                            trace,
+                            verdict: s.torrent.verdicts.get(&k).cloned(),
+                            media_id: row.and_then(|r| r.media_id),
+                            group: row.map(|r| r.release_group.to_string()).unwrap_or_default(),
+                            resolution: row.map(|r| r.resolution.clone()).unwrap_or_default(),
+                        });
                         cx.notify();
                     },
                 )),
@@ -2775,17 +2828,18 @@ impl TorrentsPage {
         if let Some(id) = row.media_id {
             let group = row.release_group.to_string();
             let res = row.resolution.clone();
-            card = card.child(
-                item(
-                    "rule",
-                    Some(Icon::Plus),
-                    "Create auto-download rule...",
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    close(this);
-                    this.open_new_rule(Some(id), Some((group.clone(), res.clone())), window, cx);
-                })),
+            card = card.child(menu_separator()).child(
+                item("prefs", Some(Icon::Filter), "Torrent preferences...", true).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        close(this);
+                        let seed = super::torrent_prefs::PrefsSeed {
+                            group: group.clone(),
+                            resolution: res.clone(),
+                            always: false,
+                        };
+                        this.open_torrent_prefs(id, Some(seed), window, cx);
+                    }),
+                ),
             );
         }
         Some(
@@ -3501,7 +3555,7 @@ impl TorrentsPage {
         out.extend(self.render_feed_column_menu(cx));
         out.extend(self.render_explain(window, cx));
         out.extend(self.render_filter_editor(window, cx));
-        out.extend(self.render_autodl_dialogs(window, cx));
+        out.extend(self.render_prefs_dialog(window, cx));
         out.extend(self.render_find_drawer(window, cx));
         out.extend(self.render_tor_confirm(window, cx));
         if out.is_empty() {
@@ -3516,7 +3570,14 @@ impl TorrentsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (title, trace, verdict) = self.ui.explain.clone()?;
+        let Explain {
+            title,
+            trace,
+            verdict,
+            media_id,
+            group,
+            resolution,
+        } = self.ui.explain.clone()?;
         let theme = Theme::of(cx).clone();
         let (heading, answer) = explain_text(verdict.as_ref(), AppState::now());
         let mut rows = div().flex().flex_col().gap(px(4.0));
@@ -3575,14 +3636,34 @@ impl TorrentsPage {
                     .child(rows),
             )
             .child(
-                div().flex().flex_row().justify_end().child(
-                    btn_primary(&theme, "Close")
-                        .id("tor-explain-close")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ui.explain = None;
-                            cx.notify();
-                        })),
-                ),
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(layout::SPACE_SM))
+                    .when_some(media_id, |el, id| {
+                        el.child(
+                            btn_ghost(&theme, "Torrent preferences...")
+                                .id("tor-explain-prefs")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ui.explain = None;
+                                    let seed = super::torrent_prefs::PrefsSeed {
+                                        group: group.clone(),
+                                        resolution: resolution.clone(),
+                                        always: false,
+                                    };
+                                    this.open_torrent_prefs(id, Some(seed), window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        btn_primary(&theme, "Close")
+                            .id("tor-explain-close")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui.explain = None;
+                                cx.notify();
+                            })),
+                    ),
             );
         Some(modal(
             "tor-explain-modal",
@@ -3608,22 +3689,6 @@ impl TorrentsPage {
                 "Reset Torrent Filters",
                 "Are you sure you want to reset the filters? All custom filters will be lost.",
                 "Reset",
-            ),
-            TorConfirm::RemoveFinishedRules => (
-                "Remove no longer airing media",
-                "This action will remove all rules that no longer have media airing (finished). \
-                 Are you sure you want to continue?",
-                "Remove",
-            ),
-            TorConfirm::DeleteRule(_) => (
-                "Delete this rule?",
-                "The rule is removed. Queued items stay in the queue.",
-                "Delete",
-            ),
-            TorConfirm::DeleteProfile(_) => (
-                "Delete this profile?",
-                "Rules that use it keep working without a profile.",
-                "Delete",
             ),
             TorConfirm::RemoveTransfer(_) => (
                 "Remove this torrent from the client?",
@@ -3665,20 +3730,6 @@ impl TorrentsPage {
                                             seiton_torrent::filter::default_filters(),
                                             cx,
                                         );
-                                    }
-                                    TorConfirm::RemoveFinishedRules => {
-                                        let n = svc.remove_finished_rules();
-                                        this.state.update(cx, |s, _| {
-                                            s.flash(format!("Removed {n} rules."), false)
-                                        });
-                                    }
-                                    TorConfirm::DeleteRule(id) => {
-                                        svc.delete_rule(id);
-                                        this.ui.autodl.rule = None;
-                                    }
-                                    TorConfirm::DeleteProfile(id) => {
-                                        svc.delete_profile(id);
-                                        this.ui.autodl.profile = None;
                                     }
                                     TorConfirm::RemoveTransfer(hash) => {
                                         this.transfer_action(hash, TransferAction::Remove, cx);

@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 pub enum NotificationKind {
     /// Click: focus the window and open the Torrents page.
     NewTorrents,
-    AutoDownloader,
     DownloadError,
     ClientOffline,
 }
@@ -85,28 +84,6 @@ pub fn automatic_downloads(titles: &[String]) -> Option<Notification> {
     })
 }
 
-/// 18.2: auto-downloader summary.
-pub fn auto_downloader(n: usize, downloaded: bool) -> Option<Notification> {
-    if n == 0 {
-        return None;
-    }
-    let (ep, has) = if n == 1 {
-        ("episode", "has")
-    } else {
-        ("episodes", "have")
-    };
-    let what = if downloaded {
-        "been downloaded"
-    } else {
-        "been added to the queue"
-    };
-    Some(Notification {
-        kind: NotificationKind::AutoDownloader,
-        title: "Auto Downloader".into(),
-        body: format!("{n} {ep} {has} {what}."),
-    })
-}
-
 pub fn download_error(message: &str) -> Notification {
     Notification {
         kind: NotificationKind::DownloadError,
@@ -143,18 +120,5 @@ mod tests {
         let two = automatic_downloads(&["A · 1".into(), "B · 2".into()]).unwrap();
         assert_eq!(two.title, "2 new episodes downloading");
         assert_eq!(two.body, "A · 1\nB · 2");
-    }
-
-    #[test]
-    fn texts() {
-        assert_eq!(
-            auto_downloader(1, true).unwrap().body,
-            "1 episode has been downloaded."
-        );
-        assert_eq!(
-            auto_downloader(3, false).unwrap().body,
-            "3 episodes have been added to the queue."
-        );
-        assert!(auto_downloader(0, true).is_none());
     }
 }

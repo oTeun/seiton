@@ -255,6 +255,10 @@ impl Shell {
         use crate::pages::torrents::PageEvent;
         match ev {
             PageEvent::OpenSettings(page) => self.open_settings_at(page, cx),
+            PageEvent::OpenTorrentSettings(tab) => {
+                self.pages.settings.torrent_tab = tab;
+                self.open_settings_at(crate::pages::settings::SettingsPage::Torrents, cx);
+            }
             PageEvent::SearchAniList(title) => {
                 self.page_texts.set(Page::Search, title.clone());
                 self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));

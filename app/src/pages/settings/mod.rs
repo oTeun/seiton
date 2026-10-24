@@ -155,7 +155,9 @@ pub(crate) fn reset_title(page: SettingsPage, tab: TorrentTab) -> String {
 /// The tabs of Settings > Torrents.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TorrentTab {
+    /// Automatic downloads first (#165): the switch most people look for.
     #[default]
+    Automatic,
     Discovery,
     Downloads,
     Clients,
@@ -163,7 +165,8 @@ pub enum TorrentTab {
 }
 
 impl TorrentTab {
-    pub const ALL: [TorrentTab; 4] = [
+    pub const ALL: [TorrentTab; 5] = [
+        TorrentTab::Automatic,
         TorrentTab::Discovery,
         TorrentTab::Downloads,
         TorrentTab::Clients,
@@ -172,7 +175,8 @@ impl TorrentTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            TorrentTab::Discovery => "Discovery",
+            TorrentTab::Automatic => "Automatic downloads",
+            TorrentTab::Discovery => "Feeds",
             TorrentTab::Downloads => "Downloads",
             TorrentTab::Clients => "Clients",
             TorrentTab::Filters => "Filters",

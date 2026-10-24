@@ -8,8 +8,9 @@ use gpui::{
     ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::InputState;
+use gpui_base::input::{InputEvent, InputState};
 use seiton_core::{FuzzyDate, ListStatus};
+use seiton_torrent::automatic::{action_word, filter_sentence};
 use seiton_torrent::filter::{
     self, Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator,
 };
@@ -62,11 +63,32 @@ pub struct FilterEditor {
     scope_open: [bool; 5],
 }
 
-fn action_icon(a: FilterAction) -> &'static str {
-    match a {
-        FilterAction::Discard => "✕",
-        FilterAction::Select => "✓",
-        FilterAction::Prefer => "+",
+/// "Skip", "Select" or "Prefer" as a pill (the list and the editor, #165).
+fn action_pill(theme: &Theme, a: FilterAction) -> Div {
+    let color = match a {
+        FilterAction::Discard => None,
+        FilterAction::Select => Some(theme.success),
+        FilterAction::Prefer => Some(theme.accent),
+    };
+    super::torrents::state_pill(theme, action_word(a), color)
+}
+
+/// "Matches 4 now": how many torrents of the current feed the filter's conditions match.
+fn matches_text(
+    f: &Filter,
+    feed: &seiton_torrent::ExaminedFeed,
+    lookup: &dyn seiton_torrent::AnimeLookup,
+    user: &str,
+) -> String {
+    let ctx = filter::EvalCtx { lookup, user };
+    let n = feed
+        .items
+        .iter()
+        .filter(|i| filter::filter_matches(f, i, &ctx))
+        .count();
+    match n {
+        0 => "No matches now".into(),
+        n => format!("Matches {n} now"),
     }
 }
 
@@ -111,6 +133,15 @@ fn value_suggestions(e: Element) -> Vec<String> {
         Element::Source => s(&["nyaa", "animetosho", "subsplease", "tokyotosho"]),
         _ => Vec::new(),
     }
+}
+
+/// A condition value field that redraws the editor as it changes, so the sentence preview and
+/// the match count follow the typing (8.11.4).
+fn value_input(window: &mut Window, cx: &mut Context<TorrentsPage>, v: &str) -> Entity<InputState> {
+    let e = new_input(window, cx, v);
+    cx.subscribe(&e, |_, _, _: &InputEvent, cx| cx.notify())
+        .detach();
+    e
 }
 
 pub(crate) fn new_input<V: 'static>(
@@ -204,7 +235,7 @@ impl TorrentsPage {
         let values = filter
             .conditions
             .iter()
-            .map(|c| new_input(window, cx, &c.value))
+            .map(|c| value_input(window, cx, &c.value))
             .collect();
         let anime_filter = new_input(window, cx, "");
         self.ui.filters.editor = Some(FilterEditor {
@@ -295,6 +326,13 @@ impl TorrentsPage {
         let settings = self.state.read(cx).torrent.settings.clone();
         let enabled = settings.filter.enabled;
         let n = filters.len();
+        let (feed, lookup, user) = self.state.update(cx, |s, _| {
+            (
+                s.torrent.feed.clone(),
+                s.torrent_lookup(),
+                s.torrent_config().username,
+            )
+        });
         let mut list = div().flex().flex_col();
         for (i, f) in filters.iter().enumerate() {
             let on = f.enabled;
@@ -324,19 +362,23 @@ impl TorrentsPage {
                     )
                     .child(
                         div()
-                            .w(px(16.0))
+                            .w(px(64.0))
                             .flex_none()
-                            .text_color(theme.text_muted)
-                            .child(action_icon(f.action)),
+                            .flex()
+                            .child(action_pill(theme, f.action)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(f.name.clone())),
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(SharedString::from(f.name.clone())))
+                            .child(caption(theme, filter_sentence(f, lookup.as_ref())).truncate()),
                     )
-                    .child(caption(theme, f.applies_to()))
+                    .child(
+                        caption(theme, matches_text(f, &feed, lookup.as_ref(), &user)).flex_none(),
+                    )
                     .child(
                         icon_button(theme, Icon::ChevronUp, i > 0)
                             .id(ElementId::from(SharedString::from(format!("tf-up-{i}"))))
@@ -505,6 +547,7 @@ impl TorrentsPage {
             .editor
             .as_ref()
             .and_then(|e| e.error.clone());
+        let preview = (page > 0).then(|| self.filter_preview(&theme, cx));
         let footer = div()
             .flex()
             .flex_row()
@@ -549,9 +592,52 @@ impl TorrentsPage {
                     .overflow_y_scroll()
                     .child(body),
             )
+            .children(preview)
             .children(error.map(|e| notice_chip(&theme, true, e)))
             .child(footer);
         Some(modal("fe-modal", window.viewport_size(), div().child(card)))
+    }
+
+    /// The edited filter in one sentence, and what it matches in the current feed (8.11.4).
+    fn filter_preview(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let Some(ed) = self.ui.filters.editor.as_ref() else {
+            return div();
+        };
+        let mut f = ed.filter.clone();
+        for (c, v) in f.conditions.iter_mut().zip(&ed.values) {
+            c.value = read_input(v, cx);
+        }
+        let (feed, lookup, user) = self.state.update(cx, |s, _| {
+            (
+                s.torrent.feed.clone(),
+                s.torrent_lookup(),
+                s.torrent_config().username,
+            )
+        });
+        let sentence = if f.conditions.is_empty() {
+            "Add a condition to say which torrents this filter is about.".to_string()
+        } else {
+            filter_sentence(&f, lookup.as_ref())
+        };
+        let matches = matches_text(&f, &feed, lookup.as_ref(), &user);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(layout::SPACE_MD))
+            .py(px(layout::SPACE_SM))
+            .rounded(px(layout::CONTROL_RADIUS))
+            .bg(wash(0.04))
+            .child(action_pill(theme, f.action))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .child(SharedString::from(sentence)),
+            )
+            .child(caption(theme, matches).flex_none())
     }
 
     fn filter_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -574,7 +660,7 @@ impl TorrentsPage {
                 let values = f
                     .conditions
                     .iter()
-                    .map(|c| new_input(window, cx, &c.value))
+                    .map(|c| value_input(window, cx, &c.value))
                     .collect();
                 if let Some(ed) = self.ui.filters.editor.as_mut() {
                     ed.filter = f;
@@ -718,7 +804,7 @@ impl TorrentsPage {
         });
         let help = match f.action {
             FilterAction::Prefer => Some(
-                "Scoped to specific anime this discards non-matching releases; unscoped it only \
+                "Scoped to specific anime this skips non-matching releases; unscoped it only \
                  removes lower-preference duplicates of the same episode.",
             ),
             _ => None,
@@ -914,7 +1000,7 @@ impl TorrentsPage {
             .id("fe-add-cond")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.collect_editor(cx);
-                let input = new_input(window, cx, "");
+                let input = value_input(window, cx, "");
                 if let Some(ed) = this.ui.filters.editor.as_mut() {
                     ed.filter.conditions.push(Condition::new(
                         Element::ALL[0],
@@ -938,7 +1024,7 @@ impl TorrentsPage {
                     .gap(px(12.0))
                     .child(labeled(theme, "Match", match_sel))
                     .child(labeled(theme, "Action", action_sel))
-                    .children(option_sel.map(|s| labeled(theme, "Discard type", s))),
+                    .children(option_sel.map(|s| labeled(theme, "Skipped items", s))),
             )
             .children(help.map(|h| caption(theme, h)))
             .child(

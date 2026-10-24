@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui::{App, Context, Entity, SharedString};
 use seiton_core::{AnimeId, TitleLanguage};
 use seiton_torrent::autodl::{AutoDlItem, AutoDlProfile, AutoDlRule};
-use seiton_torrent::automatic::{CheckSummary, Waiting};
+use seiton_torrent::automatic::{CheckSummary, Verdict, Waiting, verdicts};
 use seiton_torrent::download::{DownloadRequest, DownloadState};
 use seiton_torrent::examine::{display_group, display_title, episode_text, video_text};
 use seiton_torrent::filter::Filter;
@@ -113,6 +113,12 @@ pub struct TorrentRuntime {
     /// Automatic downloads (8.11): releases waiting for a better one, and the last check.
     pub waiting: Vec<Waiting>,
     pub last_check: Option<CheckSummary>,
+    /// Feed verdicts by item key (8.11.4), refreshed when the feed, downloads, waiting
+    /// releases, filters or settings change.
+    pub verdicts: HashMap<String, Verdict>,
+    /// With automatic downloads off: how many feed items turning them on would download now
+    /// (the Feed's setup card).
+    pub would_download: usize,
     /// Last "is the API client reachable" probe: (ok, version or error, checked at).
     pub client_status: Option<(bool, String, i64)>,
     pub client_probe_running: bool,
@@ -220,8 +226,49 @@ impl AppState {
             })
             .collect();
         self.torrent.feed = feed;
+        self.refresh_verdicts();
         // Examining the feed may have raised the hints.
         self.torrent.released = self.services.torrents.released_episode_hints();
+    }
+
+    /// Recompute the Feed verdicts from the caches (8.11.4).
+    fn refresh_verdicts(&mut self) {
+        let lookup = self.torrent_lookup();
+        let t = &self.torrent;
+        let downloading: Vec<_> = t
+            .downloads
+            .iter()
+            .filter(|d| !matches!(d.state, DownloadState::Failed | DownloadState::Cancelled))
+            .filter_map(|d| Some((d.media_id?, d.episode?.0, d.episode?.1)))
+            .collect();
+        let on = t.settings.automatic.enabled;
+        let run = |automatic| {
+            verdicts(
+                &t.feed.items,
+                lookup.as_ref(),
+                &downloading,
+                &t.waiting,
+                &t.filters,
+                automatic,
+            )
+        };
+        let v = run(on);
+        let would_download = if on {
+            0
+        } else {
+            run(true)
+                .iter()
+                .filter(|v| **v == Verdict::WillDownload)
+                .count()
+        };
+        self.torrent.verdicts = t
+            .feed
+            .items
+            .iter()
+            .map(|i| i.item.key.clone())
+            .zip(v)
+            .collect();
+        self.torrent.would_download = would_download;
     }
 
     /// Re-read every cache from the service.
@@ -244,6 +291,7 @@ impl AppState {
     pub fn refresh_torrent_settings(&mut self) {
         self.torrent.settings = self.services.torrents.settings();
         self.torrent.sources = self.services.torrents.sources();
+        self.refresh_verdicts();
         self.torrent.version += 1;
     }
 
@@ -299,7 +347,10 @@ impl AppState {
                     seiton_platform::shell::notify(&n.title, &n.body);
                 }
             }
-            TorrentEvent::DownloadsChanged => self.torrent.downloads = svc.downloads(),
+            TorrentEvent::DownloadsChanged => {
+                self.torrent.downloads = svc.downloads();
+                self.refresh_verdicts();
+            }
             TorrentEvent::DownloadFinished {
                 ok,
                 message,
@@ -323,7 +374,10 @@ impl AppState {
                     self.torrent.status = Some(message.into());
                 }
             }
-            TorrentEvent::FiltersChanged => self.torrent.filters = svc.filters(),
+            TorrentEvent::FiltersChanged => {
+                self.torrent.filters = svc.filters();
+                self.refresh_verdicts();
+            }
             TorrentEvent::ArchiveChanged => self.torrent.archive = svc.archive(),
             TorrentEvent::SettingsChanged => self.refresh_torrent_settings(),
             TorrentEvent::AutoDlRunStarted => self.torrent.autodl_running = true,
@@ -339,6 +393,7 @@ impl AppState {
             TorrentEvent::AutomaticChanged => {
                 self.torrent.waiting = svc.waiting();
                 self.torrent.last_check = svc.last_check();
+                self.refresh_verdicts();
             }
             TorrentEvent::AutoDlChanged => {
                 self.torrent.rules = svc.rules();

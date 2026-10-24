@@ -97,15 +97,15 @@ macro_rules! codes {
 }
 
 codes!(FilterAction {
-    Discard => "discard", "Discard matched items";
+    Discard => "discard", "Skip matched items";
     Select => "select", "Select matched items";
     Prefer => "prefer", "Prefer matched items to similar ones";
 });
 codes!(MatchMode { All => "all", "All conditions"; Any => "any", "Any condition" });
 codes!(DiscardOption {
     Default => "default", "Default";
-    Deactivate => "deactivate", "Deactivate discarded items";
-    Hide => "hide", "Hide discarded items";
+    Deactivate => "deactivate", "Dim skipped items";
+    Hide => "hide", "Hide skipped items";
 });
 codes!(Element {
     MetaId => "meta_id", "Anime ID";
@@ -573,6 +573,13 @@ fn matches(f: &Filter, item: &ExaminedItem, ctx: &EvalCtx<'_>) -> bool {
         MatchMode::All => f.conditions.iter().all(|c| evaluate(c, item, ctx)),
         MatchMode::Any => f.conditions.iter().any(|c| evaluate(c, item, ctx)),
     }
+}
+
+/// The filter's scope and conditions match `item`, whatever its action (the live match counts
+/// in Settings > Torrents > Filters, 8.11.4).
+pub fn filter_matches(f: &Filter, item: &ExaminedItem, ctx: &EvalCtx<'_>) -> bool {
+    (f.anime_ids.is_empty() || item.media_id.is_some_and(|m| f.anime_ids.contains(&m)))
+        && matches(f, item, ctx)
 }
 
 /// Trace note for a filter decision: first matching (Any) or first failing (All) condition.

@@ -354,6 +354,7 @@ impl<'a> Matcher<'a> {
                 idx,
                 title: title_score,
                 season_part,
+                later_season: file_season > 1 && m_season == file_season,
                 base: base_title_score(&file_titles, titles),
                 format: format_score(file_format, media.format),
                 excluded: exclude.contains(&media.id),
@@ -371,7 +372,11 @@ impl<'a> Matcher<'a> {
             .map(|p| {
                 let media = &self.container.media[p.idx];
                 let mut score = p.title + p.season_part;
-                score += year_score(file_year, media, p.title);
+                // "Title (2017) S02E04" names the series' first year, not this season's.
+                let series_year = p.later_season && i32::from(media.start_year) > file_year;
+                if !series_year {
+                    score += year_score(file_year, media, p.title);
+                }
                 if p.base > 0.0 && p.season_part >= 0.0 {
                     score += p.base;
                 }
@@ -657,6 +662,8 @@ struct ScoreParts {
     idx: usize,
     title: f64,
     season_part: f64,
+    /// The file names a season above 1 and this media is that season.
+    later_season: bool,
     base: f64,
     format: f64,
     /// In the caller's exclude list: counts for the year verdict, never returned.
@@ -896,6 +903,32 @@ mod tests {
         assert_eq!(m.match_file(&f).media_id, Some(AnimeId(1)));
     }
 
+    // "Title (2017) S02E04": the year is the series' first year, so it must not pull a later
+    // season back to season 1 (seen with Black Clover's 2nd Season).
+    #[test]
+    fn series_year_with_a_later_season_matches_that_season() {
+        let first = MatchMedia {
+            english: "Black Clover".into(),
+            episodes: Some(170),
+            ..dated(1, "Black Clover", MediaFormat::Tv, 2017)
+        };
+        let second = MatchMedia {
+            english: "Black Clover Season 2".into(),
+            ..dated(2, "Black Clover 2nd Season", MediaFormat::Tv, 2026)
+        };
+        let c = MediaContainer::new([first, second]);
+        let m = Matcher::new(&c);
+        let t = "[Buzz-Subs] Black Clover (2017) S02E04 (1080p CR WEB-DL AAC H.264) [Eng-Subs].mkv";
+        let f = LocalFile::from_parts(t, t, &[] as &[&str]);
+        let o = m.match_file(&f);
+        assert_eq!(o.media_id, Some(AnimeId(2)), "{o:?}");
+        let t = "[Buzz-Subs] Black Clover (2017) S01E04 (1080p CR WEB-DL AAC H.264) [Eng-Subs].mkv";
+        let f = LocalFile::from_parts(t, t, &[] as &[&str]);
+        assert_eq!(m.match_file(&f).media_id, Some(AnimeId(1)));
+        let f = LocalFile::new("E:/A/Black Clover (2017) - 04.mkv", &["E:/A"]);
+        assert_eq!(m.match_file(&f).media_id, Some(AnimeId(1)));
+    }
+
     // #73: with only one remake in the container (the library's list-based container), a file
     // tagged with the other remake's year is not handed to it.
     #[test]
@@ -938,6 +971,7 @@ mod tests {
             idx,
             title: 15.0,
             season_part: 0.0,
+            later_season: false,
             base: SCORE_TITLE_BASE_MATCH,
             format: 0.0,
             excluded: false,

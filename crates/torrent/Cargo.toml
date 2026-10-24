@@ -23,7 +23,6 @@ tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "socks"] }
 sha1_smol = "1"
 base64 = "0.22"
-flate2 = "1"
 percent-encoding = "2"
 open = "5"
 shlex = "1.3"

@@ -6034,7 +6034,6 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "chrono",
- "flate2",
  "open",
  "percent-encoding",
  "reqwest",

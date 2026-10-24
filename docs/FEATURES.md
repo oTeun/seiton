@@ -336,7 +336,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-SHARE-02 [SKIP] mIRC page (service name, channels, /me, multiserver) and Twitter keys.
 - SET-TOR-01 [LATER] [done] Automatic downloads tab (#165: switch, background checks, interval, wait, group searches, notify, "What gets downloaded" in sentences) and Feeds tab (was Discovery: feed picker/presets, search feed, custom feeds).
 - SET-TOR-02 [LATER] [done] Downloads: sort, use anime folder, fallback folder, subfolder, open client (default/custom), magnet.
-- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/export/reset (no import, #153); action pills, sentences and live match counts in the list and the editor (#165).
+- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/reset (no import or export, #153, #165); action pills, sentences and live match counts in the list and the editor (#165).
 - SET-ADV-01 [CORE] [done] Proxy: type (HTTP/SOCKS5), host, port, username, password (masked).
 - SET-ADV-02 [LATER] [done] Advanced list: episode notification format, library file-size threshold, torrent archive limit, download path, use magnet links.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.

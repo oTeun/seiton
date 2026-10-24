@@ -33,8 +33,7 @@
 //!   [`util::format_local`].
 //! * Filters (TOR-03/04, SET-TOR-03): `filters`, `set_filters` (settings OK), `reset_filters`;
 //!   [`filter`] holds the types, labels, operator lists
-//!   per element ([`filter::Element::operators`]) and [`filter::presets`] for the wizard;
-//!   [`filter_io`] exports Seiton XML, Seiton JSON and the share string (no import, #153).
+//!   per element ([`filter::Element::operators`]) and [`filter::presets`] for the wizard.
 //! * Archive (16): `archive`, `archive_remove`, `archive_clear`.
 //! * Downloads (14): `downloads` ([`download::DownloadRequest`] rows), `retry_download`,
 //!   `cancel_download`, `remove_download`. Client transfers (15.4): `transfers`,
@@ -66,7 +65,7 @@
 //!
 //! Pure: [`model`], [`feed`] (RSS + per-source extraction), [`magnet`] (hashes, bencode),
 //! [`examine`] (identification with `seiton-matching`, categories, filter passes),
-//! [`filter`], [`filter_io`], [`format`] (Taiga's `%var%`/`$func()` engine), [`search`],
+//! [`filter`], [`format`] (Taiga's `%var%`/`$func()` engine), [`search`],
 //! [`automatic`], [`prefs`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
 //! own migration counter), [`net`] (HTTP transport, launcher), [`clients`] (qBittorrent,
 //! Transmission), [`lookup`] (store -> anime views/identifier), [`service`].
@@ -100,7 +99,6 @@ pub mod download;
 pub mod examine;
 pub mod feed;
 pub mod filter;
-pub mod filter_io;
 pub mod format;
 pub mod lookup;
 pub mod magnet;

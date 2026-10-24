@@ -272,34 +272,6 @@ fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
 }
 
 impl TorrentsPage {
-    /// Default destination (14.6): the anime's folder, else `<library>/<title>`.
-    fn default_destination(&self, id: AnimeId, cx: &gpui::App) -> PathBuf {
-        let s = self.state.read(cx);
-        if let Some(f) = s
-            .user
-            .get(&id)
-            .map(|u| u.folder.trim().to_string())
-            .filter(|f| !f.is_empty())
-        {
-            return PathBuf::from(f);
-        }
-        if let Some(f) = s.library.as_ref().and_then(|l| l.folder_of(id)) {
-            return f;
-        }
-        let title = s
-            .row(id)
-            .map(|r| r.anime.titles.romaji.clone())
-            .filter(|t| !t.is_empty())
-            .or_else(|| s.row(id).map(|r| r.title.to_string()))
-            .unwrap_or_default();
-        match s.settings.library.folders.first() {
-            Some(root) if !title.is_empty() => {
-                root.join(seiton_torrent::util::sanitize_folder_title(&title))
-            }
-            _ => PathBuf::new(),
-        }
-    }
-
     /// Open the drawer for an anime (anime page button, anime context menu).
     pub(crate) fn open_find_torrents(
         &mut self,
@@ -348,7 +320,15 @@ impl TorrentsPage {
             .find(|s| s.id == provider)
             .is_some_and(|s| s.search_url.is_some());
         let smart = provider_settings(&provider, has_search).can_smart_search;
-        let dest = self.default_destination(id, cx);
+        // The same destination a feed download of this anime gets (14.3).
+        let dest = self
+            .state
+            .read(cx)
+            .services
+            .torrents
+            .destination(Some(&view), "")
+            .map(|(p, _)| p)
+            .unwrap_or_default();
         let (in_list, api_client) = {
             let s = self.state.read(cx);
             (

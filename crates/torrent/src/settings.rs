@@ -141,8 +141,9 @@ pub struct DownloadSettings {
     pub sort_by: SortBy,
     pub sort_order: SortOrder,
     pub use_anime_folder: bool,
-    pub fallback_on_folder: bool,
+    /// Where anime without a folder download to; empty = the first library folder (#172).
     pub fallback_folder: String,
+    /// Put each anime in its own subfolder of `fallback_folder` (always on for the library).
     pub create_subfolder: bool,
     /// Advanced: prefer magnets for the external client.
     pub use_magnet: bool,
@@ -161,9 +162,8 @@ impl Default for DownloadSettings {
             sort_by: SortBy::EpisodeNumber,
             sort_order: SortOrder::Ascending,
             use_anime_folder: true,
-            fallback_on_folder: false,
             fallback_folder: String::new(),
-            create_subfolder: false,
+            create_subfolder: true,
             use_magnet: false,
             torrent_file_dir: String::new(),
             subfolder_template: "%romaji%".into(),

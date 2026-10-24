@@ -17,7 +17,7 @@
 //! ```
 //!
 //! Wiring the app must do: `set_online` on `SyncEvent::Connectivity`, `list_changed` after
-//! list edits/pulls, `set_library_availability(index.available per anime)` after indexing,
+//! list edits/pulls, `set_library(LibraryInfo)` after indexing,
 //! `set_config` when the title language or user changes.
 //!
 //! # Public API for the UI
@@ -114,8 +114,8 @@ pub mod util;
 mod xml;
 
 pub use model::{
-    AnimeLookup, AnimeView, ExaminedFeed, ExaminedItem, FeedSource, ItemState, MediaId,
-    ParsedRelease, SnapshotLookup, SourceKind, TorrentCategory, TorrentItem,
+    AnimeLookup, AnimeView, ExaminedFeed, ExaminedItem, FeedSource, ItemState, LibraryInfo,
+    MediaId, ParsedRelease, SnapshotLookup, SourceKind, TorrentCategory, TorrentItem,
 };
 pub use net::{Http, Launcher, ReqwestHttp, SystemLauncher};
 pub use notify::{Notification, NotificationKind};

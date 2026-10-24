@@ -24,11 +24,11 @@ impl TorrentService {
 
     /// Current anime views (built from the store).
     pub fn anime_lookup(&self) -> SnapshotLookup {
-        let (lang, available) = {
+        let (lang, library) = {
             let st = self.state();
-            (st.config.title_language, st.available.clone())
+            (st.config.title_language, st.library.clone())
         };
-        self.store_snapshot().lookup(lang, &available)
+        self.store_snapshot().lookup(lang, &library)
     }
 
     pub(super) fn today(&self) -> FuzzyDate {
@@ -49,16 +49,16 @@ impl TorrentService {
 
     pub(super) fn examine_data(&self, data: &FeedData) -> ExaminedFeed {
         let snap = self.store_snapshot();
-        let (lang, available, user, s) = {
+        let (lang, library, user, s) = {
             let st = self.state();
             (
                 st.config.title_language,
-                st.available.clone(),
+                st.library.clone(),
                 st.config.username.clone(),
                 st.settings.clone(),
             )
         };
-        let lookup = snap.lookup(lang, &available);
+        let lookup = snap.lookup(lang, &library);
         let ident = self.identifier(&snap);
         let filters = self.filters();
         let archive = self.archive_set();

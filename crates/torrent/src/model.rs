@@ -596,6 +596,17 @@ pub trait AnimeLookup {
     }
 }
 
+/// What the service knows of the local library; the app sets it after every index.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LibraryInfo {
+    /// Main episodes present per anime (7.2 LocalEpisodeAvailable).
+    pub available: HashMap<MediaId, HashSet<u32>>,
+    /// The folder the library scan found per anime.
+    pub folders: HashMap<MediaId, PathBuf>,
+    /// The library folders in settings order; new anime download into the first (#172).
+    pub roots: Vec<PathBuf>,
+}
+
 /// HashMap-backed [`AnimeLookup`] (built from the store by the service; hand-built in tests).
 #[derive(Clone, Debug, Default)]
 pub struct SnapshotLookup {

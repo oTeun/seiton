@@ -215,32 +215,38 @@ pub fn subfolder_name(media: Option<&AnimeView>, parsed_title: &str, template: &
     }
 }
 
-/// Destination for a feed download (`GetTorrentDownloadPath`, 14.3). Returns the path and
-/// whether it should become the anime's folder after success.
+/// Destination of a download, from the feed and the Find torrents drawer alike
+/// (`GetTorrentDownloadPath`, 14.3). Returns the path and whether it should become the anime's
+/// folder after success (D-37); `None` leaves it to the client's default folder.
+///
+/// Order: the anime's folder (set by hand, else found by the library scan), then a subfolder of
+/// the download folder, else of the first library folder. Without either the client decides.
 pub fn download_path(
     media: Option<&AnimeView>,
     parsed_title: &str,
     s: &DownloadSettings,
+    library_roots: &[PathBuf],
 ) -> Option<(PathBuf, bool)> {
     if !s.use_anime_folder {
         return None;
     }
-    if s.use_anime_folder
-        && let Some(f) = media.and_then(|m| m.folder.as_ref())
+    if let Some(f) = media.and_then(|m| m.folder.as_ref())
         && f.is_dir()
     {
         return Some((strip_trailing_separator(f), false));
     }
-    if s.fallback_on_folder && !s.fallback_folder.trim().is_empty() {
-        let mut p = PathBuf::from(s.fallback_folder.trim());
-        let mut assign = false;
-        if s.create_subfolder {
-            p = p.join(subfolder_name(media, parsed_title, &s.subfolder_template));
-            assign = media.is_some();
-        }
-        return Some((strip_trailing_separator(&p), assign));
+    let custom = s.fallback_folder.trim();
+    let (root, subfolder) = if custom.is_empty() {
+        // A library folder is only ever used through a subfolder per anime.
+        (library_roots.first()?.clone(), true)
+    } else {
+        (PathBuf::from(custom), s.create_subfolder)
+    };
+    if !subfolder {
+        return Some((strip_trailing_separator(&root), false));
     }
-    None
+    let p = root.join(subfolder_name(media, parsed_title, &s.subfolder_template));
+    Some((strip_trailing_separator(&p), media.is_some()))
 }
 
 fn strip_trailing_separator(p: &Path) -> PathBuf {
@@ -470,7 +476,6 @@ mod tests {
         assert!(!is_forbidden_destination(Path::new("D:\\Anime")));
         assert_eq!(torrent_file_name("a:b"), "ab.torrent");
         let s = DownloadSettings {
-            fallback_on_folder: true,
             fallback_folder: "D:/Downloads/".into(),
             create_subfolder: true,
             ..Default::default()
@@ -479,13 +484,48 @@ mod tests {
             romaji_title: "Re:Zero".into(),
             ..Default::default()
         };
-        let (p, assign) = download_path(Some(&m), "x", &s).unwrap();
+        let lib = [PathBuf::from("E:/Anime")];
+        let (p, assign) = download_path(Some(&m), "x", &s, &lib).unwrap();
         assert_eq!(p, PathBuf::from("D:/Downloads/").join("ReZero"));
         assert!(assign);
+        let flat = DownloadSettings {
+            create_subfolder: false,
+            ..s.clone()
+        };
+        assert_eq!(
+            download_path(Some(&m), "x", &flat, &lib),
+            Some((PathBuf::from("D:/Downloads"), false))
+        );
+        // No download folder: a subfolder of the first library folder, whatever the switch.
+        let none = DownloadSettings::default();
+        assert_eq!(
+            download_path(Some(&m), "x", &none, &lib),
+            Some((PathBuf::from("E:/Anime").join("ReZero"), true))
+        );
+        assert_eq!(
+            download_path(None, "Show", &none, &lib),
+            Some((PathBuf::from("E:/Anime").join("Show"), false))
+        );
+        assert!(download_path(Some(&m), "x", &none, &[]).is_none());
+        // The anime's own folder wins when it exists.
+        let dir = std::env::temp_dir();
+        let own = AnimeView {
+            folder: Some(dir.clone()),
+            ..m.clone()
+        };
+        assert_eq!(
+            download_path(Some(&own), "x", &s, &lib),
+            Some((strip_trailing_separator(&dir), false))
+        );
+        let gone = AnimeView {
+            folder: Some(dir.join("seiton-no-such-folder")),
+            ..m.clone()
+        };
+        assert!(download_path(Some(&gone), "x", &none, &lib).unwrap().1);
         let off = DownloadSettings {
             use_anime_folder: false,
             ..Default::default()
         };
-        assert!(download_path(Some(&m), "x", &off).is_none());
+        assert!(download_path(Some(&m), "x", &off, &lib).is_none());
     }
 }

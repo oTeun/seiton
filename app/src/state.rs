@@ -101,6 +101,22 @@ pub struct Undo {
     pub before: Vec<(AnimeId, Option<ListEntry>)>,
 }
 
+impl Undo {
+    fn touches(&self, id: AnimeId) -> bool {
+        self.before.iter().any(|(a, _)| *a == id)
+    }
+}
+
+/// Drop the Undo of every toast that covers `id`: Undo writes back whole entries, so after a
+/// newer edit of `id` it would also throw that edit away (#162 review).
+fn drop_undo_of(toasts: &mut [Toast], id: AnimeId) {
+    for t in toasts {
+        if t.undo.as_ref().is_some_and(|u| u.touches(id)) {
+            t.undo = None;
+        }
+    }
+}
+
 /// The edit an [`Undo`] belongs to. Repeated episode steps on one anime share one toast, so
 /// Undo goes back to before the first step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,6 +463,7 @@ impl AppState {
             Ok(_) => {
                 self.services.sync.queue_changed(id);
                 self.mark_edited(id);
+                self.drop_undo_of(id);
                 self.reload_list();
                 true
             }
@@ -468,10 +485,31 @@ impl AppState {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        // Another episode step on the same anime extends the toast already shown, so its
+        // Undo still goes back to before the first step.
+        let step = (kind == UndoKind::Episode)
+            .then(|| {
+                self.toasts.iter().rev().find_map(|t| {
+                    let u = t.undo.as_ref()?;
+                    let same = u.kind == UndoKind::Episode
+                        && matches!(u.before.as_slice(), [(prev, _)] if *prev == id);
+                    same.then(|| (t.id, u.before.clone()))
+                })
+            })
+            .flatten();
         let before = self.entry_before(id);
-        if self.save_entry(id, e, cx) {
-            self.toast_undo(text, kind, vec![(id, before)]);
+        if !self.save_entry(id, e, cx) {
+            return;
         }
+        if let Some((toast, before)) = step
+            && let Some(t) = self.toasts.iter_mut().find(|t| t.id == toast)
+        {
+            t.text = text.into();
+            t.at = std::time::Instant::now();
+            t.undo = Some(Undo { kind, before });
+            return;
+        }
+        self.toast_undo(text, kind, vec![(id, before)]);
     }
 
     /// Set progress with Taiga's side effects (start/finish dates, status).
@@ -585,7 +623,10 @@ impl AppState {
             before.push((id, Some(e.clone())));
             e.pending_delete = true;
             match self.services.store.apply_edit(id, &e, now) {
-                Ok(_) => self.services.sync.queue_changed(id),
+                Ok(_) => {
+                    self.services.sync.queue_changed(id);
+                    self.drop_undo_of(id);
+                }
                 Err(err) => error = Some(err.to_string()),
             }
         }
@@ -727,28 +768,20 @@ impl AppState {
         }
     }
 
-    /// A toast with Undo for an edit of `ids`. Another episode step on the same single anime
-    /// updates the toast already shown and keeps its original "before".
+    /// A toast with Undo for an edit of the entries in `before`. Call it after the edit was
+    /// saved, which dropped the Undo of older toasts for those entries.
     fn toast_undo(
         &mut self,
         text: String,
         kind: UndoKind,
         before: Vec<(AnimeId, Option<ListEntry>)>,
     ) {
-        if kind == UndoKind::Episode
-            && let [(id, _)] = before.as_slice()
-            && let Some(t) = self.toasts.iter_mut().rev().find(|t| {
-                t.undo.as_ref().is_some_and(|u| {
-                    u.kind == UndoKind::Episode
-                        && matches!(u.before.as_slice(), [(prev, _)] if prev == id)
-                })
-            })
-        {
-            t.text = text.into();
-            t.at = std::time::Instant::now();
-            return;
-        }
         self.push_toast(text.into(), false, Some(Undo { kind, before }));
+    }
+
+    /// After an edit of `id`: older toasts lose their Undo for it.
+    pub fn drop_undo_of(&mut self, id: AnimeId) {
+        drop_undo_of(&mut self.toasts, id);
     }
 
     /// An Undo toast for a batch edit (`before`: each entry as it was).
@@ -808,6 +841,7 @@ impl AppState {
                 Ok(_) => {
                     self.services.sync.queue_changed(anime);
                     self.mark_edited(anime);
+                    self.drop_undo_of(anime);
                 }
                 Err(e) => error = Some(e.to_string()),
             }
@@ -1068,7 +1102,8 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ListSnapshot, OrLog, failure_text};
+    use super::{ListSnapshot, OrLog, Toast, Undo, UndoKind, drop_undo_of, failure_text};
+    use seiton_core::AnimeId;
     use seiton_store::Store;
 
     #[test]
@@ -1089,6 +1124,24 @@ mod tests {
                 .unwrap();
             assert!(ListSnapshot::read(&store).is_err(), "{table}");
         }
+    }
+
+    #[test]
+    fn newer_edit_drops_older_undo_of_the_same_entry() {
+        let toast = |id, ids: &[u32]| Toast {
+            id,
+            text: "edit".into(),
+            error: false,
+            at: std::time::Instant::now(),
+            undo: Some(Undo {
+                kind: UndoKind::Batch,
+                before: ids.iter().map(|&a| (AnimeId(a), None)).collect(),
+            }),
+        };
+        let mut toasts = vec![toast(1, &[1]), toast(2, &[1, 2]), toast(3, &[3])];
+        drop_undo_of(&mut toasts, AnimeId(1));
+        let undoable: Vec<bool> = toasts.iter().map(|t| t.undo.is_some()).collect();
+        assert_eq!(undoable, [false, false, true]);
     }
 
     #[test]

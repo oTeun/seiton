@@ -161,6 +161,7 @@ impl AppState {
             match self.services.store.apply_edit(id, &e, now) {
                 Ok(_) => {
                     self.services.sync.queue_changed(id);
+                    self.drop_undo_of(id);
                     before.push((id, Some(row.entry.clone())));
                     changed += 1;
                 }

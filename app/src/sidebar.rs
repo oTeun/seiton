@@ -65,7 +65,13 @@ fn sel_y(row: f32, list_h: f32) -> f32 {
 pub(crate) struct SidebarMeasure {
     body_top: Cell<Option<f32>>,
     active: Cell<Option<(Page, f32)>>,
+    /// Extra frames asked for while `page`'s row had no measurement yet.
+    waited: Cell<Option<(Page, u8)>>,
 }
+
+/// At most this many extra frames to measure a newly selected row, so a row that is never
+/// laid out cannot keep the sidebar redrawing (no polling timers).
+const MEASURE_FRAMES: u8 = 3;
 
 impl SidebarMeasure {
     /// How far `page`'s row really sits from [`sel_y`]'s answer; `None` until it was measured.
@@ -73,6 +79,16 @@ impl SidebarMeasure {
         let body = self.body_top.get()?;
         let (measured, top) = self.active.get()?;
         (measured == page).then(|| top - body - sel_y(row, list_h))
+    }
+
+    /// Whether to ask for one more frame to measure `page`'s row (up to [`MEASURE_FRAMES`]).
+    fn wait_for(&self, page: Page) -> bool {
+        let n = match self.waited.get() {
+            Some((p, n)) if p == page => n,
+            _ => 0,
+        };
+        self.waited.set(Some((page, n.saturating_add(1))));
+        n < MEASURE_FRAMES
     }
 }
 
@@ -170,14 +186,20 @@ impl Shell {
         let (at, _) = self.sidebar_sel?.value(cx.reduce_motion());
         let row = sel_row(page)?;
         // Snap onto where the row really is; the first frame on a new row has no measurement
-        // yet, so ask for one more.
-        let fix = self
-            .sidebar_measure
-            .correction(page, row, list_height)
-            .unwrap_or_else(|| {
-                window.request_animation_frame();
+        // yet, so ask for one more (a few at most).
+        let measure = &self.sidebar_measure;
+        let fix = match measure.correction(page, row, list_height) {
+            Some(fix) => {
+                measure.waited.set(None);
+                fix
+            }
+            None => {
+                if measure.wait_for(page) {
+                    window.request_animation_frame();
+                }
                 0.0
-            });
+            }
+        };
         Some(
             div()
                 .absolute()

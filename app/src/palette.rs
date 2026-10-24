@@ -11,13 +11,12 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputState};
 use seiton_core::{AnimeId, ListGroup};
-use seiton_store::settings::ColorScheme;
 use seiton_ui::frost::frosted;
-use seiton_ui::fuzzy::{best_of, fuzzy_match};
+use seiton_ui::fuzzy::fuzzy_match;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::menu_row;
 use seiton_ui::palette::{key_combo, key_hint, palette_band, palette_card};
-use seiton_ui::theme::{Theme, layout, scrim};
+use seiton_ui::theme::{Theme, ThemePreset, format_hex, layout, scrim};
 use seiton_ui::typography::ui_size;
 
 use crate::keymap::{self, Keymap};
@@ -37,6 +36,8 @@ pub struct Palette {
     /// Cached anime not in the list: id, display title and every name to match.
     pub cached: Vec<(AnimeId, SharedString, Vec<String>)>,
     focus_pending: bool,
+    /// Closing: the palette stays drawn while it fades out (MOTION.md 4.2).
+    closing: Option<std::time::Instant>,
 }
 
 /// What a result row does.
@@ -44,8 +45,14 @@ pub struct Palette {
 pub enum Target {
     Page(Page),
     Action(String),
-    Scheme(ColorScheme),
+    /// A built-in theme (`ThemePreset::ALL` index).
+    Theme(usize),
     Anime(AnimeId),
+    /// Search AniList (or this computer, `local`) for the text (UX.md N4).
+    Search {
+        text: String,
+        local: bool,
+    },
 }
 
 /// One ranked result row.
@@ -109,6 +116,71 @@ fn action_glyph(name: &str) -> Icon {
     }
 }
 
+/// How well `query` matches `name` (UX.md A2): 4 prefix, 3 the start of a word, 2 anywhere
+/// inside, 1 a loose subsequence (only for queries of three characters or more), 0 no match.
+pub fn match_tier(query: &str, name: &str) -> u8 {
+    let q = query.trim().to_lowercase();
+    let n = name.to_lowercase();
+    if q.is_empty() {
+        return 0;
+    }
+    if n.starts_with(&q) {
+        return 4;
+    }
+    let mut inside = false;
+    for (at, _) in n.match_indices(&q) {
+        inside = true;
+        if n[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_alphanumeric())
+        {
+            return 3;
+        }
+    }
+    if inside {
+        return 2;
+    }
+    if q.chars().count() >= 3 && fuzzy_match(&q, name).is_some() {
+        return 1;
+    }
+    0
+}
+
+/// The best of `names` against `query`: the tier decides, then the kind (anime and pages
+/// before commands), then the fuzzy score. `i32::MIN` when nothing matches or a
+/// destructive command matches less than a word.
+fn tiered(query: &str, names: &[&str], kind: Kind) -> i32 {
+    let mut best = i32::MIN;
+    for name in names {
+        let tier = match_tier(query, name);
+        if tier == 0 || (kind == Kind::Destructive && tier < 3) {
+            continue;
+        }
+        let fuzzy = fuzzy_match(query.trim(), name).map_or(0, |m| m.score.clamp(0, 999));
+        let bonus = if kind == Kind::Content { 1_000 } else { 0 };
+        best = best.max(i32::from(tier) * 10_000 + bonus + fuzzy);
+    }
+    best
+}
+
+/// What a row is, for [`tiered`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// An anime or a page.
+    Content,
+    Command,
+    /// A command that removes or quits: never from a loose match.
+    Destructive,
+}
+
+fn destructive(name: &str) -> bool {
+    matches!(
+        name.strip_prefix(keymap::NAMESPACE).unwrap_or(name),
+        "RemoveSelected" | "Quit"
+    )
+}
+
 /// Rank everything against `query`. Empty query: pages and actions only, in order.
 pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<Item> {
     let query = query.trim();
@@ -126,9 +198,41 @@ pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<It
     ranked.into_iter().take(LIMIT).map(|(_, it)| it).collect()
 }
 
+/// Put "Search AniList for …" and "Search this computer for …" after the anime and page
+/// matches, ahead of the commands (UX.md N4): what the titlebar box used to do on Enter.
+fn with_search_rows(items: &mut Vec<Item>, query: &str) {
+    let at = items
+        .iter()
+        .position(|it| matches!(it.target, Target::Action(_) | Target::Theme(_)))
+        .unwrap_or(items.len());
+    let row = |local: bool| Item {
+        target: Target::Search {
+            text: query.to_string(),
+            local,
+        },
+        label: if local {
+            format!("Search this computer for \u{201c}{query}\u{201d}")
+        } else {
+            format!("Search AniList for \u{201c}{query}\u{201d}")
+        }
+        .into(),
+        caption: if local { "Library" } else { "AniList" }.into(),
+        keys: None,
+        glyph: if local { Icon::Folder } else { Icon::Search },
+        score: 0,
+    };
+    items.insert(at, row(true));
+    items.insert(at, row(false));
+}
+
 impl Shell {
+    /// Open and not on its way out.
+    pub(crate) fn palette_open(&self) -> bool {
+        self.palette.as_ref().is_some_and(|p| p.closing.is_none())
+    }
+
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if self.palette_open() {
             self.close_palette(window, cx);
             return;
         }
@@ -152,6 +256,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             cached: Vec::new(),
             focus_pending: true,
+            closing: None,
         });
         // Cached anime come from SQLite; read them off the UI thread.
         let store = self.state.read(cx).services.store.clone();
@@ -186,7 +291,10 @@ impl Shell {
     }
 
     pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.take().is_some() {
+        if let Some(p) = self.palette.as_mut()
+            && p.closing.is_none()
+        {
+            p.closing = Some(std::time::Instant::now());
             self.focus(window, cx);
             cx.notify();
         }
@@ -198,12 +306,19 @@ impl Shell {
             return Vec::new();
         };
         let query = p.input.read(cx).value().to_string();
-        let q = query.trim();
-        let score = |names: &[&str]| -> i32 {
+        // ">" lists commands only (the VS Code convention).
+        let (q, commands_only) = match query.trim().strip_prefix('>') {
+            Some(rest) => (rest.trim(), true),
+            None => (query.trim(), false),
+        };
+        let score = |names: &[&str], kind: Kind| -> i32 {
             if q.is_empty() {
                 return 0;
             }
-            best_of(q, names.iter().copied()).map_or(i32::MIN, |(_, m)| m.score)
+            if commands_only && kind == Kind::Content {
+                return i32::MIN;
+            }
+            tiered(q, names, kind)
         };
         let mut items = Vec::new();
         for (page, name, glyph) in pages() {
@@ -219,7 +334,7 @@ impl Shell {
                 caption: caption.into(),
                 keys: None,
                 glyph,
-                score: score(&[name, &keys_page]),
+                score: score(&[name, &keys_page], Kind::Content),
             });
         }
         if cx.has_global::<Keymap>() {
@@ -229,32 +344,37 @@ impl Shell {
                     continue;
                 }
                 let (label, group) = keymap::describe(&name);
+                let kind = if destructive(&name) {
+                    Kind::Destructive
+                } else {
+                    Kind::Command
+                };
                 items.push(Item {
                     glyph: action_glyph(&name),
                     target: Target::Action(name),
-                    score: score(&[&label]),
+                    score: score(&[&label], kind),
                     label: label.into(),
                     caption: group.into(),
                     keys: keys.first().cloned(),
                 });
             }
         }
-        for (scheme, label) in [
-            (ColorScheme::Light, "Use light theme"),
-            (ColorScheme::Dark, "Use dark theme"),
-            (ColorScheme::System, "Follow system theme"),
-        ] {
+        for (i, preset) in ThemePreset::ALL.iter().enumerate() {
+            let label = format!("Use the {} theme", preset.name);
             items.push(Item {
-                target: Target::Scheme(scheme),
+                target: Target::Theme(i),
+                score: score(
+                    &[&label, "appearance theme colour dark light"],
+                    Kind::Command,
+                ),
                 label: label.into(),
                 caption: "Appearance".into(),
                 keys: None,
                 glyph: Icon::Settings,
-                score: score(&[label, "appearance theme"]),
             });
         }
         let mut anime = Vec::new();
-        if !q.is_empty() {
+        if !q.is_empty() && !commands_only {
             let state = self.state.read(cx);
             for row in &state.rows {
                 let t = &row.anime.titles;
@@ -264,11 +384,9 @@ impl Shell {
                     t.english.as_str(),
                     t.native.as_str(),
                 ];
-                let mut s = score(&names);
+                let mut s = score(&names, Kind::Content);
                 for syn in &row.anime.synonyms {
-                    if let Some(m) = fuzzy_match(q, syn) {
-                        s = s.max(m.score);
-                    }
+                    s = s.max(score(&[syn.as_str()], Kind::Content));
                 }
                 if s > i32::MIN {
                     anime.push(Item {
@@ -284,7 +402,7 @@ impl Shell {
             }
             for (id, title, names) in &p.cached {
                 let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                let s = score(&refs);
+                let s = score(&refs, Kind::Content);
                 if s > i32::MIN {
                     anime.push(Item {
                         target: Target::Anime(*id),
@@ -297,7 +415,11 @@ impl Shell {
                 }
             }
         }
-        rank_items(q, items, anime)
+        let mut ranked = rank_items(q, items, anime);
+        if !q.is_empty() && !commands_only {
+            with_search_rows(&mut ranked, q);
+        }
+        ranked
     }
 
     fn activate_palette(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -309,13 +431,18 @@ impl Shell {
                     window.dispatch_action(action, cx);
                 }
             }
-            Target::Scheme(scheme) => {
-                crate::appearance::update(&self.state, cx, |a| a.color_scheme = scheme);
+            Target::Theme(i) => {
+                let preset = ThemePreset::ALL[i];
+                crate::appearance::update(&self.state, cx, |a| {
+                    a.background_color = format_hex(preset.background);
+                    a.accent_color = format_hex(preset.accent);
+                });
             }
             Target::Anime(id) => {
                 self.select(id, cx);
                 self.open_details(id, cx);
             }
+            Target::Search { text, local } => self.search_for(text, local, window, cx),
         }
     }
 
@@ -327,7 +454,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.palette.is_none() {
+        if !self.palette_open() {
             return false;
         }
         let m = &keystroke.modifiers;
@@ -374,6 +501,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let reduced = cx.reduce_motion();
+        let phase = match self.palette.as_ref()?.closing {
+            None => seiton_ui::motion::Phase::Open,
+            Some(since) => {
+                let spec = seiton_ui::motion::EXIT;
+                let raw = since.elapsed().as_secs_f32() / spec.total().as_secs_f32();
+                if reduced || raw >= 1.0 {
+                    self.palette = None;
+                    return None;
+                }
+                window.request_animation_frame();
+                seiton_ui::motion::Phase::Closing(spec.progress(raw))
+            }
+        };
         let items = self.palette_items(cx);
         let p = self.palette.as_mut()?;
         if std::mem::take(&mut p.focus_pending) {
@@ -485,7 +626,10 @@ impl Shell {
                         .occlude()
                         .w(viewport.width)
                         .h(viewport.height)
-                        .bg(scrim(0.25))
+                        .bg(scrim(0.25).opacity(match phase {
+                            seiton_ui::motion::Phase::Open => 1.0,
+                            seiton_ui::motion::Phase::Closing(t) => 1.0 - t,
+                        }))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -495,9 +639,10 @@ impl Shell {
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
                         )
-                        .child(seiton_ui::motion::menu_in(
+                        .child(seiton_ui::motion::overlay(
                             "palette-in",
                             div().child(frosted(layout::PALETTE_RADIUS, card)),
+                            phase,
                         )),
                 ),
             )
@@ -530,6 +675,30 @@ mod tests {
     }
 
     #[test]
+    fn search_rows_sit_between_anime_and_commands() {
+        let mut anime = item("Frieren", 50);
+        anime.target = Target::Anime(AnimeId(1));
+        let mut items = vec![anime, item("Refresh", 40)];
+        with_search_rows(&mut items, "fri");
+        let targets: Vec<_> = items.iter().map(|i| i.target.clone()).collect();
+        assert_eq!(
+            targets,
+            [
+                Target::Anime(AnimeId(1)),
+                Target::Search {
+                    text: "fri".into(),
+                    local: false
+                },
+                Target::Search {
+                    text: "fri".into(),
+                    local: true
+                },
+                Target::Action("Refresh".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn query_ranks_by_score_and_drops_misses() {
         let got = rank_items(
             "q",
@@ -538,6 +707,33 @@ mod tests {
         );
         let labels: Vec<_> = got.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(labels, ["anime", "low"]);
+    }
+
+    #[test]
+    fn tiers_prefer_prefix_then_word_start_then_substring() {
+        assert_eq!(match_tier("fri", "Frieren"), 4);
+        assert_eq!(match_tier("fri", "Sousou no Frieren"), 3);
+        assert_eq!(match_tier("rier", "Frieren"), 2);
+        assert_eq!(match_tier("fri", "Focus previous anime"), 1);
+        assert_eq!(match_tier("frn", "Frieren"), 1);
+        assert_eq!(match_tier("fr", "Far river"), 0);
+    }
+
+    #[test]
+    fn titles_beat_commands_and_destructive_needs_a_word() {
+        let anime = tiered("fri", &["Sousou no Frieren"], Kind::Content);
+        let command = tiered("fri", &["Focus previous anime"], Kind::Command);
+        assert!(anime > command);
+        assert_eq!(
+            tiered("rmv", &["Remove from list"], Kind::Destructive),
+            i32::MIN
+        );
+        assert!(tiered("remove", &["Remove from list"], Kind::Destructive) > i32::MIN);
+        // A command matching better than a title still comes first.
+        assert!(
+            tiered("sync", &["Synchronize"], Kind::Command)
+                > tiered("sync", &["Some year cinema"], Kind::Content)
+        );
     }
 
     #[test]

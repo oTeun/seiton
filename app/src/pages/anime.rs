@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
+    AnimationExt as _, AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _,
+    IntoElement as _, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
@@ -35,7 +35,7 @@ use seiton_ui::typography::ui_size;
 use super::{section_title, text_field};
 use crate::date_picker::date_field;
 use crate::nav::Page;
-use crate::shell::{Confirm, ContextMenu, Shell};
+use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, OrLog};
 
 /// Opening an anime again within this long does not refetch it (F5 still does).
@@ -82,6 +82,9 @@ pub struct AnimePage {
     pub(super) mapping: Option<(AnimeId, Arc<AnimeMapping>)>,
     /// Episode page; `None` shows the one with the next episode to watch.
     pub(super) episode_page: Option<usize>,
+    /// The episode page last drawn, the direction of the last page change and how many
+    /// changes there were: the grid slides in from that side (MOTION.md 4.10).
+    pub(super) episode_page_shown: std::cell::Cell<(usize, f32, u64)>,
     /// Episode cube last shaken because it has no file: episode, animation key.
     pub(super) episode_shake: Option<(u32, usize)>,
     /// Episode card whose context menu is open, and where (#108).
@@ -94,6 +97,9 @@ pub struct AnimePage {
     pub(super) episode_goto_hint: std::cell::Cell<u32>,
     /// Width of the episode grid, measured while painting; columns follow it.
     pub(super) episode_grid_w: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Where the episode grid starts in the page's scrolled content, from the last paint:
+    /// Go to episode glides there (MOTION.md 4.10).
+    pub(super) episode_grid_y: std::rc::Rc<std::cell::Cell<f32>>,
     /// Width of the page, measured the same way; picks the layout.
     page_w: std::rc::Rc<std::cell::Cell<f32>>,
     /// Long synopsis shown in full.
@@ -120,6 +126,7 @@ impl AnimePage {
             refreshing: None,
             mapping: None,
             episode_page: None,
+            episode_page_shown: std::cell::Cell::new((usize::MAX, 0.0, 0)),
             episode_shake: None,
             episode_menu: None,
             episode_flash: None,
@@ -135,6 +142,7 @@ impl AnimePage {
             },
             episode_goto_hint: std::cell::Cell::new(0),
             episode_grid_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            episode_grid_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             page_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             synopsis_open: false,
             entry_open: false,
@@ -197,6 +205,10 @@ impl Shell {
         if self.pages.anime.shown != Some(id) {
             self.pages.anime.shown = Some(id);
             self.pages.anime.episode_page = None;
+            self.pages
+                .anime
+                .episode_page_shown
+                .set((usize::MAX, 0.0, 0));
             self.pages.anime.episode_shake = None;
             self.pages.anime.episode_menu = None;
             self.pages.anime.episode_flash = None;
@@ -436,19 +448,19 @@ impl Shell {
                         .flex_col()
                         .gap(px(32.0))
                         .child(title)
-                        .child(panel),
+                        // Narrow (W1): the list panel and the details take the full width
+                        // instead of a fixed column with an empty row beside it.
+                        .child(panel.w_full()),
                 )
                 .child(
                     div()
                         .px(px(32.0))
                         .pt(px(36.0))
                         .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_start()
-                        .gap(px(48.0))
-                        .child(main.child(stack))
-                        .child(side.child(details)),
+                        .flex_col()
+                        .gap(px(36.0))
+                        .child(stack)
+                        .child(details),
                 )
         };
         // Measure the page while painting; crossing the breakpoint re-renders.
@@ -515,6 +527,15 @@ impl Shell {
         .collect::<Vec<_>>()
         .join("  ·  ");
 
+        // Parallax (MOTION.md 4.10): the banner scrolls at 0.6x and dims as the page scrolls
+        // past it, gone by the time it leaves. Scrolling re-renders the page anyway; off with
+        // reduced motion.
+        let scrolled = (-f32::from(self.scroll.offset().y)).clamp(0.0, BANNER_H);
+        let (parallax, dim) = if cx.reduce_motion() {
+            (0.0, 0.0)
+        } else {
+            (scrolled * 0.4, scrolled / BANNER_H)
+        };
         let banner_el = div()
             .relative()
             .w_full()
@@ -525,19 +546,35 @@ impl Shell {
                 el.child(
                     img(source)
                         .absolute()
-                        .size_full()
+                        .left_0()
+                        .top(px(parallax))
+                        .w_full()
+                        .h(px(BANNER_H))
                         .object_fit(ObjectFit::Cover)
-                        .opacity(if anime.banner_url.is_some() { 1.0 } else { 0.6 }),
+                        .opacity(if anime.banner_url.is_some() { 1.0 } else { 0.6 } * (1.0 - dim)),
                 )
             })
-            // Fade into the page over the whole height, so the header reads on any banner
-            // without a hard edge. The scrim stays opaque for legibility; on a translucent
-            // frosted page `faded_out` takes the bottom edge to transparent (#137).
-            .child(div().absolute().size_full().bg(linear_gradient(
-                180.0,
-                linear_color_stop(theme.bg.opacity(0.0), 0.0),
-                linear_color_stop(theme.bg, 1.0),
-            )));
+            // The scrim under the title block keeps its text at 4.5:1 on any banner (R1),
+            // then the banner fades into the page over its whole height without a hard edge.
+            // On a translucent frosted page `faded_out` takes the bottom edge to transparent
+            // (#137).
+            .child(div().absolute().size_full().bg(theme.banner_scrim()))
+            // The fade reaches 1px past the bottom: the parallax-shifted image overhangs the
+            // banner, and at a fractional scroll offset the fade's anti-aliased bottom edge
+            // let a hairline of it through. Both are now cut by the same clip.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(BANNER_H + 1.0))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(theme.bg.opacity(0.0), 0.0),
+                        linear_color_stop(theme.bg, 1.0),
+                    )),
+            );
         let banner_el = faded_out(banner_el);
 
         // Play and Find torrents; everything else (trailer, folder, AniList, search and external
@@ -592,7 +629,9 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| this.refresh_anime(id, cx))),
             );
 
-        let muted = theme.text_muted;
+        // Over the banner, secondary lines use the full text colour: the scrim guarantees
+        // contrast for that one, not for muted text (R1).
+        let secondary = theme.text;
         let ident = div()
             .flex_grow(1.0)
             .flex_basis(px(320.0))
@@ -605,7 +644,7 @@ impl Shell {
                 el.child(
                     div()
                         .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(muted)
+                        .text_color(secondary)
                         .child(eyebrow),
                 )
             })
@@ -621,7 +660,7 @@ impl Shell {
                     div()
                         .mt(px(-4.0))
                         .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(muted)
+                        .text_color(secondary)
                         .truncate()
                         .child(alt.join("  /  ")),
                 )
@@ -775,9 +814,13 @@ impl Shell {
             .flex_none()
             .w(px(96.0))
             .child(
-                select_trigger(theme, fmt.format_or(current_score, "-"), score_open)
-                    .id("anime-score")
-                    .on_click(cx.listener(toggle("anime-score"))),
+                select_trigger(
+                    theme,
+                    fmt.format_or(current_score, "Not scored"),
+                    score_open,
+                )
+                .id("anime-score")
+                .on_click(cx.listener(toggle("anime-score"))),
             )
             .when(score_open, |el| {
                 let menu =
@@ -787,7 +830,7 @@ impl Shell {
                             fmt.steps().into_iter().map(|(v, l)| {
                                 select_row(
                                     theme,
-                                    if v == 0 { "-".to_string() } else { l },
+                                    if v == 0 { "Not scored".to_string() } else { l },
                                     v == current_score,
                                 )
                                 .id(ElementId::from(SharedString::from(format!(
@@ -1026,7 +1069,6 @@ impl Shell {
             })
         }));
         let repeat = row.entry.repeat;
-        let title = row.title.clone();
         div()
             .flex()
             .flex_col()
@@ -1064,15 +1106,11 @@ impl Shell {
                     .items_center()
                     .justify_between()
                     .child(
-                        btn_ghost(theme, "Remove from list...")
+                        btn_ghost(theme, "Remove from list")
                             .text_color(theme.danger)
                             .id("anime-remove")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::Remove {
-                                    anime: id,
-                                    title: title.clone(),
-                                });
-                                cx.notify();
+                                this.state.update(cx, |s, cx| s.remove(id, cx));
                             })),
                     )
                     .child(
@@ -1162,53 +1200,61 @@ impl Shell {
         let long = synopsis.chars().count() > SYNOPSIS_COLLAPSE_CHARS
             || synopsis.lines().count() > SYNOPSIS_LINES;
         let open = self.pages.anime.synopsis_open;
-        section(theme, "Synopsis")
-            .child(
-                div()
-                    .max_w(px(SYNOPSIS_MAX_W))
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .line_height(ui_size(21.0))
-                    .text_color(theme.text_muted)
-                    .when(long && !open, |el| {
-                        el.line_clamp(SYNOPSIS_LINES).text_ellipsis()
-                    })
-                    .child(if synopsis.is_empty() {
-                        "No synopsis.".to_string()
-                    } else if long && !open {
-                        // Collapsed: one paragraph, so the clamp counts wrapped lines only.
-                        synopsis.split_whitespace().collect::<Vec<_>>().join(" ")
-                    } else {
-                        synopsis
-                    }),
-            )
-            .when(long, |el| {
-                el.child(
-                    div()
-                        .id("anime-synopsis-toggle")
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.accent)
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.8))
-                        .child(if open { "Show less" } else { "Show more" })
-                        .child(
-                            icon(if open {
-                                Icon::ChevronUp
-                            } else {
-                                Icon::ChevronDown
-                            })
-                            .size(px(12.0))
-                            .text_color(theme.accent),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.anime.synopsis_open = !this.pages.anime.synopsis_open;
-                            cx.notify();
-                        })),
-                )
+        let text = div()
+            .max_w(px(SYNOPSIS_MAX_W))
+            .text_size(ui_size(layout::TEXT_BODY))
+            .line_height(ui_size(21.0))
+            .text_color(theme.text_muted)
+            .when(long && !open, |el| {
+                el.line_clamp(SYNOPSIS_LINES).text_ellipsis()
             })
+            .child(if synopsis.is_empty() {
+                "No synopsis.".to_string()
+            } else if long && !open {
+                // Collapsed: one paragraph, so the clamp counts wrapped lines only.
+                synopsis.split_whitespace().collect::<Vec<_>>().join(" ")
+            } else {
+                synopsis
+            });
+        // Show more / less: the new text fades in instead of snapping (MOTION.md 4.10).
+        let text = if long {
+            text.with_animation(
+                ElementId::NamedInteger("synopsis".into(), u64::from(open)),
+                seiton_ui::motion::FAST.animation(),
+                |el, t| el.opacity(0.4 + 0.6 * t),
+            )
+            .into_any_element()
+        } else {
+            text.into_any_element()
+        };
+        section(theme, "Synopsis").child(text).when(long, |el| {
+            el.child(
+                div()
+                    .id("anime-synopsis-toggle")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .child(if open { "Show less" } else { "Show more" })
+                    .child(
+                        icon(if open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        })
+                        .size(px(12.0))
+                        .text_color(theme.accent),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.anime.synopsis_open = !this.pages.anime.synopsis_open;
+                        cx.notify();
+                    })),
+            )
+        })
     }
 
     /// MEDIA-09: format, episodes, dates, studios, scores, producers, synonyms and AniList's own

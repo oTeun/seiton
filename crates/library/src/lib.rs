@@ -226,6 +226,9 @@ pub struct LibraryIndex {
     rows: Vec<LocalFileRow>,
     /// Folders identified as an anime (LIBR-10).
     dirs: Vec<LocalDirRow>,
+    /// When each main episode's newest file was last modified (Unix seconds): what "New"
+    /// on a card means (UX.md D3).
+    arrived: HashMap<(AnimeId, u32), i64>,
 }
 
 fn kind_from_str(s: &str) -> Option<FileKind> {
@@ -301,13 +304,21 @@ impl LibraryIndex {
                 continue;
             }
             match (r.media_id, kind_from_str(&r.kind)) {
-                (Some(id), Some(kind)) => idx.files.push(IndexedFile {
-                    path: PathBuf::from(&r.path),
-                    anime_id: id,
-                    episode: r.episode.map_or(-1, |e| e as i32),
-                    kind,
-                    size: r.size,
-                }),
+                (Some(id), Some(kind)) => {
+                    if kind == FileKind::Main
+                        && let Some(ep) = r.episode
+                    {
+                        let at = idx.arrived.entry((id, ep)).or_insert(r.mtime);
+                        *at = (*at).max(r.mtime);
+                    }
+                    idx.files.push(IndexedFile {
+                        path: PathBuf::from(&r.path),
+                        anime_id: id,
+                        episode: r.episode.map_or(-1, |e| e as i32),
+                        kind,
+                        size: r.size,
+                    })
+                }
                 _ => idx.unmatched.push(PathBuf::from(&r.path)),
             }
         }
@@ -372,6 +383,12 @@ impl LibraryIndex {
 
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// When main episode `number` of `anime` arrived on disk (its file's mtime), if it is
+    /// known. Only indexes loaded from stored rows know it.
+    pub fn arrived_at(&self, anime: AnimeId, number: u32) -> Option<i64> {
+        self.arrived.get(&(anime, number)).copied()
     }
 
     /// Main episode `number` of `anime` (LIBR-03 `findEpisode`). Episode 0 files count as

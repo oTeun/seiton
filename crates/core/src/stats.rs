@@ -168,6 +168,32 @@ pub fn format_long_duration(minutes: u64) -> String {
     }
 }
 
+/// The two largest non-zero units, abbreviated: "6 d 15 h", "1 y 3 d", "42 min" (UX.md
+/// D7; [`format_long_duration`] gives the full value).
+pub fn format_short_duration(minutes: u64) -> String {
+    const HOUR: u64 = 60;
+    const DAY: u64 = 24 * HOUR;
+    const YEAR: u64 = 365 * DAY;
+    let parts = [
+        (minutes / YEAR, "y"),
+        (minutes % YEAR / DAY, "d"),
+        (minutes % DAY / HOUR, "h"),
+        (minutes % HOUR, "min"),
+    ];
+    let text: Vec<String> = parts
+        .iter()
+        .skip_while(|(n, _)| *n == 0)
+        .take(2)
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| format!("{n} {unit}"))
+        .collect();
+    if text.is_empty() {
+        "0 min".into()
+    } else {
+        text.join(" ")
+    }
+}
+
 /// "0 B", "512 B", "1.5 KB", "12.3 MB" (binary units).
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -314,6 +340,10 @@ mod tests {
         assert_eq!(format_long_duration(1), "1 minute");
         assert_eq!(format_long_duration(61), "1 hour, 1 minute");
         assert_eq!(format_long_duration(24 * 60 * 2 + 30), "2 days, 30 minutes");
+        assert_eq!(format_short_duration(6 * 1440 + 15 * 60 + 42), "6 d 15 h");
+        assert_eq!(format_short_duration(2 * 1440 + 30), "2 d");
+        assert_eq!(format_short_duration(42), "42 min");
+        assert_eq!(format_short_duration(0), "0 min");
         assert_eq!(
             format_long_duration(365 * 24 * 60 + 24 * 60 + 60),
             "1 year, 1 day, 1 hour"

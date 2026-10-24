@@ -1,9 +1,11 @@
 //! The animated collapsible sidebar (NAV-01).
 
+use std::cell::Cell;
+
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    canvas, div, prelude::FluentBuilder as _, px,
 };
 use seiton_ui::badge::{badge, badge_accent};
 use seiton_ui::icons::{Icon, icon};
@@ -15,6 +17,90 @@ use crate::shell::Shell;
 
 const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 2.0;
+
+/// The row a page's selection sits on, counting Home as 0 and the status children as rows
+/// 2..=6 (the Anime List header between them never holds the selection). `None`: the page
+/// has no row, or (Settings) sits below the flexible gap where the slide can't reach.
+fn sel_row(page: Page) -> Option<f32> {
+    let n = ListGroup::ALL.len() as f32;
+    Some(match page {
+        Page::Home => 0.0,
+        Page::NowPlaying => 1.0,
+        Page::AnimeList(g) => 2.0 + g as usize as f32,
+        Page::Schedule => 2.0 + n,
+        Page::Search => 3.0 + n,
+        Page::Seasons => 4.0 + n,
+        Page::History => 5.0 + n,
+        Page::Statistics => 6.0 + n,
+        Page::Library => 7.0 + n,
+        Page::Torrents => 8.0 + n,
+        _ => return None,
+    })
+}
+
+/// Top of row `row` (fractional while the selection slides) when the status block is
+/// `list_h` tall, so the slide follows the block as it opens or closes.
+fn sel_y(row: f32, list_h: f32) -> f32 {
+    let step = ROW_HEIGHT + ROW_GAP;
+    let n = ListGroup::ALL.len() as f32;
+    let at = |k: f32| {
+        if k < 2.0 {
+            k * step
+        } else if k < 2.0 + n {
+            3.0 * step + (k - 2.0) * step
+        } else {
+            3.0 * step + list_h + ROW_GAP + (k - 2.0 - n) * step
+        }
+    };
+    let lo = row.floor();
+    let t = row - lo;
+    at(lo) + (at(lo + 1.0) - at(lo)) * t
+}
+
+/// Where the sidebar body and its selected row were laid out on the last frame (window
+/// coordinates). [`sel_y`] counts whole logical pixels, but at fractional display scales gpui
+/// rounds each row and gap to device pixels (a 30 px row is 37 px at 125 %, not 37.5), so
+/// lower rows sit a little above their computed spot. The indicator snaps to the measured row.
+#[derive(Default)]
+pub(crate) struct SidebarMeasure {
+    body_top: Cell<Option<f32>>,
+    active: Cell<Option<(Page, f32)>>,
+    /// Extra frames asked for while `page`'s row had no measurement yet.
+    waited: Cell<Option<(Page, u8)>>,
+}
+
+/// At most this many extra frames to measure a newly selected row, so a row that is never
+/// laid out cannot keep the sidebar redrawing (no polling timers).
+const MEASURE_FRAMES: u8 = 3;
+
+impl SidebarMeasure {
+    /// How far `page`'s row really sits from [`sel_y`]'s answer; `None` until it was measured.
+    fn correction(&self, page: Page, row: f32, list_h: f32) -> Option<f32> {
+        let body = self.body_top.get()?;
+        let (measured, top) = self.active.get()?;
+        (measured == page).then(|| top - body - sel_y(row, list_h))
+    }
+
+    /// Whether to ask for one more frame to measure `page`'s row (up to [`MEASURE_FRAMES`]).
+    fn wait_for(&self, page: Page) -> bool {
+        let n = match self.waited.get() {
+            Some((p, n)) if p == page => n,
+            _ => 0,
+        };
+        self.waited.set(Some((page, n.saturating_add(1))));
+        n < MEASURE_FRAMES
+    }
+}
+
+/// A layer that records the top of the element it fills.
+fn record_top(slot: impl Fn(f32) + 'static) -> impl gpui::IntoElement {
+    canvas(
+        move |bounds, _, _| slot(f32::from(bounds.top())),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
 
 /// Full height of the expanded status-children block.
 pub const LIST_CHILDREN_HEIGHT: f32 = ListGroup::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
@@ -28,6 +114,7 @@ fn nav_row(
     glyph: Option<Icon>,
     label: impl Into<SharedString>,
     active: bool,
+    slide: bool,
 ) -> Stateful<Div> {
     let text = theme.text;
     let label: SharedString = label.into();
@@ -46,10 +133,9 @@ fn nav_row(
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })
-        .when(active, |el| {
-            el.bg(theme.selected_bg())
-                .font_weight(gpui::FontWeight::MEDIUM)
-        })
+        // With `slide` the shared indicator draws the selected wash (MOTION.md 4.4).
+        .when(active && !slide, |el| el.bg(theme.selected_bg()))
+        .when(active, |el| el.font_weight(gpui::FontWeight::MEDIUM))
         .when(!active, |el| {
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))
         })
@@ -64,39 +150,138 @@ fn nav_row(
 }
 
 impl Shell {
+    /// Advance the sliding selection (MOTION.md 4.4) towards `page`'s row; true while it
+    /// moves. Called from `Shell::render` like the width and list-height tweens, so its
+    /// frames come from the Shell and the cached sidebar body redraws with them (a frame
+    /// requested from inside the cached body could leave the slide parked between rows).
+    pub(crate) fn tick_sidebar_selection(
+        &mut self,
+        page: Page,
+        list_height: f32,
+        reduced: bool,
+    ) -> bool {
+        let row = sel_row(page)
+            // A status row inside a closed block: nothing to point at.
+            .filter(|_| !(matches!(page, Page::AnimeList(_)) && list_height < ROW_HEIGHT));
+        let Some(row) = row else {
+            self.sidebar_sel = None;
+            return false;
+        };
+        let sel = self
+            .sidebar_sel
+            .get_or_insert_with(|| seiton_ui::motion::Animated::new(row, seiton_ui::motion::BASE));
+        sel.set_target(row, reduced);
+        sel.value(reduced).1
+    }
+
+    /// The selected wash as one element that slides from row to row when the page changes
+    /// (MOTION.md 4.4). `None` when the page has no slidable row: its row draws the wash.
+    fn sidebar_indicator(
+        &self,
+        page: Page,
+        list_height: f32,
+        window: &mut gpui::Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let (at, _) = self.sidebar_sel?.value(cx.reduce_motion());
+        let row = sel_row(page)?;
+        // Snap onto where the row really is; the first frame on a new row has no measurement
+        // yet, so ask for one more (a few at most).
+        let measure = &self.sidebar_measure;
+        let fix = match measure.correction(page, row, list_height) {
+            Some(fix) => {
+                measure.waited.set(None);
+                fix
+            }
+            None => {
+                if measure.wait_for(page) {
+                    window.request_animation_frame();
+                }
+                0.0
+            }
+        };
+        Some(
+            div()
+                .absolute()
+                .left(px(8.0))
+                .right(px(8.0))
+                .top(px(sel_y(at, list_height) + fix))
+                .h(px(ROW_HEIGHT))
+                .rounded(px(8.0))
+                .bg(Theme::of(cx).selected_bg())
+                .into_any_element(),
+        )
+    }
+
     /// The sidebar body at its full fixed width; the caller clips it to the
     /// animated outer width so content slides rather than reflows.
     pub(crate) fn render_sidebar_body(
         &mut self,
         list_height: f32,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
+        let page = self.state.read(cx).page();
+        let indicator = self.sidebar_indicator(page, list_height, window, cx);
+        let slide = indicator.is_some();
         let state = self.state.read(cx);
-        let page = state.page();
         let counts = state.list_counts;
         let queue_len = state.queue_len;
         let torrent_badge = state.torrent.pending_downloads();
         let in_list = matches!(page, Page::AnimeList(_));
         let list_expanded = state.list_expanded;
+        let measure = self.sidebar_measure.clone();
+        // The selected row reports where it was laid out (see [`SidebarMeasure`]).
+        let measured = |el: Stateful<Div>, target: Page| {
+            let measure = measure.clone();
+            el.when(slide && page == target, move |el| {
+                el.relative().child(record_top(move |top| {
+                    measure.active.set(Some((target, top)))
+                }))
+            })
+        };
 
         let simple = |id: &'static str,
                       glyph: Icon,
                       label: &'static str,
                       target: Page,
                       cx: &mut Context<Self>| {
-            nav_row(&theme, id, Some(glyph), label, page == target).on_click(cx.listener(
-                move |this, _, _, cx| this.state.update(cx, |s, cx| s.navigate(target, cx)),
-            ))
+            measured(
+                nav_row(&theme, id, Some(glyph), label, page == target, slide),
+                target,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         };
 
         let list_children = ListGroup::ALL.map(|group| {
             let target = Page::AnimeList(group);
-            nav_row(&theme, group.name(), None, group.name(), page == target)
-                .child(badge(&theme, counts[group as usize].to_string()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.update(cx, |s, cx| s.navigate(target, cx))
-                }))
+            measured(
+                nav_row(
+                    &theme,
+                    group.name(),
+                    None,
+                    group.name(),
+                    page == target,
+                    slide,
+                ),
+                target,
+            )
+            .child({
+                // A count that changed flashes the accent (MOTION.md 4.7).
+                let n = counts[group as usize];
+                let flash = seiton_ui::eased::flash_amount(
+                    ElementId::NamedInteger("count-flash".into(), group as u64),
+                    &n,
+                    window,
+                );
+                badge(&theme, n.to_string()).text_color(seiton_ui::hover::blend(
+                    theme.text_muted,
+                    theme.accent,
+                    flash,
+                ))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         });
 
         let list_header = nav_row(
@@ -104,6 +289,7 @@ impl Shell {
             "nav-anime-list",
             Some(Icon::List),
             "Anime List",
+            false,
             false,
         )
         // The group reads as "current" (bright text) while any status is open.
@@ -128,14 +314,20 @@ impl Shell {
         }));
 
         div()
-            .w(px(layout::SIDEBAR_WIDTH))
+            .w(px(self.state.read(cx).sidebar_width))
             .h_full()
+            .relative()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(ROW_GAP))
             .px(px(8.0))
             .pb(px(8.0))
+            .child({
+                let measure = self.sidebar_measure.clone();
+                record_top(move |top| measure.body_top.set(Some(top)))
+            })
+            .children(indicator)
             .child(simple("nav-home", Icon::Home, "Home", Page::Home, cx))
             .child(simple(
                 "nav-now-playing",
@@ -211,5 +403,193 @@ impl Shell {
                 cx,
             ))
             .into_any_element()
+    }
+
+    /// The icon rail on narrow windows (UX.md N3): one icon per page with its name as a
+    /// tooltip; the list statuses fold into the Anime List icon and badges become dots.
+    pub(crate) fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let state = self.state.read(cx);
+        let page = state.page();
+        let queue_len = state.queue_len;
+        let torrent_badge = state.torrent.pending_downloads();
+        let rail_row = |id: &'static str,
+                        glyph: Icon,
+                        label: &'static str,
+                        target: Page,
+                        active: bool,
+                        dot: bool,
+                        cx: &mut Context<Self>| {
+            let text = theme.text;
+            seiton_ui::focus::control(div().id(id), &theme)
+                .role(gpui::Role::Button)
+                .aria_label(SharedString::from(label))
+                .aria_selected(active)
+                .relative()
+                .size(px(36.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .text_color(if active { text } else { theme.text_muted })
+                .when(active, |el| el.bg(theme.selected_bg()))
+                .when(!active, |el| {
+                    el.hover(move |s| s.bg(wash(0.06)).text_color(text))
+                })
+                .child(icon(glyph))
+                .when(dot, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(7.0))
+                            .right(px(7.0))
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(theme.accent),
+                    )
+                })
+                .tooltip(seiton_ui::dialog::text_tooltip(label))
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
+        };
+        let in_list = matches!(page, Page::AnimeList(_));
+        let list_target = match page {
+            Page::AnimeList(g) => Page::AnimeList(g),
+            _ => Page::AnimeList(ListGroup::Watching),
+        };
+        div()
+            .w(px(layout::RAIL_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(ROW_GAP + 2.0))
+            .pb(px(8.0))
+            .child(rail_row(
+                "rail-home",
+                Icon::Home,
+                "Home",
+                Page::Home,
+                page == Page::Home,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-now-playing",
+                Icon::Play,
+                "Now Playing",
+                Page::NowPlaying,
+                page == Page::NowPlaying,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-list",
+                Icon::List,
+                "Anime List",
+                list_target,
+                in_list,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-schedule",
+                Icon::Calendar,
+                "Schedule",
+                Page::Schedule,
+                page == Page::Schedule,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-search",
+                Icon::Search,
+                "Search",
+                Page::Search,
+                page == Page::Search,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-seasons",
+                Icon::Grid,
+                "Seasons",
+                Page::Seasons,
+                page == Page::Seasons,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-history",
+                Icon::History,
+                "History",
+                Page::History,
+                page == Page::History,
+                queue_len > 0,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-statistics",
+                Icon::Star,
+                "Statistics",
+                Page::Statistics,
+                page == Page::Statistics,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-library",
+                Icon::Folder,
+                "Library",
+                Page::Library,
+                page == Page::Library,
+                false,
+                cx,
+            ))
+            .child(rail_row(
+                "rail-torrents",
+                Icon::Magnet,
+                "Torrents",
+                Page::Torrents,
+                page == Page::Torrents,
+                torrent_badge > 0,
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(rail_row(
+                "rail-settings",
+                Icon::Settings,
+                "Settings",
+                Page::Settings,
+                page == Page::Settings,
+                false,
+                cx,
+            ))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_rows_follow_the_status_block() {
+        let step = ROW_HEIGHT + ROW_GAP;
+        assert_eq!(sel_y(sel_row(Page::Home).unwrap(), 0.0), 0.0);
+        let watching = sel_row(Page::AnimeList(ListGroup::Watching)).unwrap();
+        assert_eq!(sel_y(watching, LIST_CHILDREN_HEIGHT), 3.0 * step);
+        let schedule = sel_row(Page::Schedule).unwrap();
+        // Closed block: Schedule sits right under the Anime List header.
+        assert_eq!(sel_y(schedule, 0.0), 3.0 * step + ROW_GAP);
+        assert_eq!(
+            sel_y(schedule, LIST_CHILDREN_HEIGHT),
+            3.0 * step + LIST_CHILDREN_HEIGHT + ROW_GAP
+        );
+        // Halfway between Home and Now Playing.
+        assert_eq!(sel_y(0.5, 0.0), step / 2.0);
+        assert_eq!(sel_row(Page::Settings), None);
     }
 }

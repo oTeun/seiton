@@ -39,10 +39,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Details", OpenDetails),
             MenuItem::action("Remove from List", RemoveSelected),
         ]),
-        Menu::new("View").items([
-            MenuItem::action("Toggle Sidebar", ToggleSidebar),
-            MenuItem::action("Switch Light/Dark Theme", ToggleAppearance),
-        ]),
+        Menu::new("View").items([MenuItem::action("Toggle Sidebar", ToggleSidebar)]),
         Menu::new("Help").items([MenuItem::action("Seiton Help", OpenHelp)]),
     ]
 }

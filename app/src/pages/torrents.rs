@@ -28,7 +28,7 @@ use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::{search_field, text_input};
 use seiton_ui::menu::{menu_row, menu_separator, popover_card, select_row, select_trigger};
-use seiton_ui::tabs::{tab, tab_bar};
+use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -693,7 +693,7 @@ impl Render for TorrentsPage {
             seiton_ui::scroll::scroll_column(
                 "page-scroll",
                 &self.scroll,
-                div().px(px(24.0)).pb(px(24.0)).child(body),
+                div().px(px(layout::PAGE_GUTTER)).pb(px(24.0)).child(body),
             ),
         )
     }
@@ -923,11 +923,10 @@ impl TorrentsPage {
             let t = &self.state.read(cx).torrent;
             (t.pending_downloads(), t.items.len())
         };
-        // Hug the tabs: the column would stretch the outlined track to full width.
-        let tabs = tab_bar(theme)
-            .self_start()
+        let some = |n: usize| (n > 0).then_some(n);
+        let tabs = underline_bar(theme, "tor-tabs")
             .child(
-                tab(theme, "Feed", current == TorTab::Feed)
+                underline_tab(theme, "tor-tabs", 0, "Feed", None, current == TorTab::Feed)
                     .id("tor-tab-feed")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.ui.tab = TorTab::Feed;
@@ -936,13 +935,12 @@ impl TorrentsPage {
                     })),
             )
             .child(
-                tab(
+                underline_tab(
                     theme,
-                    if pending > 0 {
-                        format!("Downloads ({pending})")
-                    } else {
-                        "Downloads".into()
-                    },
+                    "tor-tabs",
+                    1,
+                    "Downloads",
+                    some(pending),
                     current == TorTab::Downloads,
                 )
                 .id("tor-tab-downloads")
@@ -953,13 +951,12 @@ impl TorrentsPage {
                 })),
             )
             .child(
-                tab(
+                underline_tab(
                     theme,
-                    if queue > 0 {
-                        format!("Auto-downloader ({queue})")
-                    } else {
-                        "Auto-downloader".into()
-                    },
+                    "tor-tabs",
+                    2,
+                    "Auto-downloader",
+                    some(queue),
                     current == TorTab::AutoDownloader,
                 )
                 .id("tor-tab-autodl")
@@ -970,13 +967,20 @@ impl TorrentsPage {
                 })),
             )
             .child(
-                tab(theme, "Archive", current == TorTab::Archive)
-                    .id("tor-tab-archive")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.ui.tab = TorTab::Archive;
-                        this.release_feed_focus(window, cx);
-                        cx.notify();
-                    })),
+                underline_tab(
+                    theme,
+                    "tor-tabs",
+                    3,
+                    "Archive",
+                    None,
+                    current == TorTab::Archive,
+                )
+                .id("tor-tab-archive")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.ui.tab = TorTab::Archive;
+                    this.release_feed_focus(window, cx);
+                    cx.notify();
+                })),
             );
         let body: AnyElement = match current {
             TorTab::Feed => self.feed_tab(theme, window, cx).into_any_element(),
@@ -1036,12 +1040,12 @@ impl TorrentsPage {
                 parts.push("checking for new torrents...".into());
             } else if let Some(at) = feed.fetched_at {
                 parts.push(if feed.from_cache {
-                    format!("cached, checked {}", ago(now - at))
+                    format!("updated {} (saved)", ago(now - at))
                 } else {
-                    format!("checked {}", ago(now - at))
+                    format!("updated {}", ago(now - at))
                 });
             } else {
-                parts.push("not checked yet".into());
+                parts.push("not updated yet".into());
             }
             // The countdown ticks only while the feed is shown, as before.
             if on_feed
@@ -1372,17 +1376,32 @@ impl TorrentsPage {
             )
         };
         let open = self.ui.open.as_deref() == Some(KEY);
-        let (dot, tip) = match (client, &status) {
+        // The dot gets words too (UX.md 4.4): "qBittorrent · not running".
+        let (dot, tip, word) = match (client, &status) {
             (seiton_torrent::ClientKind::External, _) => (
                 ink(0.25),
                 "Torrents open in the default or a custom application.".to_string(),
+                None,
             ),
             (_, Some((true, v, _))) => (
                 theme.success,
                 format!("{}: connected ({v})", client.label()),
+                Some("connected"),
             ),
-            (_, Some((false, e, _))) => (theme.danger, format!("{}: {e}", client.label())),
-            (_, None) => (ink(0.25), format!("{}: checking...", client.label())),
+            (_, Some((false, e, _))) => (
+                theme.danger,
+                format!("{}: {e}", client.label()),
+                Some("not running"),
+            ),
+            (_, None) => (
+                ink(0.25),
+                format!("{}: checking...", client.label()),
+                Some("checking"),
+            ),
+        };
+        let label = match word {
+            Some(w) => SharedString::from(format!("{} \u{b7} {w}", client_short(client))),
+            None => SharedString::new_static(client_short(client)),
         };
         let button = btn_ghost(theme, "")
             .id("tor-dl-btn")
@@ -1394,7 +1413,7 @@ impl TorrentsPage {
                     .items_center()
                     .gap(px(6.0))
                     .child(div().size(px(7.0)).rounded_full().bg(dot))
-                    .child(SharedString::new_static(client_short(client))),
+                    .child(label),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let t = &mut this.ui;
@@ -1814,7 +1833,8 @@ impl TorrentsPage {
                             .min_w_0()
                             .truncate()
                             .tooltip(text_tooltip(tooltip))
-                            .child(r.title.clone()),
+                            // Long names lose their middle, not the episode at the end.
+                            .child(seiton_core::format::truncate_middle(&r.title, 90, 32)),
                     ),
             );
         for &(col, w) in columns {

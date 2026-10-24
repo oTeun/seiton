@@ -1,9 +1,11 @@
 //! The root view: titlebar, animated sidebar, inset content card, status strip.
 
+use std::collections::HashMap;
+
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render, ScrollHandle,
-    SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ListOffset, MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render,
+    ScrollHandle, SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
@@ -27,6 +29,13 @@ pub struct Shell {
     /// Page seen by the last render (`None` before the first, so its load hook runs).
     last_page: Option<Page>,
     pub(crate) scroll: ScrollHandle,
+    /// Bumped on every page change; keys the page's entrance (MOTION.md 3.1).
+    page_epoch: u64,
+    /// Where each page was scrolled when it was left, for Back and Forward (UX.md N3).
+    page_scroll: HashMap<Page, Point<Pixels>>,
+    list_scroll: HashMap<Page, ListOffset>,
+    /// A collection list position to put back once the list is rebuilt for this page.
+    pub(crate) list_restore: Option<(Page, ListOffset)>,
     pub(crate) search: Entity<InputState>,
     pub(crate) titlebar_should_move: bool,
     /// Which select popover is open (by id), if any.
@@ -38,6 +47,10 @@ pub struct Shell {
     pub(crate) selected: Option<AnimeId>,
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) confirm: Option<Confirm>,
+    /// Exit animations of the context menu, confirmations and About (MOTION.md 3.2).
+    pub(crate) menu_fx: seiton_ui::motion::Presence<ContextMenu>,
+    pub(crate) confirm_fx: seiton_ui::motion::Presence<Confirm>,
+    pub(crate) about_fx: seiton_ui::motion::Presence<()>,
     pub(crate) pages: crate::pages::PageState,
     /// The Torrents page, its own view (#126).
     pub(crate) torrents: Entity<crate::pages::torrents::TorrentsPage>,
@@ -45,9 +58,24 @@ pub struct Shell {
     sidebar_body: Option<Entity<ChromeSlot>>,
     /// The sidebar's list height for this frame, read by its [`ChromeSlot`].
     sidebar_list_height: f32,
+    /// The sidebar is the icon rail this frame (narrow window, UX.md N3).
+    pub(crate) sidebar_rail: bool,
+    /// A sidebar resize in progress (G4): where the pointer went down and the width then.
+    sidebar_drag: Option<(f32, f32)>,
+    /// When each surface (Home, a collection) first drew: its cards stagger in only then
+    /// (MOTION.md 4.11).
+    first_paint: HashMap<&'static str, std::time::Instant>,
+    /// The touchpad swipe under way (MOTION.md G1).
+    pub(crate) swipe: Option<crate::swipe::Swipe>,
+    /// The rubber-band selection under way (MOTION.md G5).
+    pub(crate) marquee: Option<crate::pages::Marquee>,
+    /// The sidebar's sliding selection, in rows (MOTION.md 4.4).
+    pub(crate) sidebar_sel: Option<seiton_ui::motion::Animated>,
+    /// Where the sidebar's selected row was really laid out (MOTION.md 4.4).
+    pub(crate) sidebar_measure: std::rc::Rc<crate::sidebar::SidebarMeasure>,
     /// Search box text per page (NAV-05).
     pub(crate) page_texts: crate::searchbox::PageTexts,
-    /// A re-render is scheduled for when the status message expires.
+    /// A re-render is scheduled for when the next toast is due to leave.
     message_timer: bool,
     /// Bumped on every bounds change; only the newest pending save writes (SHELL-02).
     pub(crate) geometry_generation: u64,
@@ -65,12 +93,15 @@ pub struct ContextMenu {
     pub position: Point<Pixels>,
 }
 
+/// Removing more entries than this at once asks first; fewer go at once with Undo.
+pub const REMOVE_CONFIRM_ABOVE: usize = 10;
+
 /// A pending confirmation (UI-12).
 #[derive(Clone, Debug)]
 pub enum Confirm {
+    /// Removing many entries (more than [`REMOVE_CONFIRM_ABOVE`]).
     Remove {
-        anime: AnimeId,
-        title: SharedString,
+        ids: Vec<AnimeId>,
     },
     ClearQueue,
     /// HIST-03 "Keep locally": apply the queue to the local list without sending it.
@@ -92,13 +123,11 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        let (collapsed, expanded) = {
+        let (collapsed, expanded, sidebar_full) = {
             let s = state.read(cx);
-            (s.sidebar_collapsed, s.list_expanded)
+            (s.sidebar_collapsed, s.list_expanded, s.sidebar_width)
         };
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter your list or search AniList")
-        });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this list"));
         // Track focus for notifications (NP-07) and minimize-to-tray (SHELL-08).
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
@@ -163,10 +192,14 @@ impl Shell {
         Self {
             state,
             focus,
-            sidebar_width: Animated::new(sidebar_target(collapsed), RESIZE),
+            sidebar_width: Animated::new(if collapsed { 0.0 } else { sidebar_full }, RESIZE),
             list_height: Animated::new(list_target(expanded), COLLAPSE),
             last_page: None,
             scroll: ScrollHandle::new(),
+            page_epoch: 0,
+            page_scroll: HashMap::new(),
+            list_scroll: HashMap::new(),
+            list_restore: None,
             search,
             titlebar_should_move: false,
             select_open: None,
@@ -175,10 +208,20 @@ impl Shell {
             selected: None,
             menu: None,
             confirm: None,
+            menu_fx: Default::default(),
+            confirm_fx: Default::default(),
+            about_fx: Default::default(),
             pages: crate::pages::PageState::new(window, cx),
             torrents,
             sidebar_body: None,
             sidebar_list_height: 0.0,
+            sidebar_rail: false,
+            sidebar_drag: None,
+            sidebar_sel: None,
+            sidebar_measure: Default::default(),
+            first_paint: HashMap::new(),
+            swipe: None,
+            marquee: None,
             page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,
@@ -265,11 +308,130 @@ impl Render for ChromeSlot {
     }
 }
 
-fn sidebar_target(collapsed: bool) -> f32 {
-    if collapsed {
-        0.0
-    } else {
-        layout::SIDEBAR_WIDTH
+impl Shell {
+    /// Whether `surface` is in its first-load entrance: the first 700 ms after it first drew
+    /// in this session (MOTION.md 4.11). Later visits, filters and sorts swap instantly.
+    pub(crate) fn first_load(&mut self, surface: &'static str) -> bool {
+        self.first_paint
+            .entry(surface)
+            .or_insert_with(std::time::Instant::now)
+            .elapsed()
+            < std::time::Duration::from_millis(700)
+    }
+
+    /// Whether the window is narrow enough for the icon rail (UX.md N3).
+    pub(crate) fn narrow_window(window: &Window) -> bool {
+        window.viewport_size().width < px(layout::RAIL_BELOW_WIDTH)
+    }
+
+    /// The sidebar's width at rest: 0 collapsed, the rail on a narrow window, else the
+    /// width the user gave it.
+    pub(crate) fn sidebar_rest_width(&self, window: &Window, cx: &gpui::App) -> f32 {
+        let s = self.state.read(cx);
+        if s.sidebar_collapsed {
+            0.0
+        } else if Self::narrow_window(window) {
+            layout::RAIL_WIDTH
+        } else {
+            s.sidebar_width
+        }
+    }
+
+    /// The sidebar lists the statuses with their counts, so the Anime List needs no tabs
+    /// (UX.md N1).
+    pub(crate) fn sidebar_shows_statuses(&self, window: &Window, cx: &gpui::App) -> bool {
+        let s = self.state.read(cx);
+        !s.sidebar_collapsed && s.list_expanded && !Self::narrow_window(window)
+    }
+
+    /// The resize handle on the sidebar's right edge (G4): drag to resize, past the snap
+    /// point to close; double-click for the default width.
+    fn sidebar_handle(&self, x: f32, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let line = theme.border_strong;
+        div()
+            .id("sidebar-resize")
+            .absolute()
+            .top(px(layout::TITLEBAR_HEIGHT))
+            .bottom_0()
+            .left(px(x - 3.0))
+            .w(px(6.0))
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .child(
+                div()
+                    .mx_auto()
+                    .w(px(2.0))
+                    .h_full()
+                    .rounded_full()
+                    .when(self.sidebar_drag.is_some(), |el| el.bg(line))
+                    .hover(move |s| s.bg(line)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        this.sidebar_drag = None;
+                        this.state.update(cx, |s, cx| {
+                            s.set_sidebar_width(layout::SIDEBAR_WIDTH, true, cx)
+                        });
+                        return;
+                    }
+                    let w = this.state.read(cx).sidebar_width;
+                    this.sidebar_drag = Some((f32::from(ev.position.x), w));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// While resizing: a cover that follows the pointer anywhere in the window.
+    fn sidebar_drag_cover(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        self.sidebar_drag?;
+        Some(
+            div()
+                .id("sidebar-drag")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    let Some((x0, w0)) = this.sidebar_drag else {
+                        return;
+                    };
+                    let w = w0 + f32::from(ev.position.x) - x0;
+                    let reduced = cx.reduce_motion();
+                    if w < layout::SIDEBAR_SNAP_CLOSED {
+                        // Past the snap point the sidebar shows it will close.
+                        this.sidebar_width.set_target(0.0, reduced);
+                    } else {
+                        let w = crate::state::clamp_sidebar_width(w);
+                        this.sidebar_width = Animated::new(w, RESIZE);
+                        this.state
+                            .update(cx, |s, cx| s.set_sidebar_width(w, false, cx));
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                        let Some((x0, w0)) = this.sidebar_drag.take() else {
+                            return;
+                        };
+                        let w = w0 + f32::from(ev.position.x) - x0;
+                        this.state.update(cx, |s, cx| {
+                            if w < layout::SIDEBAR_SNAP_CLOSED {
+                                // Closing keeps the old width for when it opens again.
+                                s.set_sidebar_width(w0, true, cx);
+                                s.set_sidebar_collapsed(true, cx);
+                            } else {
+                                s.set_sidebar_width(w, true, cx);
+                            }
+                        });
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -288,6 +450,10 @@ impl Render for Shell {
         }
         let frame = Frame::resolve(window);
         let reduced = cx.reduce_motion();
+        // Edited numbers fade their accent out (MOTION.md 4.7).
+        if self.state.read(cx).flashing() {
+            window.request_animation_frame();
+        }
         // Posters are decoded at the display's pixel density; re-decode when it changes.
         let scale = window.scale_factor();
         self.state.update(cx, |s, cx| {
@@ -301,38 +467,43 @@ impl Render for Shell {
             let s = self.state.read(cx);
             (s.sidebar_collapsed, s.list_expanded, s.page())
         };
-        self.sidebar_width
-            .set_target(sidebar_target(collapsed), reduced);
+        let rest = self.sidebar_rest_width(window, cx);
+        self.sidebar_rail = !collapsed && Self::narrow_window(window);
+        if self.sidebar_drag.is_none() {
+            self.sidebar_width.set_target(rest, reduced);
+        }
         self.list_height.set_target(list_target(expanded), reduced);
-        // Re-render when the status message expires so it disappears (NAV-06).
-        let message_left = self
-            .state
-            .read(cx)
-            .message
-            .as_ref()
-            .filter(|m| m.visible())
-            .map(|m| {
-                std::time::Duration::from_secs(crate::state::MESSAGE_SECS)
-                    .saturating_sub(m.at.elapsed())
-            });
-        if let Some(left) = message_left
-            && !self.message_timer
-        {
-            self.message_timer = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(left + std::time::Duration::from_millis(50))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.message_timer = false;
-                    cx.notify();
-                });
-            })
-            .detach();
+        // Toasts (UX.md 4.2): drop the ones that faded out, redraw when the next one is due
+        // to leave, and keep frames coming while one fades.
+        let next_due = self.state.update(cx, |s, _| {
+            s.prune_toasts();
+            s.toasts
+                .iter()
+                .filter(|t| Some(t.id) != s.toast_hovered)
+                .map(|t| t.left())
+                .reduce(f32::min)
+        });
+        match next_due {
+            Some(left) if left <= 0.0 => window.request_animation_frame(),
+            Some(left) if !self.message_timer => {
+                self.message_timer = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs_f32(left + 0.02))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.message_timer = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            _ => {}
         }
         let (sidebar_w, sidebar_moving) = self.sidebar_width.value(reduced);
         let (list_h, list_moving) = self.list_height.value(reduced);
-        if sidebar_moving || list_moving {
+        let sel_moving = self.tick_sidebar_selection(page, list_h, reduced);
+        if sidebar_moving || list_moving || sel_moving {
             window.request_animation_frame();
         }
         self.sidebar_list_height = list_h;
@@ -343,7 +514,13 @@ impl Render for Shell {
                 cx.new(|cx| {
                     ChromeSlot::new(
                         &shell,
-                        |shell, _, cx| shell.render_sidebar_body(shell.sidebar_list_height, cx),
+                        |shell, window, cx| {
+                            if shell.sidebar_rail {
+                                shell.render_sidebar_rail(cx)
+                            } else {
+                                shell.render_sidebar_body(shell.sidebar_list_height, window, cx)
+                            }
+                        },
                         cx,
                     )
                 })
@@ -351,7 +528,23 @@ impl Render for Shell {
             .clone();
         if Some(page) != self.last_page {
             let prev = self.last_page.replace(page);
-            self.scroll.set_offset(point(px(0.0), px(0.0)));
+            self.page_epoch += 1;
+            seiton_ui::scroll::stop_glides(cx);
+            if let Some(prev) = prev {
+                self.page_scroll.insert(prev, self.scroll.offset());
+                if let Some(top) = self.collection_scroll_top(prev) {
+                    self.list_scroll.insert(prev, top);
+                }
+            }
+            let restore = self.state.read(cx).nav_restore;
+            let offset = restore
+                .then(|| self.page_scroll.get(&page).copied())
+                .flatten()
+                .unwrap_or_else(|| point(px(0.0), px(0.0)));
+            self.scroll.set_offset(offset);
+            self.list_restore = restore
+                .then(|| self.list_scroll.get(&page).map(|o| (page, *o)))
+                .flatten();
             self.select_open = None;
             self.dates.close();
             self.menu = None;
@@ -375,11 +568,17 @@ impl Render for Shell {
                 el.child(
                     sidebar_body.cached(
                         gpui::StyleRefinement::default()
-                            .w(px(layout::SIDEBAR_WIDTH))
+                            .w(px(if self.sidebar_rail {
+                                layout::RAIL_WIDTH
+                            } else {
+                                self.state.read(cx).sidebar_width
+                            }))
                             .h_full(),
                     ),
                 )
             });
+        let handle = (!self.sidebar_rail && sidebar_w > 0.0)
+            .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
 
         // The content card is inset from the window edge and floats over glass; frosted, the
         // glass shows through it too (#137).
@@ -391,7 +590,15 @@ impl Render for Shell {
             .border_1()
             .border_color(theme.border)
             .bg(theme.panel())
-            .child(self.render_page(window, cx));
+            .child({
+                let dir = self.state.read(cx).nav_dir;
+                let page = self.render_page(window, cx);
+                seiton_ui::motion::page_enter(
+                    ElementId::NamedInteger("page-enter".into(), self.page_epoch),
+                    div().size_full().child(page),
+                    dir,
+                )
+            });
 
         let main = div()
             .tab_index(2)
@@ -406,7 +613,16 @@ impl Render for Shell {
             .pr(px(8.0))
             .when(collapsed, |el| el.pl(px(8.0)))
             .child(card)
-            .children(self.render_now_playing(cx))
+            // The bar slides up into place when playback is recognized (MOTION.md 4.9).
+            .children(self.render_now_playing(cx).map(|bar| {
+                use gpui::AnimationExt as _;
+                div()
+                    .child(bar)
+                    .with_animation("nowbar-in", seiton_ui::motion::SLOW.animation(), |el, t| {
+                        el.relative().opacity(t).top(px(12.0 * (1.0 - t)))
+                    })
+                    .into_any_element()
+            }))
             .child(crate::status::status_strip(&theme, self.state.read(cx)));
 
         div()
@@ -424,6 +640,9 @@ impl Render for Shell {
             .when(frame.corner_radius() > 0.0, |el| {
                 el.rounded(px(frame.corner_radius())).overflow_hidden()
             })
+            .on_scroll_wheel(cx.listener(|this, ev, window, cx| {
+                this.on_swipe_wheel(ev, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.state.update(cx, |s, cx| s.go_back(cx));
             }))
@@ -434,7 +653,7 @@ impl Render for Shell {
                 this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
             }))
             .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
-                this.search.update(cx, |i, cx| i.focus(window, cx));
+                this.open_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Synchronize, _, cx| {
                 this.state.read(cx).services.sync.synchronize();
@@ -496,13 +715,20 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &RemoveSelected, _, cx| {
-                let Some(id) = this.page_selected(cx) else {
-                    return;
+                // Del removes the selection (or the focused entry) at once with Undo; more
+                // than ten at a time still asks first (UX.md 4.2).
+                let ids: Vec<AnimeId> = {
+                    let s = this.state.read(cx);
+                    this.selected_ids(cx)
+                        .into_iter()
+                        .filter(|id| s.row(*id).is_some())
+                        .collect()
                 };
-                let title = this.state.read(cx).row(id).map(|r| r.title.clone());
-                if let Some(title) = title {
-                    this.confirm = Some(Confirm::Remove { anime: id, title });
+                if ids.len() > REMOVE_CONFIRM_ABOVE {
+                    this.confirm = Some(Confirm::Remove { ids });
                     cx.notify();
+                } else if !ids.is_empty() {
+                    this.state.update(cx, |s, cx| s.remove_many(&ids, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyTitle, _, cx| this.copy_selection(cx)))
@@ -519,10 +745,6 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Score9, _, cx| this.score_selected(9, cx)))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleAppearance, _, cx| {
-                let next = crate::appearance::toggled(Theme::of(cx).appearance);
-                crate::appearance::update(&this.state, cx, |a| a.color_scheme = next);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.state
@@ -565,6 +787,7 @@ impl Render for Shell {
             )
             .child(sidebar)
             .child(main)
+            .children(handle)
             .child(self.render_titlebar(frame, window, cx))
             .children(self.render_menu(window, cx))
             .children(self.render_column_menu(cx))
@@ -575,6 +798,9 @@ impl Render for Shell {
             )
             .children(self.render_palette(window, cx))
             .children(self.render_about(window, cx))
+            .children(self.render_toasts(window, cx))
+            .children(self.render_swipe(&theme, cx))
             .children(Self::render_resize_borders(frame))
+            .children(self.sidebar_drag_cover(cx))
     }
 }

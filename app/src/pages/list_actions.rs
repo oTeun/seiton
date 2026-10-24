@@ -145,6 +145,7 @@ impl AppState {
         let now = Self::now();
         let mut changed = 0;
         let mut error = None;
+        let mut before = Vec::new();
         for &id in ids {
             let Some(row) = self.row(id).cloned() else {
                 continue;
@@ -160,6 +161,8 @@ impl AppState {
             match self.services.store.apply_edit(id, &e, now) {
                 Ok(_) => {
                     self.services.sync.queue_changed(id);
+                    self.drop_undo_of(id);
+                    before.push((id, Some(row.entry.clone())));
                     changed += 1;
                 }
                 Err(err) => error = Some(err.to_string()),
@@ -170,10 +173,11 @@ impl AppState {
         }
         match error {
             Some(e) => self.flash(format!("Could not save: {e}"), true),
-            None => self.flash(
-                format!("Updated {}.", plural(changed, "entry", "entries")),
-                false,
+            None if changed > 0 => self.toast_batch(
+                format!("Updated {}", plural(changed, "entry", "entries")),
+                before,
             ),
+            None => {}
         }
         cx.notify();
     }
@@ -413,7 +417,12 @@ impl Shell {
         id: AnimeId,
         cx: &mut Context<Self>,
     ) -> Div {
-        let sub = |key: &'static str, label: &'static str, to: MenuSub, cx: &mut Context<Self>| {
+        let glyph = |g: Icon| icon(g).size(px(14.0)).text_color(theme.text_muted);
+        let sub = |key: &'static str,
+                   g: Icon,
+                   label: &'static str,
+                   to: MenuSub,
+                   cx: &mut Context<Self>| {
             menu_row(theme, false)
                 .id(key)
                 .justify_between()
@@ -423,7 +432,7 @@ impl Shell {
                         .flex_row()
                         .items_center()
                         .gap(px(10.0))
-                        .child(div().w(px(14.0)))
+                        .child(glyph(g))
                         .child(label),
                 )
                 .child(
@@ -439,7 +448,7 @@ impl Shell {
         let copy = |key: &'static str, label: &'static str, links: bool, cx: &mut Context<Self>| {
             menu_row(theme, false)
                 .id(key)
-                .child(div().w(px(14.0)))
+                .child(glyph(if links { Icon::Link } else { Icon::Copy }))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
@@ -447,11 +456,30 @@ impl Shell {
                 }))
         };
         let has_links = !self.external_links(cx).is_empty();
+        // Links and sharing (N7): every row has its icon, so the labels line up (C7).
         card.child(menu_separator())
-            .child(sub("menu-search-on", "Search on", MenuSub::Search, cx))
+            .child(
+                menu_row(theme, false)
+                    .id("menu-anilist")
+                    .child(glyph(Icon::ArrowRight))
+                    .child("Open on AniList")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        cx.open_url(&id.anilist_url());
+                        cx.notify();
+                    })),
+            )
+            .child(sub(
+                "menu-search-on",
+                Icon::Search,
+                "Search on",
+                MenuSub::Search,
+                cx,
+            ))
             .when(has_links, |el| {
                 el.child(sub(
                     "menu-external",
+                    Icon::Link,
                     "External links",
                     MenuSub::External,
                     cx,

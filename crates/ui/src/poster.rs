@@ -47,8 +47,12 @@ pub fn poster(
             )
             .into_any_element()
     };
+    // The same id in both states, so a poster that arrives while shown fades in.
+    let arrival = (id.clone(), "arrival");
     match source {
-        Some(source) => frame.child(
+        Some(source) => frame.child(crate::eased::fade_on_arrival(
+            arrival,
+            true,
             img(source)
                 .size_full()
                 .object_fit(ObjectFit::Cover)
@@ -63,7 +67,7 @@ pub fn poster(
                         .into_any_element()
                 })
                 .with_fallback(placeholder),
-        ),
-        None => frame.child(placeholder()),
+        )),
+        None => frame.child(crate::eased::fade_on_arrival(arrival, false, placeholder())),
     }
 }

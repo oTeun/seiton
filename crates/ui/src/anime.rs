@@ -3,19 +3,22 @@
 //! returns a styled element; the app attaches the click rules (#104) and fills the slots
 //! (Play pill, checkbox, steppers, row cells) with its own listeners. No app logic here.
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, EmptyView, Hsla,
-    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, EmptyView, Hsla,
+    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas,
+    div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
 };
 use seiton_core::preview::Preview;
 use seiton_core::{AnimeId, ListGroup};
 
 use crate::focus::ring;
 use crate::frost::frosted;
+use crate::hover::blend;
 use crate::icons::{Icon, icon};
 use crate::poster::poster;
 use crate::theme::{Theme, grey, hairline, ink, layout, wash};
@@ -79,12 +82,16 @@ pub struct AnimeCardModel {
     /// The list status shown on the cover's foot.
     pub list: Option<ListGroup>,
     pub progress: Option<ProgressModel>,
-    /// The next episode is on disk: a "New" badge, and the Play pill on hover.
+    /// The next episode is on disk: the Play pill on hover.
     pub new: bool,
+    /// The next episode arrived recently: the "New" badge (UX.md D3).
+    pub fresh: bool,
     /// mpv is playing this anime.
     pub playing: bool,
     /// A change waits in the sync queue (a grey cloud, never a warning).
     pub waiting: bool,
+    /// 0..1: the progress number shows the accent right after an edit (MOTION.md 4.7).
+    pub flash: f32,
     pub state: ItemState,
     /// Cover width; the card is as wide.
     pub width: f32,
@@ -249,8 +256,9 @@ pub fn playing_badge(theme: &Theme) -> Div {
 }
 
 /// LIST-11 progress bar: filled = watched, outlined = in the library, grey = aired (the
-/// same legend as the anime page's episode strip).
-pub fn progress_bar(theme: &Theme, p: &ProgressModel) -> Div {
+/// same legend as the anime page's episode strip). The watched fill eases after an edit
+/// (MOTION.md 4.7); `id` keys it.
+pub fn progress_bar(theme: &Theme, id: impl Into<ElementId>, p: &ProgressModel) -> Div {
     let mut bar = div()
         .flex_1()
         .h(px(5.0))
@@ -282,34 +290,59 @@ pub fn progress_bar(theme: &Theme, p: &ProgressModel) -> Div {
                 .border_color(theme.accent.opacity(0.45)),
         );
     }
-    bar.child(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .h_full()
-            .w(gpui::relative(p.watched.clamp(0.0, 1.0)))
-            .rounded_full()
-            .bg(theme.accent),
-    )
+    bar.child(crate::eased::eased_fill(id, p.watched, theme.accent))
 }
 
 fn item_id(key: &'static str, id: AnimeId) -> ElementId {
     ElementId::NamedInteger(key.into(), id.0 as u64)
 }
 
-/// Attach the lazily built preview to `el`.
-/// Show the hover preview built by `preview` (#110) over `el`.
-pub fn with_preview<E: gpui::StatefulInteractiveElement>(el: E, preview: Option<PreviewFn>) -> E {
-    match preview {
-        Some(build) => el.tooltip(move |_, cx| preview_view(&build, cx)),
-        None => el,
-    }
+/// Show the hover preview built by `preview` (#110) beside `el` (UX.md N5): right of it,
+/// or left when there is no room, aligned to its top; never over it. Moving from one item
+/// to the next while a preview shows opens the next one after a short pause (MOTION.md 4.8).
+pub fn with_preview(el: Stateful<Div>, preview: Option<PreviewFn>) -> Stateful<Div> {
+    let Some(build) = preview else {
+        return el;
+    };
+    // Where `el` was laid out this frame, for the preview to sit beside.
+    let at: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let record = at.clone();
+    let warm = PREVIEW_SEEN.with(|seen| {
+        seen.get()
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(WARM_MS))
+    });
+    el.child(
+        canvas(
+            move |bounds, _, _| record.set(Some(bounds)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+    .tooltip(move |_, cx| preview_view(&build, at.get(), cx))
+    .when(warm, |el| {
+        el.tooltip_show_delay(Duration::from_millis(WARM_DELAY_MS))
+    })
 }
 
-fn preview_view(build: &PreviewFn, cx: &mut App) -> AnyView {
+/// How long after a preview was last drawn the next one opens with the short delay.
+const WARM_MS: u64 = 450;
+/// The short delay: long enough that sweeping the pointer across a grid does not open (and
+/// redraw the window for) a preview on every card it crosses, short enough to feel instant
+/// when you stop on one.
+const WARM_DELAY_MS: u64 = 160;
+/// Gap between an item and its preview.
+const PREVIEW_GAP: f32 = 10.0;
+const PREVIEW_W: f32 = 280.0;
+
+thread_local! {
+    /// When a preview was last drawn (the warm handoff).
+    static PREVIEW_SEEN: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+fn preview_view(build: &PreviewFn, anchor: Option<Bounds<Pixels>>, cx: &mut App) -> AnyView {
     match build(cx) {
-        Some(p) => cx.new(|_| AnimePreview(p)).into(),
+        Some(p) => cx.new(|_| AnimePreview(p, anchor)).into(),
         None => cx.new(|_| EmptyView).into(),
     }
 }
@@ -363,7 +396,14 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                         )
                     })
                     .child(div().flex_1())
-                    .when_some(label, |el, l| el.child(div().flex_none().child(l)))
+                    .when_some(label, |el, l| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_color(blend(grey(255), theme.accent, m.flash))
+                                .child(l),
+                        )
+                    })
                     .when_some(slots.steps, |el, steps| {
                         el.child(
                             div()
@@ -378,10 +418,14 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                     }),
             )
             .when_some(m.progress.as_ref(), |el, p| {
-                el.child(div().flex().flex_row().child(progress_bar(theme, p)))
+                el.child(div().flex().flex_row().child(progress_bar(
+                    theme,
+                    item_id("card-progress", m.id),
+                    p,
+                )))
             })
     });
-    let new_badge = (m.new && !m.playing).then(|| {
+    let new_badge = (m.fresh && !m.playing).then(|| {
         div()
             .absolute()
             .top(px(7.0))
@@ -422,6 +466,8 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
         .children(new_badge)
         .children(play)
         .children(check)
+        // Selected: the check (shown while selecting), an accent hairline and a light wash;
+        // never a fill the title has to fight (UX.md R2).
         .when(m.state.selected, |el| {
             el.child(
                 div()
@@ -430,14 +476,28 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                     .left_0()
                     .size_full()
                     .rounded(px((w * 0.06).clamp(4.0, 10.0)))
-                    .border_2()
-                    .border_color(theme.accent),
+                    .border_1()
+                    .border_color(theme.accent)
+                    .bg(theme.accent.opacity(0.14)),
             )
         });
-    let focus = ring(theme, false);
+    let radius = (w * 0.06).clamp(4.0, 10.0);
+    // Keyboard focus: a 2 px accent outline 2 px outside the cover (the cover clips).
+    let focus = m.state.focused.then(|| {
+        div()
+            .absolute()
+            .top(px(-4.0))
+            .left(px(-4.0))
+            .w(px(w + 8.0))
+            .h(px(w / crate::poster::ASPECT + 8.0))
+            .rounded(px(radius + 4.0))
+            .border_2()
+            .border_color(theme.focus_ring())
+    });
     let card = div()
         .id(item_id(m.key, m.id))
         .group(group)
+        .relative()
         .w(px(w))
         .flex_none()
         .flex()
@@ -445,7 +505,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
         .gap(px(7.0))
         .rounded(px(10.0))
         .cursor_pointer()
-        .when(m.state.focused, |el| el.shadow(focus))
+        .children(focus)
         .child(cover)
         .child(
             div()
@@ -714,10 +774,11 @@ pub fn anime_details(
 }
 
 /// The hover preview of an anime (#110): title, alternative title and labelled rows.
-pub struct AnimePreview(pub Preview);
+pub struct AnimePreview(pub Preview, pub Option<Bounds<Pixels>>);
 
 impl Render for AnimePreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        PREVIEW_SEEN.with(|seen| seen.set(Some(Instant::now())));
         let theme = Theme::of(cx);
         let p = &self.0;
         let mut rows = div().flex().flex_col().gap(px(3.0));
@@ -744,7 +805,7 @@ impl Render for AnimePreview {
             );
         }
         let card = div()
-            .w(px(280.0))
+            .w(px(PREVIEW_W))
             .p(px(12.0))
             .flex()
             .flex_col()
@@ -772,7 +833,25 @@ impl Render for AnimePreview {
                 )
             })
             .child(rows);
-        frosted(layout::CARD_RADIUS, card)
+        let card = crate::motion::fade_base(
+            "anime-preview-in",
+            div().child(frosted(layout::CARD_RADIUS, card)),
+        );
+        let Some(item) = self.1 else {
+            return card.into_any_element();
+        };
+        // Beside the item, aligned to its top; flipped left when the right has no room.
+        let right = item.right() + px(PREVIEW_GAP);
+        let x = if right + px(PREVIEW_W) > window.viewport_size().width {
+            item.left() - px(PREVIEW_GAP + PREVIEW_W)
+        } else {
+            right
+        };
+        anchored()
+            .position(point(x, item.top()))
+            .snap_to_window_with_margin(px(8.0))
+            .child(card)
+            .into_any_element()
     }
 }
 

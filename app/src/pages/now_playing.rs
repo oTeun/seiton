@@ -139,7 +139,8 @@ impl Shell {
         let detection = state.settings.recognition.detection_enabled;
 
         if p.recognized.is_none() && !p.unrecognized {
-            return nothing_playing(&theme, p.connected, detection).into_any_element();
+            let next = self.continue_card(&theme, cx);
+            return nothing_playing(&theme, p.connected, detection, next).into_any_element();
         }
         let hero = match p.recognized.clone() {
             Some(r) => self.np_hero(&theme, &p, &r, cx),
@@ -819,8 +820,103 @@ impl Shell {
     }
 }
 
-/// The empty page: what to do, and whether mpv is open.
-fn nothing_playing(theme: &Theme, connected: bool, detection: bool) -> Div {
+impl Shell {
+    /// Idle Now Playing is not a dead end (UX.md N6): the episode Home would offer next,
+    /// preferring one already on disk.
+    fn continue_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (anime, next, on_disk) = {
+            let state = self.state.read(cx);
+            let mut rows: Vec<_> = state
+                .rows_in(seiton_core::ListGroup::Watching)
+                .cloned()
+                .collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(r.entry.updated_at));
+            let pick = |r: &Arc<crate::state::Row>| {
+                let total = r.anime.total_episodes();
+                let next = seiton_library::next_episode_number(Some(&r.entry), total);
+                let unfinished = total.is_none_or(|t| r.entry.progress < t);
+                let on_disk = state.available_episodes(r.anime.id).contains(&next);
+                unfinished.then_some((r.anime.clone(), next, on_disk))
+            };
+            let mut candidates = rows.iter().filter_map(pick);
+            let all: Vec<_> = candidates.by_ref().take(20).collect();
+            all.iter()
+                .find(|(_, _, on_disk)| *on_disk)
+                .or(all.first())
+                .cloned()?
+        };
+        let id = anime.id;
+        let title = self.state.read(cx).title_of(&anime);
+        let cover = crate::posters::poster_for(&self.state, &anime, cx);
+        let button = if on_disk {
+            btn_primary(theme, format!("Play episode {next}"))
+                .id("np-continue-play")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.play_next(id, cx));
+                }))
+        } else {
+            btn_ghost(theme, "Open anime page")
+                .id("np-continue-open")
+                .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
+        };
+        Some(
+            div()
+                .w(px(420.0))
+                .max_w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(layout::SPACE_LG))
+                .p(px(layout::SPACE_MD))
+                .rounded(px(layout::CARD_RADIUS))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface_card)
+                .child(poster(theme, "np-continue-poster", cover, 64.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(layout::SPACE_XS))
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_TINY))
+                                .text_color(theme.text_faint)
+                                .child("CONTINUE"),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(ui_size(layout::TEXT_TITLE))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_muted)
+                                .child(if on_disk {
+                                    format!("Next: ep {next} \u{b7} on disk")
+                                } else {
+                                    format!("Next: ep {next}")
+                                }),
+                        )
+                        .child(div().pt(px(layout::SPACE_XS)).flex().child(button)),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// The empty page: what to do, whether mpv is open, and what to watch next.
+fn nothing_playing(
+    theme: &Theme,
+    connected: bool,
+    detection: bool,
+    next: Option<AnyElement>,
+) -> Div {
     // Only say something when the user can act on it.
     let hint = if !detection {
         "Detection is turned off in Settings > Recognition."
@@ -845,6 +941,7 @@ fn nothing_playing(theme: &Theme, connected: bool, detection: bool) -> Div {
                 .flex_none()
                 .pb(px(12.0)),
         )
+        .children(next.map(|card| div().pb(px(layout::SPACE_LG)).child(card)))
         .child(
             div()
                 .flex()

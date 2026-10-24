@@ -18,6 +18,8 @@ use seiton_ui::badge::notice_chip;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::Icon;
 use seiton_ui::menu::tracked_upper;
+use seiton_ui::notice::{Severity, notice};
+use seiton_ui::page::page_header;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
@@ -155,6 +157,8 @@ pub struct SearchState {
     pub all_airing_week: Option<i32>,
     pub all_airing: Vec<seiton_anilist::AiringEntry>,
     pub all_airing_busy: bool,
+    /// Why the schedule or All airing could not load; the page says so (UX.md C4).
+    pub schedule_error: Option<String>,
     /// Schedule statuses switched off: Watching, Planning, Rewatching (AIR-01).
     pub schedule_hidden: [bool; 3],
     generation: u64,
@@ -224,6 +228,13 @@ impl Shell {
     }
 
     pub(crate) fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, _| {
+            let before = s.session.recent_searches.clone();
+            crate::searchbox::remember_search(&mut s.session.recent_searches, &text);
+            if s.session.recent_searches != before {
+                s.save_session();
+            }
+        });
         self.set_search_text(text, cx);
         let criteria = has_criteria(&self.search_query(cx));
         let st = &mut self.pages.search;
@@ -366,7 +377,10 @@ impl Shell {
         let query = st.query.clone();
         let blank = source.is_none() && !busy && !error;
         let sub = if blank {
-            "Type a title in the search box, or pick a filter".to_string()
+            "Type a title below, or pick a filter".to_string()
+        } else if error && shown == 0 {
+            // The notice says what failed; "0 results" would read as "nothing exists" (C4).
+            "Search didn't finish".to_string()
         } else if busy {
             format!("Searching... \u{b7} {}", sort_caption(sort))
         } else {
@@ -421,45 +435,17 @@ impl Shell {
                 None => None,
             }
         };
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_end()
-            .justify_between()
-            .gap(px(20.0))
-            .px(px(PAGE_X))
-            .pt(px(30.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_TINY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_faint)
-                            .child(tracked_upper(eyebrow(local_only, q.has_text()))),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .truncate()
-                            .child(heading(&q)),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .text_color(theme.text_muted)
-                            .child(sub),
-                    ),
-            )
-            .children(source_label)
-            .into_any_element()
+        // The query box sits under the heading (UX.md N4); Ctrl+F focuses it.
+        let field = self.page_filter_field(theme, 480.0, cx);
+        let mut header = page_header(heading(&q))
+            .eyebrow(tracked_upper(eyebrow(local_only, q.has_text())))
+            .subtitle(sub)
+            .tabs(field)
+            .bottom(layout::SPACE_MD);
+        if let Some(label) = source_label {
+            header = header.action(label);
+        }
+        header.into_any_element()
     }
 
     /// A real error: red, with a way to try again (SRCH-06).
@@ -484,14 +470,18 @@ impl Shell {
             });
         };
         Some(
-            notice_chip(theme, false, e)
-                .child(div().flex_1())
-                .child(
-                    btn_ghost(theme, "Try again")
-                        .id("search-retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.search_filters_changed(cx))),
-                )
-                .into_any_element(),
+            notice(
+                theme,
+                Severity::Error,
+                "Couldn't search AniList",
+                Some(e.into()),
+            )
+            .child(
+                btn_ghost(theme, "Try again")
+                    .id("search-retry")
+                    .on_click(cx.listener(|this, _, _, cx| this.search_filters_changed(cx))),
+            )
+            .into_any_element(),
         )
     }
 
@@ -513,13 +503,40 @@ impl Shell {
                 chrono::Datelike::month(&today),
             );
             let (py, ps) = previous_season(y, s);
+            let recent = self.state.read(cx).session.recent_searches.clone();
+            let recent_row = (!recent.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(6.0))
+                    .pt(px(8.0))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .child("Recent"),
+                    )
+                    .children(recent.into_iter().enumerate().map(|(i, q)| {
+                        btn_ghost(theme, q.clone())
+                            .id(gpui::ElementId::NamedInteger(
+                                "search-recent".into(),
+                                i as u64,
+                            ))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.search_for(q.clone(), false, window, cx);
+                            }))
+                    }))
+            });
             return Some(
                 empty_state(
                     theme,
                     Icon::Search,
                     "Search AniList",
-                    "Type a title in the search box, or browse a season. Results you have seen \
-                     keep working offline.",
+                    "Type a title above, or browse a season. Results you have seen keep \
+                     working offline.",
                 )
                 .child(
                     div()
@@ -542,7 +559,17 @@ impl Shell {
                                 })),
                         ),
                 )
+                .children(recent_row)
                 .into_any_element(),
+            );
+        }
+        if st.busy && total == 0 {
+            // The shape of what is coming instead of a spinner (MOTION.md 4.6).
+            return Some(
+                div()
+                    .px(px(PAGE_X))
+                    .child(super::card_skeleton(theme, "search-skeleton"))
+                    .into_any_element(),
             );
         }
         if st.busy || st.error.is_some() {

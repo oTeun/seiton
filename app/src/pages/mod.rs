@@ -26,6 +26,7 @@ pub(crate) mod torrents;
 mod torrents_filters;
 
 pub(crate) use anime_item::{Collection, Step};
+pub(crate) use collection::marquee::Marquee;
 
 use std::collections::HashSet;
 
@@ -37,10 +38,11 @@ use gpui::{
 use gpui_base::input::InputState;
 use seiton_core::{AnimeId, ListGroup};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
-use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
+use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::page::page_header;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -68,6 +70,8 @@ pub struct PageState {
     pub library_settings: settings::LibraryForm,
     /// Settings > Appearance font picker (UI-18).
     pub fonts: settings::FontPicker,
+    /// Settings > Appearance colour picker (UI-17).
+    pub colors: settings::ColorPicker,
     /// Settings > Shortcuts recording state (UI-21).
     pub shortcuts: settings::ShortcutsState,
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
@@ -85,6 +89,10 @@ pub struct PageState {
     pub tag_input: Entity<InputState>,
     /// Off-list anime being read for `AppState::off_list` (#125).
     pub anime_loading: HashSet<AnimeId>,
+    /// Home's Continue watching shelf, for its arrows.
+    pub home_shelf: gpui::ScrollHandle,
+    /// Ctrl+wheel / pinch travel not yet turned into a card size step (MOTION.md G2).
+    pub zoom_travel: f32,
     /// First run: "Continue without" was picked for the AniList step (#155). Not kept, so a
     /// restart before the flow is finished asks again.
     pub onboarding_skipped_account: bool,
@@ -104,6 +112,7 @@ impl PageState {
             play: Default::default(),
             library_settings: settings::LibraryForm::new(window, cx),
             fonts: Default::default(),
+            colors: Default::default(),
             shortcuts: Default::default(),
             history_remove: None,
             tor_settings: settings::TorSettingsForm::new(window, cx),
@@ -112,6 +121,8 @@ impl PageState {
             views: Default::default(),
             tag_input: collection::tag_field(window, cx),
             anime_loading: HashSet::new(),
+            home_shelf: gpui::ScrollHandle::new(),
+            zoom_travel: 0.0,
             onboarding_skipped_account: false,
         }
     }
@@ -176,6 +187,45 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
         )
 }
 
+/// Twelve card shapes that pulse while a grid loads (MOTION.md 4.6).
+pub(crate) fn card_skeleton(theme: &Theme, id: &'static str) -> gpui::AnyElement {
+    use gpui::AnimationExt as _;
+    let bar = |w: f32| div().w(px(w)).h(px(10.0)).rounded(px(4.0)).bg(ink(0.06));
+    let w = seiton_ui::anime::CARD_W;
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_x(px(26.0))
+        .gap_y(px(32.0))
+        .children((0..12).map(|_| {
+            div()
+                .w(px(w))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(w))
+                        .h(px(w * 1.5))
+                        .rounded(px(9.0))
+                        .bg(ink(0.06))
+                        .border_1()
+                        .border_color(theme.border),
+                )
+                .child(bar(w * 0.85))
+                .child(bar(w * 0.55))
+        }))
+        .with_animation(
+            id,
+            gpui::Animation::new(std::time::Duration::from_millis(1600))
+                .repeat()
+                .with_easing(gpui::pulsating_between(0.5, 1.0)),
+            |el, t| el.opacity(t),
+        )
+        .into_any_element()
+}
+
 /// A spinner with a muted label, for pages and sections waiting on the network.
 pub(crate) fn loading_row(theme: &Theme, id: &'static str, label: &str) -> Div {
     div()
@@ -213,36 +263,17 @@ pub(crate) fn progress_bar(theme: &Theme, progress: u32, total: Option<u32>) -> 
 
 /// A page's title and subtitle above its body (the pages without their own header).
 pub(crate) fn page_frame(
-    theme: &Theme,
+    _theme: &Theme,
     title: &'static str,
     subtitle: impl Into<SharedString>,
     body: impl gpui::IntoElement,
 ) -> Div {
-    let header = div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .px(px(24.0))
-        .pt(px(20.0))
-        .pb(px(12.0))
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .text_color(theme.text_muted)
-                .child(subtitle.into()),
-        );
+    let subtitle: SharedString = subtitle.into();
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(header)
+        .child(page_header(title).subtitle(subtitle))
         .child(div().flex_1().min_h_0().child(body))
 }
 
@@ -327,13 +358,13 @@ impl Shell {
             seiton_ui::scroll::scroll_column(
                 "page-scroll",
                 &self.scroll,
-                div().px(px(24.0)).pb(px(24.0)).child(body),
+                div().px(px(layout::PAGE_GUTTER)).pb(px(24.0)).child(body),
             )
             .into_any_element()
         } else {
             div()
                 .size_full()
-                .px(px(24.0))
+                .px(px(layout::PAGE_GUTTER))
                 .pb(px(8.0))
                 .child(body)
                 .into_any_element()
@@ -563,13 +594,17 @@ impl Shell {
 
     /// The anime context menu (MEDIA-01/02/03).
     pub(crate) fn render_menu(
-        &self,
-        _window: &Window,
+        &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let menu = self.menu.clone()?;
+        let (shown, moving) = self.menu_fx.sync(self.menu.as_ref(), cx.reduce_motion());
+        if moving {
+            window.request_animation_frame();
+        }
+        let (menu, phase) = shown?;
         if let Some(el) = self.list_menu_override(&menu, cx) {
-            return Some(el);
+            return (!phase.is_closing()).then_some(el);
         }
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
@@ -577,6 +612,7 @@ impl Shell {
         let anime = self.find_anime(menu.anime, cx);
         let in_list = row.is_some();
         let id = menu.anime;
+        let unrecognized = state.now.unrecognized.is_some();
 
         let item = |key: &'static str, glyph: Option<Icon>, label: SharedString| {
             menu_row(&theme, false)
@@ -595,7 +631,10 @@ impl Shell {
             item("details", Some(Icon::Info), "Details".into())
                 .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
         );
+        // Primary (N7): open, play, mark the next episode.
         if in_list {
+            // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).
+            card = self.play_menu_items(&theme, card, id, cx);
             card = card
                 .child(
                     item("inc", Some(Icon::Plus), "Watched next episode".into()).on_click(
@@ -627,13 +666,22 @@ impl Shell {
         };
         for &group in groups {
             let anime = anime.clone();
+            // The current status carries a check, not a hover-like wash (N7).
+            let is_current = current == Some(group);
             card = card.child(
-                menu_row(&theme, current == Some(group))
+                menu_row(&theme, false)
                     .id(ElementId::from(SharedString::from(format!(
                         "menu-group-{}",
                         group.name()
                     ))))
-                    .child(div().w(px(14.0)))
+                    .child(if is_current {
+                        icon(Icon::Check)
+                            .size(px(14.0))
+                            .text_color(theme.accent)
+                            .into_any_element()
+                    } else {
+                        div().w(px(14.0)).flex_none().into_any_element()
+                    })
                     .child(group.name())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -648,12 +696,8 @@ impl Shell {
             );
         }
         // LIBR-04 / MEDIA-01 / MEDIA-04: playback entries.
-        let unrecognized = state.now.unrecognized.is_some();
+        // Files and playback, then torrents.
         card = card.child(menu_separator());
-        if in_list {
-            // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).
-            card = self.play_menu_items(&theme, card, id, cx);
-        }
         card = card.child(
             item("open-folder", Some(Icon::Folder), "Open folder".into()).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -686,15 +730,6 @@ impl Shell {
                 })),
             );
         }
-        card = card.child(
-            item("anilist", Some(Icon::ArrowRight), "Open on AniList".into()).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    cx.open_url(&id.anilist_url());
-                    cx.notify();
-                }),
-            ),
-        );
         // TOR 9.7: per-anime "Find torrents" drawer.
         card = card.child(
             item(
@@ -708,18 +743,13 @@ impl Shell {
             })),
         );
         card = self.menu_extra_rows(card, &theme, id, cx);
-        if let Some(r) = row {
-            let title = r.title.clone();
-            card = card.child(
-                item("remove", Some(Icon::Trash), "Remove from list...".into())
+        if row.is_some() {
+            card = card.child(menu_separator()).child(
+                item("remove", Some(Icon::Trash), "Remove from list".into())
                     .text_color(theme.danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
-                        this.confirm = Some(Confirm::Remove {
-                            anime: id,
-                            title: title.clone(),
-                        });
-                        cx.notify();
+                        this.state.update(cx, |s, cx| s.remove(id, cx));
                     })),
             );
         }
@@ -736,9 +766,10 @@ impl Shell {
                                 this.menu = None;
                                 cx.notify();
                             }))
-                            .child(seiton_ui::motion::menu_in(
+                            .child(seiton_ui::motion::overlay(
                                 "anime-menu-in",
                                 div().child(frosted(layout::CARD_RADIUS, card)),
+                                phase,
                             )),
                     ),
             )
@@ -756,12 +787,18 @@ impl Shell {
         if let Some(el) = self.render_batch_dialog(window, cx) {
             return Some(el);
         }
-        let confirm = self.confirm.clone()?;
+        let (shown, moving) = self
+            .confirm_fx
+            .sync(self.confirm.as_ref(), cx.reduce_motion());
+        if moving {
+            window.request_animation_frame();
+        }
+        let (confirm, phase) = shown?;
         let theme = Theme::of(cx).clone();
         let (title, body, action): (SharedString, SharedString, SharedString) = match &confirm {
-            Confirm::Remove { title, .. } => (
-                "Remove from list?".into(),
-                format!("{title} will be removed from your AniList list.").into(),
+            Confirm::Remove { ids } => (
+                format!("Remove {} anime from your list?", ids.len()).into(),
+                "They are removed from your AniList list too. Undo brings them back.".into(),
                 "Remove".into(),
             ),
             Confirm::ClearQueue => (
@@ -837,14 +874,19 @@ impl Shell {
                             },
                         ))),
                 );
-        Some(modal("confirm", window.viewport_size(), div().child(card)))
+        Some(seiton_ui::dialog::modal_phase(
+            "confirm",
+            window.viewport_size(),
+            div().child(card),
+            phase,
+        ))
     }
 
     fn run_confirm(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match confirm {
             Confirm::ResetSettings { page, tab } => self.reset_settings_page(page, tab, window, cx),
-            Confirm::Remove { anime, .. } => {
-                self.state.update(cx, |s, cx| s.remove(anime, cx));
+            Confirm::Remove { ids } => {
+                self.state.update(cx, |s, cx| s.remove_many(&ids, cx));
             }
             Confirm::ClearQueue => self.state.update(cx, |s, cx| {
                 if s.services

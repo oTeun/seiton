@@ -13,8 +13,10 @@ use seiton_sync::Connectivity;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_separator, popover_card, select_row};
+use seiton_ui::notice::{Severity, notice};
+use seiton_ui::page::page_header;
 use seiton_ui::poster::poster;
-use seiton_ui::tabs::{tab, tab_bar};
+use seiton_ui::tabs::{segment, segment_track};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
@@ -254,17 +256,17 @@ impl Shell {
     pub(crate) fn refresh_schedule(&mut self, force: bool, cx: &mut Context<Self>) {
         let sync = self.state.read(cx).services.sync.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move { sync.refresh_schedule(force).await });
+        self.pages.search.schedule_error = None;
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(e)) = task.await
-                && !e.is_offline()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.state.update(cx, |s, cx| {
-                        s.flash(format!("Could not load the schedule: {e}"), true);
-                        cx.notify();
-                    })
-                });
-            }
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.pages.search.schedule_error = match result {
+                    Ok(Err(e)) if !e.is_offline() => Some(e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                    _ => None,
+                };
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -279,6 +281,7 @@ impl Shell {
         let bounds = week_bounds(now, offset);
         let sync = self.state.read(cx).services.sync.clone();
         self.pages.search.all_airing_busy = true;
+        self.pages.search.schedule_error = None;
         let task =
             gpui_tokio::Tokio::spawn(
                 cx,
@@ -295,9 +298,7 @@ impl Shell {
                         st.all_airing_week = Some(offset);
                     }
                     // Offline is a normal state: the page falls back to the list.
-                    Ok(Err(e)) if !e.is_offline() => this.state.update(cx, |s, _| {
-                        s.flash(format!("Could not load airing anime: {e}"), true)
-                    }),
+                    Ok(Err(e)) if !e.is_offline() => st.schedule_error = Some(e.to_string()),
                     _ => {}
                 }
                 cx.notify();
@@ -406,57 +407,81 @@ impl Shell {
         up_next.truncate(3);
         let covers = window.viewport_size().width >= px(COVERS_MIN_WIDTH);
 
+        let header = self.schedule_header(theme, now, &slots, up_next.first(), loading, all, cx);
         let mut page = div()
             .flex()
             .flex_col()
             .gap(px(28.0))
-            .px(px(36.0))
-            .pt(px(28.0))
-            .pb(px(36.0))
-            .child(self.schedule_header(theme, now, &slots, up_next.first(), loading, all, cx));
+            .px(px(layout::PAGE_GUTTER))
+            .pb(px(36.0));
         if show_all && offline {
             page = page.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(layout::PANEL_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(wash(0.03))
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .child(
-                        icon(Icon::Offline)
-                            .size(px(14.0))
-                            .text_color(theme.text_faint),
-                    )
-                    .child(div().flex_1().min_w(px(0.0)).child(
-                        "All airing needs a connection. Showing the shows on your list from the \
-                         saved schedule.",
-                    ))
-                    .child(
-                        btn_ghost(theme, "Show my list")
-                            .id("schedule-my-list")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.search.show_all_airing = false;
-                                cx.notify();
-                            })),
-                    ),
+                notice(
+                    theme,
+                    Severity::Info,
+                    "All airing needs a connection",
+                    Some("Showing the shows on your list from the saved schedule.".into()),
+                )
+                .child(
+                    btn_ghost(theme, "Show my list")
+                        .id("schedule-my-list")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pages.search.show_all_airing = false;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        // A failed update never reads as an empty week: the saved schedule stays (C4).
+        let error = self.pages.search.schedule_error.clone();
+        if let Some(e) = &error {
+            let what = if all { "airing anime" } else { "the schedule" };
+            let detail = match self.state.read(cx).airing_fetched_at {
+                Some(f) if !all => format!(
+                    "Showing the schedule from {}. {e}",
+                    seiton_core::format::format_relative_time(f, now, "earlier")
+                ),
+                _ => e.clone(),
+            };
+            page = page.child(
+                notice(
+                    theme,
+                    Severity::Error,
+                    format!("Couldn't download {what}"),
+                    Some(detail.into()),
+                )
+                .child(
+                    btn_ghost(theme, "Try again")
+                        .id("schedule-retry")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if all {
+                                this.pages.search.all_airing_week = None;
+                                this.load_all_airing(cx);
+                            } else {
+                                this.refresh_schedule(true, cx);
+                            }
+                            cx.notify();
+                        })),
+                ),
             );
         }
         if !up_next.is_empty() {
             page = page.child(self.up_next(theme, now, &up_next, covers, cx));
         }
-        if !loading && slots.is_empty() {
+        if !loading && slots.is_empty() && error.is_none() {
             page = page.child(self.empty_week(theme, all, cx));
+        } else if !loading && slots.is_empty() {
+            // The notice above explains; no "Nothing airing" under it.
         } else {
             page = page
                 .child(self.week_columns(theme, now, &bounds, &slots, loading, all, covers, cx));
         }
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .child(header)
+            .child(page);
         seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, page).into_any_element()
     }
 
@@ -507,29 +532,17 @@ impl Shell {
             }
         }
 
-        let title = div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(week_name(offset)),
-            )
-            .child(self.week_picker(theme, range, bounds[0], cx))
-            .child(dotted(theme, summary));
-
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_end()
-            .gap(px(16.0))
-            .child(title)
-            .child(self.schedule_tools(theme, now, all, cx))
+        // The title is the week (a date picker); the eyebrow names it (C1).
+        let picker = self.week_picker(theme, range, bounds[0], cx);
+        let tools = self.schedule_tools(theme, now, all, cx);
+        div().child(
+            page_header("Schedule")
+                .eyebrow(week_name(offset))
+                .title_slot(picker)
+                .action(tools)
+                .subtitle(dotted(theme, summary))
+                .bottom(0.0),
+        )
     }
 
     /// Week navigation, My list / All airing, the status filter and the refresh stamp.
@@ -582,9 +595,9 @@ impl Shell {
                     })),
             );
 
-        let mode = tab_bar(theme)
+        let mode = segment_track(theme, "schedule-mode")
             .child(
-                tab(theme, "My list", !show_all)
+                segment(theme, "schedule-mode", 0, "My list", !show_all)
                     .id("schedule-mine")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.search.show_all_airing = false;
@@ -592,7 +605,7 @@ impl Shell {
                     })),
             )
             .child(
-                tab(theme, "All airing", show_all)
+                segment(theme, "schedule-mode", 1, "All airing", show_all)
                     .id("schedule-all")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.search.show_all_airing = true;
@@ -608,12 +621,10 @@ impl Shell {
         } else if busy {
             "Updating…".to_string()
         } else {
-            fetched.map_or("Not updated yet".to_string(), |f| {
-                format!(
-                    "Updated {}",
-                    seiton_core::format::format_relative_time(f, now, "never")
-                )
-            })
+            format!(
+                "{} \u{b7} Refresh",
+                seiton_core::format::freshness(fetched, now)
+            )
         };
         let stamp = div()
             .id("schedule-refresh")
@@ -655,6 +666,7 @@ impl Shell {
             .flex_wrap()
             .items_center()
             .gap(px(12.0))
+            .child(self.page_filter_field(theme, 200.0, cx))
             .child(nav)
             .child(mode)
             .when(!all, |el| el.child(self.status_filter(theme, cx)))

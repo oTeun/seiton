@@ -46,6 +46,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
+      # Fetched here so Claude can Read and Grep them. Piping gh output through grep/sed/awk or
+      # redirecting it to a file needs a permission prompt nobody can answer, so those calls fail.
+      - name: Fetch PR
+        run: |
+          gh pr diff "$PR" --repo "$REPO" > "$RUNNER_TEMP/pr.diff"
+          gh pr view "$PR" --repo "$REPO" \
+            --json title,body,author,baseRefName,headRefOid,files,commits \
+            > "$RUNNER_TEMP/pr.json"
+          gh api --paginate "repos/$REPO/pulls/$PR/reviews" > "$RUNNER_TEMP/reviews.json"
+          gh api --paginate "repos/$REPO/pulls/$PR/comments" > "$RUNNER_TEMP/review-comments.json"
+
       # The review method is the pr-review skill in .claude/skills/pr-review (loaded from the
       # checkout). This prompt only adds what is specific to Seiton and to running unattended.
       # acceptEdits lets Claude write files in the throwaway checkout and in the runner's temp dir
@@ -59,7 +70,7 @@ jobs:
           claude -p --model sonnet --permission-mode acceptEdits --add-dir "$RUNNER_TEMP" \
             --allowedTools \
             "Skill" "Read" "Grep" "Glob" \
-            "Bash(gh pr view:*)" "Bash(gh pr diff:*)" "Bash(gh api:*)" \
+            "Bash(gh api:*)" \
             "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" \
             "Bash(cargo check:*)" "Bash(cargo clippy:*)" "Bash(cargo test:*)" "Bash(cargo fmt:*)" \
             <<EOF
@@ -67,20 +78,29 @@ jobs:
 
           Context for this run:
 
-          - You run unattended in GitHub Actions on a self-hosted VPS. Nobody can answer questions;
-            finish the review. The PR's head commit $HEAD_SHA is checked out in the current
-            directory (shallow: use gh api repos/$REPO/compare/<old>...<new> to diff against an
-            earlier reviewed SHA). Read the PR with gh pr view $PR --json ... and gh pr diff $PR;
-            plain gh pr view fails on this machine. Your earlier reviews are the ones by
-            github-actions[bot] in gh api repos/$REPO/pulls/$PR/reviews (and their inline comments
-            in .../pulls/$PR/comments); their commit_id is the SHA you last reviewed.
-          - Posting: do NOT post anything to GitHub yourself (no POST/PATCH/PUT with gh api). Write
-            the review with the Write tool to $REVIEW_FILE as JSON:
+          - You run unattended in GitHub Actions on a self-hosted VPS. Nobody can answer questions
+            or approve a command; finish the review. The PR's head commit $HEAD_SHA is checked out
+            in the current directory (shallow: use gh api repos/$REPO/compare/<old>...<new> to diff
+            against an earlier reviewed SHA).
+          - The PR is already fetched into $RUNNER_TEMP: pr.diff (the full diff), pr.json (title,
+            body, files, commits), reviews.json and review-comments.json. Read and
+            Grep these files instead of calling gh pr diff or gh pr view. Your earlier reviews are
+            the ones by github-actions[bot] in reviews.json (inline comments in
+            review-comments.json); their commit_id is the SHA you last reviewed.
+          - Shell: one plain command per Bash call, run from the current directory. No pipes, ;,
+            &&, redirects (> or 2>&1), cd, \$(...), background jobs or sleep: any of these needs an
+            approval nobody can give, so the call fails. Search and slice files with Grep, Glob
+            and Read (Read takes offset and limit). Run cargo in the foreground with a Bash
+            timeout of up to 600000 ms.
+          - Posting: do NOT post anything to GitHub yourself (no POST/PATCH/PUT with gh api).
+            Finish by calling the Write tool with exactly two parameters: file_path set to
+            $REVIEW_FILE, and content set to one string holding JSON of this shape:
               {"body": "<the summary, markdown>",
                "comments": [{"path": "crates/x/src/y.rs", "line": 42, "side": "RIGHT",
                              "body": "<inline comment, markdown>"}]}
-            Add "start_line" (and "start_side": "RIGHT") for a multi-line range. Every line must be
-            a line of the diff, on the head side. The workflow submits it as one review with event
+            body and comments are keys inside that JSON string, not parameters of Write. Add
+            "start_line" (and "start_side": "RIGHT") for a multi-line range. Every line must be a
+            line of the diff, on the head side. The workflow submits it as one review with event
             COMMENT on commit $HEAD_SHA. Writing that file is the last thing you do.
           - Seiton is an offline-first desktop anime tracker in Rust: GPUI app in app/, library
             crates under crates/. AGENTS.md holds the repo rules; check docs/ARCHITECTURE.md and

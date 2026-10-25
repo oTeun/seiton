@@ -95,8 +95,8 @@ impl IntoElement for Frosted {
 }
 
 /// Fade a hero banner out to transparent towards its bottom edge over its whole
-/// height, so it melts into a translucent panel instead of ending on an opaque fill.
-/// A no-op unless [`Theme::is_panel_translucent`].
+/// height, so it melts into whatever lies under the page (a translucent panel, the
+/// background glow of UI-27) instead of ending on an opaque fill.
 pub fn faded_out(child: impl IntoElement) -> FadedOut {
     FadedOut {
         child: child.into_any_element(),
@@ -152,7 +152,7 @@ impl Element for FadedOut {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let fade = Theme::of(cx).is_panel_translucent().then_some(EdgeFade {
+        let fade = Some(EdgeFade {
             bounds,
             band: bounds.size.height,
             band_top: None,

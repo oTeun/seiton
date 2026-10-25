@@ -593,8 +593,8 @@ impl Shell {
             })
             // The scrim under the title block keeps its text at 4.5:1 on any banner (R1),
             // then the banner fades into the page over its whole height without a hard edge.
-            // On a translucent frosted page `faded_out` takes the bottom edge to transparent
-            // (#137).
+            // `faded_out` takes the bottom edge to transparent, so a translucent page (#137)
+            // or the background glow (UI-27) shows through instead of an opaque band.
             .child(div().absolute().size_full().bg(theme.banner_scrim()))
             // The fade reaches 1px past the bottom: the parallax-shifted image overhangs the
             // banner, and at a fractional scroll offset the fade's anti-aliased bottom edge

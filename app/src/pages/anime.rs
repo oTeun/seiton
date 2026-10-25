@@ -304,10 +304,9 @@ impl Shell {
     }
 
     /// Episode titles and air dates (AniZip): from the cache, fetched when stale and online.
+    /// Asked on every open, so a mapping kept from earlier in the session catches up once the
+    /// cache refreshes (#177); the shown one stays until the answer arrives.
     fn load_mapping(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        if self.pages.anime.mapping_for(id).is_some() {
-            return;
-        }
         let sync = self.state.read(cx).services.sync.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move { sync.mapping(id).await });
         cx.spawn(async move |this, cx| {

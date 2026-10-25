@@ -18,6 +18,8 @@ pub struct CacheTtls {
     pub schedule_secs: i64,
     pub search_secs: i64,
     pub mapping_secs: i64,
+    /// Mappings of airing anime: AniZip adds a new episode's title and still after it airs.
+    pub mapping_airing_secs: i64,
     pub images_secs: i64,
 }
 
@@ -29,6 +31,7 @@ impl Default for CacheTtls {
             schedule_secs: HOUR,
             search_secs: DAY,
             mapping_secs: 7 * DAY,
+            mapping_airing_secs: 6 * HOUR,
             images_secs: 7 * DAY,
         }
     }

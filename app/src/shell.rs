@@ -84,6 +84,8 @@ pub struct Shell {
     pub(crate) palette: Option<crate::palette::Palette>,
     /// The About dialog from the main menu is open (NAV-04).
     pub(crate) about_open: bool,
+    /// The background glow texture (UI-27).
+    glow: crate::glow::GlowCache,
 }
 
 /// Right-click menu for an anime (MEDIA-01).
@@ -230,6 +232,7 @@ impl Shell {
             first_frame: true,
             palette: None,
             about_open: false,
+            glow: Default::default(),
         }
     }
 
@@ -586,9 +589,13 @@ impl Render for Shell {
         let handle = (!self.sidebar_rail && sidebar_w > 0.0)
             .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
 
+        let appearance = &self.state.read(cx).settings.appearance;
+        let (style, strength) = (appearance.background_style, appearance.glow_strength);
+        let glow = self.glow.layer(&theme, style, strength, cx);
         // The content card is inset from the window edge and floats over glass; frosted, the
-        // glass shows through it too (#137).
+        // glass shows through it too (#137). The glow lies under the page (UI-27).
         let card = div()
+            .relative()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
@@ -596,6 +603,7 @@ impl Render for Shell {
             .border_1()
             .border_color(theme.border)
             .bg(theme.panel())
+            .children(glow)
             .child({
                 let dir = self.state.read(cx).nav_dir;
                 let page = self.render_page(window, cx);

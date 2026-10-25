@@ -67,6 +67,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-24 [SKIP] Zeron syntax palette, terminal/markdown/diff/browser panes, sounds, file icons — app-domain specific.
 - UI-25 [SKIP] Qt QSS light/dark themes, Material Symbols, v1 `data/theme/`, UI theme setting — ZER theme replaces.
 - UI-26 [SKIP] Redundant v1 chrome: menubar toolbar band plus main toolbar, rebar, hand-drawn sidebar separators, F10/Alt menu hot-tracking.
+- UI-27 [LATER] [done] Backdrop: accent light behind the top of every page (None, Light leak, Aurora, Lamp, Dot grid; Soft/Bright), painted once on the CPU per theme since gpui has no custom shaders.
 
 ## NAV: navigation, toolbar, search box, status bar, shortcuts
 
@@ -318,7 +319,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-ACC-02 [CORE] [done] Enable automatic synchronization; sync at startup.
 - SET-ACC-03 [SKIP] Service selector plus Kitsu (email, username, password, tokens) and MAL (username, tokens) groups.
 - SET-APP-01 [CORE] [done] Title language (Romaji default / English / Native).
-- SET-APP-02 [LATER] [done] Appearance: theme presets, background and accent colours (picker + saturation), surface, font — maps UI-16..19.
+- SET-APP-02 [LATER] [done] Appearance: theme presets, background and accent colours (picker + saturation), surface, backdrop, font — maps UI-16..19, UI-27.
 - SET-APP-03 [SKIP] List actions: double-click and middle-click (nothing, edit, open folder, play next, info, page) — removed with the shared click rules (Decisions 14, #104).
 - SET-APP-04 [LATER] [done] List appearance: highlight next-episode-available, float highlighted on top; progress shows aired estimate and library-available.
 - SET-APP-05 [CORE] [done] Tray: close-to-tray, minimize-to-tray, start minimized (SHELL-07/08).

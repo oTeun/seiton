@@ -8,7 +8,9 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
-use seiton_store::settings::{AppearanceSettings, ReducedMotion, SurfaceStyle};
+use seiton_store::settings::{
+    AppearanceSettings, BackgroundStyle, GlowStrength, ReducedMotion, SurfaceStyle,
+};
 use seiton_ui::input::search_field;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
 use seiton_ui::theme::{Theme, ThemePreset, hairline, layout};
@@ -267,6 +269,32 @@ impl Shell {
             |a, v| a.surface = v,
             cx,
         );
+        // UI-27
+        let backdrop = self.appearance_select(
+            theme,
+            "background-style",
+            &[
+                (BackgroundStyle::None, "None"),
+                (BackgroundStyle::LightLeak, "Light leak"),
+                (BackgroundStyle::Aurora, "Aurora"),
+                (BackgroundStyle::Lamp, "Lamp"),
+                (BackgroundStyle::DotGrid, "Dot grid"),
+            ],
+            a.background_style,
+            |a, v| a.background_style = v,
+            cx,
+        );
+        let strength = self.appearance_segmented(
+            theme,
+            "glow-strength",
+            &[
+                (GlowStrength::Soft, "Soft"),
+                (GlowStrength::Bright, "Bright"),
+            ],
+            a.glow_strength,
+            |a, v| a.glow_strength = v,
+            cx,
+        );
         const SIZES: [(u8, &str); 9] = [
             (12, "12"),
             (13, "13"),
@@ -336,7 +364,7 @@ impl Shell {
         let colours = Section::new("Colours")
             .keywords(
                 "theme dark light mode tint background colour color picker custom saturation \
-                 vivid grey hue brightness hex midnight graphite crimson forest ember paper sky rose",
+                 vivid grey hue brightness hex glow light leak aurora lamp dot grid background style strength midnight graphite crimson forest ember paper sky rose",
             )
             .row_el(
                 "Theme presets midnight graphite crimson forest ember paper sky rose",
@@ -360,6 +388,19 @@ impl Shell {
                 "Surfaces",
                 "Frosted glass, or solid opaque panels.",
                 surface,
+            )
+            .row(
+                theme,
+                "Backdrop",
+                "Light in the accent behind the top of every page.",
+                backdrop,
+            )
+            .sub(
+                theme,
+                "Strength",
+                "How strongly the backdrop shows.",
+                strength,
+                a.background_style != BackgroundStyle::None,
             );
         let text = Section::new("Text").keywords("font size").row(
             theme,

@@ -911,6 +911,31 @@ async fn mappings_are_cached_and_misses_remembered() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn airing_mappings_refresh_within_the_week() {
+    // #177: a weekly show's mapping must not wait 7 days for the newest episode.
+    let h = Harness::new(SyncConfig::default());
+    let mut airing = anime(1, "Frieren");
+    airing.status = Some(AiringStatus::Releasing);
+    h.store.upsert_anime(&airing, T0).unwrap();
+    h.store
+        .upsert_anime(&anime(2, "Dungeon Meshi"), T0)
+        .unwrap();
+    for id in [1, 2] {
+        h.svc.mapping(AnimeId(id)).await.unwrap();
+    }
+    assert_eq!(h.mapping.calls.load(Ordering::SeqCst), 2);
+    tokio::time::advance(Duration::from_secs(7 * 3600)).await;
+    for id in [1, 2] {
+        h.svc.mapping(AnimeId(id)).await.unwrap();
+    }
+    assert_eq!(
+        h.mapping.calls.load(Ordering::SeqCst),
+        3,
+        "only the airing one is refetched"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn schedule_and_stale_metadata() {
     let h = Harness::logged_in(SyncConfig {
         sync_at_startup: false,

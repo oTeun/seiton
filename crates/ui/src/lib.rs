@@ -15,6 +15,7 @@ pub mod episode;
 pub mod focus;
 pub mod frost;
 pub mod fuzzy;
+pub mod glow;
 pub mod hover;
 pub mod icons;
 pub mod input;

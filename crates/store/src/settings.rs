@@ -355,6 +355,27 @@ pub enum SurfaceStyle {
     Opaque,
 }
 
+/// Accent light behind the top of every page (UI-27).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundStyle {
+    #[default]
+    None,
+    LightLeak,
+    Aurora,
+    Lamp,
+    DotGrid,
+}
+
+/// How strongly the [`BackgroundStyle`] shows (UI-27).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlowStrength {
+    Soft,
+    #[default]
+    Bright,
+}
+
 /// Reduced motion (UI-19).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -383,6 +404,8 @@ pub struct AppearanceSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent_hsb: Option<Hsb>,
     pub surface: SurfaceStyle,
+    pub background_style: BackgroundStyle,
+    pub glow_strength: GlowStrength,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
     /// UI base size in px (rem), 12-20; 16 is the design size (UI-18).
@@ -415,6 +438,8 @@ impl Default for AppearanceSettings {
             background_hsb: None,
             accent_hsb: None,
             surface: SurfaceStyle::Frosted,
+            background_style: BackgroundStyle::None,
+            glow_strength: GlowStrength::Bright,
             font_family: String::new(),
             font_size: 16,
             reduced_motion: ReducedMotion::System,

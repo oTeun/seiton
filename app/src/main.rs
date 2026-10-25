@@ -11,6 +11,7 @@ mod chrome;
 mod date_picker;
 mod desktop;
 mod geometry;
+mod glow;
 mod keymap;
 mod library_ops;
 mod nav;

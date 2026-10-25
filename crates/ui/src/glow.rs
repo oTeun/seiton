@@ -54,6 +54,10 @@ pub struct GlowStyle {
 impl GlowStyle {
     /// The glow in `theme`'s accent at `strength` (0..1). It warms a little toward the
     /// source and cools into the page, like light through haze; a grey accent stays grey.
+    ///
+    /// On a dark page the light is lighter than the page. On a light page a lighter colour
+    /// would not show, so there it is a tint: deeper and more saturated than the page,
+    /// strongest at the source and paler as it fades, set from the page's own lightness.
     pub fn of(theme: &Theme, strength: f32) -> Self {
         let (la, c, h) = rgb_to_oklch(theme.accent_pick);
         let share = (c / max_chroma(la, h).max(1e-4)).clamp(0.0, 1.0);
@@ -65,13 +69,14 @@ impl GlowStyle {
         let (hot, deep) = if dark {
             (tone(0.78, 14.0), tone(0.44, -26.0))
         } else {
-            (tone(0.86, 12.0), tone(0.74, -14.0))
+            let (lb, _, _) = rgb_to_oklch(theme.background);
+            (tone(lb - 0.32, 12.0), tone(lb - 0.20, -14.0))
         };
         Self {
             hot,
             deep,
-            // Light pages show a tint far sooner than dark ones.
-            strength: if dark { strength } else { strength * 0.55 },
+            // On a light page Soft must still show: the curve lifts the lower strengths.
+            strength: if dark { strength } else { strength.sqrt() },
         }
     }
 }
@@ -297,6 +302,39 @@ mod tests {
                 };
                 let (pa, pb) = (at(&a, small), at(&b, large));
                 assert!(pa.abs_diff(pb) <= 4, "{shape:?} at {fx},{fy}: {pa} vs {pb}");
+            }
+        }
+    }
+
+    /// How far apart two sRGB colours look (OKLab distance).
+    fn delta(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let lab = |c: [f32; 3]| {
+            let rgb = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
+            let (l, ch, h) = rgb_to_oklch(rgb[0] << 16 | rgb[1] << 8 | rgb[2]);
+            let h = h.to_radians();
+            [l, ch * h.cos(), ch * h.sin()]
+        };
+        let (a, b) = (lab(a), lab(b));
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    }
+
+    #[test]
+    fn the_glow_shows_on_every_preset_light_or_dark() {
+        use crate::theme::{Surface, ThemePreset};
+        let themes = ThemePreset::ALL
+            .map(|p| (p.name, p.theme(Surface::Opaque)))
+            .into_iter()
+            // A custom light page with an accent of another hue (sage and blue).
+            .chain([("sage", Theme::new(0xe5ebd9, 0x0979ff, Surface::Opaque))]);
+        for (name, theme) in themes {
+            let bg = srgb(theme.background);
+            for (strength, min) in [(1.0, 0.10), (0.6, 0.09)] {
+                let glow = GlowStyle::of(&theme, strength);
+                // The cover near the source after the roll-off, as `cover` gives it.
+                let a = (1.0 - (-1.1_f32).exp()) * glow.strength;
+                let peak = [0, 1, 2].map(|c| bg[c] + (glow.hot[c] - bg[c]) * a);
+                let d = delta(peak, bg);
+                assert!(d >= min, "{name} at {strength}: {d}");
             }
         }
     }

@@ -5,7 +5,7 @@
 use crate::engine::SyncService;
 use crate::events::{Activity, Result, SyncError, SyncEvent};
 use seiton_anilist::{AiringQuery, MediaDetails, SearchParams};
-use seiton_core::{Anime, AnimeId, ListStatus};
+use seiton_core::{AiringStatus, Anime, AnimeId, FuzzyDate, ListStatus};
 use seiton_mapping::{AnimeMapping, MappingError};
 use seiton_store::{AiringRow, is_stale};
 
@@ -15,6 +15,8 @@ pub const SCHEDULE_PAST_SECS: i64 = 7 * DAY;
 pub const SCHEDULE_FUTURE_SECS: i64 = 21 * DAY;
 const SCHEDULE_MAX_PAGES: u32 = 20;
 const SCHEDULE_IDS_PER_QUERY: usize = 100;
+/// A mapping with an episode airing this close to today (either way) is still changing.
+const MAPPING_LIVE_DAYS: i64 = 14;
 
 /// Where search results came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,11 +396,12 @@ impl SyncService {
         }
     }
 
-    /// Episode mapping for an anime (AniZip), cached offline for the mapping TTL. `None` when
-    /// the provider has no data. Errors only when nothing is cached and the fetch fails.
+    /// Episode mapping for an anime (AniZip), cached offline for the mapping TTL: the short one
+    /// while the anime airs (#177), so a new episode's card fills in. `None` when the provider
+    /// has no data. Errors only when nothing is cached and the fetch fails.
     pub async fn mapping(&self, id: AnimeId) -> Result<Option<AnimeMapping>> {
         let store = self.store();
-        let ttl = self.state().config.ttls.mapping_secs;
+        let ttls = self.state().config.ttls.clone();
         let now = self.now();
         let cached = store.mapping_get(id)?;
         let parse = |v: &serde_json::Value| {
@@ -406,10 +409,17 @@ impl SyncService {
                 .ok()
                 .filter(|m| !m.is_empty())
         };
-        if let Some(c) = &cached
-            && !is_stale(c.fetched_at, ttl, now)
-        {
-            return Ok(parse(&c.data));
+        if let Some(c) = &cached {
+            let mapping = parse(&c.data);
+            let anime = store.get_anime(id).ok().flatten();
+            let ttl = if mapping_is_live(anime.as_ref(), mapping.as_ref(), now) {
+                ttls.mapping_airing_secs
+            } else {
+                ttls.mapping_secs
+            };
+            if !is_stale(c.fetched_at, ttl, now) {
+                return Ok(mapping);
+            }
         }
         match self.inner.mapping.fetch(id.0).await {
             Ok(f) => {
@@ -429,6 +439,25 @@ impl SyncService {
             },
         }
     }
+}
+
+/// Whether an anime's mapping still changes from week to week (#177): AniList has it as airing
+/// or not yet aired, or the mapping has an episode airing within two weeks of today (a finale
+/// before AniList marks the anime finished, or a status that is not cached).
+fn mapping_is_live(anime: Option<&Anime>, mapping: Option<&AnimeMapping>, now: i64) -> bool {
+    let airing = anime
+        .and_then(|a| a.status)
+        .is_some_and(|s| matches!(s, AiringStatus::Releasing | AiringStatus::NotYetReleased));
+    let today = now.div_euclid(DAY);
+    airing
+        || mapping.is_some_and(|m| {
+            m.episodes.values().any(|e| {
+                e.air_date
+                    .as_deref()
+                    .and_then(|d| FuzzyDate::parse(d).to_days())
+                    .is_some_and(|d| (d - today).abs() <= MAPPING_LIVE_DAYS)
+            })
+        })
 }
 
 #[cfg(test)]
@@ -520,5 +549,45 @@ mod tests {
         // No text and no sort: by title.
         sort_local(&mut v, &SearchParams::default(), "");
         assert_eq!(ids(&v), vec![3, 1, 2, 4]);
+    }
+
+    #[test]
+    fn airing_or_recently_aired_mappings_are_live() {
+        // 2026-10-25 00:00 UTC.
+        let now = seiton_core::date::days_from_civil(2026, 10, 25) * DAY;
+        let aired = |date: &str| {
+            let mut m = AnimeMapping::default();
+            m.episodes.insert(
+                "1".into(),
+                seiton_mapping::EpisodeMeta {
+                    air_date: Some(date.into()),
+                    ..Default::default()
+                },
+            );
+            m
+        };
+        let with_status = |s| {
+            let mut a = anime(1, "Frieren");
+            a.status = Some(s);
+            a
+        };
+        let releasing = with_status(AiringStatus::Releasing);
+        let finished = with_status(AiringStatus::Finished);
+        assert!(mapping_is_live(Some(&releasing), None, now));
+        assert!(!mapping_is_live(Some(&finished), None, now));
+        assert!(!mapping_is_live(None, None, now));
+        // A finale a few days ago, an episode next week: still changing.
+        assert!(mapping_is_live(
+            Some(&finished),
+            Some(&aired("2026-10-20")),
+            now
+        ));
+        assert!(mapping_is_live(None, Some(&aired("2026-11-01")), now));
+        assert!(!mapping_is_live(
+            Some(&finished),
+            Some(&aired("2026-09-01")),
+            now
+        ));
+        assert!(!mapping_is_live(None, Some(&aired("2026-00-00")), now));
     }
 }

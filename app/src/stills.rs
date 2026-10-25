@@ -87,9 +87,12 @@ fn key(source: &str, blur: bool) -> String {
 }
 
 impl AppState {
-    /// Cancel queued still and thumbnail work (the anime page closed or changed anime).
+    /// Cancel queued still and thumbnail work (the anime page closed or changed anime), and
+    /// let stills that failed be asked for again: one that missed while offline would
+    /// otherwise stay a backdrop for the rest of the session.
     pub fn cancel_episode_images(&mut self) {
         self.stills.cancel_queued();
+        self.stills.forget_missing();
         self.thumbs.cancel_queued();
     }
 

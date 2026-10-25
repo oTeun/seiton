@@ -968,13 +968,14 @@ fn hero_frame(
     ident: Div,
     panel: Div,
 ) -> Div {
-    // Opaque scrim for legibility; `faded_out` handles a translucent page (#137).
+    // Opaque scrim for legibility; `faded_out` lets a translucent page (#137) or the
+    // background glow (UI-27) show through at the foot.
     let bg = theme.bg;
     div()
         .relative()
         .flex()
         .flex_col()
-        // Frosted, the page is translucent, so the wash fades out as well (#137).
+        // The wash fades out to transparent, over a frosted page (#137) or the glow (UI-27).
         .child(faded_out(
             div()
                 .absolute()

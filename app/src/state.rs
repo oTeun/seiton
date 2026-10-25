@@ -685,6 +685,7 @@ impl AppState {
             SyncEvent::Connectivity(c) => {
                 if c != Connectivity::Offline && self.connectivity == Connectivity::Offline {
                     self.posters.forget_missing();
+                    self.stills.forget_missing();
                 }
                 self.connectivity = c;
                 self.services

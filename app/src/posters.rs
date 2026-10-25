@@ -471,6 +471,18 @@ mod tests {
     }
 
     #[test]
+    fn a_still_missed_offline_is_asked_for_again() {
+        let mut c = PosterCache::new(STILLS);
+        c.set_missing("s0".into());
+        c.enqueue("s1".into(), None);
+        assert!(c.is_missing("s0") && !c.is_unknown("s0"));
+        // Back online, or the page opened again.
+        c.forget_missing();
+        assert!(c.is_unknown("s0"));
+        assert!(c.is_pending_or_ready("s1"));
+    }
+
+    #[test]
     fn the_stills_budget_keeps_a_page_at_any_scale() {
         let mut c = PosterCache::new(STILLS);
         assert_eq!(c.budget(), STILLS.budget);

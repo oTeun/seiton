@@ -85,7 +85,7 @@ pub struct Shell {
     /// The About dialog from the main menu is open (NAV-04).
     pub(crate) about_open: bool,
     /// The background glow texture (UI-27).
-    glow: crate::glow::GlowCache,
+    pub(crate) glow: crate::glow::GlowCache,
 }
 
 /// Right-click menu for an anime (MEDIA-01).
@@ -591,7 +591,7 @@ impl Render for Shell {
 
         let appearance = &self.state.read(cx).settings.appearance;
         let (style, strength) = (appearance.background_style, appearance.glow_strength);
-        let glow = self.glow.layer(&theme, style, strength, cx);
+        let glow = self.glow.layer(&theme, style, strength, window, cx);
         // The content card is inset from the window edge and floats over glass; frosted, the
         // glass shows through it too (#137). The glow lies under the page (UI-27).
         let card = div()

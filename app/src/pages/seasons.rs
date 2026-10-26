@@ -171,6 +171,7 @@ impl Shell {
         year: u16,
         seasons: Vec<Season>,
         shown: Season,
+        current: Season,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut row = div()
@@ -190,6 +191,19 @@ impl Shell {
             let label = s.name.map_or("", |n| SEASON_LABELS[n as usize]);
             row = row.child(
                 tab(theme, label, s == shown)
+                    .relative()
+                    // Today's season carries an accent dot, like a calendar's today.
+                    .when(s == current, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(4.0))
+                                .right(px(3.0))
+                                .size(px(4.0))
+                                .rounded_full()
+                                .bg(theme.accent),
+                        )
+                    })
                     .id(ElementId::from(SharedString::from(format!(
                         "season-pick-{}",
                         s.to_key().unwrap_or_default()
@@ -241,19 +255,25 @@ impl Shell {
                 })),
         );
         if open {
-            let sel = Season::selector(current_season(), FIRST_YEAR, FIRST_DECADE);
+            let current = current_season();
+            let sel = Season::selector(current, FIRST_YEAR, FIRST_DECADE);
             let mut list = div().flex().flex_col().gap(px(2.0));
             list = list.child(menu_heading(theme, "Latest"));
             for (i, s) in sel.latest.iter().copied().enumerate() {
+                // Same "· now" mark as the season tabs under the title.
+                let mut label = format_season(&s, "");
+                if s == current {
+                    label.push_str(" \u{b7} now");
+                }
                 list = list.child(
-                    select_row(theme, format_season(&s, ""), s == shown)
+                    select_row(theme, label, s == shown)
                         .id(("season-latest", i))
                         .on_click(cx.listener(move |this, _, _, cx| this.set_season(s, cx))),
                 );
             }
             list = list.child(menu_heading(theme, "By year"));
             for (year, seasons) in sel.years {
-                list = list.child(self.year_chips(theme, year, seasons, shown, cx));
+                list = list.child(self.year_chips(theme, year, seasons, shown, current, cx));
             }
             list = list.child(menu_heading(theme, "Older"));
             let open_decade = self.pages.seasons.decade_open;
@@ -293,7 +313,8 @@ impl Shell {
                         ]
                         .map(|n| Season::new(n, year))
                         .to_vec();
-                        list = list.child(self.year_chips(theme, year, seasons, shown, cx));
+                        list =
+                            list.child(self.year_chips(theme, year, seasons, shown, current, cx));
                     }
                 }
             }

@@ -139,3 +139,34 @@ async fn anizip_alive() {
     assert!(f.mapping.main_episode_count() > 1000);
     assert!(f.mapping.episode(1).and_then(|e| e.best_title()).is_some());
 }
+
+#[test]
+fn a_refetch_without_tvdb_keeps_the_stills_it_had() {
+    // AniZip at times answers with only AniDB data: no TVDB id, episodes without stills.
+    let old = AnimeMapping::from_json(FRIEREN).unwrap();
+    let mut new = AnimeMapping::from_json(
+        r#"{"episodes":{"1":{"episode":"1","anidbEid":1,"airdate":"2023-09-29",
+            "title":{"en":null}}},"episodeCount":1,"mappings":{"anilist_id":154587}}"#,
+    )
+    .unwrap();
+    assert!(new.episode(1).unwrap().image.is_none());
+    new.keep_known(&old);
+    let e = new.episode(1).unwrap();
+    assert_eq!(e.image, old.episode(1).unwrap().image);
+    assert!(e.image.is_some());
+    assert_eq!(e.best_title(), old.episode(1).unwrap().best_title());
+    assert_eq!(new.mappings.thetvdb_id, old.mappings.thetvdb_id);
+    assert_eq!(new.mappings.anilist_id, Some(154587));
+    // Episodes only the old copy had stay, and the count does not shrink.
+    let (last, _) = *old.main_episodes().last().unwrap();
+    assert!(last > 1 && new.episode(last).is_some());
+    assert_eq!(new.main_episode_count(), 28);
+    // What the refetch does have wins.
+    let mut fresh = old.clone();
+    fresh.episodes.get_mut("1").unwrap().image = Some("https://x/new.jpg".into());
+    fresh.keep_known(&old);
+    assert_eq!(
+        fresh.episode(1).unwrap().image.as_deref(),
+        Some("https://x/new.jpg")
+    );
+}

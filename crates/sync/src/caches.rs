@@ -423,10 +423,22 @@ impl SyncService {
         }
         match self.inner.mapping.fetch(id.0).await {
             Ok(f) => {
-                let v: serde_json::Value =
-                    serde_json::from_str(&f.raw_json).unwrap_or(serde_json::Value::Null);
+                // A refetch that lost the TVDB half keeps the stills and titles cached before.
+                let old = cached.as_ref().and_then(|c| parse(&c.data));
+                let (mapping, v) = match old {
+                    Some(old) => {
+                        let mut m = f.mapping;
+                        m.keep_known(&old);
+                        let v = serde_json::to_value(&m).unwrap_or(serde_json::Value::Null);
+                        (m, v)
+                    }
+                    None => (
+                        f.mapping,
+                        serde_json::from_str(&f.raw_json).unwrap_or(serde_json::Value::Null),
+                    ),
+                };
                 store.mapping_put(id, &v, now)?;
-                Ok(Some(f.mapping))
+                Ok(Some(mapping))
             }
             Err(MappingError::NotFound(_)) => {
                 // Remember the miss for the TTL so it is not refetched on every scan.

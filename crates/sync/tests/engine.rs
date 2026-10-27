@@ -911,6 +911,34 @@ async fn mappings_are_cached_and_misses_remembered() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_refetch_without_stills_keeps_the_cached_ones() {
+    // The fake answers without TVDB data, like AniZip at times does for a show it had stills for.
+    let h = Harness::new(SyncConfig::default());
+    let still = "https://artworks.thetvdb.com/banners/v4/episode/1/screencap/a.jpg";
+    let cached = serde_json::json!({
+        "episodeCount": 12,
+        "mappings": {"thetvdb_id": 7},
+        "episodes": {"1": {"episodeNumber": 1, "image": still, "title": {"en": "Start"}}}
+    });
+    h.store.mapping_put(AnimeId(1), &cached, 0).unwrap();
+    let m = h.svc.mapping(AnimeId(1)).await.unwrap().unwrap();
+    assert_eq!(
+        h.mapping.calls.load(Ordering::SeqCst),
+        1,
+        "the old copy was stale"
+    );
+    let e = m.episode(1).unwrap();
+    assert_eq!(e.image.as_deref(), Some(still));
+    assert_eq!(e.best_title(), Some("Start"));
+    // The refetch's own values are kept too, and the merge is what the cache holds now.
+    assert_eq!(m.offset(), 12);
+    let stored = h.store.mapping_get(AnimeId(1)).unwrap().unwrap().data;
+    let stored = seiton_mapping::AnimeMapping::from_json(&stored.to_string()).unwrap();
+    assert_eq!(stored, m);
+    assert_eq!(stored.mappings.thetvdb_id, Some(7));
+}
+
+#[tokio::test(start_paused = true)]
 async fn airing_mappings_refresh_within_the_week() {
     // #177: a weekly show's mapping must not wait 7 days for the newest episode.
     let h = Harness::new(SyncConfig::default());

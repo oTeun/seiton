@@ -210,4 +210,50 @@ impl AnimeMapping {
     pub fn is_empty(&self) -> bool {
         self.episodes.is_empty() && self.episode_count == 0 && self.mappings == Mappings::default()
     }
+
+    /// Fill what this refetch lacks from the copy fetched before. AniZip sometimes answers
+    /// with only its AniDB half (no TVDB id, episodes without stills or numbering); taking
+    /// that as is would drop stills the cards already showed. Values this copy has win.
+    pub fn keep_known(&mut self, old: &AnimeMapping) {
+        let m = &mut self.mappings;
+        m.thetvdb_id = m.thetvdb_id.or(old.mappings.thetvdb_id);
+        m.themoviedb_id = m
+            .themoviedb_id
+            .take()
+            .or(old.mappings.themoviedb_id.clone());
+        m.imdb_id = m.imdb_id.take().or(old.mappings.imdb_id.clone());
+        for (key, was) in &old.episodes {
+            let Some(e) = self.episodes.get_mut(key) else {
+                self.episodes.insert(key.clone(), was.clone());
+                continue;
+            };
+            fill(&mut e.image, &was.image);
+            fill(&mut e.overview, &was.overview);
+            fill(&mut e.summary, &was.summary);
+            fill(&mut e.air_date, &was.air_date);
+            if e.title.values().all(String::is_empty) {
+                e.title.clone_from(&was.title);
+            }
+            for (now, then) in [
+                (&mut e.tvdb_id, was.tvdb_id),
+                (&mut e.episode_number, was.episode_number),
+                (&mut e.absolute_episode_number, was.absolute_episode_number),
+                (&mut e.season_number, was.season_number),
+                (&mut e.runtime, was.runtime),
+            ] {
+                if *now == 0 {
+                    *now = then;
+                }
+            }
+        }
+        self.episode_count = self.episode_count.max(old.episode_count);
+        self.special_count = self.special_count.max(old.special_count);
+    }
+}
+
+/// An empty or missing text takes the earlier one.
+fn fill(now: &mut Option<String>, then: &Option<String>) {
+    if now.as_deref().is_none_or(str::is_empty) {
+        now.clone_from(then);
+    }
 }

@@ -46,9 +46,12 @@ crates/
 app/          seiton           binary: AppState, pages, dialogs, wiring of services to UI
 ```
 
-Dependency direction: `core` <- `parse` <- `matching`; `core` <- `store`, `anilist`, `mapping`;
-`sync` uses `store` + `anilist` + `mapping`; `library` and `player` use `matching` + `store`;
-`ui` depends only on gpui; `app` depends on everything. No crate below `app` depends on gpui.
+Dependency direction (as in the `Cargo.toml` files): `parse`, `mapping` and `platform` depend on
+no other Seiton crate; every other crate uses `core`. On top of that, `matching` uses `parse`;
+`sync` uses `store` + `anilist` + `mapping`; `library` uses `matching` + `mapping` + `store`;
+`torrent` uses `library` + `matching` + `parse` + `mapping` + `store`; `ui` uses only gpui
+besides `core` (the model types it formats), never the store or a service; `app` depends on
+everything. No crate below `app` depends on gpui.
 
 ## Key technology choices
 

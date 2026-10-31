@@ -329,6 +329,9 @@ pub enum Decision {
     Archived,
     /// Another release of this episode is selected (7.7a).
     OtherRelease,
+    /// Another release of this episode is selected because this Rank filter put it higher
+    /// (#194).
+    RankedLower { id: i64, name: String },
     /// Checked or unchecked by hand in this session (7.8).
     Marked,
 }

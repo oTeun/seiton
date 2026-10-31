@@ -622,7 +622,7 @@ impl Shell {
         s: &TorrentSettings,
         cx: &mut Context<Self>,
     ) -> Section {
-        use seiton_torrent::automatic::{action_word, filter_sentence};
+        use seiton_torrent::automatic::filter_sentence;
         use seiton_torrent::filter::FilterAction;
         let (filters, lookup, has_library) = self.state.update(cx, |st, _| {
             (
@@ -633,11 +633,6 @@ impl Shell {
         });
         let enabled: Vec<_> = filters.iter().filter(|f| f.enabled).collect();
         let line = |f: &seiton_torrent::filter::Filter| {
-            let color = match f.action {
-                FilterAction::Discard => None,
-                FilterAction::Select => Some(theme.success),
-                FilterAction::Prefer => Some(theme.accent),
-            };
             div()
                 .flex()
                 .flex_row()
@@ -645,9 +640,13 @@ impl Shell {
                 .gap(px(10.0))
                 .px(px(layout::SPACE_LG))
                 .py(px(5.0))
-                .child(div().w(px(64.0)).flex_none().flex().child(
-                    crate::pages::torrents::state_pill(theme, action_word(f.action), color),
-                ))
+                .child(
+                    div()
+                        .w(px(64.0))
+                        .flex_none()
+                        .flex()
+                        .child(crate::pages::torrents_filters::action_pill(theme, f.action)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -663,16 +662,17 @@ impl Shell {
                 )
         };
         let mut section = Section::new("What gets downloaded")
-            .keywords("filters select prefer skip discard folder client where")
+            .keywords("filters select prefer rank skip discard folder client where")
             .description(if s.filter.enabled {
-                "A torrent downloads when a Select filter matches and no Skip filter does; Prefer picks \
-                 the best release of an episode."
+                "A torrent downloads when a Select filter matches and no Skip filter does; Prefer and \
+                 Rank pick the best release of an episode."
             } else {
                 "Torrent filters are turned off, so nothing is selected or downloaded."
             });
         for action in [
             FilterAction::Select,
             FilterAction::Prefer,
+            FilterAction::Rank,
             FilterAction::Discard,
         ] {
             for f in enabled.iter().filter(|f| f.action == action) {

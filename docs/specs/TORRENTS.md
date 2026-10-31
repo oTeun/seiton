@@ -269,7 +269,8 @@ AniList mapping (used by `AnimeLookup` implementors; also fixes SYNC-05):
 ### 3.3 Filter types (full semantics in section 8)
 
 ```rust
-pub enum FilterAction { Discard=0, Select=1, Prefer=2 }
+pub enum FilterAction { Discard=0, Select=1, Prefer=2, Rank=3 }   // Rank: Seiton, #194 (8.7a)
+pub enum RankOrder    { Higher, Lower }                          // #194
 pub enum MatchMode    { All=0, Any=1 }
 pub enum DiscardOption{ Default=0, Deactivate=1, Hide=2 }      // "option" applies to Discard and Prefer
 pub enum Element {                                              // order = Taiga enum order (also combo order in editor)
@@ -286,6 +287,7 @@ pub struct Filter {
     pub action: FilterAction, pub match_mode: MatchMode, pub option: DiscardOption,
     pub anime_ids: Vec<MediaId>,        // scope; empty = applies to all items
     pub conditions: Vec<Condition>,
+    pub rank: RankBy,                   // #194: { element, order }, only used by Rank filters
 }
 pub struct FilterPreset { pub description: String, pub filter: Filter, pub is_default: bool }
 ```
@@ -342,10 +344,14 @@ CREATE TABLE torrent_feed_snapshot (
 CREATE TABLE torrent_filter (
   id INTEGER PRIMARY KEY, position INTEGER NOT NULL, name TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
-  action TEXT NOT NULL CHECK(action IN ('discard','select','prefer')),
+  action TEXT NOT NULL CHECK(action IN ('discard','select','prefer','rank')),   -- 'rank': #194
   match_mode TEXT NOT NULL CHECK(match_mode IN ('all','any')),
-  option TEXT NOT NULL CHECK(option IN ('default','deactivate','hide'))
+  option TEXT NOT NULL CHECK(option IN ('default','deactivate','hide')),
+  rank_element TEXT NOT NULL DEFAULT 'episode_video_resolution',              -- #194, element shortcode
+  rank_order TEXT NOT NULL DEFAULT 'higher' CHECK(rank_order IN ('higher','lower'))
 );
+-- Torrent migration 4 (#194) rebuilds the three filter tables to change the CHECK and turns the
+-- unchanged "Prefer high-resolution files" preset into a Rank filter (8.10).
 CREATE TABLE torrent_filter_condition (
   filter_id INTEGER NOT NULL REFERENCES torrent_filter(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
@@ -588,7 +594,8 @@ The Torrents page truncates the description column to 255 chars (`LimitText(desc
 /// Taiga: height for filter comparisons and display.
 pub fn resolution_height(s: &str) -> u32 {
     // "*###x###*"  (len > 6, contains 'x'): every char except the 'x' must be numeric (0-9) else 0; height = digits after the 'x'
-    // "*###p"      (len > 3, ends with 'p'): all chars before 'p' numeric; height = that number
+    // "4k" (any case): 2160 (Seiton, #194)
+    // "*###p"      (len > 3, ends with 'p' or 'P' (Seiton, #194; Taiga: 'p' only)): all chars before it numeric; height = that number
     // bare 1080/720/480 (numeric string): only those three values are accepted, everything else -> 0
     // otherwise 0
 }
@@ -775,7 +782,7 @@ After both filter passes: for each item not discarded, if `archive.contains(item
 
 ### 7.7a One selected release per episode (Seiton, #129)
 
-Taiga's weak prefer filters (8.7) only compare releases of the same group, so several groups' releases of one episode can all stay `Selected`. After the archive step, Selected items are grouped by (media id, else lowercased parsed title; `episode_range()`). Per group the item matching the most enabled prefer filters stays `Selected` (`prefer_score`: same scope rule as 8.7, so "Prefer high-resolution files" and "Prefer new versions" keep their intent across groups), then the one with the most seeders (unknown seeders count as fewest), and feed order breaks ties; the rest become `Blank` (unchecked, not discarded), with the trace note "Another release of this episode is selected". Items without an episode number (`episode_range().1 == 0`) are not grouped. The key is the exact range, so a batch (`01-12`) only groups with releases of the same range, never with a single episode it covers. An identified item and an unidentified one never share a key. Session marks (7.8) still apply afterwards, so the user can check a second release by hand.
+Taiga's weak prefer filters (8.7) only compare releases of the same group, so several groups' releases of one episode can all stay `Selected`. After the archive step, Selected items are grouped by (media id, else lowercased parsed title; `episode_range()`). Per group the item with the highest **rank** stays `Selected`: `automatic::Rank` = (enabled prefer filters it matches, `prefer_score` with the same scope rule as 8.7, so "Prefer new versions" keeps its intent across groups; then `rank_values`, one value per enabled Rank filter in list order, 8.7a; then seeders, unknown seeders count as fewest), and feed order breaks ties. The rest become `Blank` (unchecked, not discarded). Their decision is `RankedLower{id, name}` when a Rank filter told them apart from the winner (the first differing rank value, prefer counts equal), with the trace note "Another release of this episode ranks higher by {element}: {winner} over {item}"; otherwise `OtherRelease` with "Another release of this episode is selected". The Feed shows both as the verdict `Outranked` ("Ranked lower: {filter name}" / "Another release picked"; "Why?" title "Why wasn't this picked?"). Items without an episode number (`episode_range().1 == 0`) are not grouped. The key is the exact range, so a batch (`01-12`) only groups with releases of the same range, never with a single episode it covers. An identified item and an unidentified one never share a key. Session marks (7.8) still apply afterwards, so the user can check a second release by hand.
 
 ### 7.8 Re-examination triggers
 
@@ -800,8 +807,9 @@ Empty condition lists: the editor refuses to save a filter with zero conditions 
 | Discard (0, `discard`) | "Discard matched items" | matched item -> `Discard(option)`, regardless of its previous state (overrides Selected). |
 | Select (1, `select`) | "Select matched items" | matched item -> `Selected` (only if not already discarded; discarded items are skipped up front). |
 | Prefer (2, `prefer`) | "Prefer matched items to similar ones" | see 8.7 (strong or weak). |
+| Rank (3, `rank`, Seiton #194) | "Rank releases of the same episode" | never changes a state in either pass; orders the selected releases of an episode (8.7a, 7.7a). |
 
-`option` (shown only for Discard and Prefer; for Select it is forced to Default, `ChangeAction`): 
+`option` (shown only for Discard and Prefer; for Select and Rank it is forced to Default, `ChangeAction`): 
 
 | Option (enum, shortcode) | UI label (`TranslateOption`) | State given by `Discard(option)` |
 |---|---|---|
@@ -884,7 +892,7 @@ fn evaluate(c: &Condition, item: &ExaminedItem, ctx: &EvalCtx) -> bool {
         Equals | NotEquals | Gt | Ge | Lt | Le => {
             // special elements first (these ignore is_numeric)
             if c.element == FileSize            { return apply(op, to_u64(&element), parse_size(&value)); }
-            if c.element == EpisodeVideoResolution { return apply(op, resolution_height(&element), resolution_height(&value)); }
+            if c.element == EpisodeVideoResolution { return apply(op, video_height(item) /* #194 */, resolution_height(&value)); }
             if is_numeric {
                 if matches!(op, Equals|NotEquals) && value.eq_ignore_ascii_case("True") {
                     return apply(op, atoi(&element), 1);            // "True" == TRUE == 1
@@ -997,6 +1005,17 @@ fn apply_preference_filter(f, feed, i) -> bool {
 
 Worked example ("Prefer high-resolution files": Prefer/Any, `resolution = 1080p`): feed has same-show same-episode same-group items A (1080p), B (720p), C (480p). Pass 2 visits A: matches -> scan siblings B, C (same anime, episode, group): `apply_filter(f, B, recursive=false)`: B does not match -> discard(Default). Same for C. Visiting B (already discarded) and C are no-ops. If only B and C exist (no 1080p): visiting B -> not matched -> `return false` (no effect); nothing is discarded. Weak prefer therefore never removes the *last* candidate.
 
+### 8.7a Rank filters (Seiton, #194)
+
+A Prefer filter is a yes/no test, so no Prefer filter says "the higher this number, the better": `resolution = 1080p` loses a 2160p release, `>= 1080p` ties it with 1080p, and two Prefer filters (1080p, 2160p) depend on feed order through the sibling scan. A **Rank** filter orders by a number instead:
+
+- `rank.element` is one of `Element::RANKABLE`: `EpisodeVideoResolution` (`video_height`: `resolution_height` of the parsed resolution, else 2160 when the video terms include "4K", which the parser files as a video term; resolution conditions compare the same height), `EpisodeVersion`, `Seeders`, `FileSize` (bytes). `rank.order` Higher (default) or Lower first.
+- `rank_value(element, item)`: the number, `None` when unknown (0 counts as unknown; unknown seeders).
+- `rank_values(filters, item)`: one entry per enabled Rank filter in list order. `None` when the filter's scope (`anime_ids`) or its conditions leave the item out (conditions are optional; an empty list applies to every item) or the value is unknown; Lower negates the value. `None` sorts below every value.
+- It never selects or skips: `apply_filter` returns at once for Rank in both passes, and group searches (8.11.3) ignore it. Its only effect is the comparison in 7.7a and 8.11.2: prefer count first, then the Rank values in list order (moving a Rank filter up gives it priority), then seeders.
+- Filter list count: "Decides N episodes now" = distinct episodes with a `RankedLower` decision naming the filter; an unsaved filter reads "Ranks once saved". Sentence: "Rank torrents by {element label lowercased}, highest|lowest first[ when {conditions}]". Pill colour: `theme.warning`.
+- Editor: with action Rank, a **Rank by** row (element select over `RANKABLE`, order select "Higher first" / "Lower first") and the caption "Higher first: the release with the highest value wins." (or lowest); the option select is hidden; conditions are "Conditions (optional)" and the editor accepts none.
+
 ### 8.8 Serialization, import and export
 
 > **Seiton neither imports (#153) nor exports (#165) filters.** The XML format below is the reference for reading Taiga's filter shapes; the share string and Seiton JSON are not implemented and are kept as reference only.
@@ -1035,7 +1054,7 @@ Decode fails (and shows the error text) if: input empty, decoded length < 3+1+2+
 
 Taiga's debug mode prepended `[check/cross] <translated conditions> -- ` to the item's description and coloured rows (red = discarded, green = selected). Seiton replaces this with a non-destructive trace: `ExaminedItem.trace: Vec<FilterTrace{filter_id, filter_name, action, matched, resulting_state, note}>` recorded only when `debug_trace` is on or the user opens "Why is this item selected/discarded?" (context menu, recomputes on demand for that item). Archive discards add `FilterTrace{note:"Archived"}` (`T1` text `"[x] Archived -- "`). Condition text for traces uses `TranslateCondition`: `{element label} {operator label} "{value text}"` where value text (`TranslateValue`) is: MetaId: `"(?)"` when empty; else `"<id> (<preferred title>)"` or `"<id> (?)"` when the anime is unknown; UserStatus/MetaStatus/MetaType: the translated enum label (labels below); anything else: the raw value, or `"(empty)"` when empty. In "Any" mode only the first matching condition is reported; in "All" mode the first failing condition is reported.
 
-**Decision** (Seiton, #165): independent of the trace, every item records what last decided its state in `ExaminedItem.decision`: `Filter{id, name}` (the filter whose `apply_filter` last had an effect, sibling discards of a weak prefer included), `Archived` (7.7), `OtherRelease` (7.7a) or `Marked` (7.8); `None` when no filter matched. It is cheap enough to keep always, so the Feed and the automatic downloads summary (8.11.4) can say why an item was skipped without re-running the filters. `automatic::reason_label` turns it into short words: the default discard filters are recognised by their conditions ("Dropped", "Not in your list", "Already watched or have", "Bad video keywords"; also "Completed", "On hold"), other filters show their name, and `None` reads "No filter selected it".
+**Decision** (Seiton, #165): independent of the trace, every item records what last decided its state in `ExaminedItem.decision`: `Filter{id, name}` (the filter whose `apply_filter` last had an effect, sibling discards of a weak prefer included), `Archived` (7.7), `OtherRelease` or `RankedLower{id, name}` (7.7a, #194) or `Marked` (7.8); `None` when no filter matched. It is cheap enough to keep always, so the Feed and the automatic downloads summary (8.11.4) can say why an item was skipped without re-running the filters. `automatic::reason_label` turns it into short words: the default discard filters are recognised by their conditions ("Dropped", "Not in your list", "Already watched or have", "Bad video keywords"; also "Completed", "On hold"), other filters show their name, and `None` reads "No filter selected it".
 
 Enum labels (`ui/translate`): `MyStatus`: Not in list / Currently watching / Completed / On hold / Dropped / Plan to watch. `SeriesStatus`: Unknown / Currently airing / Finished airing / Not yet aired. `SeriesType`: Unknown / TV / OVA / Movie / Special / ONA / Music. (Seiton may localize these but the stored values are the integers.)
 
@@ -1054,12 +1073,13 @@ Enum labels (`ui/translate`): `MyStatus`: Not in list / Currently watching / Com
 | 7 | `Discard dropped` | Discards files that belong to anime that you've dropped watching | Discard | All | Default | **yes** | `user_status` `equals` `4` |
 | 8 | `Discard and deactivate not-in-list anime` | Discards files that do not belong to any anime in your list | Discard | Any | **Deactivate** | **yes** | `user_status` `equals` `0` |
 | 9 | `Discard watched and available episodes` | Discards episodes you've already watched or downloaded | Discard | Any | Default | **yes** | `episode_number` `le` `%watched%`; `local_episode_available` `equals` `True` |
-| 10 | `Prefer high-resolution files` | Prefers 1080p files when there are other files of the same episode as well | Prefer | Any | Default | **yes** | `episode_video_resolution` `equals` `1080p` |
+| 10 | `Prefer high-resolution files` | Picks the highest resolution when there are several releases of the same episode (Taiga: "Prefers 1080p files when there are other files of the same episode as well") | **Rank** by `episode_video_resolution`, Higher (#194; Taiga: Prefer, Any, `episode_video_resolution` `equals` `1080p`) | All | Default | **yes** | none |
+| 11 | `Prefer well-seeded files` (Seiton, #194) | Picks the release with the most seeders when the filters above leave a tie | Rank by `seeders`, Higher | All | Default | no | none |
 
 All presets are `enabled = true` and have empty `anime_ids`. Default install order (`AddPresets`: only when the filter list is empty): presets 5, 6, 7, 8, 9, 10 in that order. Seiton installs them on first use of the feature and on "Reset filters"; a user who deletes all filters and reopens gets them again only via Reset (Taiga re-adds when the loaded list is empty at startup: `Settings::ReadFromXml` calls `AddPresets()`; Seiton replicates: at startup if the filter table is empty install defaults, D-23 avoids doing it after the user explicitly cleared the list by storing a `filters_initialized` flag).
 
 Semantic notes on the defaults, useful for tests:
-- (5) and (6) mark what to download; (7) discards dropped anime; (8) discards everything not on the list *and every unidentified item* (element getter yields `NotInList` when no anime) but as `Deactivate` (grey text) so it is still visible; (9) discards items at or below the watched count and items already in the library; note the `episode_number` quirk in 8.3 for batches; (10) is a weak prefer (dedupe by resolution) that runs in pass 2.
+- (5) and (6) mark what to download; (7) discards dropped anime; (8) discards everything not on the list *and every unidentified item* (element getter yields `NotInList` when no anime) but as `Deactivate` (grey text) so it is still visible; (9) discards items at or below the watched count and items already in the library; note the `episode_number` quirk in 8.3 for batches; (10) is a Rank filter (8.7a): it never discards, it only makes the highest resolution win in 7.7a. Taiga's (10) was a weak prefer that discarded same-group releases other than 1080p, a 2160p one included; torrent migration 4 converts that preset when it is unchanged (name, one condition `episode_video_resolution equals 1080p`, no scope), edited copies stay Prefer filters.
 - Because filters run per item in list order and discard wins, the default order gives: Select (watching / airing planning) first, then Discard filters which override Selected for dropped/watched/available; a currently-watching anime's already-watched episode is therefore Selected by (5) then discarded by (9).
 
 **Helper APIs** (`FeedFilterManager`, used by the UI):
@@ -1123,7 +1143,7 @@ Unidentified items only reach this point when a user filter selects them (the de
 
 #### 8.11.2 Wait for a better release
 
-`wait_minutes > 0` (Settings: "Don't wait", 15 min, 30 min, 1, 2 or 6 hours): the first selected release of an `(anime, range)` is stored in `auto_waiting` with `due_at = now + wait_minutes * 60` instead of being downloaded. Later checks compare each selected release of that episode by **rank** = (prefer filters it matches, `prefer_score` as in 7.7a; then seeders, unknown lowest): a higher rank replaces the stored release (`Upgrade`), keeping `due_at`. The same release, or a worse one, changes nothing.
+`wait_minutes > 0` (Settings: "Don't wait", 15 min, 30 min, 1, 2 or 6 hours): the first selected release of an `(anime, range)` is stored in `auto_waiting` with `due_at = now + wait_minutes * 60` instead of being downloaded. Later checks compare each selected release of that episode by **rank** (`automatic::Rank`, as in 7.7a: prefer filters it matches, then the Rank filter values in list order, then seeders, unknown lowest): a higher rank replaces the stored release (`Upgrade`), keeping `due_at`. Only the prefer count and seeders are stored (`rank_prefer`, `rank_seeders`); every check recomputes the waiting releases' rank from their stored item and the current filters, so editing the filters takes effect at once. The same release, or a worse one, changes nothing.
 
 Due releases (`due_at <= now`, or every waiting release once `wait_minutes` is set back to 0) are handled after each check and, between checks, by the service loop at their due time (`next_wake` includes the earliest `due_at` while automatic downloads are on; no fetch). Each is checked again with `held_reason` (the user may have watched it or downloaded another copy meanwhile): held releases are dropped, the others downloaded. The stored item is downloaded even when it has left the feed. Waiting releases stay while automatic downloads are off and are handled once they are on again.
 
@@ -2048,7 +2068,7 @@ Expected states: 1 Selected, 2 Selected, 3 DiscardedNormal (weak-prefer sibling 
 - `between()` rows: `between("Size: 1.4 GB<br>","Size: ","<")="1.4 GB"`; `between("x<b>1</b>","<b>","<")="1"`; `between("Comment: hi","Comment: ","")="hi"`; `between("none","Comment: ","")=""`.
 - Description tidy: `"<p>a</p><p>b</p>"` -> `"a | b"`; `"a<br/>\n\nb<br />c"` -> `"a | b | c"`; multiple spaces collapsed; `<br>` handled (D-9).
 - `parse_size` rows: `"1.4 GiB"`=1503238553, `"1.4 GB"`=1400000000, `"700 MiB"`=734003200, `"10 MiB"`=10485760, `"1 TiB"`=1099511627776, `"2.5 KB"`=2500, `"512"`=512, `""`=0, `"abc"`=0, `"1.4 G"`=1 under Taiga semantics / 1503238553 with D-10. `format_size`: 1503238553 -> `1.4 GiB`, 734003200 -> `700.0 MiB`, 1023 -> `1023 bytes`, 1024 -> `1.0 KiB`, 0 -> `0 bytes`.
-- `resolution_height` rows: `1080p`->1080, `720p`->720, `576p`->576, `1920x1080`->1080, `1280x720`->720, `1080`->1080, `720`->720, `480`->480, `576`->0, `4k`->0, `HD`->0, `x1080`->0, `1080P`->0 (case-sensitive `p`), `1920x1080p`->0.
+- `resolution_height` rows: `1080p`->1080, `720p`->720, `576p`->576, `1920x1080`->1080, `1280x720`->720, `1080`->1080, `720`->720, `480`->480, `576`->0, `4k`->2160 and `1080P`->1080 (Seiton #194; Taiga: 0), `HD`->0, `x1080`->0, `1920x1080p`->0.
 - `extract_info_hash`: 40-hex (any case) -> lowercase; 32-char base32 -> hex; missing `xt` -> None. `build_magnet` percent-encodes `dn` and trackers.
 - Dates: `Fri, 29 Mar 2024 16:35:00 -0000`, `Fri, 29 Mar 2024 16:35:00 GMT`, `29 Mar 2024 16:35:00 +0900`, garbage -> None.
 

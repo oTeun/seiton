@@ -4,7 +4,10 @@
 //! waiting releases and enqueues the downloads.
 
 use crate::examine::display_title;
-use crate::filter::{Element, Filter, FilterAction, MatchMode, Operator, condition_text};
+use crate::filter::{
+    Element, EvalCtx, Filter, FilterAction, MatchMode, Operator, RankOrder, condition_text,
+    prefer_score, rank_values,
+};
 use crate::model::{AnimeLookup, Decision, ExaminedItem, ItemState, MediaId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -15,13 +18,37 @@ pub const MAX_GROUP_SEARCHES: usize = 8;
 /// Longest episode range checked against the library one episode at a time.
 const MAX_RANGE_CHECK: u32 = 500;
 
-/// Release order for one episode (7.7a): prefer filters matched, then seeders (unknown lowest).
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+/// Release order for one episode (7.7a): prefer filters matched, then the Rank filters in list
+/// order (#194), then seeders (unknown lowest).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Rank {
     pub prefer: u32,
+    /// [`rank_values`]: not stored, recomputed from the current filters.
+    #[serde(default)]
+    pub values: Vec<Option<i64>>,
     pub seeders: Option<u32>,
+}
+
+impl Rank {
+    pub fn of(filters: &[Filter], item: &ExaminedItem, ctx: &EvalCtx<'_>) -> Self {
+        Rank {
+            prefer: prefer_score(filters, item, ctx) as u32,
+            values: rank_values(filters, item, ctx),
+            seeders: item.item.seeders,
+        }
+    }
+
+    /// Index of the Rank filter that puts `self` above `other`: the first value that differs,
+    /// when the prefer counts tie. `None` when prefer filters or seeders decide.
+    pub fn deciding_filter(&self, other: &Rank) -> Option<usize> {
+        if self.prefer != other.prefer {
+            return None;
+        }
+        self.values
+            .iter()
+            .zip(&other.values)
+            .position(|(a, b)| a != b)
+    }
 }
 
 /// A release held back while waiting for a better one (8.11.2).
@@ -255,6 +282,9 @@ pub enum Verdict {
     Held(Held),
     /// Not selected, with the reason ([`reason_label`]).
     Skipped(String),
+    /// Another selected release of the same episode ranks higher (7.7a, #194), with the reason
+    /// ([`reason_label`]).
+    Outranked(String),
 }
 
 impl Verdict {
@@ -286,7 +316,13 @@ pub fn verdicts(
     feed.iter()
         .map(|it| {
             if it.state != ItemState::Selected {
-                return Verdict::Skipped(reason_label(it.decision.as_ref(), filters));
+                let reason = reason_label(it.decision.as_ref(), filters);
+                return match it.decision {
+                    Some(Decision::OtherRelease | Decision::RankedLower { .. }) => {
+                        Verdict::Outranked(reason)
+                    }
+                    _ => Verdict::Skipped(reason),
+                };
             }
             if !automatic {
                 return Verdict::Selected;
@@ -334,7 +370,7 @@ pub fn group_queries(filters: &[Filter]) -> Vec<String> {
             }
             continue;
         }
-        if f.action == FilterAction::Discard {
+        if matches!(f.action, FilterAction::Discard | FilterAction::Rank) {
             continue;
         }
         let equals = |e: Element| {
@@ -373,6 +409,7 @@ pub fn reason_label(decision: Option<&Decision>, filters: &[Filter]) -> String {
     match d {
         Decision::Archived => "Already downloaded or skipped".into(),
         Decision::OtherRelease => "Another release picked".into(),
+        Decision::RankedLower { name, .. } => format!("Ranked lower: {name}"),
         Decision::Marked => "Unchecked by hand".into(),
         Decision::Filter { id, name } => {
             let f = filters
@@ -428,13 +465,14 @@ fn filter_words(f: &Filter) -> Option<String> {
     None
 }
 
-/// The action word the UI shows for a filter: "Skip" (stored as discard, #165), "Select" or
-/// "Prefer".
+/// The action word the UI shows for a filter: "Skip" (stored as discard, #165), "Select",
+/// "Prefer" or "Rank" (#194).
 pub fn action_word(a: FilterAction) -> &'static str {
     match a {
         FilterAction::Discard => "Skip",
         FilterAction::Select => "Select",
         FilterAction::Prefer => "Prefer",
+        FilterAction::Rank => "Rank",
     }
 }
 
@@ -450,8 +488,24 @@ pub fn filter_sentence(f: &Filter, lookup: &dyn AnimeLookup) -> String {
         ids => format!("torrents of {} anime", ids.len()),
     };
     let verb = action_word(f.action);
+    // "Rank torrents by seeders, highest first" (#194).
+    let verb_what = if f.action == FilterAction::Rank {
+        let order = match f.rank.order {
+            RankOrder::Higher => "highest",
+            RankOrder::Lower => "lowest",
+        };
+        format!(
+            "{verb} {what} by {}, {order} first",
+            f.rank.element.label().to_lowercase()
+        )
+    } else {
+        format!("{verb} {what}")
+    };
     if f.conditions.is_empty() {
-        return format!("{verb} all {what}");
+        return match f.action {
+            FilterAction::Rank => verb_what,
+            _ => format!("{verb} all {what}"),
+        };
     }
     let join = match f.match_mode {
         MatchMode::All => " and ",
@@ -471,7 +525,7 @@ pub fn filter_sentence(f: &Filter, lookup: &dyn AnimeLookup) -> String {
             }
         })
         .collect();
-    format!("{verb} {what} when {}", conditions.join(join))
+    format!("{verb_what} when {}", conditions.join(join))
 }
 
 /// Outcome of one check, for the Torrents status card (8.11.4).
@@ -610,8 +664,8 @@ mod tests {
 
     fn by_seeders(it: &ExaminedItem) -> Rank {
         Rank {
-            prefer: 0,
             seeders: it.item.seeders,
+            ..Rank::default()
         }
     }
 
@@ -969,5 +1023,47 @@ mod tests {
         f.conditions.clear();
         f.anime_ids.push(MediaId(1));
         assert_eq!(filter_sentence(&f, &l), "Prefer all torrents of 2 anime");
+
+        // Rank filters (#194) say what they order by; conditions are optional.
+        let mut rank = default_filters()
+            .into_iter()
+            .find(|f| f.action == FilterAction::Rank)
+            .unwrap();
+        assert_eq!(
+            filter_sentence(&rank, &l),
+            "Rank torrents by episode video resolution, highest first"
+        );
+        rank.rank.order = RankOrder::Lower;
+        rank.conditions = vec![Condition::new(
+            Element::EpisodeGroup,
+            Operator::Equals,
+            "Gecko",
+        )];
+        assert_eq!(
+            filter_sentence(&rank, &l),
+            "Rank torrents by episode video resolution, lowest first when episode fansub group \
+             is \"Gecko\""
+        );
+    }
+
+    #[test]
+    fn outranked_releases_are_not_skipped() {
+        let l = lookup();
+        let mut ranked = item("a", 1, 5, Some(3));
+        ranked.state = ItemState::Blank;
+        ranked.decision = Some(Decision::RankedLower {
+            id: 4,
+            name: "Prefer high-resolution files".into(),
+        });
+        let mut other = ranked.clone();
+        other.decision = Some(Decision::OtherRelease);
+        let v = verdicts(&[ranked, other], &l, &[], &[], &[], true);
+        assert_eq!(
+            v,
+            [
+                Verdict::Outranked("Ranked lower: Prefer high-resolution files".into()),
+                Verdict::Outranked("Another release picked".into()),
+            ]
+        );
     }
 }

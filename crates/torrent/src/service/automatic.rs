@@ -8,7 +8,7 @@ use crate::automatic::{
     group_queries, next_due, plan, summarize,
 };
 use crate::download::{DownloadOrigin, DownloadState, sort_for_download};
-use crate::filter::{EvalCtx, prefer_score};
+use crate::filter::EvalCtx;
 use crate::model::{ExaminedFeed, ExaminedItem, FeedSource, MediaId, TorrentItem};
 use crate::notify;
 use crate::search::search_url;
@@ -153,10 +153,15 @@ impl TorrentService {
             lookup: &lookup,
             user: &user,
         };
-        let rank = |it: &ExaminedItem| Rank {
-            prefer: prefer_score(&filters, it, &ctx) as u32,
-            seeders: it.item.seeders,
-        };
+        let rank = |it: &ExaminedItem| Rank::of(&filters, it, &ctx);
+        // Stored ranks lack the Rank filter values and may predate a filter edit (#194).
+        let waiting: Vec<Waiting> = waiting
+            .into_iter()
+            .map(|w| Waiting {
+                rank: rank(&w.item),
+                ..w
+            })
+            .collect();
         let p = plan(&PlanInput {
             feed: &feed.items,
             lookup: &lookup,
@@ -227,7 +232,7 @@ impl TorrentService {
                     if let Some(w) = self.waiting().into_iter().find(|w| w.id == *id) {
                         let w = Waiting {
                             item: item.clone(),
-                            rank: *rank,
+                            rank: rank.clone(),
                             ..w
                         };
                         self.report(self.inner.db.save_waiting(&w));

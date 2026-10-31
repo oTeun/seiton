@@ -5,7 +5,9 @@
 use crate::automatic::{CheckSummary, Rank, Waiting};
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, FileSelection};
 use crate::feed::upgrade_feed_url;
-use crate::filter::{Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator};
+use crate::filter::{
+    Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator, RankBy, RankOrder,
+};
 use crate::model::{ArchiveSet, FeedSource, MediaId, RawItem, SourceKind};
 use crate::prefs::{LegacyProfile, LegacyRule};
 use crate::settings::{ClientKind, TorrentSettings};
@@ -18,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("sql/001_torrents.sql"),
     include_str!("sql/002_download_add_to_list.sql"),
     include_str!("sql/003_automatic_waiting.sql"),
+    include_str!("sql/004_rank_filters.sql"),
 ];
 const VERSION_KEY: &str = "torrent.schema_version";
 const SETTINGS_KEY: &str = "torrent.settings";
@@ -329,13 +332,17 @@ impl TorrentDb {
     pub fn filters(&self) -> Result<Vec<Filter>> {
         self.store.read(|c| {
             let mut st = c.prepare(
-                "SELECT id, name, enabled, action, match_mode, option FROM torrent_filter ORDER BY position, id",
+                "SELECT id, name, enabled, action, match_mode, option, rank_element, rank_order
+                 FROM torrent_filter ORDER BY position, id",
             )?;
             let mut filters: Vec<Filter> = st
                 .query_map([], |r| {
                     let action: String = r.get(3)?;
                     let mm: String = r.get(4)?;
                     let opt: String = r.get(5)?;
+                    let rank_el: String = r.get(6)?;
+                    let rank_order: String = r.get(7)?;
+                    let default = RankBy::default();
                     Ok(Filter {
                         id: r.get(0)?,
                         name: r.get(1)?,
@@ -345,6 +352,12 @@ impl TorrentDb {
                         option: DiscardOption::from_shortcode(&opt).unwrap_or_default(),
                         anime_ids: Vec::new(),
                         conditions: Vec::new(),
+                        rank: RankBy {
+                            element: Element::from_shortcode(&rank_el)
+                                .filter(|e| Element::RANKABLE.contains(e))
+                                .unwrap_or(default.element),
+                            order: RankOrder::from_shortcode(&rank_order).unwrap_or(default.order),
+                        },
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
@@ -381,15 +394,18 @@ impl TorrentDb {
             tx.execute("DELETE FROM torrent_filter", [])?;
             for (pos, f) in filters.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO torrent_filter(position, name, enabled, action, match_mode, option)
-                     VALUES (?1,?2,?3,?4,?5,?6)",
+                    "INSERT INTO torrent_filter(position, name, enabled, action, match_mode, option,
+                       rank_element, rank_order)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                     params![
                         pos as i64,
                         f.name,
                         f.enabled,
                         f.action.shortcode(),
                         f.match_mode.shortcode(),
-                        f.option.shortcode()
+                        f.option.shortcode(),
+                        f.rank.element.shortcode(),
+                        f.rank.order.shortcode()
                     ],
                 )?;
                 let id = tx.last_insert_rowid();
@@ -785,6 +801,7 @@ impl TorrentDb {
                     r.get::<_, String>(4)?,
                     Rank {
                         prefer: r.get(5)?,
+                        values: Vec::new(),
                         seeders: r.get(6)?,
                     },
                     r.get::<_, i64>(7)?,
@@ -948,6 +965,7 @@ mod tests {
             item: it.clone(),
             rank: Rank {
                 prefer: 1,
+                values: Vec::new(),
                 seeders: None,
             },
             created_at: 10,
@@ -960,6 +978,7 @@ mod tests {
                 due_at: 999,
                 rank: Rank {
                     prefer: 2,
+                    values: Vec::new(),
                     seeders: Some(4),
                 },
                 ..w.clone()
@@ -981,6 +1000,75 @@ mod tests {
         };
         db.set_last_check(&summary).unwrap();
         assert_eq!(db.last_check(), Some(summary));
+    }
+
+    /// #194: the filter tables are rebuilt for the Rank action without losing conditions or
+    /// scopes, and only the unchanged high-resolution preset becomes a Rank filter.
+    #[test]
+    fn migration_4_converts_the_resolution_preset() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .write(|tx| {
+                for sql in &MIGRATIONS[..3] {
+                    tx.execute_batch(sql)?;
+                }
+                tx.execute(
+                    "INSERT INTO kv(key, value) VALUES (?1, '3')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [VERSION_KEY],
+                )?;
+                tx.execute_batch(
+                    "INSERT INTO torrent_filter(id, position, name, enabled, action, match_mode, option)
+                     VALUES (1, 0, 'Prefer high-resolution files', 1, 'prefer', 'any', 'default'),
+                            (2, 1, 'Prefer high-resolution files', 1, 'prefer', 'any', 'default'),
+                            (3, 2, 'Discard dropped', 1, 'discard', 'all', 'hide');
+                     INSERT INTO torrent_filter_condition(filter_id, position, element, operator, value)
+                     VALUES (1, 0, 'episode_video_resolution', 'equals', '1080p'),
+                            (2, 0, 'episode_video_resolution', 'equals', '720p'),
+                            (3, 0, 'user_status', 'equals', '4');
+                     INSERT INTO torrent_filter_anime(filter_id, media_id) VALUES (3, 7);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let db = TorrentDb::open(store).unwrap();
+        let f = db.filters().unwrap();
+        assert_eq!(f.len(), 3);
+        assert_eq!(f[0].action, FilterAction::Rank);
+        assert!(f[0].conditions.is_empty());
+        assert_eq!(f[0].rank, RankBy::default());
+        // Edited (720p): stays a Prefer filter.
+        assert_eq!(f[1].action, FilterAction::Prefer);
+        assert_eq!(f[1].conditions[0].value, "720p");
+        assert_eq!(
+            (f[2].option, f[2].anime_ids.clone()),
+            (DiscardOption::Hide, vec![MediaId(7)])
+        );
+        assert_eq!(f[2].conditions.len(), 1);
+
+        // The rebuilt children still cascade, and the new columns round-trip.
+        let mut rank = f[0].clone();
+        rank.rank = RankBy {
+            element: Element::Seeders,
+            order: RankOrder::Lower,
+        };
+        let stored = db.replace_filters(&[rank.clone(), f[2].clone()]).unwrap();
+        assert_eq!(stored[0].rank, rank.rank);
+        assert_eq!(stored[1].anime_ids, vec![MediaId(7)]);
+        let orphans: i64 = db
+            .store()
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT (SELECT count(*) FROM torrent_filter_condition WHERE filter_id NOT IN
+                       (SELECT id FROM torrent_filter))
+                     + (SELECT count(*) FROM torrent_filter_anime WHERE filter_id NOT IN
+                       (SELECT id FROM torrent_filter))",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(orphans, 0);
     }
 
     #[test]

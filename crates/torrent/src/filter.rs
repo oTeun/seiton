@@ -17,6 +17,18 @@ pub enum FilterAction {
     Discard,
     Select,
     Prefer,
+    /// Seiton (#194): orders the selected releases of an episode by a number, never selects or
+    /// skips.
+    Rank,
+}
+
+/// Which way a Rank filter orders its number (#194).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RankOrder {
+    #[default]
+    Higher,
+    Lower,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,7 +112,9 @@ codes!(FilterAction {
     Discard => "discard", "Skip matched items";
     Select => "select", "Select matched items";
     Prefer => "prefer", "Prefer matched items to similar ones";
+    Rank => "rank", "Rank releases of the same episode";
 });
+codes!(RankOrder { Higher => "higher", "Higher first"; Lower => "lower", "Lower first" });
 codes!(MatchMode { All => "all", "All conditions"; Any => "any", "Any condition" });
 codes!(DiscardOption {
     Default => "default", "Default";
@@ -175,6 +189,14 @@ impl Element {
         }
     }
 
+    /// The number fields a Rank filter can order by (#194).
+    pub const RANKABLE: &'static [Element] = &[
+        Element::EpisodeVideoResolution,
+        Element::EpisodeVersion,
+        Element::Seeders,
+        Element::FileSize,
+    ];
+
     fn is_numeric(self) -> bool {
         use Element::*;
         matches!(
@@ -210,6 +232,22 @@ impl Condition {
     }
 }
 
+/// What a Rank filter orders by (#194); unused by the other actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RankBy {
+    pub element: Element,
+    pub order: RankOrder,
+}
+
+impl Default for RankBy {
+    fn default() -> Self {
+        RankBy {
+            element: Element::EpisodeVideoResolution,
+            order: RankOrder::Higher,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Filter {
     /// Database id (0 = not stored yet).
@@ -222,6 +260,8 @@ pub struct Filter {
     /// Scope; empty = all items.
     pub anime_ids: Vec<MediaId>,
     pub conditions: Vec<Condition>,
+    #[serde(default)]
+    pub rank: RankBy,
 }
 
 impl Default for Filter {
@@ -235,14 +275,15 @@ impl Default for Filter {
             option: DiscardOption::Default,
             anime_ids: Vec::new(),
             conditions: Vec::new(),
+            rank: RankBy::default(),
         }
     }
 }
 
 impl Filter {
-    /// Select filters always use the Default option (`ChangeAction`).
+    /// Select and Rank filters always use the Default option (`ChangeAction`).
     pub fn normalized(mut self) -> Self {
-        if self.action == FilterAction::Select {
+        if matches!(self.action, FilterAction::Select | FilterAction::Rank) {
             self.option = DiscardOption::Default;
         }
         if self.name.trim().is_empty() {
@@ -468,7 +509,7 @@ pub fn evaluate(c: &Condition, item: &ExaminedItem, ctx: &EvalCtx<'_>) -> bool {
                 return apply_op(c.op, a, parse_size(&value));
             }
             if c.element == Element::EpisodeVideoResolution {
-                return apply_op(c.op, resolution_height(&element), resolution_height(&value));
+                return apply_op(c.op, video_height(item), resolution_height(&value));
             }
             if is_numeric {
                 if matches!(c.op, Equals | NotEquals) && value.eq_ignore_ascii_case("True") {
@@ -604,6 +645,59 @@ pub fn prefer_score(filters: &[Filter], item: &ExaminedItem, ctx: &EvalCtx<'_>) 
         .count()
 }
 
+/// The enabled Rank filters, in list order: the order their values are compared in (#194).
+pub fn rank_filters(filters: &[Filter]) -> impl Iterator<Item = &Filter> {
+    filters
+        .iter()
+        .filter(|f| f.enabled && f.action == FilterAction::Rank)
+}
+
+/// `item`'s video height; a release whose title only says "4K" (a video term to the parser)
+/// counts as 2160 (#194).
+pub fn video_height(item: &ExaminedItem) -> u32 {
+    match resolution_height(&item.parsed.video_resolution) {
+        0 if item
+            .parsed
+            .video_terms
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case("4k")) =>
+        {
+            2160
+        }
+        h => h,
+    }
+}
+
+/// The number a Rank filter orders `item` by, before its direction; `None` when unknown.
+pub fn rank_value(el: Element, item: &ExaminedItem) -> Option<i64> {
+    let n = match el {
+        Element::EpisodeVideoResolution => i64::from(video_height(item)),
+        Element::EpisodeVersion => i64::from(item.parsed.release_version),
+        Element::Seeders => return item.item.seeders.map(i64::from),
+        Element::FileSize => i64::try_from(item.item.size).unwrap_or(i64::MAX),
+        _ => return None,
+    };
+    (n > 0).then_some(n)
+}
+
+/// `item`'s value for every enabled Rank filter, in list order (#194). Higher is better: a
+/// "Lower first" filter negates its number. `None` (ranks below every value) when the filter's
+/// scope or conditions leave the item out, or the item has no such number.
+pub fn rank_values(filters: &[Filter], item: &ExaminedItem, ctx: &EvalCtx<'_>) -> Vec<Option<i64>> {
+    rank_filters(filters)
+        .map(|f| {
+            let applies = (f.anime_ids.is_empty()
+                || item.media_id.is_some_and(|m| f.anime_ids.contains(&m)))
+                && (f.conditions.is_empty() || matches(f, item, ctx));
+            let v = rank_value(f.rank.element, item).filter(|_| applies)?;
+            Some(match f.rank.order {
+                RankOrder::Higher => v,
+                RankOrder::Lower => -v,
+            })
+        })
+        .collect()
+}
+
 /// Which identity checks of the weak-prefer sibling scan (8.7) a filter's own conditions
 /// already constrain. A constrained check is skipped by the scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -730,7 +824,8 @@ impl Run<'_, '_> {
         i: usize,
         recursive: bool,
     ) -> bool {
-        if !f.enabled || feed[i].state.is_discarded() {
+        // Rank filters only order the selected releases afterwards (#194).
+        if !f.enabled || f.action == FilterAction::Rank || feed[i].state.is_discarded() {
             return false;
         }
         if !f.anime_ids.is_empty() && !feed[i].media_id.is_some_and(|m| f.anime_ids.contains(&m)) {
@@ -750,6 +845,7 @@ impl Run<'_, '_> {
                 }
                 feed[i].state = ItemState::Selected;
             }
+            FilterAction::Rank => return false,
             FilterAction::Prefer => {
                 if recursive {
                     if !f.anime_ids.is_empty() {
@@ -966,16 +1062,40 @@ pub fn presets() -> Vec<FilterPreset> {
                 c(E::LocalEpisodeAvailable, Op::Equals, "True"),
             ],
         ),
-        preset(
-            "Prefer high-resolution files",
-            "Prefers 1080p files when there are other files of the same episode as well",
-            A::Prefer,
-            M::Any,
-            O::Default,
-            true,
-            vec![c(E::EpisodeVideoResolution, Op::Equals, "1080p")],
+        ranked(
+            preset(
+                "Prefer high-resolution files",
+                "Picks the highest resolution when there are several releases of the same episode",
+                A::Rank,
+                M::All,
+                O::Default,
+                true,
+                vec![],
+            ),
+            E::EpisodeVideoResolution,
+        ),
+        ranked(
+            preset(
+                "Prefer well-seeded files",
+                "Picks the release with the most seeders when the filters above leave a tie",
+                A::Rank,
+                M::All,
+                O::Default,
+                false,
+                vec![],
+            ),
+            E::Seeders,
         ),
     ]
+}
+
+/// A Rank preset ordering by `element`, highest first (#194).
+fn ranked(mut p: FilterPreset, element: Element) -> FilterPreset {
+    p.filter.rank = RankBy {
+        element,
+        order: RankOrder::Higher,
+    };
+    p
 }
 
 /// The six default filters in install order (presets 5-10).

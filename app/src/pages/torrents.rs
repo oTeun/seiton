@@ -861,6 +861,14 @@ fn explain_text(v: Option<&Verdict>, now: i64) -> (&'static str, String) {
             }
             .into(),
         ),
+        Some(Verdict::Outranked(reason)) => (
+            "Why wasn't this picked?",
+            format!(
+                "{reason}. Only one release per episode is picked: the one matching the most \
+                 Prefer filters, then the best by your Rank filters in list order, then the one \
+                 with the most seeders."
+            ),
+        ),
         Some(Verdict::Skipped(reason)) => (
             "Why was this skipped?",
             format!(
@@ -896,8 +904,11 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
             ),
         ),
         Some(Verdict::Held(h)) => (h.label().to_string(), caption(theme, h.label())),
-        Some(Verdict::Skipped(reason)) => (
-            format!("Skipped: {reason}"),
+        Some(Verdict::Skipped(reason) | Verdict::Outranked(reason)) => (
+            match v {
+                Some(Verdict::Skipped(_)) => format!("Skipped: {reason}"),
+                _ => reason.clone(),
+            },
             div()
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_faint)
@@ -3813,6 +3824,7 @@ mod tests {
             Verdict::Waiting(0),
             Verdict::Held(Held::Watched),
             Verdict::Held(Held::Duplicate),
+            Verdict::Outranked("Ranked lower: Prefer high-resolution files".into()),
             Verdict::Skipped("Dropped".into()),
         ];
         for v in &verdicts {

@@ -23,7 +23,7 @@ mod statistics;
 mod torrent_find;
 mod torrent_prefs;
 pub(crate) mod torrents;
-mod torrents_filters;
+pub(crate) mod torrents_filters;
 
 pub(crate) use anime_item::{Collection, Step};
 pub(crate) use collection::marquee::Marquee;

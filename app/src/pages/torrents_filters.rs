@@ -11,9 +11,9 @@ use gpui_base::input::{InputEvent, InputState};
 use seiton_core::{FuzzyDate, ListStatus};
 use seiton_torrent::automatic::{action_word, filter_sentence};
 use seiton_torrent::filter::{
-    self, Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator,
+    self, Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator, RankOrder,
 };
-use seiton_torrent::model::{MyStatus, SeriesStatus, SeriesType};
+use seiton_torrent::model::{Decision, MyStatus, SeriesStatus, SeriesType};
 use seiton_ui::badge::{badge, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::dialog::{dialog_card, dialog_title, modal};
@@ -21,6 +21,7 @@ use seiton_ui::icons::Icon;
 use seiton_ui::input::{search_field, text_input};
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
+use std::collections::HashSet;
 
 use super::settings::{setting_row, settings_card};
 use super::torrents::TorrentsPage;
@@ -60,23 +61,51 @@ pub struct FilterEditor {
     scope_open: [bool; 5],
 }
 
-/// "Skip", "Select" or "Prefer" as a pill (the list and the editor, #165).
-fn action_pill(theme: &Theme, a: FilterAction) -> Div {
+/// "Skip", "Select", "Prefer" or "Rank" as a pill (the list, the editor and Automatic
+/// downloads, #165, #194).
+pub(crate) fn action_pill(theme: &Theme, a: FilterAction) -> Div {
     let color = match a {
         FilterAction::Discard => None,
         FilterAction::Select => Some(theme.success),
         FilterAction::Prefer => Some(theme.accent),
+        FilterAction::Rank => Some(theme.warning),
     };
     super::torrents::state_pill(theme, action_word(a), color)
 }
 
-/// "Matches 4 now": how many torrents of the current feed the filter's conditions match.
+/// "Matches 4 now": how many torrents of the current feed the filter's conditions match. A Rank
+/// filter matches nearly everything, so it says how many episodes it picked the release of
+/// (#194); an unsaved one has not ranked anything yet.
 fn matches_text(
     f: &Filter,
     feed: &seiton_torrent::ExaminedFeed,
     lookup: &dyn seiton_torrent::AnimeLookup,
     user: &str,
 ) -> String {
+    if f.action == FilterAction::Rank {
+        if f.id == 0 {
+            return "Ranks once saved".into();
+        }
+        let episodes: HashSet<_> = feed
+            .items
+            .iter()
+            .filter(
+                |i| matches!(&i.decision, Some(Decision::RankedLower { id, .. }) if *id == f.id),
+            )
+            .map(|i| {
+                let ident = match i.media_id {
+                    Some(m) if m.0 > 0 => Ok(m),
+                    _ => Err(i.parsed.title.to_ascii_lowercase()),
+                };
+                (ident, i.episode_range())
+            })
+            .collect();
+        return match episodes.len() {
+            0 => "Decides no episodes now".into(),
+            1 => "Decides 1 episode now".into(),
+            n => format!("Decides {n} episodes now"),
+        };
+    }
     let ctx = filter::EvalCtx { lookup, user };
     let n = feed
         .items
@@ -273,7 +302,7 @@ impl TorrentsPage {
         let Some(ed) = self.ui.filters.editor.take() else {
             return;
         };
-        if ed.filter.conditions.is_empty() {
+        if ed.filter.conditions.is_empty() && ed.filter.action != FilterAction::Rank {
             return;
         }
         let mut filters = self.tor_filters_current(cx);
@@ -545,7 +574,7 @@ impl TorrentsPage {
                 s.torrent_config().username,
             )
         });
-        let sentence = if f.conditions.is_empty() {
+        let sentence = if f.conditions.is_empty() && f.action != FilterAction::Rank {
             "Add a condition to say which torrents this filter is about.".to_string()
         } else {
             filter_sentence(&f, lookup.as_ref())
@@ -602,7 +631,7 @@ impl TorrentsPage {
             }
             1 => {
                 if let Some(ed) = self.ui.filters.editor.as_mut() {
-                    if ed.filter.conditions.is_empty() {
+                    if ed.filter.conditions.is_empty() && ed.filter.action != FilterAction::Rank {
                         ed.error = Some(
                             "There must be at least one condition in order to create a filter. \
                              You may add a condition using the Add New Condition button, or by \
@@ -707,39 +736,101 @@ impl TorrentsPage {
             |this, v, _, _| {
                 if let Some(ed) = this.ui.filters.editor.as_mut() {
                     ed.filter.action = v;
-                    if v == FilterAction::Select {
+                    if matches!(v, FilterAction::Select | FilterAction::Rank) {
                         ed.filter.option = DiscardOption::Default;
                     }
                 }
             },
             cx,
         );
-        let option_sel = (f.action != FilterAction::Select).then(|| {
-            select_box(
-                theme,
-                open.as_deref(),
-                "fe-option",
-                220.0,
-                &f.option,
-                DiscardOption::ALL
-                    .iter()
-                    .map(|m| (*m, SharedString::from(m.label())))
-                    .collect(),
-                |this, v, _, _| {
-                    if let Some(ed) = this.ui.filters.editor.as_mut() {
-                        ed.filter.option = v;
-                    }
-                },
-                cx,
-            )
-        });
+        let option_sel =
+            (!matches!(f.action, FilterAction::Select | FilterAction::Rank)).then(|| {
+                select_box(
+                    theme,
+                    open.as_deref(),
+                    "fe-option",
+                    220.0,
+                    &f.option,
+                    DiscardOption::ALL
+                        .iter()
+                        .map(|m| (*m, SharedString::from(m.label())))
+                        .collect(),
+                    |this, v, _, _| {
+                        if let Some(ed) = this.ui.filters.editor.as_mut() {
+                            ed.filter.option = v;
+                        }
+                    },
+                    cx,
+                )
+            });
         let help = match f.action {
             FilterAction::Prefer => Some(
                 "Scoped to specific anime this skips non-matching releases; unscoped it only \
                  removes lower-preference duplicates of the same episode.",
             ),
+            FilterAction::Rank => Some(
+                "Rank filters never select or skip. Of the selected releases of one episode, the \
+                 best value wins; releases without a value, or that the conditions leave out, come \
+                 last. Rank filters count after Prefer filters, in list order.",
+            ),
             _ => None,
         };
+        // Rank by (#194): which number, and which way.
+        let rank_row = (f.action == FilterAction::Rank).then(|| {
+            let element_sel = select_box(
+                theme,
+                open.as_deref(),
+                "fe-rank-el",
+                240.0,
+                &f.rank.element,
+                Element::RANKABLE
+                    .iter()
+                    .map(|e| (*e, SharedString::from(e.label())))
+                    .collect(),
+                |this, v, _, _| {
+                    if let Some(ed) = this.ui.filters.editor.as_mut() {
+                        ed.filter.rank.element = v;
+                    }
+                },
+                cx,
+            );
+            let order_sel = select_box(
+                theme,
+                open.as_deref(),
+                "fe-rank-order",
+                160.0,
+                &f.rank.order,
+                RankOrder::ALL
+                    .iter()
+                    .map(|o| (*o, SharedString::from(o.label())))
+                    .collect(),
+                |this, v, _, _| {
+                    if let Some(ed) = this.ui.filters.editor.as_mut() {
+                        ed.filter.rank.order = v;
+                    }
+                },
+                cx,
+            );
+            let how = match f.rank.order {
+                RankOrder::Higher => "Higher first: the release with the highest value wins.",
+                RankOrder::Lower => "Lower first: the release with the lowest value wins.",
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(labeled(
+                    theme,
+                    "Rank by",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(12.0))
+                        .child(element_sel)
+                        .child(order_sel),
+                ))
+                .child(caption(theme, how))
+        });
 
         let list_anime: Vec<(String, SharedString)> = {
             let s = self.state.read(cx);
@@ -957,12 +1048,17 @@ impl TorrentsPage {
                     .child(labeled(theme, "Action", action_sel))
                     .children(option_sel.map(|s| labeled(theme, "Skipped items", s))),
             )
+            .children(rank_row)
             .children(help.map(|h| caption(theme, h)))
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Conditions"),
+                    .child(if f.action == FilterAction::Rank {
+                        "Conditions (optional)"
+                    } else {
+                        "Conditions"
+                    }),
             )
             .child(conds)
             .child(div().flex().flex_row().child(add))

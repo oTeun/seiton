@@ -1420,4 +1420,71 @@ mod tests {
             }
         }
     }
+
+    /// #194: one value per enabled Rank filter in list order; scope, conditions and unknown
+    /// numbers give `None`, Lower negates.
+    #[test]
+    fn rank_values_follow_scope_order_and_fields() {
+        let lookup = SnapshotLookup::default();
+        let ctx = EvalCtx {
+            lookup: &lookup,
+            user: "",
+        };
+        let it =
+            |media: u32, res: &str, version: u32, seeders: Option<u32>, size: u64| ExaminedItem {
+                item: TorrentItem {
+                    seeders,
+                    size,
+                    ..Default::default()
+                },
+                parsed: ParsedRelease {
+                    video_resolution: res.into(),
+                    release_version: version,
+                    release_group: "Gecko".into(),
+                    ..Default::default()
+                },
+                media_id: Some(MediaId(media)),
+                episode: None,
+                category: crate::model::TorrentCategory::Anime,
+                new_episode: false,
+                state: ItemState::Selected,
+                trace: Vec::new(),
+                decision: None,
+            };
+        let rank = |element, order| Filter {
+            action: FilterAction::Rank,
+            rank: RankBy { element, order },
+            ..Filter::default()
+        };
+        let mut scoped = rank(Element::EpisodeVideoResolution, RankOrder::Higher);
+        scoped.anime_ids = vec![MediaId(1)];
+        let mut gecko = rank(Element::FileSize, RankOrder::Lower);
+        gecko.conditions = vec![Condition::new(
+            Element::EpisodeGroup,
+            Operator::Equals,
+            "Gecko",
+        )];
+        let mut off = rank(Element::Seeders, RankOrder::Higher);
+        off.enabled = false;
+        let filters = vec![
+            scoped,
+            rank(Element::EpisodeVersion, RankOrder::Higher),
+            rank(Element::Seeders, RankOrder::Lower),
+            off,
+            gecko,
+            // Other actions take no place in the list.
+            Filter::default(),
+        ];
+        assert_eq!(
+            rank_values(&filters, &it(1, "1080P", 2, Some(9), 500), &ctx),
+            [Some(1080), Some(2), Some(-9), Some(-500)]
+        );
+        // Out of scope; unknown seeders and size.
+        assert_eq!(
+            rank_values(&filters, &it(2, "1080p", 1, None, 0), &ctx),
+            [None, Some(1), None, None]
+        );
+        // None ranks below any value, also a negated one.
+        assert!(Some(-9) > None);
+    }
 }

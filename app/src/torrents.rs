@@ -188,6 +188,9 @@ impl NextEpisode<'_> {
         if let Some(Verdict::Skipped(r)) = any(&|v| matches!(v, Verdict::Skipped(_))) {
             return format!("Episode {n} is in the feed but skipped: {r}.");
         }
+        if let Some(Verdict::Outranked(r)) = any(&|v| matches!(v, Verdict::Outranked(_))) {
+            return format!("Episode {n} is in the feed but not picked: {r}.");
+        }
         if self.automatic {
             format!("Episode {n} is not in the feed yet.")
         } else {

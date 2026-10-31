@@ -2,7 +2,8 @@
 //! two filter passes, apply the archive and sort by state. Pure and re-runnable on cached
 //! items.
 
-use crate::filter::{EvalCtx, Filter, prefer_score, run_filters};
+use crate::automatic::Rank;
+use crate::filter::{EvalCtx, Filter, rank_filters, run_filters};
 use crate::model::{
     AnimeLookup, ArchiveLookup, Decision, ExaminedItem, FilterTrace, ItemState, MediaId,
     ParsedRelease, TorrentCategory, TorrentItem,
@@ -11,7 +12,7 @@ use seiton_core::{Anime, AnimeUserSettings, FuzzyDate};
 use seiton_matching::{
     EpisodeData, Hydration, Hydrator, LocalFile, MatchMedia, Matcher, MediaContainer,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// Anime types that are never episodes (7.4).
@@ -352,9 +353,10 @@ pub fn filter_archived(feed: &mut [ExaminedItem], archive: &dyn ArchiveLookup, t
 
 /// Keep one selected release per episode (7.7a): prefer filters only compare releases of the
 /// same group (8.7), so other groups' releases of an episode stayed selected next to it. The one
-/// matching the most prefer filters stays selected, then the one with the most seeders (feed
-/// order breaks ties); the others go back to unchecked. Items without an episode number are left
-/// alone, and a batch only groups with releases of the same range.
+/// matching the most prefer filters stays selected, then the best by the Rank filters in list
+/// order (#194), then the one with the most seeders (feed order breaks ties); the others go back
+/// to unchecked. Items without an episode number are left alone, and a batch only groups with
+/// releases of the same range.
 pub fn select_one_per_episode(
     feed: &mut [ExaminedItem],
     filters: &[Filter],
@@ -363,39 +365,90 @@ pub fn select_one_per_episode(
 ) {
     // (media id, else lowercased parsed title; episode range)
     type EpisodeKey = (Result<MediaId, String>, (u32, u32));
-    let mut best: HashMap<EpisodeKey, (usize, (usize, Option<u32>))> = HashMap::new();
-    for (i, it) in feed.iter().enumerate() {
+    let key = |it: &ExaminedItem| -> Option<EpisodeKey> {
         let range = it.episode_range();
         if it.state != ItemState::Selected || range.1 == 0 {
-            continue;
+            return None;
         }
         let ident = match it.media_id {
             Some(m) if m.0 > 0 => Ok(m),
             _ => Err(it.parsed.title.to_ascii_lowercase()),
         };
-        let rank = (prefer_score(filters, it, ctx), it.item.seeders);
-        best.entry((ident, range))
+        Some((ident, range))
+    };
+    let ranks: Vec<Option<Rank>> = feed
+        .iter()
+        .map(|it| key(it).map(|_| Rank::of(filters, it, ctx)))
+        .collect();
+    let mut best: HashMap<EpisodeKey, usize> = HashMap::new();
+    for (i, it) in feed.iter().enumerate() {
+        let (Some(k), Some(rank)) = (key(it), &ranks[i]) else {
+            continue;
+        };
+        best.entry(k)
             .and_modify(|b| {
-                if rank > b.1 {
-                    *b = (i, rank);
+                if ranks[*b].as_ref().is_some_and(|r| rank > r) {
+                    *b = i;
                 }
             })
-            .or_insert((i, rank));
+            .or_insert(i);
     }
-    let keep: HashSet<usize> = best.into_values().map(|(i, _)| i).collect();
-    for (i, it) in feed.iter_mut().enumerate() {
-        if it.state != ItemState::Selected || it.episode_range().1 == 0 || keep.contains(&i) {
+    let rankers: Vec<&Filter> = rank_filters(filters).collect();
+    for i in 0..feed.len() {
+        let Some(k) = key(&feed[i]) else {
             continue;
-        }
+        };
+        let Some(&winner) = best.get(&k).filter(|&&w| w != i) else {
+            continue;
+        };
+        let (Some(rank), Some(win)) = (&ranks[i], &ranks[winner]) else {
+            continue;
+        };
+        let by = win
+            .deciding_filter(rank)
+            .and_then(|n| rankers.get(n).map(|f| (n, *f)));
+        let it = &mut feed[i];
         it.state = ItemState::Blank;
-        it.decision = Some(Decision::OtherRelease);
+        it.decision = Some(match by {
+            Some((_, f)) => Decision::RankedLower {
+                id: f.id,
+                name: f.name.clone(),
+            },
+            None => Decision::OtherRelease,
+        });
         if trace {
+            let (filter_id, filter_name, note) = match by {
+                Some((n, f)) => {
+                    let show = |r: &Rank| {
+                        r.values
+                            .get(n)
+                            .copied()
+                            .flatten()
+                            .map_or_else(|| "none".to_string(), |v| v.abs().to_string())
+                    };
+                    (
+                        f.id,
+                        f.name.clone(),
+                        format!(
+                            "Another release of this episode ranks higher by {}: {} over {}",
+                            f.rank.element.label().to_lowercase(),
+                            show(win),
+                            show(rank)
+                        ),
+                    )
+                }
+                None => (
+                    0,
+                    String::new(),
+                    "Another release of this episode is selected".into(),
+                ),
+            };
             it.trace.push(FilterTrace {
-                filter_id: 0,
-                filter_name: String::new(),
+                filter_id,
+                filter_name,
                 matched: true,
                 resulting_state: it.state,
-                note: "Another release of this episode is selected".into(),
+                note,
             });
         }
     }
@@ -477,8 +530,8 @@ pub fn video_text(p: &ParsedRelease) -> String {
 mod tests {
     use super::*;
     use crate::filter::{
-        Condition, DiscardOption, Element, FilterAction, MatchMode, Operator, default_filters,
-        presets,
+        Condition, DiscardOption, Element, FilterAction, MatchMode, Operator, RankOrder,
+        default_filters, presets,
     };
     use crate::model::{AnimeView, ArchiveSet, MyStatus, SeriesStatus, SeriesType, SnapshotLookup};
     use std::collections::HashSet;
@@ -585,8 +638,9 @@ mod tests {
             (0, Selected),
             (4, Selected),
             (1, Blank),
+            // A Rank filter since #194: ranked lower, not skipped.
+            (2, Blank),
             (7, Blank),
-            (2, DiscardedNormal),
             (3, DiscardedNormal),
             (5, DiscardedNormal),
             (6, DiscardedInactive),
@@ -598,9 +652,8 @@ mod tests {
         assert_eq!(states(&feed), want);
     }
 
-    /// Examines `items` (title, seeders) with a Select-everything filter plus `extra`, and
-    /// returns the selected titles.
-    fn selected_with(items: &[(&str, Option<u32>)], extra: Vec<Filter>) -> Vec<String> {
+    /// Examines `items` (title, seeders) with a Select-everything filter plus `extra`.
+    fn examine_with(items: &[(&str, Option<u32>)], extra: Vec<Filter>) -> Vec<ExaminedItem> {
         let mut filters = vec![Filter {
             action: FilterAction::Select,
             conditions: vec![Condition::new(Element::FileTitle, Operator::NotEquals, "")],
@@ -625,7 +678,12 @@ mod tests {
             debug_trace: true,
             user: "",
         };
-        let feed = examine(&items, &ctx);
+        examine(&items, &ctx)
+    }
+
+    /// [`examine_with`], returning the selected titles.
+    fn selected_with(items: &[(&str, Option<u32>)], extra: Vec<Filter>) -> Vec<String> {
+        let feed = examine_with(items, extra);
         assert!(
             feed.iter()
                 .filter(|i| i.state != ItemState::Selected)
@@ -659,13 +717,6 @@ mod tests {
 
     #[test]
     fn one_release_per_episode_follows_prefer_filters() {
-        let preset = |name: &str| {
-            presets()
-                .into_iter()
-                .find(|p| p.filter.name == name)
-                .unwrap()
-                .filter
-        };
         let high_res = preset("Prefer high-resolution files");
         let new_versions = preset("Prefer new versions");
         let items = [
@@ -681,6 +732,83 @@ mod tests {
         );
         // Without prefer filters, seeders decide.
         assert_eq!(selected_with(&items, vec![]), [t(0), t(2)]);
+    }
+
+    fn preset(name: &str) -> Filter {
+        presets()
+            .into_iter()
+            .find(|p| p.filter.name == name)
+            .unwrap()
+            .filter
+    }
+
+    /// #194: Rank filters order the selected releases of an episode by a number, in list order,
+    /// after Prefer filters and before seeders.
+    #[test]
+    fn rank_filters_pick_the_best_value() {
+        let high_res = preset("Prefer high-resolution files");
+        let seeded = preset("Prefer well-seeded files");
+        let items = [
+            ("[ToonsHub] Show A - 07 (1080p)", Some(131)),
+            ("[ToonsHub] Show A - 07 (2160p)", Some(53)),
+            ("[Gecko] Show A - 07 (4K)", Some(60)),
+            ("[Gecko] Show A - 07 (1080P)", Some(39)),
+        ];
+        let t = |i: usize| vec![items[i].0.to_string()];
+        assert_eq!(selected_with(&items, vec![]), t(0));
+        // 2160p and 4K tie on the resolution, so seeders decide.
+        assert_eq!(selected_with(&items, vec![high_res.clone()]), t(2));
+        // List order: seeders first.
+        assert_eq!(
+            selected_with(&items, vec![seeded.clone(), high_res.clone()]),
+            t(0)
+        );
+        let mut low_res = high_res.clone();
+        low_res.rank.order = RankOrder::Lower;
+        // "1080P" counts as 1080 too; between the two 1080p releases seeders decide.
+        assert_eq!(selected_with(&items, vec![low_res]), t(0));
+        // Conditions limit what a Rank filter ranks: the rest comes last.
+        let mut gecko = high_res.clone();
+        gecko.conditions = vec![Condition::new(
+            Element::EpisodeGroup,
+            Operator::Equals,
+            "Gecko",
+        )];
+        let gecko_1080 = [items[0], items[1], items[3]];
+        assert_eq!(
+            selected_with(&gecko_1080, vec![gecko]),
+            vec![items[3].0.to_string()]
+        );
+        // A Prefer filter counts before any Rank filter.
+        let v2 = [items[1], ("[Old] Show A - 07v2 (720p)", Some(1))];
+        assert_eq!(
+            selected_with(&v2, vec![high_res, preset("Prefer new versions")]),
+            vec![v2[1].0.to_string()]
+        );
+    }
+
+    #[test]
+    fn ranked_lower_names_the_deciding_filter() {
+        let mut high_res = preset("Prefer high-resolution files");
+        high_res.id = 7;
+        let items = [
+            ("[ToonsHub] Show A - 07 (1080p)", Some(131)),
+            ("[ToonsHub] Show A - 07 (2160p)", Some(53)),
+            ("[Gecko] Show A - 07 (2160p)", Some(5)),
+        ];
+        let feed = examine_with(&items, vec![high_res]);
+        let get = |t: &str| feed.iter().find(|i| i.item.title == t).unwrap();
+        assert_eq!(
+            get(items[0].0).decision,
+            Some(Decision::RankedLower {
+                id: 7,
+                name: "Prefer high-resolution files".into()
+            })
+        );
+        let trace = get(items[0].0).trace.last().unwrap();
+        assert!(trace.note.contains("2160 over 1080"), "{}", trace.note);
+        // Same resolution: seeders decided, not the Rank filter.
+        assert_eq!(get(items[2].0).decision, Some(Decision::OtherRelease));
     }
 
     #[test]

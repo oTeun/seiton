@@ -77,8 +77,12 @@ fn all_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Taiga `GetVideoResolutionHeight` (branch structure ported as is).
+/// Taiga `GetVideoResolutionHeight` (branch structure ported as is). Seiton (#194) also reads
+/// an upper-case `P` ("1080P") and "4K", which Taiga left at 0, so they match and rank.
 pub fn resolution_height(s: &str) -> u32 {
+    if s.eq_ignore_ascii_case("4k") {
+        return 2160;
+    }
     let len = s.chars().count();
     if len > 6 && s.contains('x') {
         let ok = s.chars().all(|c| c == 'x' || c.is_ascii_digit());
@@ -87,7 +91,7 @@ pub fn resolution_height(s: &str) -> u32 {
         }
         let after = s.rsplit_once('x').map_or("", |(_, b)| b);
         return after.parse().unwrap_or(0);
-    } else if len > 3 && len <= 6 && s.ends_with('p') {
+    } else if len > 3 && len <= 6 && s.ends_with(['p', 'P']) {
         let n = &s[..s.len() - 1];
         if all_digits(n) {
             return n.parse().unwrap_or(0);
@@ -453,10 +457,12 @@ mod tests {
             ("720", 720),
             ("480", 480),
             ("576", 0),
-            ("4k", 0),
+            ("4k", 2160),
+            ("4K", 2160),
             ("HD", 0),
             ("x1080", 0),
-            ("1080P", 0),
+            ("1080P", 1080),
+            ("2160P", 2160),
             ("1920x1080p", 0),
         ] {
             assert_eq!(resolution_height(s), h, "{s}");

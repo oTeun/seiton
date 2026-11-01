@@ -591,24 +591,26 @@ impl TorrentsPage {
         cx.notify();
     }
 
-    /// "Search the feed for this anime" (#103 item 6): the typed query, else the anime's
-    /// search title, goes into the Feed tab's search field, where it can be edited and
-    /// searched again with Enter.
+    /// "Search the feed for this anime" (#103 item 6, #196): the drawer's smart query in the
+    /// feed source's syntax, else the typed query or the anime's search title, goes into the
+    /// Feed tab's search field, where it can be edited and searched again with Enter.
     fn find_in_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.ui.find.take() else {
             return;
         };
-        let typed = custom_query(&d, cx);
-        let query = if typed.is_empty() {
-            self.state.update(cx, |s, _| {
-                s.torrent_lookup()
-                    .anime(d.media_id)
-                    .map(|a| a.search_title())
-                    .unwrap_or_default()
-            })
-        } else {
-            typed
+        let req = SearchRequest {
+            media_id: d.media_id,
+            providers: Vec::new(),
+            // A smart query that found nothing here would find nothing in the feed either.
+            smart: d.smart && !d.broadened,
+            options: SmartSearchOptions {
+                query: custom_query(&d, cx),
+                batch: d.batch,
+                episode_number: search_episode(d.batch, d.is_movie, &d.episode.read(cx).value()),
+            },
+            fresh: false,
         };
+        let query = self.tor_svc(cx).feed_search_query(&req);
         if query.is_empty() {
             return;
         }

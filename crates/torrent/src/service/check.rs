@@ -284,23 +284,31 @@ impl TorrentService {
         }
     }
 
-    pub(super) async fn run_search(&self, title: String) {
+    /// The source feed searches run on, and the search URL override if one is set (it
+    /// replaces the source's own template).
+    pub(super) fn feed_search_source(&self) -> Option<(FeedSource, Option<String>)> {
         let s = self.settings_snapshot();
         let sources = self.sources();
         let source = sources
             .iter()
             .find(|x| x.id == s.discovery.search_source_id)
             .or_else(|| sources.first())
-            .cloned();
-        let Some(mut source) = source else { return };
-        let template = if s.discovery.search_url_override.trim().is_empty() {
-            source.search_url.clone().unwrap_or_default()
-        } else {
-            s.discovery.search_url_override.clone()
+            .cloned()?;
+        let custom = Some(s.discovery.search_url_override).filter(|t| !t.trim().is_empty());
+        Some((source, custom))
+    }
+
+    pub(super) async fn run_search(&self, title: String) {
+        let Some((mut source, custom)) = self.feed_search_source() else {
+            return;
         };
-        if !s.discovery.search_url_override.trim().is_empty() {
-            source.kind = None;
-        }
+        let template = match custom {
+            Some(t) => {
+                source.kind = None;
+                t
+            }
+            None => source.search_url.clone().unwrap_or_default(),
+        };
         let query_key = format!("q:{}", title.trim().to_lowercase());
         let result = if template.contains("%title%") {
             let url = search_url(&template, &title);

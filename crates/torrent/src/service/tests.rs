@@ -592,6 +592,55 @@ async fn api_client_is_cached_until_its_settings_change() {
     assert!(local.requests()[5].url.contains(":9092/"));
 }
 
+/// "Search the feed for this anime" carries the drawer's smart query over in the feed
+/// source's syntax, and falls back to the title where smart search can't run (#196).
+#[test]
+fn feed_search_query_follows_the_feed_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let req = |smart: bool, query: &str| SearchRequest {
+        media_id: AnimeId(154587),
+        providers: Vec::new(),
+        smart,
+        options: SmartSearchOptions {
+            query: query.into(),
+            episode_number: 7,
+            ..Default::default()
+        },
+        fresh: false,
+    };
+    let set = |source: &str, url_override: &str| {
+        let mut s = svc.settings();
+        s.discovery.search_source_id = source.into();
+        s.discovery.search_url_override = url_override.into();
+        svc.set_settings(s);
+    };
+
+    // Nyaa (the default feed): the OR-group smart query with the episode.
+    assert_eq!(
+        svc.feed_search_query(&req(true, "")),
+        "(\"sousou frieren\"|\"sousou no frieren\") (07|E07)"
+    );
+    // Smart search off: the anime's search title, or what was typed.
+    assert_eq!(svc.feed_search_query(&req(false, "")), "Sousou no Frieren");
+    assert_eq!(svc.feed_search_query(&req(false, " Frieren ")), "Frieren");
+
+    // AnimeTosho has no OR operator: plain terms.
+    set("animetosho", "");
+    assert_eq!(svc.feed_search_query(&req(true, "")), "sousou frieren 07");
+
+    // A search URL override has an unknown syntax; SubsPlease filters locally.
+    set("nyaa", "https://example.org/rss?q=%title%");
+    assert_eq!(svc.feed_search_query(&req(true, "")), "Sousou no Frieren");
+    set("subsplease", "");
+    assert_eq!(svc.feed_search_query(&req(true, "")), "Sousou no Frieren");
+}
+
 /// A smart search that finds nothing is retried once as the plain title search, flagged
 /// `broadened` (issue #50).
 #[tokio::test(start_paused = true)]

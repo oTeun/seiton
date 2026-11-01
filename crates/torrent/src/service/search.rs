@@ -34,6 +34,37 @@ fn provider_query(p: &FeedSource, media: &SearchMedia, req: &SearchRequest) -> S
 impl TorrentService {
     // ---- smart search (12.3) ----------------------------------------------------------------
 
+    /// The Feed tab query for "Search the feed for this anime" (#103 item 6, #196): the
+    /// drawer's smart query rebuilt in the feed source's syntax, so the episode and the other
+    /// titles carry over. A plain search, a source without smart search or a search URL
+    /// override gets the typed query, else the anime's search title.
+    pub fn feed_search_query(&self, req: &SearchRequest) -> String {
+        let lookup = self.anime_lookup();
+        let Some(anime) = lookup.anime(req.media_id) else {
+            return req.options.query.trim().to_string();
+        };
+        let smart_source = self
+            .feed_search_source()
+            .filter(|(p, custom)| {
+                custom.is_none()
+                    && provider_settings(&p.id, p.search_url.is_some()).can_smart_search
+            })
+            .map(|(p, _)| p);
+        if req.smart
+            && let Some(p) = smart_source
+        {
+            let offset = mapping_offset(self.inner.db.store(), req.media_id);
+            let media = SearchMedia::from_view(anime, offset);
+            return smart_query(&media, &req.options, QuerySyntax::for_provider(&p.id)).0;
+        }
+        let typed = req.options.query.trim();
+        if typed.is_empty() {
+            anime.search_title()
+        } else {
+            typed.to_string()
+        }
+    }
+
     /// Search torrents for an anime (the "Find torrents" drawer).
     pub async fn search_torrents(&self, req: SearchRequest) -> Result<SearchResponse, String> {
         let lookup = self.anime_lookup();

@@ -612,8 +612,7 @@ impl Shell {
                 segment(theme, "schedule-mode", 1, "All airing", show_all)
                     .id("schedule-all")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.search.show_all_airing = true;
-                        cx.notify();
+                        this.show_all_airing(cx);
                     })),
             );
 
@@ -693,6 +692,16 @@ impl Shell {
                     }),
             )
             .child(stamp)
+    }
+
+    /// Switch to All airing. The status menu closes too: its trigger turns inert in this mode,
+    /// so an open menu would hang over a control that no longer applies.
+    fn show_all_airing(&mut self, cx: &mut Context<Self>) {
+        self.pages.search.show_all_airing = true;
+        if self.select_open == Some(STATUS_MENU) {
+            self.select_open = None;
+        }
+        cx.notify();
     }
 
     /// AIR-01: which list statuses the schedule shows.
@@ -886,8 +895,7 @@ impl Shell {
                             btn_ghost(theme, "Show all airing")
                                 .id("empty-all")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pages.search.show_all_airing = true;
-                                    cx.notify();
+                                    this.show_all_airing(cx);
                                 })),
                         )
                     })

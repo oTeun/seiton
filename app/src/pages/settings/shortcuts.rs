@@ -138,9 +138,10 @@ impl Shell {
         };
         let (n1, n2, n3) = (name.to_string(), name.to_string(), name.to_string());
         let text = theme.text;
-        // The keys are the button: a click records new ones (or cancels while recording).
-        let change = div()
-            .id(id("change"))
+        let ring = seiton_ui::focus::ring(theme, false);
+        // The keys are the button: a click (or Enter / Space when focused) records new ones,
+        // or cancels while recording.
+        let change = seiton_ui::focus::control(div().id(id("change")), theme)
             .px(px(6.0))
             .py(px(4.0))
             .rounded(px(layout::CONTROL_RADIUS))
@@ -181,10 +182,12 @@ impl Shell {
             })
             .when(!keys.is_empty() && !recording, |el| {
                 el.child(
-                    // Only on hover: a cross on every row would be noise.
+                    // Only on hover or keyboard focus: a cross on every row would be noise.
+                    // (This focus style replaces `focus::control`'s, so it repeats the ring.)
                     icon_button(theme, Icon::Close, true)
                         .opacity(0.0)
                         .group_hover("sc-row", |s| s.opacity(1.0))
+                        .focus_visible(move |s| s.opacity(1.0).shadow(ring.clone()))
                         .id(id("clear"))
                         .tooltip(text_tooltip("Clear"))
                         .on_click(cx.listener(move |this, _, _, cx| {

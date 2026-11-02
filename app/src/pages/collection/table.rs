@@ -640,11 +640,14 @@ impl Shell {
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .tooltip(text_tooltip(if current > 0 {
-                        "Change the score"
-                    } else {
-                        "Score"
-                    }))
+                    // No tooltip over its own open menu.
+                    .when(!score_open, |el| {
+                        el.tooltip(text_tooltip(if current > 0 {
+                            "Change the score"
+                        } else {
+                            "Score"
+                        }))
+                    })
                     .group_hover("anime-row", |s| s.border_color(theme.border_strong))
                     .hover(|s| s.bg(wash(0.06)))
                     .cursor_pointer()

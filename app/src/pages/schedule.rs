@@ -12,7 +12,7 @@ use seiton_core::{AnimeId, FuzzyDate, ListStatus};
 use seiton_sync::Connectivity;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::{float, menu_separator, popover_card, select_row};
+use seiton_ui::menu::{float, popover_card, select_row};
 use seiton_ui::notice::{Severity, notice};
 use seiton_ui::page::page_header;
 use seiton_ui::poster::poster;
@@ -677,7 +677,7 @@ impl Shell {
             .child(
                 div()
                     .relative()
-                    .child(self.status_filter(theme, cx))
+                    .child(self.status_filter(theme, all, cx))
                     .when(all, |el| {
                         el.opacity(0.4).child(
                             div()
@@ -705,7 +705,8 @@ impl Shell {
     }
 
     /// AIR-01: which list statuses the schedule shows.
-    fn status_filter(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// `all`: All airing is on, so the statuses do not apply and the trigger does nothing.
+    fn status_filter(&mut self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
         let hidden = self.pages.search.schedule_hidden;
         let open = self.select_open == Some(STATUS_MENU);
         let shown: Vec<&str> = STATUSES
@@ -731,18 +732,20 @@ impl Shell {
                     .gap(px(6.0))
                     .px(px(10.0))
                     .h(px(30.0))
-                    // The collection toolbar's button recipe (radius 7, small text).
+                    // The collection toolbar's button recipe: radius 7, small text, filled
+                    // without an outline.
                     .rounded(px(7.0))
-                    .border_1()
-                    .border_color(theme.border_strong)
+                    .bg(if open { ink(0.09) } else { ink(0.04) })
                     .cursor_pointer()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(if open { text } else { muted })
-                    .when(open, |el| el.bg(wash(0.06)))
-                    .hover(move |s| s.bg(wash(0.06)).text_color(text))
+                    .hover(move |s| s.bg(ink(0.08)).text_color(text))
                     .child(icon(Icon::Filter).size(px(14.0)))
                     .child(label)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if all {
+                            return;
+                        }
                         this.select_open = if this.select_open == Some(STATUS_MENU) {
                             None
                         } else {
@@ -752,29 +755,21 @@ impl Shell {
                     })),
             )
             .when(open, |el| {
-                let card = popover_card(theme)
-                    .w(px(200.0))
-                    .children(STATUSES.iter().enumerate().map(|(i, (_, name))| {
-                        select_row(theme, *name, !hidden[i])
-                            .id(ElementId::from(SharedString::from(format!(
-                                "schedule-status-{i}"
-                            ))))
-                            // Stays open so several statuses can be switched in a row.
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let hidden = &mut this.pages.search.schedule_hidden;
-                                hidden[i] = !hidden[i];
-                                cx.notify();
-                            }))
-                    }))
-                    .child(menu_separator())
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child("The schedule keeps airing times for these statuses."),
-                    );
+                let card =
+                    popover_card(theme)
+                        .w(px(200.0))
+                        .children(STATUSES.iter().enumerate().map(|(i, (_, name))| {
+                            select_row(theme, *name, !hidden[i])
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "schedule-status-{i}"
+                                ))))
+                                // Stays open so several statuses can be switched in a row.
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let hidden = &mut this.pages.search.schedule_hidden;
+                                    hidden[i] = !hidden[i];
+                                    cx.notify();
+                                }))
+                        }));
                 el.child(float(
                     "schedule-status-menu",
                     card,

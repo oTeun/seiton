@@ -188,7 +188,7 @@ impl Shell {
             // A zero week says nothing; leave it out.
             match watched_week {
                 0 => format!("{watching_count} watching"),
-                n => format!("{watching_count} watching · {n} episode updates this week"),
+                n => format!("{watching_count} watching · {n} episode updates in the last 7 days"),
             },
             has_account.then_some(queued),
         );

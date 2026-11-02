@@ -77,10 +77,11 @@ pub fn text_input(theme: &Theme, state: &Entity<InputState>) -> Div {
         .child(Input::new(state))
 }
 
-/// A compact search field: magnifier glyph plus [`Input`], 28 px tall.
+/// A compact search field: magnifier glyph plus [`Input`], 30 px tall like the filter
+/// pills and toolbar buttons it sits beside.
 pub fn search_field(theme: &Theme, state: &Entity<InputState>) -> Div {
     div()
-        .h(px(28.0))
+        .h(px(30.0))
         .px(px(8.0))
         .flex()
         .flex_row()
@@ -98,4 +99,29 @@ pub fn search_field(theme: &Theme, state: &Entity<InputState>) -> Div {
                 .text_color(theme.text_faint),
         )
         .child(div().flex_1().child(Input::new(state)))
+}
+
+/// The page's main search field (Search): [`search_field`] at 36 px with field-size text,
+/// a larger glyph and room for trailing key hints.
+pub fn search_field_large(theme: &Theme, state: &Entity<InputState>) -> Div {
+    div()
+        .h(px(36.0))
+        .pl(px(12.0))
+        .pr(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(hairline(0.10))
+        .bg(ink(0.05))
+        .text_size(ui_size(layout::TEXT_FIELD))
+        .text_color(theme.text)
+        .child(
+            icon(Icon::Search)
+                .size(px(16.0))
+                .text_color(theme.text_faint),
+        )
+        .child(div().flex_1().min_w_0().child(Input::new(state)))
 }

@@ -38,12 +38,7 @@ impl Shell {
             cx,
         );
         // SET-APP-01: title language.
-        let display = Section::new("Display").row(
-            theme,
-            "Title language",
-            "How anime titles are displayed.",
-            language,
-        );
+        let display = Section::new("Display").row(theme, "Title language", "", language);
 
         let autostart = toggle_switch(theme, "autostart", s.startup.autostart)
             .id("autostart-switch")
@@ -57,16 +52,11 @@ impl Shell {
             .into_any_element();
         // SET-APP-05: start minimized, close and minimize to tray.
         let startup = Section::new("Startup and tray")
-            .row(
-                theme,
-                "Start at login",
-                "Launch Seiton when you sign in to your computer.",
-                autostart,
-            )
+            .row(theme, "Start at login", "", autostart)
             .row(
                 theme,
                 "Start minimized",
-                "Start in the tray.",
+                "",
                 self.setting_toggle(
                     theme,
                     "start-min",
@@ -78,7 +68,7 @@ impl Shell {
             .row(
                 theme,
                 "Close to tray",
-                "Keep running in the tray when the window is closed.",
+                "",
                 self.setting_toggle(
                     theme,
                     "close-tray",
@@ -90,7 +80,7 @@ impl Shell {
             .row(
                 theme,
                 "Minimize to tray",
-                "Hide the window in the tray when minimized.",
+                "",
                 self.setting_toggle(
                     theme,
                     "min-tray",
@@ -113,7 +103,6 @@ impl Shell {
             );
 
         let notifications = Section::new("Notifications")
-            .description("Notifications about recognized episodes are under Playback.")
             .row(
                 theme,
                 "New episodes",

@@ -177,14 +177,16 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(SharedString::from(title.to_string())),
         )
-        .child(
-            div()
-                .max_w(px(480.0))
-                .text_center()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .text_color(theme.text_muted)
-                .child(SharedString::from(hint.to_string())),
-        )
+        .when(!hint.is_empty(), |el| {
+            el.child(
+                div()
+                    .max_w(px(480.0))
+                    .text_center()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(hint.to_string())),
+            )
+        })
 }
 
 /// Twelve card shapes that pulse while a grid loads (MOTION.md 4.6).
@@ -273,7 +275,11 @@ pub(crate) fn page_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(page_header(title).subtitle(subtitle))
+        .child(if subtitle.is_empty() {
+            page_header(title)
+        } else {
+            page_header(title).subtitle(subtitle)
+        })
         .child(div().flex_1().min_h_0().child(body))
 }
 
@@ -332,12 +338,12 @@ impl Shell {
         }
         let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
             Page::Statistics => (
-                "Your list in numbers".into(),
+                "".into(),
                 self.statistics_body(&theme, cx).into_any_element(),
                 true,
             ),
             Page::History => (
-                "Every change you make to your list, newest first".into(),
+                "".into(),
                 self.history_body(&theme, cx).into_any_element(),
                 true,
             ),

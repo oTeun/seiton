@@ -244,7 +244,7 @@ impl Shell {
                         .size(px(14.0))
                         .text_color(theme.text_faint),
                 )
-                .tooltip(text_tooltip("Pick a season"))
+                .when(!open, |el| el.tooltip(text_tooltip("Pick a season")))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.select_open = if this.select_open == Some(KEY) {
                         None

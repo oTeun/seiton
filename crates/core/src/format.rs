@@ -51,13 +51,21 @@ pub fn format_season(season: &Season, placeholder: &str) -> String {
     }
 }
 
-/// Positive number as text, else `placeholder`.
+/// Positive number as text with thousands separators ("887,238"), else `placeholder`.
 pub fn format_number(value: i64, placeholder: &str) -> String {
-    if value > 0 {
-        value.to_string()
-    } else {
-        placeholder.to_owned()
+    if value <= 0 {
+        return placeholder.to_owned();
     }
+    // Digits in groups of three ("887,238"), so large counts read at a glance.
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Episode length: "24 min", "1 hr 30 min", "2 hr"; `placeholder` for 0.
@@ -353,6 +361,9 @@ mod tests {
         assert_eq!(format_timestamp(1_704_067_200, "-"), "1 Jan 2024");
         assert_eq!(format_number(0, "-"), "-");
         assert_eq!(format_number(12, "-"), "12");
+        assert_eq!(format_number(999, "-"), "999");
+        assert_eq!(format_number(1000, "-"), "1,000");
+        assert_eq!(format_number(887238, "-"), "887,238");
         assert_eq!(season_name(None), "Unknown");
     }
 

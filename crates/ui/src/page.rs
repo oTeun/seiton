@@ -54,9 +54,10 @@ impl PageHeader {
         self
     }
 
-    /// A small line above the title ("Browse AniList").
+    /// A small line above the title ("Browse AniList"), set in tracked capitals like every
+    /// section label so the eyebrow looks the same on every page.
     pub fn eyebrow(mut self, text: impl Into<SharedString>) -> Self {
-        self.eyebrow = Some(text.into());
+        self.eyebrow = Some(crate::menu::tracked_upper(&text.into()).into());
         self
     }
 

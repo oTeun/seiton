@@ -680,7 +680,9 @@ impl Shell {
             let mut more = div().relative().child(
                 icon_button(theme, Icon::More, true)
                     .id(("library-folder-more", i))
-                    .tooltip(seiton_ui::dialog::text_tooltip("Folder options"))
+                    .when(!menu_open, |el| {
+                        el.tooltip(seiton_ui::dialog::text_tooltip("Folder options"))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.pages.browser.menu = match this.pages.browser.menu {
@@ -795,11 +797,6 @@ impl Shell {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child("Add folder"),
                 )
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .child("or drop folders anywhere on this page"),
-                )
                 .on_click(cx.listener(|this, _, _, cx| this.add_library_folder(cx))),
         )
     }
@@ -840,10 +837,6 @@ impl Shell {
                     })),
             );
         }
-        let showing = match scope {
-            Some(folder) => format!("Showing {}", folder.display()),
-            None => "Showing all folders".to_string(),
-        };
         div()
             .mx(px(GUTTER))
             .flex()
@@ -852,16 +845,8 @@ impl Shell {
             .gap(px(16.0))
             .border_b_1()
             .border_color(theme.border)
+            // The selected folder card above already says which folders are shown.
             .child(tabs)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(showing),
-            )
     }
 
     /// The Anime view: each recognized anime with its cover, list status, an episode strip

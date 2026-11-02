@@ -242,7 +242,9 @@ pub(crate) enum MenuAnchor {
     Below(f32),
     /// Hung off the bottom edge of the field the trigger is fused into, sharing its outline:
     /// no top border, square top corners, as wide as the trigger plus the field's right border.
-    Attached,
+    /// Holds the trigger's height (the field's inner height): the menu is anchored to the
+    /// trigger's top-left, so it starts that far down plus the field's bottom border.
+    Attached(f32),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -284,7 +286,7 @@ pub(crate) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
     if open {
         let card = match anchor {
             MenuAnchor::Below(_) => popover_card(theme).w(px(width.max(160.0))),
-            MenuAnchor::Attached => popover_card(theme)
+            MenuAnchor::Attached(_) => popover_card(theme)
                 .w(px(width + 1.0))
                 .border_t_0()
                 .border_color(theme.border_strong)
@@ -303,7 +305,7 @@ pub(crate) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
                 select_row(theme, l, selected)
                     // MENU_ITEM_RADIUS fits the 12 px card; the attached menu has the 6 px
                     // control radius, so its rows are tighter too.
-                    .when(anchor == MenuAnchor::Attached, |el| {
+                    .when(matches!(anchor, MenuAnchor::Attached(_)), |el| {
                         el.rounded(px(layout::CONTROL_RADIUS - 2.0))
                     })
                     .id(ElementId::from(SharedString::from(format!(
@@ -315,12 +317,12 @@ pub(crate) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
                         cx.notify();
                     }))
             }));
-        // The float is laid out after the trigger, so its origin is the trigger's
-        // bottom-left corner and the offset is the gap below it.
+        // `float_top` anchors to the trigger's top-left corner, so the offset is measured
+        // from the trigger's top.
         let offset_y = match anchor {
             MenuAnchor::Below(y) => y,
             // Just under the field's bottom border, which serves as the card's top edge.
-            MenuAnchor::Attached => 1.0,
+            MenuAnchor::Attached(trigger_h) => trigger_h + 1.0,
         };
         el = el.child(float_top(
             SharedString::from(format!("self-{key}")),
@@ -730,7 +732,7 @@ impl Render for TorrentsPage {
         super::page_frame(
             &theme,
             Page::Torrents.title(),
-            "New releases from torrent feeds",
+            "",
             seiton_ui::scroll::scroll_column(
                 "page-scroll",
                 &self.scroll,
@@ -1366,23 +1368,11 @@ impl TorrentsPage {
                 });
                 cx.notify();
             }));
-        let title = div()
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Automatic downloads"),
-            )
-            .child(caption(
-                theme,
-                if on {
-                    "On: episodes your filters select download on their own."
-                } else {
-                    "Off: episodes your filters select are only checked in the feed."
-                },
-            ));
+        let title = div().flex().flex_col().gap(px(1.0)).child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Automatic downloads"),
+        );
 
         // What the last check did.
         let mut outcome: Vec<String> = Vec::new();
@@ -1918,16 +1908,6 @@ impl TorrentsPage {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Download new episodes automatically"),
             )
-            .child(caption(
-                theme,
-                "Seiton can download new episodes as soon as they show up in the feed. Your \
-                 filters decide which: the column on the right says what they would do.",
-            ))
-            .child(point(
-                "By default: shows you are watching or plan to watch, episodes you have not \
-                 watched or downloaded yet, one release per episode."
-                    .into(),
-            ))
             .child(point(client_line))
             .child(point(match would {
                 0 => "Nothing in the feed right now would download.".to_string(),
@@ -2085,7 +2065,7 @@ impl TorrentsPage {
         };
         let button = btn_ghost(theme, "")
             .id("tor-dl-btn")
-            .tooltip(text_tooltip(tip))
+            .when(!open, |el| el.tooltip(text_tooltip(tip)))
             .child(
                 div()
                     .flex()
@@ -3003,12 +2983,7 @@ impl TorrentsPage {
                 .flex()
                 .flex_col()
                 .gap(px(24.0))
-                .child(empty_state(
-                    theme,
-                    Icon::Download,
-                    "No downloads",
-                    "Torrents you download, and those automatic downloads pick, are queued here.",
-                ))
+                .child(empty_state(theme, Icon::Download, "No downloads", ""))
                 .children(transfers);
         }
         let (active, done): (Vec<_>, Vec<_>) =
@@ -3542,7 +3517,7 @@ impl TorrentsPage {
                     } else {
                         "Nothing matches"
                     },
-                    "Downloaded and discarded torrents are remembered here.",
+                    "",
                 )
             } else {
                 list

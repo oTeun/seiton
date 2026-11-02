@@ -1,4 +1,4 @@
-//! Settings > Shortcuts (UI-21): every action with its keys; click "Change" and press
+//! Settings > Shortcuts (UI-21): every action with its keys; click the keys and press
 //! a combo to rebind (Esc cancels, conflicts are refused), clear or reset per row, or
 //! restore all defaults. Overrides persist in `settings.json` (`shortcuts`) and are
 //! applied to gpui's keymap immediately. The fixed keys of menus and controls are
@@ -10,14 +10,20 @@ use gpui::{
     px,
 };
 use seiton_ui::badge::notice_chip;
-use seiton_ui::button::btn_ghost;
+use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::dialog::text_tooltip;
+use seiton_ui::icons::Icon;
 use seiton_ui::palette::key_combo;
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::kit::{ROW_SEPARATOR_OVERLAP, Section, card_actions};
 use crate::keymap::{self, Keymap, RecordOutcome};
 use crate::shell::Shell;
+
+/// Width of the reset / clear icons at the end of a row; fixed rows keep it empty so
+/// every row's keys line up.
+const ACTION_SLOT_W: f32 = 52.0;
 
 /// Keys that are not actions, so they cannot be changed (#14): label and key strings.
 const FIXED_KEYS: [(&str, &[&str]); 3] = [
@@ -131,13 +137,75 @@ impl Shell {
                 .into_any_element()
         };
         let (n1, n2, n3) = (name.to_string(), name.to_string(), name.to_string());
+        let text = theme.text;
+        let ring = seiton_ui::focus::ring(theme, false);
+        // The keys are the button: a click (or Enter / Space when focused) records new ones,
+        // or cancels while recording.
+        let change = seiton_ui::focus::control(div().id(id("change")), theme)
+            .px(px(6.0))
+            .py(px(4.0))
+            .rounded(px(layout::CONTROL_RADIUS))
+            .cursor_pointer()
+            .hover(move |s| s.bg(wash(0.08)).text_color(text))
+            .child(caps)
+            .tooltip(text_tooltip(if recording { "Cancel" } else { "Change" }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let st = &mut this.pages.shortcuts;
+                st.notice = None;
+                st.recording = if st.recording.as_deref() == Some(n1.as_str()) {
+                    None
+                } else {
+                    Some(n1.clone())
+                };
+                cx.notify();
+            }));
+        // Reset and clear as icons in a fixed slot, so every row's keys line up.
+        let actions = div()
+            .w(px(ACTION_SLOT_W))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap(px(4.0))
+            .when(overridden && !recording, |el| {
+                el.child(
+                    icon_button(theme, Icon::Sync, true)
+                        .id(id("reset"))
+                        .tooltip(text_tooltip("Reset to default"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let key = n3.clone();
+                            this.save_shortcuts(cx, |o| {
+                                o.remove(&key);
+                            });
+                        })),
+                )
+            })
+            .when(!keys.is_empty() && !recording, |el| {
+                el.child(
+                    // Only on hover or keyboard focus: a cross on every row would be noise.
+                    // (This focus style replaces `focus::control`'s, so it repeats the ring.)
+                    icon_button(theme, Icon::Close, true)
+                        .opacity(0.0)
+                        .group_hover("sc-row", |s| s.opacity(1.0))
+                        .focus_visible(move |s| s.opacity(1.0).shadow(ring.clone()))
+                        .id(id("clear"))
+                        .tooltip(text_tooltip("Clear"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let defaults = Keymap::of(cx).defaults();
+                            this.save_shortcuts(cx, |o| {
+                                keymap::set_override(o, &defaults, &n2, Vec::new())
+                            });
+                        })),
+                )
+            });
         div()
+            .group("sc-row")
             .flex()
             .flex_row()
             .items_center()
             .gap(px(12.0))
             .px(px(16.0))
-            .py(px(7.0))
+            .py(px(5.0))
             .border_b_1()
             .border_color(theme.hairline(0.06))
             .mb(px(-ROW_SEPARATOR_OVERLAP))
@@ -149,45 +217,8 @@ impl Shell {
                     .text_size(ui_size(layout::TEXT_BODY))
                     .child(SharedString::from(label)),
             )
-            .child(caps)
-            .child(
-                btn_ghost(theme, if recording { "Cancel" } else { "Change" })
-                    .id(id("change"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let st = &mut this.pages.shortcuts;
-                        st.notice = None;
-                        st.recording = if st.recording.as_deref() == Some(n1.as_str()) {
-                            None
-                        } else {
-                            Some(n1.clone())
-                        };
-                        cx.notify();
-                    })),
-            )
-            .when(!keys.is_empty() && !recording, |el| {
-                el.child(
-                    btn_ghost(theme, "Clear")
-                        .id(id("clear"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let defaults = Keymap::of(cx).defaults();
-                            this.save_shortcuts(cx, |o| {
-                                keymap::set_override(o, &defaults, &n2, Vec::new())
-                            });
-                        })),
-                )
-            })
-            .when(overridden && !recording, |el| {
-                el.child(
-                    btn_ghost(theme, "Reset")
-                        .id(id("reset"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let key = n3.clone();
-                            this.save_shortcuts(cx, |o| {
-                                o.remove(&key);
-                            });
-                        })),
-                )
-            })
+            .child(change)
+            .child(actions)
             .into_any_element()
     }
 
@@ -199,7 +230,7 @@ impl Shell {
             .items_center()
             .gap(px(12.0))
             .px(px(16.0))
-            .py(px(7.0))
+            .py(px(5.0))
             .border_b_1()
             .border_color(theme.hairline(0.06))
             .mb(px(-ROW_SEPARATOR_OVERLAP))
@@ -210,12 +241,21 @@ impl Shell {
                     .text_size(ui_size(layout::TEXT_BODY))
                     .child(label),
             )
+            // The same padding and empty action slot as an action row, so the keys of
+            // both kinds of row line up.
             .child(
-                div().flex().flex_row().gap(px(8.0)).children(
-                    keys.iter()
-                        .map(|k| key_combo(theme, &keymap::display_parts(k))),
-                ),
+                div()
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .children(
+                        keys.iter()
+                            .map(|k| key_combo(theme, &keymap::display_parts(k))),
+                    ),
             )
+            .child(div().w(px(ACTION_SLOT_W)).flex_none())
             .into_any_element()
     }
 

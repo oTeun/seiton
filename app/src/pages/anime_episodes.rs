@@ -778,7 +778,10 @@ impl Shell {
                     .items_center()
                     .gap(px(5.0))
                     .px(px(8.0))
-                    .py(px(3.0))
+                    // Room under the label for the progress track, inside the chip: on the
+                    // chip's edge it read as a selected-tab underline.
+                    .pt(px(3.0))
+                    .pb(px(8.0))
                     .rounded(px(layout::CONTROL_RADIUS))
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .cursor_pointer()
@@ -799,7 +802,7 @@ impl Shell {
                             .absolute()
                             .left(px(8.0))
                             .right(px(8.0))
-                            .bottom_0()
+                            .bottom(px(4.0))
                             .h(px(2.0))
                             .rounded_full()
                             .bg(ink(0.08))

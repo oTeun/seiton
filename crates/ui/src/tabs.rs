@@ -182,11 +182,11 @@ pub fn segment_track(theme: &Theme, bar: impl Into<SharedString>) -> Div {
         .flex_none()
         .items_center()
         .gap(px(layout::SPACE_2XS))
-        .p(px(layout::SPACE_2XS))
+        // A filled track without an outline: the active plate draws the only line, so the
+        // switch is not a box in a box. The extra pixel of padding keeps it 30 px tall.
+        .p(px(layout::SPACE_2XS + 1.0))
         .rounded(px(layout::CONTROL_RADIUS + 2.0))
-        .bg(crate::theme::ink(0.04))
-        .border_1()
-        .border_color(theme.border_strong)
+        .bg(crate::theme::ink(0.05))
         .child(indicator(theme, bar.into(), Style::Segment))
 }
 
@@ -201,8 +201,12 @@ pub fn segment(
     let text = theme.text;
     crate::focus::control(div(), theme)
         .relative()
+        // 24 px like `segment_icon`, so every segment track is 30 px tall: the height of the
+        // pills, fields and buttons it sits beside.
+        .h(px(24.0))
+        .flex()
+        .items_center()
         .px(px(10.0))
-        .py(px(layout::SPACE_XS))
         .rounded(px(layout::CONTROL_RADIUS))
         .text_size(ui_size(layout::TEXT_SMALL))
         .cursor_pointer()

@@ -380,13 +380,13 @@ impl Shell {
             .row(
                 theme,
                 "Accent",
-                "Highlights, selection and toggles. Text in the accent stays readable.",
+                "",
                 accent,
             )
             .row(
                 theme,
                 "Surfaces",
-                "Frosted glass, or solid opaque panels.",
+                "",
                 surface,
             )
             .row(
@@ -398,7 +398,7 @@ impl Shell {
             .sub(
                 theme,
                 "Strength",
-                "How strongly the backdrop shows.",
+                "",
                 strength,
                 a.background_style != BackgroundStyle::None,
             );
@@ -408,21 +408,11 @@ impl Shell {
             "Geist and Libron ship with Seiton; System UI uses the Windows font.",
             font,
         );
-        let text = text.row(
-            theme,
-            "UI size",
-            "Base text size in px; scales every label.",
-            size,
-        );
+        let text = text.row(theme, "UI size", "", size);
         let motion = Section::new("Motion")
             .keywords("animation")
             .row(theme, "Reduce motion", os_motion, motion)
-            .row(
-                theme,
-                "Pause animations in the background",
-                "Stop spinners and transitions while Seiton is not focused.",
-                pause,
-            );
+            .row(theme, "Pause animations in the background", "", pause);
         // #145, #147
         let episodes = Section::new("Episodes")
             .keywords("stills pictures images thumbnails spoilers blur mpv")
@@ -432,12 +422,7 @@ impl Shell {
                 "Pictures on the episode cards, from AniZip. Each is downloaded once.",
                 stills,
             )
-            .row(
-                theme,
-                "Blur until watched",
-                "Hide what happens in episodes you have not seen yet.",
-                blur,
-            )
+            .row(theme, "Blur until watched", "", blur)
             .row(
                 theme,
                 "Make thumbnails from my files with mpv",

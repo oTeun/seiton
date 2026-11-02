@@ -715,7 +715,8 @@ impl TorrentsPage {
                     this.run_find(false, cx);
                 },
                 provider_segment,
-                MenuAnchor::Attached,
+                // The field is CONTROL_H tall with a 1 px border: the trigger fills its inside.
+                MenuAnchor::Attached(CONTROL_H - 2.0),
                 cx,
             )
         };

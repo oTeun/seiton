@@ -883,8 +883,9 @@ impl Shell {
                         .child(
                             div()
                                 .text_size(ui_size(layout::TEXT_TINY))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_faint)
-                                .child("CONTINUE"),
+                                .child(seiton_ui::menu::tracked_upper("Continue")),
                         )
                         .child(
                             div()
@@ -920,10 +921,9 @@ fn nothing_playing(
     // Only say something when the user can act on it.
     let hint = if !detection {
         "Detection is turned off in Settings > Recognition."
-    } else if connected {
-        "mpv is open. Play an episode and it shows up here."
     } else {
-        "Play an episode in mpv (or use Play next on a list entry) and it shows up here."
+        // The status line under the card already says whether mpv is running.
+        ""
     };
     let dot = if connected {
         theme.success

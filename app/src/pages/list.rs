@@ -78,7 +78,7 @@ impl Shell {
                 theme,
                 Icon::List,
                 &format!("Nothing in {}", group.name()),
-                "Entries with this status will appear here. Add anime from Search.",
+                "",
             )
             .into_any_element(),
         )

@@ -49,6 +49,8 @@ const SEASON_MONTHS: [(SeasonName, &str); 4] = [
     (SeasonName::Fall, "Oct - Dec"),
 ];
 const MIN_SCORES: [u8; 8] = [90, 85, 80, 75, 70, 60, 50, 40];
+/// Width of one column of the Genre menu.
+const GENRE_COL_W: f32 = 132.0;
 
 /// Quiet toolbar button: muted text, resting outline (#116), hover wash; `open` keeps the
 /// wash while its menu shows.
@@ -60,16 +62,16 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
         .flex_none()
         .items_center()
         .gap(px(6.0))
+        // The filter pills' height, so the toolbar row shares one centre line.
+        .h(px(30.0))
         .px(px(9.0))
-        .py(px(5.0))
         .rounded(px(7.0))
-        .border_1()
-        .border_color(theme.border_strong)
+        // Filled like the filter pills, without an outline: the toolbar is one row of shapes.
+        .bg(if open { ink(0.09) } else { ink(0.04) })
         .text_size(ui_size(layout::TEXT_SMALL))
         .cursor_pointer()
         .text_color(if open { text } else { theme.text_muted })
-        .when(open, |el| el.bg(wash(0.06)))
-        .hover(move |s| s.bg(wash(0.06)).text_color(text))
+        .hover(move |s| s.bg(ink(0.08)).text_color(text))
 }
 
 /// Comma-separated tags, trimmed, without blanks or case-insensitive duplicates.
@@ -92,6 +94,16 @@ fn first_and_more(values: &[String]) -> Option<String> {
     })
 }
 
+/// The "no filter" row of a single-choice pill: "Any type", "Any score", but "All anime"
+/// for My list and "Any airing status" for Airing, which read badly as "Any <label>".
+fn any_label(key: &str, label: &str) -> String {
+    match key {
+        "f-list" => "All anime".to_string(),
+        "f-status" => "Any airing status".to_string(),
+        _ => format!("Any {}", label.to_lowercase()),
+    }
+}
+
 /// The pill a menu key belongs to.
 fn field_of(key: &str) -> Option<QueryField> {
     Some(match key {
@@ -108,7 +120,7 @@ fn field_of(key: &str) -> Option<QueryField> {
 
 /// The tags field of the Tags pill: Enter adds the tags to the current collection's query.
 pub(crate) fn tag_field(window: &mut Window, cx: &mut Context<Shell>) -> Entity<InputState> {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Tags, comma separated"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Add tags"));
     cx.subscribe_in(
         &input,
         window,
@@ -144,6 +156,7 @@ fn pill(
     cx: &mut Context<Shell>,
 ) -> Div {
     let on = value.is_some();
+    let text = theme.text;
     let trigger = div()
         .h(px(28.0))
         .flex()
@@ -154,7 +167,8 @@ fn pill(
         .pr(px(if on { 4.0 } else { 10.0 }))
         .cursor_pointer()
         .text_size(ui_size(layout::TEXT_SMALL))
-        .text_color(theme.text_muted)
+        .text_color(if open { text } else { theme.text_muted })
+        .hover(move |s| s.text_color(text))
         .child(label)
         .map(|el| match value {
             Some(v) => el.child(
@@ -178,17 +192,21 @@ fn pill(
             };
             cx.notify();
         }));
-    pill_frame(theme, on, open).child(trigger).when(on, |el| {
-        el.child(
-            pill_clear(theme, key).on_click(cx.listener(move |this, _, _, cx| {
-                this.select_open = None;
-                this.clear_filter_menu(key, cx);
-            })),
-        )
-    })
+    pill_frame(theme, on)
+        .when(!on, |el| el.hover(|s| s.bg(ink(0.08))))
+        .when(open && !on, |el| el.bg(ink(0.08)))
+        .child(trigger)
+        .when(on, |el| {
+            el.child(
+                pill_clear(theme, key).on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_open = None;
+                    this.clear_filter_menu(key, cx);
+                })),
+            )
+        })
 }
 
-fn pill_frame(theme: &Theme, on: bool, open: bool) -> Div {
+fn pill_frame(theme: &Theme, on: bool) -> Div {
     let fill = if on {
         theme
             .accent
@@ -196,10 +214,9 @@ fn pill_frame(theme: &Theme, on: bool, open: bool) -> Div {
     } else {
         ink(0.04)
     };
+    // Only a set filter gets an outline; an open menu is marked by the brighter fill.
     let border = if on {
         theme.accent.opacity(0.45)
-    } else if open {
-        theme.border_strong
     } else {
         theme.border.opacity(0.0)
     };
@@ -236,50 +253,55 @@ fn pill_clear(theme: &Theme, key: &str) -> gpui::Stateful<Div> {
         .tooltip(text_tooltip("Remove filter"))
 }
 
-/// The last line of a filter menu.
-fn esc_hint(theme: &Theme) -> Div {
+/// The shared shape of a Season and Genre menu choice: a filled tile with no outline, so a
+/// grid of them reads as shapes, not a mesh of lines. Picked tiles fill with the accent.
+fn choice_tile(theme: &Theme, selected: bool) -> Div {
+    let picked = theme
+        .accent
+        .opacity(if theme.is_dark() { 0.22 } else { 0.14 });
     div()
-        .px(px(8.0))
-        .pt(px(4.0))
-        .pb(px(2.0))
-        .text_size(ui_size(layout::TEXT_TINY))
-        .text_color(theme.text_faint)
-        .child("Esc clears this filter")
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .text_color(theme.text)
+        .bg(if selected { picked } else { ink(0.045) })
+        .when(!selected, |el| el.hover(|s| s.bg(wash(0.09))))
 }
 
 /// A season choice in the Season menu: name and months.
 fn season_tile(theme: &Theme, title: &str, months: &str, selected: bool) -> Div {
-    div()
+    choice_tile(theme, selected)
         .flex()
         .flex_col()
         .gap(px(1.0))
         .p(px(10.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(if selected {
-            theme.accent.opacity(0.45)
-        } else {
-            theme.border
-        })
-        .cursor_pointer()
-        .when(selected, |el| {
-            el.bg(theme
-                .accent
-                .opacity(if theme.is_dark() { 0.14 } else { 0.09 }))
-        })
-        .when(!selected, |el| el.hover(|s| s.bg(wash(0.06))))
         .child(
             div()
                 .text_size(ui_size(layout::TEXT_BODY))
-                .text_color(theme.text)
                 .child(SharedString::from(title.to_string())),
         )
         .child(
             div()
                 .text_size(ui_size(layout::TEXT_TINY))
-                .text_color(theme.text_faint)
+                .text_color(theme.text_muted)
                 .child(SharedString::from(months.to_string())),
         )
+}
+
+/// A genre choice in the Genre menu: one line, a check when picked.
+fn genre_tile(theme: &Theme, name: &'static str, selected: bool) -> Div {
+    choice_tile(theme, selected)
+        .h(px(32.0))
+        .px(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .text_size(ui_size(layout::TEXT_BODY))
+        .child(div().min_w_0().truncate().child(name))
+        .when(selected, |el| {
+            el.child(icon(Icon::Check).size(px(13.0)).text_color(theme.accent))
+        })
 }
 
 impl Shell {
@@ -314,7 +336,9 @@ impl Shell {
         let query = self.collection_query(c, cx);
         let (shown, total) = self.collection_counts(c);
         let text = query.text.trim().to_string();
-        let filtered = !text.is_empty() || query.has_filters();
+        // Only filters the user set count: Seasons' own year and season pick the list, so
+        // they would show "100 of 100 match" on an untouched page.
+        let filtered = !text.is_empty() || !query.removable(&caps(c)).is_empty() || query.adult;
         let count = (filtered && total > 0 && c != Collection::Search).then(|| {
             div()
                 .flex_none()
@@ -485,7 +509,12 @@ impl Shell {
         bar.when(any, |el| {
             el.child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(theme.border))
                 .child(
+                    // Pill height and text size, so it sits in the row like the filters it
+                    // clears instead of towering over them.
                     btn_ghost(theme, "Clear all")
+                        .h(px(30.0))
+                        .py_0()
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .id("collection-clear-filters")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.update_query(c, cx, AnimeQuery::clear_filters);
@@ -514,19 +543,19 @@ impl Shell {
         pill(theme, key, label, value, open, cx).when(open, |el| {
             let mut list = menu_list(ElementId::from(SharedString::from(format!("{key}-list"))))
                 .child(
-                    select_row(
-                        theme,
-                        format!("Any {}", label.to_lowercase()),
-                        current.is_none(),
-                    )
-                    .id(ElementId::from(SharedString::from(format!("{key}-any"))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_open = None;
-                        this.update_query(c, cx, |q| set(q, None));
-                    })),
+                    select_row(theme, any_label(key, label), current.is_none())
+                        .id(ElementId::from(SharedString::from(format!("{key}-any"))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_open = None;
+                            this.update_query(c, cx, |q| set(q, None));
+                        })),
                 );
             for (i, (v, l)) in options.into_iter().enumerate() {
                 let selected = current.as_ref() == Some(&v);
+                // My list: "On / Not on my list", then the statuses as their own group.
+                if key == "f-list" && i == 2 {
+                    list = list.child(menu_separator());
+                }
                 list = list.child(
                     select_row(theme, l, selected)
                         .id(ElementId::from(SharedString::from(format!("{key}-{i}"))))
@@ -537,10 +566,7 @@ impl Shell {
                         })),
                 );
             }
-            let card = popover_card(theme)
-                .min_w(px(180.0))
-                .child(list)
-                .child(esc_hint(theme));
+            let card = popover_card(theme).min_w(px(180.0)).child(list);
             el.child(float(
                 ElementId::from(SharedString::from(format!("{key}-menu"))),
                 card,
@@ -562,7 +588,7 @@ impl Shell {
         toggle: fn(&mut AnimeQuery),
         cx: &mut Context<Self>,
     ) -> Div {
-        pill_frame(theme, on, false).child(
+        pill_frame(theme, on).child(
             div()
                 .id(key)
                 .h(px(28.0))
@@ -574,6 +600,11 @@ impl Shell {
                 .cursor_pointer()
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(if on { theme.text } else { theme.text_muted })
+                .when(!on, |el| {
+                    let text = theme.text;
+                    el.rounded_full()
+                        .hover(move |s| s.bg(ink(0.04)).text_color(text))
+                })
                 .when(on, |el| {
                     el.child(icon(Icon::Check).size(px(12.0)).text_color(theme.text))
                 })
@@ -646,17 +677,14 @@ impl Shell {
                         this.update_query(c, cx, |q| q.season = None);
                     })),
             );
-            let card = popover_card(theme)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(years)
-                        .child(div().w(px(1.0)).bg(theme.border))
-                        .child(seasons),
-                )
-                .child(esc_hint(theme));
+            let card = popover_card(theme).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(12.0))
+                    .child(years)
+                    .child(seasons),
+            );
             el.child(float(
                 "f-season-menu",
                 card,
@@ -678,17 +706,19 @@ impl Shell {
         let open = self.select_open == Some(key);
         let picked = q.genres.clone();
         pill(theme, key, "Genre", first_and_more(&picked), open, cx).when(open, |el| {
+            // Equal tiles in three columns, the same tiles as the Season menu: each genre is
+            // a clear target, and picked ones fill with the accent like a set pill.
             let mut grid = div()
-                .w(px(394.0))
+                .w(px(GENRE_COL_W * 3.0 + 12.0))
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(2.0));
+                .gap(px(6.0));
             for (i, g) in GENRES.iter().enumerate() {
                 let on = picked.iter().any(|p| p.eq_ignore_ascii_case(g));
                 grid = grid.child(
-                    select_row(theme, *g, on)
-                        .w(px(130.0))
+                    genre_tile(theme, g, on)
+                        .w(px(GENRE_COL_W))
                         .id(ElementId::NamedInteger("f-genre".into(), i as u64))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.update_query(c, cx, |q| {
@@ -701,10 +731,44 @@ impl Shell {
                         })),
                 );
             }
+            let text = theme.text;
+            let header = div()
+                .h(px(24.0))
+                .px(px(2.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child("Genres"),
+                )
+                .when(!picked.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .id("f-genre-clear")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .hover(move |s| s.bg(wash(0.06)).text_color(text))
+                            .child("Clear")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update_query(c, cx, |q| q.genres.clear());
+                            })),
+                    )
+                });
             let card = popover_card(theme)
-                .child(menu_heading(theme, "Every picked genre must match"))
-                .child(grid)
-                .child(esc_hint(theme));
+                .p(px(10.0))
+                .gap(px(8.0))
+                .child(header)
+                .child(grid);
             el.child(float("f-genre-menu", card, 34.0, Shell::dismiss_select(cx)))
         })
     }
@@ -744,15 +808,8 @@ impl Shell {
                 .w(px(280.0))
                 .p(px(12.0))
                 .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_faint)
-                        .child("Tags, comma separated. Enter adds them."),
-                )
                 .child(seiton_ui::input::search_field(theme, &input))
-                .when(!tags.is_empty(), |el| el.child(chips))
-                .child(esc_hint(theme));
+                .when(!tags.is_empty(), |el| el.child(chips));
             el.child(float("f-tag-menu", card, 34.0, Shell::dismiss_select(cx)))
         })
     }
@@ -764,10 +821,10 @@ impl Shell {
         let options = caps(c).sort_options(has_text);
         let key = "c-sort";
         let open = self.select_open == Some(key);
-        let chevron = if sort.ascending {
-            Icon::ChevronUp
+        let direction_icon = if sort.ascending {
+            Icon::SortAsc
         } else {
-            Icon::ChevronDown
+            Icon::SortDesc
         };
         div()
             .relative()
@@ -782,7 +839,7 @@ impl Shell {
                             .child(sort.key.label()),
                     )
                     .when(sort.key != seiton_core::query::SortKey::Relevance, |el| {
-                        el.child(icon(chevron).size(px(12.0)))
+                        el.child(icon(direction_icon).size(px(14.0)))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_open = if this.select_open == Some(key) {
@@ -794,50 +851,71 @@ impl Shell {
                     })),
             )
             .when(open, |el| {
-                let card = popover_card(theme)
-                    .w(px(200.0))
-                    .child(menu_heading(theme, "Sort by"))
-                    .children(options.into_iter().map(|k| {
-                        select_row(theme, k.label(), k == sort.key)
-                            .id(ElementId::from(SharedString::from(format!(
-                                "sort-{}",
-                                k.id()
-                            ))))
+                // "Sort by" with the direction beside it as two icons: a fill marks the
+                // current one, with no border so the top of the menu stays one line.
+                let mut head = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pr(px(2.0))
+                    .child(menu_heading(theme, "Sort by"));
+                if sort.key != seiton_core::query::SortKey::Relevance {
+                    let side = |asc: bool| {
+                        let on = sort.ascending == asc;
+                        let text = theme.text;
+                        div()
+                            .id(if asc { "sort-asc" } else { "sort-desc" })
+                            .size(px(24.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .text_color(if on { theme.text } else { theme.text_faint })
+                            .when(on, |el| el.bg(wash(0.12)))
+                            .when(!on, |el| {
+                                el.hover(move |s| s.bg(wash(0.06)).text_color(text))
+                            })
+                            .child(
+                                icon(if asc { Icon::SortAsc } else { Icon::SortDesc })
+                                    .size(px(15.0)),
+                            )
+                            .tooltip(text_tooltip(if asc { "Ascending" } else { "Descending" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_open = None;
-                                if k != sort.key {
-                                    this.update_query(c, cx, |q| q.sort = Sort::by(k));
-                                } else {
-                                    cx.notify();
+                                if sort.ascending != asc {
+                                    this.update_query(c, cx, |q| q.sort = Sort::new(sort.key, asc));
                                 }
                             }))
-                    }))
-                    .when(sort.key != seiton_core::query::SortKey::Relevance, |el| {
-                        el.child(menu_separator()).child(
-                            menu_row(theme, false)
-                                .id("sort-direction")
-                                .child(
-                                    icon(if sort.ascending {
-                                        Icon::ChevronDown
-                                    } else {
-                                        Icon::ChevronUp
-                                    })
-                                    .size(px(14.0))
-                                    .text_color(theme.text_muted),
-                                )
-                                .child(if sort.ascending {
-                                    "Descending"
-                                } else {
-                                    "Ascending"
-                                })
+                    };
+                    head = head.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(2.0))
+                            .child(side(true))
+                            .child(side(false)),
+                    );
+                }
+                let card =
+                    popover_card(theme)
+                        .w(px(220.0))
+                        .child(head)
+                        .children(options.into_iter().map(|k| {
+                            select_row(theme, k.label(), k == sort.key)
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "sort-{}",
+                                    k.id()
+                                ))))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_open = None;
-                                    this.update_query(c, cx, |q| {
-                                        q.sort = Sort::new(sort.key, !sort.ascending)
-                                    });
-                                })),
-                        )
-                    });
+                                    if k != sort.key {
+                                        this.update_query(c, cx, |q| q.sort = Sort::by(k));
+                                    } else {
+                                        cx.notify();
+                                    }
+                                }))
+                        }));
                 el.child(float("sort-menu", card, 34.0, Shell::dismiss_select(cx)))
             })
     }
@@ -991,6 +1069,13 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn any_rows_read_naturally() {
+        assert_eq!(any_label("f-list", "My list"), "All anime");
+        assert_eq!(any_label("f-status", "Airing"), "Any airing status");
+        assert_eq!(any_label("f-format", "Type"), "Any type");
+    }
 
     #[test]
     fn tags_and_labels() {

@@ -40,7 +40,7 @@ impl Shell {
             .row(
                 theme,
                 &format!("Seiton {VERSION}"),
-                "A lightweight, offline-first anime tracker for AniList.",
+                "",
                 btn_ghost(theme, "Source code")
                     .id("about-source")
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(SOURCE_URL)))

@@ -198,6 +198,9 @@ impl Shell {
 
         let mut header = div()
             .flex_none()
+            // Full width wherever it is mounted: as a line of the scrolling list it would
+            // shrink to its content and the columns would no longer sit over their cells.
+            .w_full()
             .h(px(36.0))
             .flex()
             .flex_row()
@@ -621,10 +624,12 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_row()
-            .justify_end()
             .child(
                 div()
                     .id(ElementId::NamedInteger("score".into(), id.0 as u64))
+                    // The value starts where the column's header does; the button's
+                    // padding and border hang out to the left.
+                    .ml(px(-9.0))
                     .relative()
                     .flex()
                     .flex_row()
@@ -635,11 +640,14 @@ impl Shell {
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .tooltip(text_tooltip(if current > 0 {
-                        "Change the score"
-                    } else {
-                        "Score"
-                    }))
+                    // No tooltip over its own open menu.
+                    .when(!score_open, |el| {
+                        el.tooltip(text_tooltip(if current > 0 {
+                            "Change the score"
+                        } else {
+                            "Score"
+                        }))
+                    })
                     .group_hover("anime-row", |s| s.border_color(theme.border_strong))
                     .hover(|s| s.bg(wash(0.06)))
                     .cursor_pointer()

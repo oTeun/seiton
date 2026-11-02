@@ -33,7 +33,7 @@ impl Shell {
             .sub(
                 theme,
                 "List them first",
-                "Float highlighted rows to the top of the list.",
+                "",
                 self.lib_toggle(
                     theme,
                     "lib-float",

@@ -396,7 +396,7 @@ impl Shell {
             .row(
                 theme,
                 "Connection",
-                "Everything works offline; caches are refreshed when online.",
+                "",
                 // Offline is a normal state: a grey chip, never a warning.
                 div()
                     .flex()

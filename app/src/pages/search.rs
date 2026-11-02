@@ -17,7 +17,6 @@ use seiton_sync::{SearchOutcome, SearchSource};
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::Icon;
-use seiton_ui::menu::tracked_upper;
 use seiton_ui::notice::{Severity, notice};
 use seiton_ui::page::page_header;
 use seiton_ui::theme::{Theme, layout};
@@ -377,7 +376,7 @@ impl Shell {
         let query = st.query.clone();
         let blank = source.is_none() && !busy && !error;
         let sub = if blank {
-            "Type a title below, or pick a filter".to_string()
+            String::new()
         } else if error && shown == 0 {
             // The notice says what failed; "0 results" would read as "nothing exists" (C4).
             "Search didn't finish".to_string()
@@ -436,12 +435,12 @@ impl Shell {
             }
         };
         // The query box sits under the heading (UX.md N4); Ctrl+F focuses it.
-        let field = self.page_filter_field(theme, 480.0, cx);
-        let mut header = page_header(heading(&q))
-            .eyebrow(tracked_upper(eyebrow(local_only, q.has_text())))
-            .subtitle(sub)
-            .tabs(field)
-            .bottom(layout::SPACE_MD);
+        let field = self.page_filter_field(theme, 640.0, cx);
+        let mut header = page_header(heading(&q)).eyebrow(eyebrow(local_only, q.has_text()));
+        if !sub.is_empty() {
+            header = header.subtitle(sub);
+        }
+        let mut header = header.tabs(field).bottom(layout::SPACE_MD);
         if let Some(label) = source_label {
             header = header.action(label);
         }
@@ -531,36 +530,30 @@ impl Shell {
                     }))
             });
             return Some(
-                empty_state(
-                    theme,
-                    Icon::Search,
-                    "Search AniList",
-                    "Type a title above, or browse a season. Results you have seen keep \
-                     working offline.",
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .pt(px(4.0))
-                        .child(
-                            btn_ghost(theme, format!("{} {y}", season_name(Some(s))))
-                                .id("search-browse-current")
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.browse_season(y, s, cx)),
-                                ),
-                        )
-                        .child(
-                            btn_ghost(theme, format!("{} {py}", season_name(Some(ps))))
-                                .id("search-browse-previous")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.browse_season(py, ps, cx)
-                                })),
-                        ),
-                )
-                .children(recent_row)
-                .into_any_element(),
+                empty_state(theme, Icon::Search, "Search AniList", "")
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .pt(px(4.0))
+                            .child(
+                                btn_ghost(theme, format!("{} {y}", season_name(Some(s))))
+                                    .id("search-browse-current")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.browse_season(y, s, cx)
+                                    })),
+                            )
+                            .child(
+                                btn_ghost(theme, format!("{} {py}", season_name(Some(ps))))
+                                    .id("search-browse-previous")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.browse_season(py, ps, cx)
+                                    })),
+                            ),
+                    )
+                    .children(recent_row)
+                    .into_any_element(),
             );
         }
         if st.busy && total == 0 {

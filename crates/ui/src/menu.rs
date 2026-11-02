@@ -85,8 +85,18 @@ pub fn float_at(
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .child(frosted(layout::CARD_RADIUS, card)),
         ));
-    deferred(div().child(scrim).child(card))
-        .priority(priority)
+    // Pinned to the parent's top-left: as a plain child the layer would sit wherever the
+    // layout puts it after the trigger (below it in a column, beside it in a row), adding
+    // the trigger's height or width to `offset_y`.
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .child(
+            deferred(div().child(scrim).child(card))
+                .priority(priority)
+                .into_any_element(),
+        )
         .into_any_element()
 }
 

@@ -803,9 +803,6 @@ impl Shell {
         let on = s.automatic.enabled;
         let automatic = Section::new("Automatic downloads")
             .keywords("automatic download check interval background wait better release group search notify")
-            .description(
-                "Your filters decide what is wanted; this decides whether it downloads on its own.",
-            )
             .row(
                 theme,
                 "Download new episodes automatically",
@@ -1022,7 +1019,7 @@ impl Shell {
             .row(
                 theme,
                 "Download queue order",
-                "How marked torrents are queued.",
+                "",
                 div()
                     .flex()
                     .flex_row()
@@ -1084,7 +1081,7 @@ impl Shell {
                 .row(
                     theme,
                     "Open downloaded .torrent files",
-                    "Hand torrents to the application below.",
+                    "",
                     self.tor_toggle(
                         theme,
                         "st-ext-open",

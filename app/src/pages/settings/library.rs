@@ -290,7 +290,7 @@ impl Shell {
             .row(
                 theme,
                 "Scan at startup",
-                "Look for new and changed files when Seiton starts.",
+                "",
                 self.lib_toggle(
                     theme,
                     "lib-startup",
@@ -302,7 +302,7 @@ impl Shell {
             .row(
                 theme,
                 "Watch library folders",
-                "Rescan automatically when files are added, renamed or removed.",
+                "",
                 self.lib_toggle(
                     theme,
                     "lib-watch",
@@ -314,7 +314,7 @@ impl Shell {
             .row(
                 theme,
                 "Rescan every (minutes)",
-                "Periodic scan for changes; 0 turns it off.",
+                "0 turns it off.",
                 self.field(theme, &rescan, Some(90.0)).into_any_element(),
             )
             .row(

@@ -849,7 +849,8 @@ impl Shell {
         let score_select = div()
             .relative()
             .flex_none()
-            .w(px(96.0))
+            // Wide enough for "Not scored" and the chevron.
+            .w(px(118.0))
             .child(
                 select_trigger(
                     theme,

@@ -537,7 +537,7 @@ impl Shell {
             .row(
                 theme,
                 "Synchronize automatically",
-                "Send changes to AniList as soon as possible.",
+                "",
                 self.setting_toggle(
                     theme,
                     "sync-enabled",
@@ -549,7 +549,7 @@ impl Shell {
             .row(
                 theme,
                 "Synchronize at startup",
-                "Download your list when Seiton starts.",
+                "",
                 self.setting_toggle(
                     theme,
                     "sync-startup",

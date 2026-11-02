@@ -96,22 +96,6 @@ impl SettingsPage {
         }
     }
 
-    /// The line under the page title.
-    fn description(self) -> &'static str {
-        match self {
-            SettingsPage::General => "Titles, startup, the tray and notifications.",
-            SettingsPage::Account => "Your AniList account and how changes are sent to it.",
-            SettingsPage::Appearance => "Theme, colour, text size and motion.",
-            SettingsPage::List => "What clicks do and what the list shows.",
-            SettingsPage::Library => "Where your episodes are and how Seiton finds them.",
-            SettingsPage::Playback => "mpv, and how watching updates your list.",
-            SettingsPage::Torrents => "Feeds, downloads, torrent clients and filters.",
-            SettingsPage::Network => "Connection, proxy, storage and history.",
-            SettingsPage::Shortcuts => "Every action and its keys. Changes apply at once.",
-            SettingsPage::About => "",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             SettingsPage::General => "General",
@@ -618,11 +602,9 @@ impl Shell {
                 list = list.child(
                     nav_row(theme, p, !searching && p == current)
                         .when_some(badge, |el, (n, color)| {
+                            // The same count badge as the main sidebar's rows.
                             el.child(
-                                div()
-                                    .text_size(ui_size(layout::TEXT_SMALL))
-                                    .text_color(color)
-                                    .child(n.to_string()),
+                                seiton_ui::badge::badge(theme, n.to_string()).text_color(color),
                             )
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -648,15 +630,14 @@ impl Shell {
             .child(groups)
     }
 
-    /// Title, description and the ⋯ menu with "Reset to defaults…" of the open page.
+    /// Title and the ⋯ menu with "Reset to defaults…" of the open page.
     fn settings_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (page, tab) = (self.pages.settings.page, self.pages.settings.torrent_tab);
-        let description = page.description();
         let open = self.select_open == Some(PAGE_MENU);
         div()
             .flex()
             .flex_row()
-            .items_start()
+            .items_center()
             .gap(px(12.0))
             .child(
                 div()
@@ -667,18 +648,10 @@ impl Shell {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(ui_size(layout::TEXT_PAGE_TITLE + 4.0))
+                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(page.label()),
-                    )
-                    .when(!description.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_BODY))
-                                .text_color(theme.text_muted)
-                                .child(description),
-                        )
-                    }),
+                    ),
             )
             .when(reset::resettable(page, tab), |el| {
                 let menu = popover_card(theme)

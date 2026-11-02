@@ -172,21 +172,21 @@ impl Shell {
                 theme,
                 "Episodes watched",
                 stats.episodes_watched.to_string(),
-                Some("Rewatches included".into()),
+                None,
             ))
             .child(stat_tile_full(
                 theme,
                 "Time spent watching",
                 format_short_duration(stats.minutes_watched),
                 Some(format_long_duration(stats.minutes_watched)),
-                Some("Episodes × episode length".into()),
+                None,
             ))
             .child(stat_tile_full(
                 theme,
                 "Time to complete planned",
                 format_short_duration(stats.minutes_planned),
                 Some(format_long_duration(stats.minutes_planned)),
-                Some("Remaining episodes of everything not completed or dropped".into()),
+                None,
             ))
             .child(stat_tile(
                 theme,
@@ -278,22 +278,12 @@ impl Shell {
                 .into_any_element()
         };
         let database = settings_card(theme)
-            .child(setting_row(
-                theme,
-                "Anime metadata",
-                "Details cached for offline use",
-                value(meta),
-            ))
-            .child(setting_row(
-                theme,
-                "Image files",
-                "Cached posters",
-                value(images),
-            ))
+            .child(setting_row(theme, "Anime metadata", "", value(meta)))
+            .child(setting_row(theme, "Image files", "", value(images)))
             .child(setting_row(
                 theme,
                 "Torrent files",
-                "Torrents arrive in a later version",
+                "",
                 value(format!("0 files · {}", format_bytes(0))),
             ));
 

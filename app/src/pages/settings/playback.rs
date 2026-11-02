@@ -82,7 +82,7 @@ impl Shell {
             .stacked(
                 theme,
                 "Extra arguments",
-                "Passed to mpv when Seiton starts playback.",
+                "",
                 self.field(theme, &mpv_args, None).into_any_element(),
             )
             .row(
@@ -123,7 +123,7 @@ impl Shell {
             .row(
                 theme,
                 "Detect media playing in mpv",
-                "Seiton recognizes episodes you play in mpv and updates your list.",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-enabled",
@@ -149,7 +149,7 @@ impl Shell {
             .sub(
                 theme,
                 "Wait for mpv to close",
-                "Update only after the player is closed.",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-wait-close",
@@ -162,7 +162,7 @@ impl Shell {
             .sub(
                 theme,
                 "Pause the countdown while paused",
-                "Stop counting down while playback is paused.",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-pause",
@@ -188,7 +188,7 @@ impl Shell {
             .sub(
                 theme,
                 "Ignore files outside library folders",
-                "Only update for files inside your library folders.",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-library-only",
@@ -223,7 +223,7 @@ impl Shell {
             .row(
                 theme,
                 "Recognized episodes",
-                "Show a notification for each episode Seiton recognizes.",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-notify-ok",

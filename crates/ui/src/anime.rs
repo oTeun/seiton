@@ -512,14 +512,19 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                 .text_size(ui_size(layout::TEXT_BODY))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .line_height(ui_size(17.0))
-                // Two lines, always: captions line up across a row of cards.
-                .h(ui_size(34.0))
+                // At most two lines, cut with an ellipsis. The caption follows the title
+                // directly so the two read as one block; [`card_height`] still reserves
+                // both lines, so the grid rows keep their height.
+                .max_h(ui_size(34.0))
                 .overflow_hidden()
+                .line_clamp(2)
+                .text_ellipsis()
                 .when(m.playing, |el| el.text_color(theme.accent))
                 .child(m.title.clone()),
         )
         .child(
             div()
+                .mt(px(-4.0))
                 .h(ui_size(17.0))
                 .flex()
                 .flex_row()

@@ -201,15 +201,27 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let on_search = self.state.read(cx).page() == Page::Search;
+        let frame = if on_search {
+            // Search's field is the page's main control: taller, and it says where Enter
+            // and Ctrl+Enter search.
+            seiton_ui::input::search_field_large(theme, &self.search)
+                .child(self.search_clear_button(theme, cx))
+                .child(search_key_hints(theme))
+        } else {
+            seiton_ui::input::search_field(theme, &self.search)
+                .child(self.search_clear_button(theme, cx))
+        };
         div()
             .id("page-filter")
             .flex_none()
-            .w(px(width))
-            .child(
-                seiton_ui::input::search_field(theme, &self.search)
-                    .child(self.search_clear_button(theme, cx))
-                    .when(on_search, |el| el.child(search_key_hints(theme))),
-            )
+            .map(|el| {
+                if on_search {
+                    el.w_full().max_w(px(width))
+                } else {
+                    el.w(px(width))
+                }
+            })
+            .child(frame)
             .into_any_element()
     }
 
@@ -362,7 +374,7 @@ impl Shell {
                     );
                 }
             }
-            float("profile-menu-in", card, 30.0, Shell::dismiss_select(cx))
+            float("profile-menu-in", card, 36.0, Shell::dismiss_select(cx))
         });
         div()
             .relative()
@@ -377,7 +389,9 @@ impl Shell {
                     window,
                     cx,
                 )
-                .tooltip(text_tooltip("AniList profile"))
+                // Like the Menu button: lit while its menu is open, no tooltip over the menu.
+                .when(open, |el| el.bg(theme.selected_bg()))
+                .when(!open, |el| el.tooltip(text_tooltip("AniList profile")))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.select_open = if this.select_open == Some(KEY) {
                         None
@@ -393,33 +407,33 @@ impl Shell {
 
 /// SRCH-05 on the Search page: which key searches where, inside the search box.
 fn search_key_hints(theme: &Theme) -> Div {
-    let key = |label: &'static str| {
+    let hint = |keys: &[&str], label: &'static str| {
+        let parts: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
         div()
-            .px(px(5.0))
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .text_size(ui_size(layout::TEXT_TINY))
-            .text_color(theme.text_muted)
-            .child(label)
-    };
-    let caption = |label: &'static str| {
-        div()
-            .mr(px(4.0))
-            .text_size(ui_size(layout::TEXT_TINY))
-            .text_color(theme.text_faint)
-            .child(label)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(seiton_ui::palette::key_combo(theme, &parts))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_TINY))
+                    .text_color(theme.text_faint)
+                    .child(label),
+            )
     };
     div()
         .flex_none()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
-        .child(key("Enter"))
-        .child(caption("AniList"))
-        .child(key("Ctrl+Enter"))
-        .child(caption("This computer"))
+        .gap(px(12.0))
+        .pl(px(10.0))
+        .ml(px(2.0))
+        .border_l_1()
+        .border_color(theme.hairline(0.08))
+        .child(hint(&["Enter"], "AniList"))
+        .child(hint(&["Ctrl", "Enter"], "This computer"))
 }
 
 #[cfg(test)]

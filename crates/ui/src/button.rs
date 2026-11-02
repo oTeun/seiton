@@ -60,6 +60,10 @@ pub fn btn_primary_enabled(theme: &Theme, label: impl Into<SharedString>, enable
     };
     base_button(theme, hover, press)
         .bg(theme.solid)
+        // Same 1 px frame as the outlined buttons, so a primary and a ghost button side by
+        // side have the same height.
+        .border_1()
+        .border_color(theme.solid)
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.on_solid)
         .when(!enabled, |el| el.opacity(0.45).cursor_default())
@@ -74,6 +78,8 @@ pub fn btn_danger(theme: &Theme, label: impl Into<SharedString>) -> Div {
         gpui::white().opacity(0.18),
     )
     .bg(theme.danger_strong)
+    .border_1()
+    .border_color(theme.danger_strong)
     .font_weight(gpui::FontWeight::MEDIUM)
     .text_color(gpui::white())
     .child(label.into())

@@ -63,6 +63,7 @@ impl Shell {
             .first()
             .map(|k| crate::keymap::display_parts(k))
             .unwrap_or_default();
+        let palette_open = self.palette_open();
         seiton_ui::focus::control(div(), theme)
             .id("titlebar-search")
             .occlude()
@@ -95,9 +96,12 @@ impl Shell {
                     .child("Search or jump"),
             )
             .child(seiton_ui::palette::key_combo(theme, &keys))
-            .tooltip(text_tooltip(
-                "Anime, pages and commands; Enter searches AniList",
-            ))
+            // No tooltip over the palette it opened.
+            .when(!palette_open, |el| {
+                el.tooltip(text_tooltip(
+                    "Anime, pages and commands; Enter searches AniList",
+                ))
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 if !this.palette_open() {
                     this.toggle_palette(window, cx);
@@ -724,7 +728,7 @@ impl Shell {
                             row("mm-exit", Icon::Close, "Exit", shortcut_hint("Quit", cx))
                                 .on_click(|_, _, cx| cx.quit()),
                         );
-                float("main-menu-in", card, 30.0, Shell::dismiss_select(cx))
+                float("main-menu-in", card, 36.0, Shell::dismiss_select(cx))
             });
         div()
             .relative()
@@ -733,7 +737,7 @@ impl Shell {
             .child(
                 titlebar_button(theme, Icon::More, true, "titlebar-main-menu", window, cx)
                     .when(open, |el| el.bg(theme.selected_bg()))
-                    .tooltip(text_tooltip("Menu"))
+                    .when(!open, |el| el.tooltip(text_tooltip("Menu")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.select_open = if this.select_open == Some(MAIN_MENU) {
                             None

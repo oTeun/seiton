@@ -185,9 +185,11 @@ impl Shell {
 
         let header = home_header(
             theme,
-            format!(
-                "{watching_count} watching · {watched_week} episode updates in the last 7 days"
-            ),
+            // A zero week says nothing; leave it out.
+            match watched_week {
+                0 => format!("{watching_count} watching"),
+                n => format!("{watching_count} watching · {n} episode updates this week"),
+            },
             has_account.then_some(queued),
         );
 
@@ -842,7 +844,7 @@ impl Shell {
     }
 }
 
-/// "Welcome back", the week in one line, and the sync state when there is an account.
+/// The page title, the week in one line, and the sync state when there is an account.
 fn home_header(theme: &Theme, summary: String, queued: Option<usize>) -> Div {
     let greeting = div()
         .flex()
@@ -853,7 +855,7 @@ fn home_header(theme: &Theme, summary: String, queued: Option<usize>) -> Div {
             div()
                 .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Welcome back"),
+                .child("Home"),
         )
         .child(
             div()

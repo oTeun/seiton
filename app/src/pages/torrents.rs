@@ -730,7 +730,7 @@ impl Render for TorrentsPage {
         super::page_frame(
             &theme,
             Page::Torrents.title(),
-            "New releases from torrent feeds",
+            "",
             seiton_ui::scroll::scroll_column(
                 "page-scroll",
                 &self.scroll,
@@ -1366,23 +1366,11 @@ impl TorrentsPage {
                 });
                 cx.notify();
             }));
-        let title = div()
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Automatic downloads"),
-            )
-            .child(caption(
-                theme,
-                if on {
-                    "On: episodes your filters select download on their own."
-                } else {
-                    "Off: episodes your filters select are only checked in the feed."
-                },
-            ));
+        let title = div().flex().flex_col().gap(px(1.0)).child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Automatic downloads"),
+        );
 
         // What the last check did.
         let mut outcome: Vec<String> = Vec::new();
@@ -1918,16 +1906,6 @@ impl TorrentsPage {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Download new episodes automatically"),
             )
-            .child(caption(
-                theme,
-                "Seiton can download new episodes as soon as they show up in the feed. Your \
-                 filters decide which: the column on the right says what they would do.",
-            ))
-            .child(point(
-                "By default: shows you are watching or plan to watch, episodes you have not \
-                 watched or downloaded yet, one release per episode."
-                    .into(),
-            ))
             .child(point(client_line))
             .child(point(match would {
                 0 => "Nothing in the feed right now would download.".to_string(),
@@ -2085,7 +2063,7 @@ impl TorrentsPage {
         };
         let button = btn_ghost(theme, "")
             .id("tor-dl-btn")
-            .tooltip(text_tooltip(tip))
+            .when(!open, |el| el.tooltip(text_tooltip(tip)))
             .child(
                 div()
                     .flex()
@@ -3003,12 +2981,7 @@ impl TorrentsPage {
                 .flex()
                 .flex_col()
                 .gap(px(24.0))
-                .child(empty_state(
-                    theme,
-                    Icon::Download,
-                    "No downloads",
-                    "Torrents you download, and those automatic downloads pick, are queued here.",
-                ))
+                .child(empty_state(theme, Icon::Download, "No downloads", ""))
                 .children(transfers);
         }
         let (active, done): (Vec<_>, Vec<_>) =
@@ -3542,7 +3515,7 @@ impl TorrentsPage {
                     } else {
                         "Nothing matches"
                     },
-                    "Downloaded and discarded torrents are remembered here.",
+                    "",
                 )
             } else {
                 list

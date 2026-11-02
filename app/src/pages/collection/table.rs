@@ -198,6 +198,9 @@ impl Shell {
 
         let mut header = div()
             .flex_none()
+            // Full width wherever it is mounted: as a line of the scrolling list it would
+            // shrink to its content and the columns would no longer sit over their cells.
+            .w_full()
             .h(px(36.0))
             .flex()
             .flex_row()
@@ -621,10 +624,12 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_row()
-            .justify_end()
             .child(
                 div()
                     .id(ElementId::NamedInteger("score".into(), id.0 as u64))
+                    // The value starts where the column's header does; the button's
+                    // padding and border hang out to the left.
+                    .ml(px(-9.0))
                     .relative()
                     .flex()
                     .flex_row()

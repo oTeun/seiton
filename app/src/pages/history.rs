@@ -449,7 +449,9 @@ impl Shell {
                             icon_button(theme, Icon::More, true)
                                 .size(px(28.0))
                                 .id("history-queue-more")
-                                .tooltip(text_tooltip("More queue actions"))
+                                .when(!queue_menu_open, |el| {
+                                    el.tooltip(text_tooltip("More queue actions"))
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_history_menu(QUEUE_MENU, cx)
                                 })),
@@ -773,7 +775,7 @@ impl Shell {
                             icon_button(theme, Icon::More, true)
                                 .size(px(28.0))
                                 .id("history-log-more")
-                                .tooltip(text_tooltip("More"))
+                                .when(!log_menu_open, |el| el.tooltip(text_tooltip("More")))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_history_menu(LOG_MENU, cx)
                                 })),
@@ -830,12 +832,7 @@ impl Shell {
                     )
                 })
         } else {
-            empty_state(
-                theme,
-                Icon::History,
-                "No history yet",
-                "Every change you make is recorded here.",
-            )
+            empty_state(theme, Icon::History, "No history yet", "")
         };
 
         div()

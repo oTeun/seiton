@@ -17,7 +17,7 @@ use seiton_ui::notice::{Severity, notice};
 use seiton_ui::page::page_header;
 use seiton_ui::poster::poster;
 use seiton_ui::tabs::{segment, segment_track};
-use seiton_ui::theme::{Theme, layout, wash};
+use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use seiton_ui::anime::{PreviewFn, with_preview};
@@ -575,6 +575,10 @@ impl Shell {
             )
             .child(
                 btn_ghost(theme, "Today")
+                    // Toolbar size: the 30 px row of the field, switch and filter beside it.
+                    .h(px(30.0))
+                    .py_0()
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .id("week-today")
                     .when(offset == 0, |el| {
                         el.opacity(0.45).cursor(gpui::CursorStyle::Arrow)
@@ -626,32 +630,32 @@ impl Shell {
                 seiton_core::format::freshness(fetched, now)
             )
         };
+        // The same freshness pill as Seasons' header, so both pages say "how fresh" alike.
         let stamp = div()
             .id("schedule-refresh")
             .flex()
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .px(px(8.0))
+            .pl(px(7.0))
+            .pr(px(9.0))
             .py(px(4.0))
             .rounded_full()
+            .bg(ink(0.05))
+            .border_1()
+            .border_color(theme.border)
             .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(if offline {
-                theme.text_muted
-            } else {
-                theme.text_faint
-            })
-            .when(offline, |el| el.bg(wash(0.06)))
+            .text_color(theme.text_muted)
             .child(
-                icon(if offline { Icon::Cloud } else { Icon::Sync })
+                icon(if offline { Icon::Offline } else { Icon::Sync })
                     .size(px(13.0))
                     .text_color(theme.text_faint),
             )
             .child(stamp_text)
             .when(!offline, |el| {
-                let text = theme.text_muted;
+                let (text, strong) = (theme.text, theme.border_strong);
                 el.cursor_pointer()
-                    .hover(move |s| s.bg(wash(0.06)).text_color(text))
+                    .hover(move |s| s.text_color(text).border_color(strong))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_schedule(true, cx);
                         // All airing reloads the shown week as well.
@@ -669,7 +673,25 @@ impl Shell {
             .child(self.page_filter_field(theme, 200.0, cx))
             .child(nav)
             .child(mode)
-            .when(!all, |el| el.child(self.status_filter(theme, cx)))
+            // All airing ignores the statuses, but the button keeps its place (dimmed, inert)
+            // so switching modes doesn't slide the toolbar under the pointer.
+            .child(
+                div()
+                    .relative()
+                    .child(self.status_filter(theme, cx))
+                    .when(all, |el| {
+                        el.opacity(0.4).child(
+                            div()
+                                .id("schedule-status-off")
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .tooltip(seiton_ui::dialog::text_tooltip(
+                                    "Statuses apply to My list",
+                                )),
+                        )
+                    }),
+            )
             .child(stamp)
     }
 
@@ -699,12 +721,13 @@ impl Shell {
                     .items_center()
                     .gap(px(6.0))
                     .px(px(10.0))
-                    .py(px(5.0))
-                    .rounded(px(8.0))
+                    .h(px(30.0))
+                    // The collection toolbar's button recipe (radius 7, small text).
+                    .rounded(px(7.0))
                     .border_1()
                     .border_color(theme.border_strong)
                     .cursor_pointer()
-                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(if open { text } else { muted })
                     .when(open, |el| el.bg(wash(0.06)))
                     .hover(move |s| s.bg(wash(0.06)).text_color(text))
@@ -838,7 +861,7 @@ impl Shell {
         row
     }
 
-    /// Nothing to show this week: say why and offer the two ways out.
+    /// Nothing to show this week: the title, and the two ways out as buttons.
     fn empty_week(&self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
         let filtered = !self.filter.is_empty();
         let (title, hint) = if filtered {
@@ -846,18 +869,9 @@ impl Shell {
                 "No matches this week".to_string(),
                 format!("No airing title matches \u{201c}{}\u{201d}.", self.filter),
             )
-        } else if all {
-            (
-                "Nothing airing this week".to_string(),
-                "AniList has no episodes scheduled for this week.".to_string(),
-            )
         } else {
-            (
-                "Nothing airing this week".to_string(),
-                "None of the shows on your list air this week. All airing shows everything on \
-                 air."
-                    .to_string(),
-            )
+            // The buttons below ("Show all airing", "Next week") say what to do next.
+            ("Nothing airing this week".to_string(), String::new())
         };
         empty_state(theme, Icon::Calendar, &title, &hint)
             .py(px(56.0))

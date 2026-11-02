@@ -242,7 +242,9 @@ pub(crate) enum MenuAnchor {
     Below(f32),
     /// Hung off the bottom edge of the field the trigger is fused into, sharing its outline:
     /// no top border, square top corners, as wide as the trigger plus the field's right border.
-    Attached,
+    /// Holds the trigger's height (the field's inner height): the menu is anchored to the
+    /// trigger's top-left, so it starts that far down plus the field's bottom border.
+    Attached(f32),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -284,7 +286,7 @@ pub(crate) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
     if open {
         let card = match anchor {
             MenuAnchor::Below(_) => popover_card(theme).w(px(width.max(160.0))),
-            MenuAnchor::Attached => popover_card(theme)
+            MenuAnchor::Attached(_) => popover_card(theme)
                 .w(px(width + 1.0))
                 .border_t_0()
                 .border_color(theme.border_strong)
@@ -303,7 +305,7 @@ pub(crate) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
                 select_row(theme, l, selected)
                     // MENU_ITEM_RADIUS fits the 12 px card; the attached menu has the 6 px
                     // control radius, so its rows are tighter too.
-                    .when(anchor == MenuAnchor::Attached, |el| {
+                    .when(matches!(anchor, MenuAnchor::Attached(_)), |el| {
                         el.rounded(px(layout::CONTROL_RADIUS - 2.0))
                     })
                     .id(ElementId::from(SharedString::from(format!(
@@ -315,12 +317,12 @@ pub(crate) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
                         cx.notify();
                     }))
             }));
-        // The float is laid out after the trigger, so its origin is the trigger's
-        // bottom-left corner and the offset is the gap below it.
+        // `float_top` anchors to the trigger's top-left corner, so the offset is measured
+        // from the trigger's top.
         let offset_y = match anchor {
             MenuAnchor::Below(y) => y,
             // Just under the field's bottom border, which serves as the card's top edge.
-            MenuAnchor::Attached => 1.0,
+            MenuAnchor::Attached(trigger_h) => trigger_h + 1.0,
         };
         el = el.child(float_top(
             SharedString::from(format!("self-{key}")),

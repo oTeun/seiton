@@ -334,6 +334,8 @@ pub(crate) mod fake {
         pub requests: Mutex<Vec<HttpRequest>>,
         pub queue: Mutex<VecDeque<Result<HttpResponse, HttpError>>>,
         pub handler: Option<Handler>,
+        /// How long every answer takes (tokio time, so paused clocks measure it).
+        pub delay: std::time::Duration,
     }
 
     impl FakeHttp {
@@ -375,7 +377,13 @@ pub(crate) mod fake {
                 .and_then(|h| h(&req))
                 .or_else(|| self.queue.lock().unwrap().pop_front())
                 .unwrap_or_else(|| Err(HttpError::Connect("no route".into())));
-            Box::pin(async move { r })
+            let delay = self.delay;
+            Box::pin(async move {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                r
+            })
         }
     }
 

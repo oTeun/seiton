@@ -177,12 +177,7 @@ impl AppState {
                 let missing = seiton_library::missing_data(prepared.files(), &rec.container, &data);
                 if !missing.anime.is_empty() || !missing.mappings.is_empty() {
                     let _ = ptx.try_send(ScanStage::Fetching);
-                    for id in &missing.anime {
-                        let _ = sync.refresh_anime(*id).await;
-                    }
-                    for id in &missing.mappings {
-                        let _ = sync.mapping(*id).await;
-                    }
+                    sync.fetch_missing(&missing.anime, &missing.mappings).await;
                     let store = store.clone();
                     if let Ok(d) =
                         tokio::task::spawn_blocking(move || StoreEpisodeData::load(&store)).await

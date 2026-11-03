@@ -6015,6 +6015,7 @@ name = "seiton-sync"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "futures-util",
  "reqwest",
  "seiton-anilist",
  "seiton-core",
@@ -6034,6 +6035,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "chrono",
+ "futures-util",
  "open",
  "percent-encoding",
  "reqwest",

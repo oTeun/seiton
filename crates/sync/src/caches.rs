@@ -4,6 +4,8 @@
 
 use crate::engine::SyncService;
 use crate::events::{Activity, Result, SyncError, SyncEvent};
+use futures_util::future::{self, try_join_all};
+use futures_util::stream::{self, StreamExt};
 use seiton_anilist::{AiringQuery, MediaDetails, SearchParams};
 use seiton_core::{AiringStatus, Anime, AnimeId, FuzzyDate, ListStatus};
 use seiton_mapping::{AnimeMapping, MappingError};
@@ -17,6 +19,8 @@ const SCHEDULE_MAX_PAGES: u32 = 20;
 const SCHEDULE_IDS_PER_QUERY: usize = 100;
 /// A mapping with an episode airing this close to today (either way) is still changing.
 const MAPPING_LIVE_DAYS: i64 = 14;
+/// Requests of one kind a library scan's [`SyncService::fetch_missing`] keeps in flight.
+const MISSING_FETCHES_AT_ONCE: usize = 4;
 
 /// Where search results came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,35 +328,37 @@ impl SyncService {
             .map(|e| e.anime_id)
             .collect();
         self.emit(SyncEvent::Activity(Activity::Refreshing));
-        let mut rows = Vec::new();
-        for chunk in ids.chunks(SCHEDULE_IDS_PER_QUERY) {
+        // The chunks do not depend on each other: send them together (the client's rate
+        // limiter still paces them) and stop at the first failure.
+        let chunks = ids.chunks(SCHEDULE_IDS_PER_QUERY).map(|chunk| {
             let q = AiringQuery {
                 media_ids: chunk.to_vec(),
                 from: Some(now - SCHEDULE_PAST_SECS),
                 to: Some(now + SCHEDULE_FUTURE_SECS),
                 ..Default::default()
             };
-            match self
-                .inner
-                .api
-                .airing_schedule_all(q, SCHEDULE_MAX_PAGES)
-                .await
-            {
-                Ok(entries) => {
-                    self.note_success();
-                    rows.extend(entries.into_iter().map(|e| AiringRow {
-                        anime_id: e.media_id,
-                        episode: e.episode,
-                        airing_at: e.airing_at,
-                    }));
-                }
-                Err(e) => {
-                    self.note_error(&e);
-                    self.emit(SyncEvent::Activity(Activity::Idle));
-                    return Err(e.into());
-                }
+            self.inner.api.airing_schedule_all(q, SCHEDULE_MAX_PAGES)
+        });
+        let entries = match try_join_all(chunks).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                self.note_error(&e);
+                self.emit(SyncEvent::Activity(Activity::Idle));
+                return Err(e.into());
             }
+        };
+        if !entries.is_empty() {
+            self.note_success();
         }
+        let rows: Vec<AiringRow> = entries
+            .into_iter()
+            .flatten()
+            .map(|e| AiringRow {
+                anime_id: e.media_id,
+                episode: e.episode,
+                airing_at: e.airing_at,
+            })
+            .collect();
         store.airing_replace(&rows, now)?;
         self.emit(SyncEvent::ScheduleUpdated);
         self.emit(SyncEvent::Activity(Activity::Idle));
@@ -450,6 +456,32 @@ impl SyncService {
                 None => Err(SyncError::Mapping(e)),
             },
         }
+    }
+
+    /// Fetch what a library scan is missing (MATCH-23): the metadata of `anime` and the
+    /// episode mappings of `mappings`. Both run at the same time, a few requests each at once:
+    /// AniList requests are still paced by the client's rate limiter, AniZip ones are not.
+    /// Failures are skipped; the scan goes on with what is cached.
+    pub async fn fetch_missing(&self, anime: &[AnimeId], mappings: &[AnimeId]) {
+        let details = stream::iter(anime.iter().copied())
+            .map(|id| self.refresh_anime(id))
+            .buffer_unordered(MISSING_FETCHES_AT_ONCE)
+            .for_each(|r| {
+                if let Err(e) = r {
+                    tracing::debug!("library scan: anime: {e}");
+                }
+                future::ready(())
+            });
+        let episodes = stream::iter(mappings.iter().copied())
+            .map(|id| self.mapping(id))
+            .buffer_unordered(MISSING_FETCHES_AT_ONCE)
+            .for_each(|r| {
+                if let Err(e) = r {
+                    tracing::debug!("library scan: mapping: {e}");
+                }
+                future::ready(())
+            });
+        future::join(details, episodes).await;
     }
 }
 

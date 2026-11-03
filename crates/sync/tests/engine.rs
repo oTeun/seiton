@@ -1139,3 +1139,93 @@ async fn retry_now_sends_a_failed_item_at_once() {
     assert_eq!(saves(&h), ["save:1", "save:1"]);
     assert_eq!(h.store.queue_len().unwrap(), 0);
 }
+
+/// AniZip answers after a second; counts the requests in flight.
+#[derive(Default)]
+struct SlowMapping {
+    in_flight: AtomicUsize,
+    most: AtomicUsize,
+    calls: AtomicUsize,
+}
+
+impl MappingProvider for SlowMapping {
+    fn fetch(&self, anilist_id: u32) -> BoxFuture<'_, Result<FetchedMapping, MappingError>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            FakeMapping::default().fetch(anilist_id).await
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn library_scan_fetches_run_side_by_side() {
+    let api = FakeApi::default();
+    api.with(|s| {
+        s.online = true;
+        s.anime.insert(AnimeId(1), anime(1, "Frieren"));
+        s.anime.insert(AnimeId(2), anime(2, "Dungeon Meshi"));
+    });
+    let store = Store::open_in_memory().unwrap();
+    let mapping = Arc::new(SlowMapping::default());
+    let (svc, _events) = SyncService::new(
+        store.clone(),
+        Arc::new(api.clone()),
+        mapping.clone(),
+        Arc::new(TokioClock::new(T0)),
+        SyncConfig::default(),
+    );
+    let ids: Vec<AnimeId> = (10..20).map(AnimeId).collect();
+    let start = tokio::time::Instant::now();
+    svc.fetch_missing(&[AnimeId(1), AnimeId(2), AnimeId(404)], &ids)
+        .await;
+    // Ten one-second fetches, four at a time: three rounds, not ten.
+    assert_eq!(start.elapsed(), Duration::from_secs(3));
+    assert_eq!(mapping.calls.load(Ordering::SeqCst), 10);
+    assert_eq!(mapping.most.load(Ordering::SeqCst), 4);
+    for id in &ids {
+        assert!(store.mapping_get(*id).unwrap().is_some(), "{id} cached");
+    }
+    // The metadata came in alongside; an unknown anime is skipped.
+    assert!(store.get_anime(AnimeId(1)).unwrap().is_some());
+    assert!(store.get_anime(AnimeId(2)).unwrap().is_some());
+    let mut details: Vec<String> = api
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("details:"))
+        .collect();
+    details.sort();
+    assert_eq!(details, ["details:1", "details:2", "details:404"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_list_schedule_is_fetched_in_chunks() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    for id in 1..=150 {
+        h.edit(id, |e| e.status = ListStatus::Planning);
+    }
+    let row = |id: u32| AiringEntry {
+        id: id.into(),
+        media_id: AnimeId(id),
+        episode: 1,
+        airing_at: T0 + 3600,
+        anime: None,
+    };
+    h.api.with(|s| s.airing = vec![row(1), row(150)]);
+    assert!(h.svc.refresh_schedule(true).await.unwrap());
+    let airing = h.api.calls().iter().filter(|c| *c == "airing").count();
+    assert_eq!(airing, 2, "100 ids per query");
+    let rows = h.store.airing_between(T0, T0 + 86_400).unwrap();
+    assert_eq!(rows.len(), 2, "rows of both chunks are kept");
+
+    // One failing chunk fails the refresh and keeps the cached rows.
+    h.api.with(|s| s.online = false);
+    assert!(h.svc.refresh_schedule(true).await.is_err());
+    assert_eq!(h.store.airing_between(T0, T0 + 86_400).unwrap().len(), 2);
+}

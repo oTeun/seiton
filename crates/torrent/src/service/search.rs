@@ -13,6 +13,7 @@ use crate::search::{
     smart_cache_key, smart_query,
 };
 use crate::util::sha1_hex;
+use futures_util::future::join_all;
 use seiton_core::AiringStatus;
 
 /// The query provider `p` is searched with; [`TorrentService::provider_search`] builds its
@@ -118,8 +119,16 @@ impl TorrentService {
         let mut run = req.clone();
         let mut broadened = false;
         loop {
-            for (i, p) in providers.iter().enumerate() {
-                match self.provider_search(p, &media, &run).await {
+            // Every provider is its own site: ask them all at once. Results stay in provider
+            // order, so the merge's "first wins" dedupe keeps the main provider's copy.
+            let results = join_all(
+                providers
+                    .iter()
+                    .map(|p| self.provider_search(p, &media, &run)),
+            )
+            .await;
+            for (i, result) in results.into_iter().enumerate() {
+                match result {
                     Ok(items) => {
                         raw_items.extend(items.iter().cloned());
                         lists.push(

@@ -696,6 +696,50 @@ fn feed_search_query_follows_the_feed_source() {
     assert_eq!(svc.feed_search_query(&req(true, "")), "Sousou no Frieren");
 }
 
+/// The drawer's providers are separate sites: they are asked at the same time, and the merge
+/// still sees them in the order picked.
+#[tokio::test(start_paused = true)]
+async fn providers_are_searched_side_by_side() {
+    const EMPTY: &str = "<rss version=\"2.0\"><channel><title>Tosho</title></channel></rss>";
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeHttp {
+        delay: Duration::from_secs(2),
+        ..FakeHttp::with(Box::new(|req: &HttpRequest| {
+            if req.url.contains("nyaa.si") {
+                Some(resp(200, &[], NYAA))
+            } else if req.url.contains("animetosho.org") {
+                Some(resp(200, &[], EMPTY))
+            } else {
+                None
+            }
+        }))
+    });
+    let (svc, _rx) = service(
+        store(),
+        fake.clone(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let req = SearchRequest {
+        media_id: AnimeId(154587),
+        providers: vec!["nyaa".into(), "animetosho".into()],
+        smart: false,
+        options: SmartSearchOptions::default(),
+        fresh: true,
+    };
+    let start = tokio::time::Instant::now();
+    let r = svc.search_torrents(req).await.unwrap();
+    assert_eq!(
+        start.elapsed(),
+        Duration::from_secs(2),
+        "one round trip, not two"
+    );
+    assert_eq!(r.torrents.len(), 1);
+    let urls: Vec<String> = fake.requests().into_iter().map(|r| r.url).collect();
+    assert_eq!(urls.len(), 2, "{urls:#?}");
+    assert!(urls[0].contains("nyaa.si") && urls[1].contains("animetosho.org"));
+}
+
 /// A smart search that finds nothing is retried once as the plain title search, flagged
 /// `broadened` (issue #50).
 #[tokio::test(start_paused = true)]

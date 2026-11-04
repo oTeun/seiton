@@ -6,12 +6,12 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_anilist::SearchParams;
 use seiton_core::format::{airing_status_name, format_name, season_name};
-use seiton_core::query::{AnimeQuery, Sort, SortKey};
+use seiton_core::query::{AnimeQuery, GENRES, Sort, SortKey};
 use seiton_core::{Anime, AnimeId, MediaFormat, SeasonName};
 use seiton_sync::{SearchOutcome, SearchSource};
 use seiton_ui::badge::notice_chip;
@@ -24,7 +24,7 @@ use seiton_ui::typography::ui_size;
 
 use super::anime_item::Collection;
 use super::collection::{Item, PAGE_X, Shown, fallback_sort};
-use super::{empty_state, quiet_label};
+use super::{empty_state, quiet_label, section_title};
 use crate::shell::Shell;
 
 /// Results per AniList page.
@@ -365,7 +365,12 @@ impl Shell {
     }
 
     /// Eyebrow, heading and "N results · sorted by"; where the results came from on the right.
-    pub(crate) fn search_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn search_header(
+        &mut self,
+        theme: &Theme,
+        controls: Div,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let q = self.collection_query(Collection::Search, cx);
         let sort = self.sort_in_force(Collection::Search);
         let (shown, _) = self.collection_counts(Collection::Search);
@@ -435,12 +440,29 @@ impl Shell {
             }
         };
         // The query box sits under the heading (UX.md N4); Ctrl+F focuses it.
-        let field = self.page_filter_field(theme, 640.0, cx);
-        let mut header = page_header(heading(&q)).eyebrow(eyebrow(local_only, q.has_text()));
+        let field = self.page_filter_field(theme, if blank { 640.0 } else { 480.0 }, cx);
+        // Nothing searched yet: this is simply Search, with nothing to sort or switch.
+        let mut header = if blank {
+            page_header("Search")
+        } else {
+            page_header(heading(&q)).eyebrow(eyebrow(local_only, q.has_text()))
+        };
         if !sub.is_empty() {
             header = header.subtitle(sub);
         }
-        let mut header = header.tabs(field).bottom(layout::SPACE_MD);
+        let mut header = header
+            .tabs(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap(px(layout::SPACE_LG))
+                    .child(field)
+                    .when(!blank, |el| el.child(controls)),
+            )
+            .bottom(layout::SPACE_MD);
         if let Some(label) = source_label {
             header = header.action(label);
         }
@@ -503,56 +525,77 @@ impl Shell {
             );
             let (py, ps) = previous_season(y, s);
             let recent = self.state.read(cx).session.recent_searches.clone();
-            let recent_row = (!recent.is_empty()).then(|| {
+            let group = |label: &str, buttons: Vec<gpui::Stateful<Div>>| {
                 div()
                     .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .justify_center()
-                    .items_center()
-                    .gap(px(6.0))
-                    .pt(px(8.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child("Recent"),
-                    )
-                    .children(recent.into_iter().enumerate().map(|(i, q)| {
-                        btn_ghost(theme, q.clone())
-                            .id(gpui::ElementId::NamedInteger(
-                                "search-recent".into(),
-                                i as u64,
-                            ))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.search_for(q.clone(), false, window, cx);
-                            }))
-                    }))
-            });
-            return Some(
-                empty_state(theme, Icon::Search, "Search AniList", "")
+                    .flex_col()
+                    .gap(px(layout::SPACE_SM))
+                    .child(section_title(theme, label))
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .gap(px(6.0))
-                            .pt(px(4.0))
-                            .child(
-                                btn_ghost(theme, format!("{} {y}", season_name(Some(s))))
-                                    .id("search-browse-current")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.browse_season(y, s, cx)
-                                    })),
-                            )
-                            .child(
-                                btn_ghost(theme, format!("{} {py}", season_name(Some(ps))))
-                                    .id("search-browse-previous")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.browse_season(py, ps, cx)
-                                    })),
-                            ),
+                            .flex_wrap()
+                            .gap(px(layout::SPACE_XS))
+                            .children(buttons),
                     )
-                    .children(recent_row)
+            };
+            let seasons = [(y, s), (py, ps)]
+                .into_iter()
+                .map(|(y, s)| {
+                    btn_ghost(theme, format!("{} {y}", season_name(Some(s))))
+                        .id(gpui::ElementId::NamedInteger(
+                            "search-browse-season".into(),
+                            u64::from(y) * 10 + s as u64,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| this.browse_season(y, s, cx)))
+                })
+                .collect();
+            // Adult genres stay in the Genre filter, next to the Adult titles switch.
+            let genres = GENRES
+                .iter()
+                .filter(|g| !matches!(**g, "Ecchi" | "Hentai"))
+                .enumerate()
+                .map(|(i, g)| {
+                    btn_ghost(theme, *g)
+                        .id(gpui::ElementId::NamedInteger(
+                            "search-browse-genre".into(),
+                            i as u64,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_query(Collection::Search, cx, |q| {
+                                q.genres = vec![(*g).to_string()];
+                            })
+                        }))
+                })
+                .collect();
+            let recents: Vec<_> = recent
+                .into_iter()
+                .enumerate()
+                .map(|(i, q)| {
+                    btn_ghost(theme, q.clone())
+                        .id(gpui::ElementId::NamedInteger(
+                            "search-recent".into(),
+                            i as u64,
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.search_for(q.clone(), false, window, cx);
+                        }))
+                })
+                .collect();
+            // Places to start, in line with the box and filters above them.
+            return Some(
+                div()
+                    .px(px(PAGE_X))
+                    .pt(px(layout::SPACE_LG))
+                    .flex()
+                    .flex_col()
+                    .gap(px(layout::SPACE_XL))
+                    .when(!recents.is_empty(), |el| {
+                        el.child(group("Recent searches", recents))
+                    })
+                    .child(group("Browse a season", seasons))
+                    .child(group("Browse a genre", genres))
                     .into_any_element(),
             );
         }

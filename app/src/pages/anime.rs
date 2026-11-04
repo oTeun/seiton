@@ -39,6 +39,9 @@ use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, OrLog};
 
 /// Opening an anime again within this long does not refetch it (F5 still does).
+/// Synonyms the details list spells out; AniList can hold dozens in a dozen scripts.
+const SYNONYMS_SHOWN: usize = 3;
+
 const REFRESH_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Anime remembered from search results, relations and refreshes before the oldest go.
 const MAX_HINTS: usize = 200;
@@ -448,8 +451,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(36.0))
-            .child(self.anime_details(&theme, &anime, cx))
-            .children(anime_tags(&theme, &anime))
+            .child(card(&theme).child(self.anime_details(&theme, &anime, cx)))
+            .children(anime_tags(&theme, &anime).map(|tags| card(&theme).child(tags)))
             .children(self.anime_relations(&theme, &anime, cx))
             .child(self.anime_downloads(&theme, &anime, cx))
             .child(self.anime_recognition(&theme, id, cx));
@@ -458,7 +461,7 @@ impl Shell {
             // both reaching up into the banner.
             div()
                 .relative()
-                .px(px(32.0))
+                .px(px(layout::PAGE_GUTTER))
                 .mt(px(-POSTER_OVERLAP))
                 .flex()
                 .flex_row()
@@ -479,7 +482,7 @@ impl Shell {
                 .child(
                     div()
                         .relative()
-                        .px(px(32.0))
+                        .px(px(layout::PAGE_GUTTER))
                         .mt(px(-POSTER_OVERLAP))
                         .flex()
                         .flex_col()
@@ -491,7 +494,7 @@ impl Shell {
                 )
                 .child(
                     div()
-                        .px(px(32.0))
+                        .px(px(layout::PAGE_GUTTER))
                         .pt(px(36.0))
                         .flex()
                         .flex_col()
@@ -551,7 +554,7 @@ impl Shell {
             format_season(&anime.season_info(), ""),
             anime
                 .total_episodes()
-                .map(|n| format!("{n} episodes"))
+                .map(|n| format!("{n} episode{}", if n == 1 { "" } else { "s" }))
                 .unwrap_or_default(),
             seiton_core::score::format_average(anime.average_score, ""),
         ]
@@ -713,7 +716,7 @@ impl Shell {
             .id("anime-poster")
             .flex_none()
             .cursor_pointer()
-            .rounded(px(10.0))
+            .rounded(px(layout::PANEL_RADIUS))
             .shadow_lg()
             .child(poster(
                 theme,
@@ -927,14 +930,14 @@ impl Shell {
                 div()
                     .flex_1()
                     .h(px(6.0))
-                    .rounded(px(3.0))
+                    .rounded(px(layout::RADIUS_SM))
                     .bg(ink(0.10))
                     .overflow_hidden()
                     .child(
                         div()
                             .h_full()
                             .w(gpui::relative(ratio))
-                            .rounded(px(3.0))
+                            .rounded(px(layout::RADIUS_SM))
                             .bg(theme.accent),
                     ),
             )
@@ -942,11 +945,13 @@ impl Shell {
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(2.0))
+                    .gap(px(layout::SPACE_XS))
                     .child(
                         icon_button(theme, Icon::Minus, watched > 0)
                             .id("anime-dec")
                             .size(px(28.0))
+                            .border_1()
+                            .border_color(theme.border_strong)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.increment(id, -1, cx))
                             })),
@@ -955,6 +960,8 @@ impl Shell {
                         icon_button(theme, Icon::Plus, total.is_none_or(|t| watched < t))
                             .id("anime-inc")
                             .size(px(28.0))
+                            .border_1()
+                            .border_color(theme.border_strong)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.increment(id, 1, cx))
                             })),
@@ -1162,6 +1169,8 @@ impl Shell {
         now: i64,
         cx: &mut Context<Self>,
     ) -> (Div, Option<Div>) {
+        // Signed out there is nothing to be in sync with: no claim either way.
+        let signed_in = self.state.read(cx).viewer.is_some();
         let chip = |color: gpui::Hsla, glyph: Icon, text: &'static str| {
             div()
                 .flex()
@@ -1174,6 +1183,7 @@ impl Shell {
                 .child(text)
         };
         match queued {
+            None if !signed_in => (div(), None),
             None => (chip(theme.text_faint, Icon::Check, "Synced"), None),
             Some(q) if q.in_flight => (chip(theme.text_muted, Icon::Sync, "Sending..."), None),
             Some(q) if q.last_error.is_some() => {
@@ -1191,7 +1201,7 @@ impl Shell {
                     .gap(px(8.0))
                     .px(px(10.0))
                     .py(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .bg(theme.warning.opacity(0.12))
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.warning)
@@ -1337,8 +1347,19 @@ impl Shell {
         if let Some(s) = join(&anime.producers, ", ") {
             lines.push(("Producers", s));
         }
-        if let Some(s) = join(&anime.synonyms, "; ") {
-            lines.push(("Synonyms", s));
+        // Latin-script names first: they are the ones most readers can use (and most fonts hold).
+        let mut synonyms = anime.synonyms.clone();
+        synonyms.sort_by_key(|s| !s.is_ascii());
+        if let Some(s) = join(&synonyms[..synonyms.len().min(SYNONYMS_SHOWN)], "; ") {
+            let more = synonyms.len().saturating_sub(SYNONYMS_SHOWN);
+            lines.push((
+                "Synonyms",
+                if more > 0 {
+                    format!("{s} and {more} more")
+                } else {
+                    s
+                },
+            ));
         }
         let links = self
             .pages
@@ -1347,6 +1368,12 @@ impl Shell {
             .get(&anime.id)
             .cloned()
             .unwrap_or_default();
+        // AniList lists regional accounts separately; one "Twitter" is enough to read.
+        let mut seen = std::collections::HashSet::new();
+        let links: Vec<_> = links
+            .into_iter()
+            .filter(|l| seen.insert(l.site.clone()))
+            .collect();
         let link_row = (!links.is_empty()).then(|| {
             let text = theme.text;
             div()
@@ -1374,7 +1401,7 @@ impl Shell {
                             let url = l.url;
                             div()
                                 .id(("anime-link", i))
-                                .text_color(theme.text_muted)
+                                .text_color(theme.accent)
                                 .cursor_pointer()
                                 .hover(move |s| s.text_color(text))
                                 .child(l.site)
@@ -1444,7 +1471,7 @@ impl Shell {
                     .px(px(6.0))
                     .py(px(5.0))
                     .mx(px(-6.0))
-                    .rounded(px(8.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .cursor_pointer()
                     .hover(|s| s.bg(ink(0.05)))
                     .child(poster(theme, ("anime-relation-poster", i), source, 34.0))
@@ -1683,7 +1710,7 @@ fn action_button(theme: &Theme, glyph: Icon, label: impl Into<SharedString>, out
         .gap(px(7.0))
         .px(px(12.0))
         .py(px(6.0))
-        .rounded(px(8.0))
+        .rounded(px(layout::CONTROL_RADIUS))
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if outline { text } else { muted })

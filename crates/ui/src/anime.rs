@@ -29,7 +29,7 @@ use crate::typography::ui_size;
 pub type PreviewFn = Rc<dyn Fn(&mut App) -> Option<Preview>>;
 
 /// Cover width of a card on the collection pages.
-pub const CARD_W: f32 = 160.0;
+pub const CARD_W: f32 = 140.0;
 /// Cover width in table rows.
 pub const ROW_THUMB_W: f32 = 30.0;
 /// Height of a table row: the cover, the title and a second line.
@@ -189,7 +189,7 @@ pub fn checkbox(theme: &Theme, on: bool, partial: bool) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(px(layout::RADIUS_SM))
         .border_1()
         .cursor_pointer()
         .map(|el| {
@@ -215,26 +215,17 @@ pub fn play_pill(theme: &Theme, next: u32) -> Div {
         .flex_none()
         .items_center()
         .gap(px(6.0))
-        .pl(px(4.0))
-        .pr(px(9.0))
-        .py(px(3.0))
+        .px(px(9.0))
+        .py(px(4.0))
         .rounded_full()
         .border_1()
-        .border_color(theme.accent.opacity(0.45))
+        .border_color(theme.border_strong)
         .text_size(ui_size(layout::TEXT_SMALL))
-        .text_color(theme.text)
+        .text_color(theme.text_muted)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.accent.opacity(0.14)))
-        .child(
-            div()
-                .size(px(18.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(theme.solid)
-                .child(icon(Icon::Play).size(px(8.0)).text_color(theme.on_solid)),
-        )
+        .hover(|s| s.bg(theme.accent.opacity(0.14)).text_color(theme.text))
+        // Quiet: a table of these must not read as a column of primary buttons.
+        .child(icon(Icon::Play).size(px(10.0)).text_color(theme.text_muted))
         .child(format!("Play {next}"))
 }
 
@@ -503,7 +494,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
         .flex()
         .flex_col()
         .gap(px(7.0))
-        .rounded(px(10.0))
+        .rounded(px(layout::PANEL_RADIUS))
         .cursor_pointer()
         .children(focus)
         .child(cover)
@@ -818,8 +809,9 @@ impl Render for AnimePreview {
             .rounded(px(layout::CARD_RADIUS))
             .border_1()
             .border_color(theme.border_strong)
-            .bg(theme.float_bg())
-            .when(!theme.is_frost(), |el| el.shadow_lg())
+            // Text over posters: nearly solid, unlike the menus, and lifted off the art.
+            .bg(theme.surface_overlay.opacity(0.97))
+            .shadow_lg()
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
             .child(
@@ -867,6 +859,6 @@ mod tests {
     #[test]
     fn card_height_fits_cover_and_text() {
         assert_eq!(card_height(160.0), 160.0 * 1.5 + 62.0);
-        assert!(card_height(140.0) < card_height(CARD_W));
+        assert!(card_height(120.0) < card_height(CARD_W));
     }
 }

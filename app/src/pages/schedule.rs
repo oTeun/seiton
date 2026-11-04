@@ -37,8 +37,8 @@ const STATUSES: [(ListStatus, &str); 3] = [
 
 /// How far ahead "Up next" looks; the cache holds three weeks.
 const UP_NEXT_SECS: i64 = 14 * 86_400;
-/// Below this window width the cards drop their covers so seven columns still fit.
-const COVERS_MIN_WIDTH: f32 = 1100.0;
+/// Below this day-column width the cards drop their covers so time and title still fit.
+const COVERS_MIN_COLUMN: f32 = 130.0;
 /// Upcoming episodes closer than this get the accent countdown.
 const SOON_SECS: i64 = 6 * 3600;
 const STATUS_MENU: &str = "schedule-status";
@@ -205,7 +205,7 @@ impl Shell {
                     .gap(px(6.0))
                     .px(px(8.0))
                     .ml(px(-8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .cursor_pointer()
                     .hover(|s| s.bg(wash(0.06)))
                     .when(open.is_some(), |el| el.bg(wash(0.06)))
@@ -405,7 +405,10 @@ impl Shell {
             Vec::new()
         };
         up_next.truncate(3);
-        let covers = window.viewport_size().width >= px(COVERS_MIN_WIDTH);
+        let content = f32::from(window.viewport_size().width)
+            - self.sidebar_rest_width(window, cx)
+            - 2.0 * layout::PAGE_GUTTER;
+        let covers = content / 7.0 >= COVERS_MIN_COLUMN;
 
         let header = self.schedule_header(theme, now, &slots, up_next.first(), loading, all, cx);
         let mut page = div()
@@ -734,7 +737,7 @@ impl Shell {
                     .h(px(30.0))
                     // The collection toolbar's button recipe: radius 7, small text, filled
                     // without an outline.
-                    .rounded(px(7.0))
+                    .rounded(px(layout::MENU_ITEM_RADIUS))
                     .bg(if open { ink(0.09) } else { ink(0.04) })
                     .cursor_pointer()
                     .text_size(ui_size(layout::TEXT_SMALL))
@@ -939,7 +942,8 @@ impl Shell {
                 } else {
                     gpui::transparent_black()
                 })
-                .when(is_today, |el| el.bg(theme.accent_wash))
+                // A tint, not a plate: the day's text has to keep reading on it.
+                .when(is_today, |el| el.bg(theme.accent_strong.opacity(0.14)))
                 .child(
                     div()
                         .flex()
@@ -962,7 +966,8 @@ impl Shell {
                                 .text_color(theme.text_muted)
                                 .child(local_format(d0, "%a")),
                         )
-                        .when(is_today, |el| {
+                        // Narrow columns have no room for it; the tinted column says it already.
+                        .when(is_today && covers, |el| {
                             el.child(div().flex_1()).child(
                                 div()
                                     .pb(px(3.0))
@@ -975,7 +980,12 @@ impl Shell {
                 );
             if loading {
                 for _ in 0..1 + (day * 5) % 3 {
-                    col = col.child(div().h(px(50.0)).rounded(px(8.0)).bg(wash(0.05)));
+                    col = col.child(
+                        div()
+                            .h(px(50.0))
+                            .rounded(px(layout::CONTROL_RADIUS))
+                            .bg(wash(0.05)),
+                    );
                 }
                 columns.push(col.into_any_element());
                 continue;
@@ -1063,50 +1073,59 @@ impl Shell {
                     .child(relative_airing(slot.at, now)),
             );
         }
+        // The title gets the column's whole width: beside the poster, every season of a long
+        // title cuts to the same few words.
         let card = div()
             .id(ElementId::from(SharedString::from(format!(
                 "air-{}-{}",
                 slot.id.0, slot.episode
             ))))
             .flex()
-            .flex_row()
-            .items_start()
-            .gap(px(10.0))
+            .flex_col()
+            .gap(px(6.0))
             .px(px(6.0))
             .py(px(8.0))
-            .rounded(px(8.0))
+            .rounded(px(layout::CONTROL_RADIUS))
             .hover(|s| s.bg(wash(0.06)))
-            .when(covers, |el| {
-                el.child(
-                    self.slot_poster(theme, slot, 28.0, cx)
-                        .when(quiet, |p| p.opacity(0.65)),
-                )
-            })
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(3.0))
+                    .flex_row()
+                    .items_start()
+                    .gap(px(10.0))
+                    .when(covers, |el| {
+                        el.child(
+                            self.slot_poster(theme, slot, 28.0, cx)
+                                .when(quiet, |p| p.opacity(0.65)),
+                        )
+                    })
                     .child(
                         div()
-                            .text_size(ui_size(layout::TEXT_TINY))
-                            .font_family(MONO_FONT)
-                            .text_color(theme.text_muted)
-                            .child(local_format(slot.at, "%H:%M")),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .line_height(ui_size(15.0))
-                            .max_h(ui_size(30.0))
-                            .overflow_hidden()
-                            .text_color(if quiet { theme.text_muted } else { theme.text })
-                            .when(!quiet, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                            .child(slot.title.clone()),
-                    )
-                    .child(meta),
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_TINY))
+                                    .font_family(MONO_FONT)
+                                    .whitespace_nowrap()
+                                    .text_color(theme.text_muted)
+                                    .child(local_format(slot.at, "%H:%M")),
+                            )
+                            .child(meta),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .line_height(ui_size(15.0))
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text_color(if quiet { theme.text_muted } else { theme.text })
+                    .when(!quiet, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                    .child(slot.title.clone()),
             );
         opens(card, slot.id, self.preview_fn(slot.id, cx), cx)
     }

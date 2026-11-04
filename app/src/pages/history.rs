@@ -13,7 +13,7 @@ use gpui::{
     px,
 };
 use seiton_core::{Anime, AnimeId, EntryPatch, ScoreFormat};
-use seiton_store::{HistoryKind, QueueAction};
+use seiton_store::{HistoryKind, HistoryRow, QueueAction};
 use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
@@ -141,6 +141,59 @@ fn when_label(ts: i64, period: Period, today: NaiveDate) -> String {
         Period::Today | Period::Yesterday => t.format("%H:%M").to_string(),
         _ if t.year() == today.year() => t.format("%b %-d").to_string(),
         _ => t.format("%b %-d, %Y").to_string(),
+    }
+}
+
+/// Width of the log's date column: "Sep 30, 2024" at the small size.
+const LOG_WHEN_W: f32 = 84.0;
+
+/// What a history row means to the run merging: its anime, its period, and the episode it set
+/// if setting that episode is all it did.
+#[derive(Clone, Copy)]
+struct EpisodeStep {
+    anime: u32,
+    period: Period,
+    episode: Option<u32>,
+}
+
+/// The change text says nothing beyond the episode (or nothing at all).
+fn only_progress(text: &str, episode: Option<u32>) -> bool {
+    text.is_empty() || episode.is_some_and(|e| text == format!("Episode {e}"))
+}
+
+/// Rows of the newest-first log as runs: watching episodes 24, 25 and 26 of one show is one
+/// line, not three. Only unbroken episode steps within a period join; every other row stands
+/// alone.
+fn episode_runs(steps: &[EpisodeStep]) -> Vec<std::ops::Range<usize>> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        let joins = i > 0 && {
+            let prev = &steps[i - 1];
+            prev.anime == step.anime
+                && prev.period == step.period
+                && matches!(
+                    (prev.episode, step.episode),
+                    (Some(newer), Some(older)) if older + 1 == newer
+                )
+        };
+        match runs.last_mut() {
+            Some(run) if joins => run.end = i + 1,
+            _ => runs.push(i..i + 1),
+        }
+    }
+    runs
+}
+
+/// The change text of an update row or merged run.
+fn update_text(newest: &HistoryRow, run: &[HistoryRow], fmt: ScoreFormat) -> String {
+    match (run.last().and_then(|h| h.episode), newest.episode) {
+        (Some(oldest), Some(latest)) if run.len() > 1 => {
+            format!("Episodes {oldest}\u{2013}{latest}")
+        }
+        (_, Some(latest)) if describe_patch(&newest.details, fmt).is_empty() => {
+            format!("Episode {latest}")
+        }
+        _ => describe_patch(&newest.details, fmt),
     }
 }
 
@@ -353,7 +406,7 @@ impl Shell {
         let state_icon = div()
             .flex_none()
             .size(px(34.0))
-            .rounded(px(9.0))
+            .rounded(px(layout::PANEL_RADIUS))
             .flex()
             .items_center()
             .justify_center()
@@ -629,18 +682,32 @@ impl Shell {
         let today = Local::now().date_naive();
         let pending_remove = self.pages.history_remove;
         let mut groups: Vec<(Period, Vec<gpui::Stateful<Div>>)> = Vec::new();
-        for h in history.iter().take(HISTORY_LIMIT) {
+        let shown_rows = &history[..history.len().min(HISTORY_LIMIT)];
+        let steps: Vec<EpisodeStep> = shown_rows
+            .iter()
+            .map(|h| EpisodeStep {
+                anime: h.anime_id.0,
+                period: Period::of((today - local_date(h.time, today)).num_days()),
+                episode: (h.kind == HistoryKind::Update
+                    && only_progress(&describe_patch(&h.details, fmt), h.episode))
+                .then_some(h.episode)
+                .flatten(),
+            })
+            .collect();
+        for run in episode_runs(&steps) {
+            let h = &shown_rows[run.start];
             let hid = h.id;
+            let ids: Vec<i64> = shown_rows[run.clone()].iter().map(|h| h.id).collect();
             let anime_id = h.anime_id;
             let s = shown_of(anime_id);
-            let period = Period::of((today - local_date(h.time, today)).num_days());
+            let period = steps[run.start].period;
             let (lead, rest) = match h.kind {
                 HistoryKind::Add => (
                     Some(("Added", theme.success)),
                     describe_patch(&h.details, fmt),
                 ),
                 HistoryKind::Remove => (Some(("Removed from list", theme.danger)), String::new()),
-                HistoryKind::Update => (None, describe_patch(&h.details, fmt)),
+                HistoryKind::Update => (None, update_text(h, &shown_rows[run.clone()], fmt)),
             };
             // HIST-02: each log row can be removed, behind an inline confirmation.
             let remove = if pending_remove == Some(hid) {
@@ -653,7 +720,11 @@ impl Shell {
                         div()
                             .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
-                            .child("Remove this entry?"),
+                            .child(if ids.len() > 1 {
+                                "Remove these entries?"
+                            } else {
+                                "Remove this entry?"
+                            }),
                     )
                     .child(
                         btn_ghost(theme, "Remove")
@@ -662,7 +733,9 @@ impl Shell {
                             .id(("hist-remove-yes", hid as usize))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages.history_remove = None;
-                                this.remove_history_row(hid, cx);
+                                for id in &ids {
+                                    this.remove_history_row(*id, cx);
+                                }
                             })),
                     )
                     .child(
@@ -701,6 +774,15 @@ impl Shell {
                 .border_t_1()
                 .border_color(hairline(0.05))
                 .hover(|s| s.bg(wash(0.03)))
+                // The date first: the log reads down this column, like a journal.
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(LOG_WHEN_W))
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .child(when_label(h.time, period, today)),
+                )
                 .child(poster(
                     theme,
                     ("history-h-poster", hid as usize),
@@ -730,17 +812,7 @@ impl Shell {
                         )
                         .child(change_line(theme, lead, rest).flex_1()),
                 )
-                .child(remove)
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(46.0))
-                        .flex()
-                        .justify_end()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_faint)
-                        .child(when_label(h.time, period, today)),
-                );
+                .child(remove);
             // `history_list` is newest first, so periods arrive in order.
             match groups.last_mut() {
                 Some((p, rows)) if *p == period => rows.push(row),
@@ -870,6 +942,36 @@ mod tests {
         assert_eq!(Period::of(93), Period::LastYear);
         assert_eq!(Period::of(365), Period::LastYear);
         assert_eq!(Period::of(366), Period::Older);
+    }
+
+    #[test]
+    fn watching_in_a_row_merges_into_one_line() {
+        let step = |anime, episode| EpisodeStep {
+            anime,
+            period: Period::Today,
+            episode,
+        };
+        // Newest first: 26, 25, 24 of one show, then a score edit, then another show.
+        let steps = [
+            step(1, Some(26)),
+            step(1, Some(25)),
+            step(1, Some(24)),
+            step(1, None),
+            step(2, Some(9)),
+            step(2, Some(7)),
+        ];
+        assert_eq!(episode_runs(&steps), vec![0..3, 3..4, 4..5, 5..6]);
+    }
+
+    #[test]
+    fn a_new_period_starts_a_new_run() {
+        let at = |period, episode| EpisodeStep {
+            anime: 1,
+            period,
+            episode: Some(episode),
+        };
+        let steps = [at(Period::Today, 5), at(Period::Yesterday, 4)];
+        assert_eq!(episode_runs(&steps), vec![0..1, 1..2]);
     }
 
     #[test]

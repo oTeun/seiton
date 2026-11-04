@@ -57,7 +57,7 @@ impl Shell {
                     div()
                         .h(px(64.0))
                         .w_full()
-                        .rounded(px(9.0))
+                        .rounded(px(layout::PANEL_RADIUS))
                         .overflow_hidden()
                         .when(selected, |el| el.border_2().border_color(theme.accent))
                         .when(!selected, |el| {

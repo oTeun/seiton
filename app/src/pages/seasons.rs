@@ -23,7 +23,6 @@ use seiton_ui::menu::{float, menu_heading, menu_row, popover_card, select_row};
 use seiton_ui::notice::{Severity, notice};
 use seiton_ui::page::page_header;
 use seiton_ui::tabs::tab;
-use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -229,7 +228,7 @@ impl Shell {
                 .gap(px(8.0))
                 .px(px(8.0))
                 .py(px(2.0))
-                .rounded(px(8.0))
+                .rounded(px(layout::CONTROL_RADIUS))
                 .cursor_pointer()
                 .when(open, |el| el.bg(hover))
                 .hover(move |s| s.bg(hover))
@@ -337,6 +336,7 @@ impl Shell {
         theme: &Theme,
         shown: Season,
         summary: Option<String>,
+        controls: Div,
         cx: &mut Context<Self>,
     ) -> Div {
         let now = AppState::now();
@@ -363,43 +363,22 @@ impl Shell {
                     .id("season-next")
                     .tooltip(text_tooltip("Next season"))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_season(shown.next(), cx))),
-            );
-
-        // The four seasons of the shown year, as underline tabs (C2).
-        let mut tabs = underline_bar(theme, "season-tabs");
-        for (ix, name) in [
-            seiton_core::SeasonName::Winter,
-            seiton_core::SeasonName::Spring,
-            seiton_core::SeasonName::Summer,
-            seiton_core::SeasonName::Fall,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let s = Season::new(name, shown.year);
-            let label = if s == current {
-                format!("{} \u{b7} now", SEASON_LABELS[name as usize])
-            } else {
-                SEASON_LABELS[name as usize].to_string()
-            };
-            tabs = tabs.child(
-                underline_tab(theme, "season-tabs", ix, label, None, s == shown)
-                    .id(ElementId::from(SharedString::from(format!(
-                        "season-year-{}",
-                        s.to_key().unwrap_or_default()
-                    ))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_season(s, cx))),
-            );
-        }
+            )
+            // Which season is airing now, in place of the tabs' "now" (C1).
+            .when(shown == current, |el| {
+                el.child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .child("Now"),
+                )
+            });
 
         let mut header = page_header("Seasons")
             .title_slot(title)
             .action(self.freshness_pill(theme, offline, busy, fetched_at, failed, now, cx))
-            .tabs(tabs)
             .bottom(layout::SPACE_MD);
-        if let Some(span) = month_span(&shown) {
-            header = header.summary(span);
-        }
         if shown != current {
             header = header.action(
                 btn_ghost(theme, "This season")
@@ -407,9 +386,16 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_season(current, cx))),
             );
         }
-        if let Some(summary) = summary {
-            header = header.subtitle(summary);
+        // The months and what's in them, in one line under the season.
+        let line = month_span(&shown)
+            .into_iter()
+            .chain(summary)
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
+        if !line.is_empty() {
+            header = header.subtitle(line);
         }
+        header = header.action(controls);
         let mut out = div().flex().flex_col().child(header);
         // Only a failed download while online is a warning; offline is the grey pill.
         if let Some(e) = &self.pages.seasons.error {
@@ -519,14 +505,19 @@ impl Shell {
     }
 
     /// The season header with "N anime · M on your list".
-    pub(crate) fn seasons_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn seasons_header(
+        &mut self,
+        theme: &Theme,
+        controls: Div,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let shown = self.shown_season(cx);
         let state = self.state.read(cx);
         let anime = &self.pages.seasons.anime;
         let total = anime.len();
         let on_list = anime.iter().filter(|a| state.row(a.id).is_some()).count();
         let summary = (total > 0).then(|| format!("{total} anime \u{b7} {on_list} on your list"));
-        self.season_header(theme, shown, summary, cx)
+        self.season_header(theme, shown, summary, controls, cx)
             .into_any_element()
     }
 

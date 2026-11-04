@@ -42,7 +42,7 @@ pub fn key_cap(theme: &Theme, label: impl Into<SharedString>) -> Div {
         .h(px(20.0))
         .min_w(px(20.0))
         .px(px(5.0))
-        .rounded(px(5.0))
+        .rounded(px(layout::RADIUS_SM))
         .flex()
         .flex_row()
         .items_center()

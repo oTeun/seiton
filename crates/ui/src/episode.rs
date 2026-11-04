@@ -232,7 +232,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .gap(px(3.0))
         .px(px(6.0))
         .py(px(1.0))
-        .rounded(px(5.0))
+        .rounded(px(layout::RADIUS_SM))
         .text_size(ui_size(layout::TEXT_SMALL))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .map(|el| {
@@ -252,7 +252,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
             .right(px(7.0))
             .px(px(6.0))
             .py(px(2.0))
-            .rounded(px(5.0))
+            .rounded(px(layout::RADIUS_SM))
             .bg(theme.accent_strong)
             .text_color(theme.on_accent)
             .text_size(ui_size(layout::TEXT_TINY))

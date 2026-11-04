@@ -381,7 +381,12 @@ impl Shell {
                 title: title
                     .map_or_else(|| format!("Episode {n}"), str::to_owned)
                     .into(),
-                caption: caption.into(),
+                // The same words as Home's shelves: which episodes you could play right now.
+                caption: if file {
+                    format!("{caption} \u{b7} on disk").into()
+                } else {
+                    caption.into()
+                },
                 art,
                 watched,
                 up_next: next_episode == Some(n),
@@ -568,7 +573,7 @@ impl Shell {
                 div()
                     .id(("anime-ep-retry", n as usize))
                     .p(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(px(layout::RADIUS_SM))
                     .cursor_pointer()
                     .hover(|s| s.bg(ink(0.10)))
                     .child(icon(Icon::Warning).size(px(12.0)).text_color(warn))
@@ -860,7 +865,7 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .rounded(px(3.0))
+                    .rounded(px(layout::RADIUS_SM))
                     .overflow_hidden()
                     .bg(ink(0.08))
                     .cursor_pointer()
@@ -902,7 +907,7 @@ impl Shell {
                             div()
                                 .absolute()
                                 .inset_0()
-                                .rounded(px(3.0))
+                                .rounded(px(layout::RADIUS_SM))
                                 .border_2()
                                 .border_color(theme.solid),
                         )

@@ -65,7 +65,7 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
         // The filter pills' height, so the toolbar row shares one centre line.
         .h(px(30.0))
         .px(px(9.0))
-        .rounded(px(7.0))
+        .rounded(px(layout::MENU_ITEM_RADIUS))
         // Filled like the filter pills, without an outline: the toolbar is one row of shapes.
         .bg(if open { ink(0.09) } else { ink(0.04) })
         .text_size(ui_size(layout::TEXT_SMALL))
@@ -260,7 +260,7 @@ fn choice_tile(theme: &Theme, selected: bool) -> Div {
         .accent
         .opacity(if theme.is_dark() { 0.22 } else { 0.14 });
     div()
-        .rounded(px(8.0))
+        .rounded(px(layout::CONTROL_RADIUS))
         .cursor_pointer()
         .text_color(theme.text)
         .bg(if selected { picked } else { ink(0.045) })
@@ -325,8 +325,6 @@ impl Shell {
         &mut self,
         c: Collection,
         theme: &Theme,
-        view: ViewMode,
-        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         // The list and Seasons filter as you type in their own field, first in the pill row
@@ -346,6 +344,24 @@ impl Shell {
                 .text_color(theme.text_muted)
                 .child(format!("{shown} of {total} match"))
         });
+        // The whole width is the filters': how the page is shown lives in its header.
+        div()
+            .flex_none()
+            .px(px(PAGE_X))
+            .pt(px(layout::SPACE_XS))
+            .pb(px(layout::SPACE_MD))
+            .child(pills.children(count))
+    }
+
+    /// How the page is shown: sort, group, columns and view. The page header holds these, on
+    /// the title's line, so they stay put while the filters below wrap or grow.
+    pub(crate) fn collection_controls(
+        &mut self,
+        c: Collection,
+        theme: &Theme,
+        view: ViewMode,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let columns_open = self.pages.column_menu.is_some();
         let columns_button = (view == ViewMode::Table).then(|| {
             tool_button(theme, columns_open)
@@ -362,32 +378,18 @@ impl Shell {
                     }),
                 )
         });
-        // One row (UX.md D1, W2): the filters wrap on the left, the view controls keep
-        // their place on the right.
         div()
             .flex_none()
             .flex()
             .flex_row()
-            .items_start()
-            .gap(px(layout::SPACE_LG))
-            .px(px(PAGE_X))
-            .pt(px(layout::SPACE_XS))
-            .pb(px(layout::SPACE_MD))
-            .child(pills.flex_1().min_w_0().children(count))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(self.sort_select(c, theme, cx))
-                    .child(self.group_select(c, theme, cx))
-                    .children(columns_button)
-                    .child(self.view_switch(c, theme, view, cx))
-                    .child(div().w(px(1.0)).h(px(18.0)).bg(hairline(0.08)))
-                    .child(self.collection_more_menu(c, theme, cx)),
-            )
+            .items_center()
+            .gap(px(10.0))
+            .child(self.sort_select(c, theme, cx))
+            .child(self.group_select(c, theme, cx))
+            .children(columns_button)
+            .child(self.view_switch(c, theme, view, cx))
+            .child(div().w(px(1.0)).h(px(18.0)).bg(hairline(0.08)))
+            .child(self.collection_more_menu(c, theme, cx))
     }
 
     /// `lead` (the filter field), one pill per supported filter, then Clear all.
@@ -753,7 +755,7 @@ impl Shell {
                             .id("f-genre-clear")
                             .px(px(6.0))
                             .py(px(2.0))
-                            .rounded(px(5.0))
+                            .rounded(px(layout::RADIUS_SM))
                             .cursor_pointer()
                             .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
@@ -870,7 +872,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(6.0))
+                            .rounded(px(layout::CONTROL_RADIUS))
                             .cursor_pointer()
                             .text_color(if on { theme.text } else { theme.text_faint })
                             .when(on, |el| el.bg(wash(0.12)))

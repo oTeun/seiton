@@ -16,7 +16,12 @@ const INSET: f32 = 2.0;
 pub fn toggle_switch(theme: &Theme, id: impl Into<ElementId>, on: bool) -> Div {
     let id: ElementId = id.into();
     let travel = WIDTH - THUMB - 2.0 * INSET;
-    let track = if on { theme.accent_strong } else { ink(0.16) };
+    let off = if theme.appearance.is_dark() {
+        0.24
+    } else {
+        0.32
+    };
+    let track = if on { theme.accent_strong } else { ink(off) };
     let thumb = div()
         .absolute()
         .top(px(INSET))

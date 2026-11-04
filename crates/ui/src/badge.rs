@@ -57,7 +57,7 @@ pub fn notice_chip(theme: &Theme, warning: bool, message: impl Into<SharedString
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .rounded(px(12.0))
+        .rounded(px(layout::CARD_RADIUS))
         .border_1()
         .border_color(accent.opacity(0.16))
         .bg(accent.opacity(0.05))

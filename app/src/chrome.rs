@@ -75,7 +75,7 @@ impl Shell {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .rounded(px(8.0))
+            .rounded(px(layout::CONTROL_RADIUS))
             .border_1()
             .border_color(seiton_ui::theme::hairline(0.08))
             .bg(seiton_ui::theme::ink(0.04))

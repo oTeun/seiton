@@ -29,11 +29,10 @@ Nothing is released automatically. To release, run **Actions > Release > Run wor
 branch `main` with a version, for example `0.2.0`.
 
 The workflow refuses a version that is not `major.minor.patch` or that is already released. It
-runs fmt, clippy and the tests on the Windows runner and builds the installer and the portable
-zip there. On GitHub-hosted runners it builds the Linux packages (`ubuntu-22.04`: AppImage,
-`.deb` and tarball, x86_64) and the macOS `.dmg` (`macos-14`, Apple silicon); untick
-**linux** or **macos** when starting the run to skip them (they use Actions minutes, macOS at
-10x). Once every enabled build succeeded it publishes release `v<version>` with all packages,
+runs entirely on GitHub-hosted runners, from a clean checkout. On `windows-2025` it runs fmt,
+clippy and the tests and builds the installer and the portable zip. It also builds the Linux
+packages (`ubuntu-22.04`: AppImage, `.deb` and tarball, x86_64) and the macOS `.dmg` (`macos-14`,
+Apple silicon); untick **linux** or **macos** when starting the run to skip them. Once every enabled build succeeded it publishes release `v<version>` with all packages,
 marked latest (Seiton's update check reads it). The version is stamped into the binary at
 build time; the workspace `Cargo.toml` version is not used for releases.
 
@@ -92,7 +91,7 @@ Settings are under **Settings > Secrets and variables > Actions** (or `gh secret
 | Artifact Signing | `ARTIFACT_SIGNING_PROFILE` | variable | Certificate profile name |
 | Certificate | `WINDOWS_CERT_PFX` | secret | The `.pfx` file, base64 (`[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`) |
 | Certificate | `WINDOWS_CERT_PASSWORD` | secret | Its password |
-| Certificate | `WINDOWS_CERT_THUMBPRINT` | variable | Instead of a PFX: SHA-1 thumbprint of a certificate in the runner's Windows certificate store (e.g. on a USB token plugged into the runner machine) |
+| Certificate | `WINDOWS_CERT_THUMBPRINT` | variable | Instead of a PFX: SHA-1 thumbprint of a certificate in the runner's Windows certificate store. Hosted runners have none, so this only works if the Windows job moves to a machine holding the certificate |
 | Certificate | `SIGN_TIMESTAMP_URL` | variable | Optional RFC 3161 server, default `http://timestamp.digicert.com` |
 | Both | `SIGN_EXPECTED_SIGNER` | variable | Optional. The common name (CN) the signing certificate must have, e.g. the validated name. Without it, verification accepts any publicly trusted signer |
 
@@ -121,11 +120,9 @@ time of writing individuals only in the USA and Canada). If you are not eligible
 certificate instead.
 
 **Using a certificate**: since 2023, publicly trusted code signing certificates (OV and EV)
-must keep their private key on hardware, so CAs no longer hand out a `.pfx`. On this
-self-hosted runner that is fine: plug the token into the runner machine, make the certificate
-visible in the runner service account's certificate store, make sure signing needs no
-interactive PIN prompt (the runner is a service; e.g. SafeNet's "single logon" setting) and
-set `WINDOWS_CERT_THUMBPRINT`.
+must keep their private key on hardware, so CAs no longer hand out a `.pfx`. The release runs
+on a GitHub-hosted runner, where no USB token can be plugged in, so such a certificate needs a
+provider that signs remotely, or Artifact Signing instead.
 `WINDOWS_CERT_PFX` is for certificates that do come as a file (older ones, or a
 self-signed one for testing; a self-signed one fails the `/pa` verification step by design).
 The script imports it from memory into the runner user's certificate store for the signing
@@ -193,15 +190,13 @@ uv pip install --python ~/.cache/seiton-icon-venv resvg-py pillow
 
 ## CI runner
 
-The Windows CI job and the release build run on a self-hosted runner (labels `self-hosted`,
-`windows`, `x64`), so they use no GitHub Actions minutes. Jobs queue until that machine is on.
+The Windows CI job runs on a self-hosted runner (labels `self-hosted`, `windows`, `x64`), so it
+uses no GitHub Actions minutes. It queues until that machine is on. Releases do not use it.
 It needs:
 
 - the [GitHub Actions runner](https://github.com/oTeun/seiton/settings/actions/runners/new),
   installed as a service;
-- rustup, the MSVC build tools and the Windows 10/11 SDK (gpui's `fxc.exe`);
-- PowerShell 7 (`pwsh`), the GitHub CLI (`gh`) and Inno Setup 6
-  (`winget install JRSoftware.InnoSetup`).
+- rustup, the MSVC build tools and the Windows 10/11 SDK (gpui's `fxc.exe`).
 
 The checkout keeps `target/` between runs, so builds stay incremental. If it ever gets into a
 bad state, delete `_work\seiton\seiton\target` in the runner folder.

@@ -1,6 +1,6 @@
-//! Airing schedule page (AIR-01..05): the week as the page title, the next episodes of the
-//! list, then a week of day columns in local time from the cached schedule (list entries) or
-//! every airing anime, with an "as of" stamp offline and prev/next week.
+//! Airing schedule page (AIR-01..05): the week as the page title, then seven day columns from
+//! today in local time, each a timeline of the cached schedule (list entries) or every airing
+//! anime, with an "as of" stamp offline and prev/next week.
 
 use chrono::{Datelike as _, Duration, Local, TimeZone as _};
 use gpui::{
@@ -15,7 +15,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row};
 use seiton_ui::notice::{Severity, notice};
 use seiton_ui::page::page_header;
-use seiton_ui::poster::poster;
+use seiton_ui::poster::{ASPECT, poster};
 use seiton_ui::tabs::{segment, segment_track};
 use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::{MONO_FONT, ui_size};
@@ -35,10 +35,21 @@ const STATUSES: [(ListStatus, &str); 3] = [
     (ListStatus::Repeating, "Rewatching"),
 ];
 
-/// How far ahead "Up next" looks; the cache holds three weeks.
+/// How far ahead the header's "Next" looks; the cache holds three weeks.
 const UP_NEXT_SECS: i64 = 14 * 86_400;
-/// Below this day-column width the cards drop their covers so time and title still fit.
-const COVERS_MIN_COLUMN: f32 = 130.0;
+/// Width of an airing card's cover.
+const COVER_W: f32 = 64.0;
+/// From this day-column width the title fits beside the cover.
+const COVER_BESIDE_COLUMN: f32 = 170.0;
+/// From this day-column width the cover fits at all, above the title; below it cards are text.
+const COVER_ABOVE_COLUMN: f32 = 110.0;
+const COLUMN_GAP: f32 = 20.0;
+/// The tallest text beside a cover at the default size: three title lines and two of meta.
+const BESIDE_TEXT_H: f32 = 85.0;
+/// Inset of an airing card, inside the hover wash.
+const CARD_PAD: f32 = 4.0;
+/// Space between a day's rail and its cards.
+const RAIL_INSET: f32 = 12.0;
 /// Upcoming episodes closer than this get the accent countdown.
 const SOON_SECS: i64 = 6 * 3600;
 const STATUS_MENU: &str = "schedule-status";
@@ -53,6 +64,44 @@ struct Slot {
     /// Progress and status when the anime is on the list.
     entry: Option<(u32, ListStatus)>,
     cover: Option<String>,
+}
+
+/// How an airing card arranges its cover at the width of its day column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CardFit {
+    Beside,
+    Above,
+    Bare,
+}
+
+fn card_fit(column: f32) -> CardFit {
+    if column >= COVER_BESIDE_COLUMN {
+        CardFit::Beside
+    } else if column >= COVER_ABOVE_COLUMN {
+        CardFit::Above
+    } else {
+        CardFit::Bare
+    }
+}
+
+/// The week's sizes, known before layout. Without them every card is measured several times a
+/// frame: 118 episodes in All airing took 100 ms of layout with `flex_1` columns, 13 ms with these.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WeekLayout {
+    column: f32,
+    fit: CardFit,
+    /// Height of a card with the title beside its cover. It follows the text size (UI-18).
+    beside_h: f32,
+}
+
+fn week_layout(content: f32, rem_size: f32) -> WeekLayout {
+    let column = ((content - 6.0 * COLUMN_GAP) / 7.0).max(0.0);
+    let text = f32::from(ui_size(BESIDE_TEXT_H).to_pixels(px(rem_size)));
+    WeekLayout {
+        column,
+        fit: card_fit(column),
+        beside_h: text.max(COVER_W / ASPECT) + 2.0 * CARD_PAD,
+    }
 }
 
 /// "in 3h 20m", "in 2d 4h", "2h ago".
@@ -97,22 +146,19 @@ fn local_midnight(date: chrono::NaiveDate) -> i64 {
         .map_or_else(|| midnight.and_utc().timestamp(), |t| t.timestamp())
 }
 
-/// Local midnights Monday through the next Monday of the week `offset` weeks from now.
+/// Local midnights of the seven days `offset` weeks from today, and the midnight after them.
+/// The week starts today, so today is always the first column of the current week.
 fn week_bounds(now: i64, offset: i32) -> [i64; 8] {
-    let today = local_date(now);
-    let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64)
-        + Duration::weeks(offset as i64);
-    std::array::from_fn(|i| local_midnight(monday + Duration::days(i as i64)))
+    let first = local_date(now) + Duration::weeks(offset as i64);
+    std::array::from_fn(|i| local_midnight(first + Duration::days(i as i64)))
 }
 
-/// Weeks from the current week to the week of `date`.
+/// Weeks from the current week to the week holding `date`.
 fn week_offset(now: i64, date: FuzzyDate) -> Option<i32> {
-    let monday =
-        |d: chrono::NaiveDate| d - Duration::days(d.weekday().num_days_from_monday() as i64);
     let picked =
         chrono::NaiveDate::from_ymd_opt(date.year.into(), date.month.into(), date.day.into())?;
-    let weeks = (monday(picked) - monday(local_date(now))).num_weeks();
-    i32::try_from(weeks).ok()
+    let days = (picked - local_date(now)).num_days();
+    i32::try_from(days.div_euclid(7)).ok()
 }
 
 /// "This week", "Next week", "In 3 weeks", "2 weeks ago".
@@ -192,7 +238,7 @@ impl Shell {
     ) -> Div {
         const KEY: &str = "schedule-week";
         let d = local_date(week_start);
-        let monday = FuzzyDate::new(d.year() as u16, d.month() as u8, d.day() as u8);
+        let first = FuzzyDate::new(d.year() as u16, d.month() as u8, d.day() as u8);
         let open = self.dates.view(KEY);
         div()
             .relative()
@@ -221,7 +267,7 @@ impl Shell {
                             .text_color(theme.text_faint),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dates.toggle(KEY, monday);
+                        this.dates.toggle(KEY, first);
                         cx.notify();
                     })),
             )
@@ -274,11 +320,12 @@ impl Shell {
     /// AIR-02: fetch every airing anime of the shown week.
     fn load_all_airing(&mut self, cx: &mut Context<Self>) {
         let offset = self.pages.search.schedule_week;
-        if self.pages.search.all_airing_week == Some(offset) || self.pages.search.all_airing_busy {
-            return;
-        }
         let now = crate::state::AppState::now();
         let bounds = week_bounds(now, offset);
+        let start = bounds[0];
+        if self.pages.search.all_airing_week == Some(start) || self.pages.search.all_airing_busy {
+            return;
+        }
         let sync = self.state.read(cx).services.sync.clone();
         self.pages.search.all_airing_busy = true;
         self.pages.search.schedule_error = None;
@@ -295,7 +342,7 @@ impl Shell {
                 match result {
                     Ok(Ok(entries)) => {
                         st.all_airing = entries;
-                        st.all_airing_week = Some(offset);
+                        st.all_airing_week = Some(start);
                     }
                     // Offline is a normal state: the page falls back to the list.
                     Ok(Err(e)) if !e.is_offline() => st.schedule_error = Some(e.to_string()),
@@ -393,24 +440,25 @@ impl Shell {
         if all {
             self.load_all_airing(cx);
         }
-        let loading = all && self.pages.search.all_airing_week != Some(offset);
+        let loading = all && self.pages.search.all_airing_week != Some(start);
         let slots = if loading {
             Vec::new()
         } else {
             self.schedule_slots(start, end, all, cx)
         };
-        let mut up_next = if offset == 0 && !loading {
+        let next = if offset == 0 && !loading {
             self.schedule_slots(now, now + UP_NEXT_SECS, false, cx)
+                .into_iter()
+                .next()
         } else {
-            Vec::new()
+            None
         };
-        up_next.truncate(3);
         let content = f32::from(window.viewport_size().width)
             - self.sidebar_rest_width(window, cx)
             - 2.0 * layout::PAGE_GUTTER;
-        let covers = content / 7.0 >= COVERS_MIN_COLUMN;
+        let week = week_layout(content, f32::from(window.rem_size()));
 
-        let header = self.schedule_header(theme, now, &slots, up_next.first(), loading, all, cx);
+        let header = self.schedule_header(theme, now, &slots, next.as_ref(), loading, all, cx);
         let mut page = div()
             .flex()
             .flex_col()
@@ -468,16 +516,13 @@ impl Shell {
                 ),
             );
         }
-        if !up_next.is_empty() {
-            page = page.child(self.up_next(theme, now, &up_next, covers, cx));
-        }
         if !loading && slots.is_empty() && error.is_none() {
             page = page.child(self.empty_week(theme, all, cx));
         } else if !loading && slots.is_empty() {
             // The notice above explains; no "Nothing airing" under it.
         } else {
-            page = page
-                .child(self.week_columns(theme, now, &bounds, &slots, loading, all, covers, cx));
+            page =
+                page.child(self.week_columns(theme, now, &bounds, &slots, loading, all, week, cx));
         }
         let page = div()
             .flex()
@@ -537,33 +582,39 @@ impl Shell {
 
         // The title is the week (a date picker); the eyebrow names it (C1).
         let picker = self.week_picker(theme, range, bounds[0], cx);
-        let tools = self.schedule_tools(theme, now, all, cx);
+        // The arrows come first: after the range they would jump as its width changes, away
+        // from a pointer clicking through the weeks.
+        let title = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(16.0))
+            .child(self.week_nav(theme, cx))
+            .child(picker);
+        let tools = self.schedule_tools(theme, all, cx);
+        let subtitle = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(div().flex_1().min_w(px(0.0)).child(dotted(theme, summary)))
+            .child(self.schedule_stamp(theme, now, cx));
         div().child(
             page_header("Schedule")
                 .eyebrow(week_name(offset))
-                .title_slot(picker)
+                .title_slot(title)
                 .action(tools)
-                .subtitle(dotted(theme, summary))
+                .subtitle(subtitle)
                 .bottom(0.0),
         )
     }
 
-    /// Week navigation, My list / All airing, the status filter and the refresh stamp.
-    fn schedule_tools(
-        &mut self,
-        theme: &Theme,
-        now: i64,
-        all: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// Previous week, back to today, next week: beside the week they move.
+    fn week_nav(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let offset = self.pages.search.schedule_week;
-        let show_all = self.pages.search.show_all_airing;
-        let state = self.state.read(cx);
-        let offline = state.connectivity == Connectivity::Offline;
-        let fetched = state.airing_fetched_at;
-        let busy = self.pages.search.all_airing_busy;
-
-        let nav = div()
+        div()
             .flex()
             .flex_row()
             .items_center()
@@ -578,7 +629,7 @@ impl Shell {
             )
             .child(
                 btn_ghost(theme, "Today")
-                    // Toolbar size: the 30 px row of the field, switch and filter beside it.
+                    // Toolbar size: the 30 px of the page's other controls.
                     .h(px(30.0))
                     .py_0()
                     .text_size(ui_size(layout::TEXT_SMALL))
@@ -600,7 +651,13 @@ impl Shell {
                         this.pages.search.schedule_week += 1;
                         cx.notify();
                     })),
-            );
+            )
+    }
+
+    /// The status filter, the filter field and My list / All airing. The toolbar hangs from the
+    /// right edge, so what changes width goes leftmost: the rest never moves under the pointer.
+    fn schedule_tools(&mut self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
+        let show_all = self.pages.search.show_all_airing;
 
         let mode = segment_track(theme, "schedule-mode")
             .child(
@@ -619,6 +676,43 @@ impl Shell {
                     })),
             );
 
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0))
+            // All airing ignores the statuses, but the button keeps its place (dimmed, inert)
+            // so switching modes doesn't slide the toolbar under the pointer.
+            .child(
+                div()
+                    .relative()
+                    .child(self.status_filter(theme, all, cx))
+                    .when(all, |el| {
+                        el.opacity(0.4).child(
+                            div()
+                                .id("schedule-status-off")
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .tooltip(seiton_ui::dialog::text_tooltip(
+                                    "Statuses apply to My list",
+                                )),
+                        )
+                    }),
+            )
+            .child(self.page_filter_field(theme, 200.0, cx))
+            .child(mode)
+    }
+
+    /// How fresh the schedule is, and the way to refresh it. Its text changes with the page's
+    /// state, so it sits on the summary's row, where its width moves nothing else.
+    fn schedule_stamp(&self, theme: &Theme, now: i64, cx: &mut Context<Self>) -> Stateful<Div> {
+        let state = self.state.read(cx);
+        let offline = state.connectivity == Connectivity::Offline;
+        let fetched = state.airing_fetched_at;
+        let busy = self.pages.search.all_airing_busy;
+
         let stamp_text = if offline {
             let when = fetched.map_or("never".to_string(), |f| {
                 seiton_core::format::format_relative_time(f, now, "never")
@@ -633,8 +727,9 @@ impl Shell {
             )
         };
         // The same freshness pill as Seasons' header, so both pages say "how fresh" alike.
-        let stamp = div()
+        div()
             .id("schedule-refresh")
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
@@ -664,37 +759,7 @@ impl Shell {
                         this.pages.search.all_airing_week = None;
                         cx.notify();
                     }))
-            });
-
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(12.0))
-            .child(self.page_filter_field(theme, 200.0, cx))
-            .child(nav)
-            .child(mode)
-            // All airing ignores the statuses, but the button keeps its place (dimmed, inert)
-            // so switching modes doesn't slide the toolbar under the pointer.
-            .child(
-                div()
-                    .relative()
-                    .child(self.status_filter(theme, all, cx))
-                    .when(all, |el| {
-                        el.opacity(0.4).child(
-                            div()
-                                .id("schedule-status-off")
-                                .absolute()
-                                .inset_0()
-                                .occlude()
-                                .tooltip(seiton_ui::dialog::text_tooltip(
-                                    "Statuses apply to My list",
-                                )),
-                        )
-                    }),
-            )
-            .child(stamp)
+            })
     }
 
     /// Switch to All airing. The status menu closes too: its trigger turns inert in this mode,
@@ -782,92 +847,6 @@ impl Shell {
             })
     }
 
-    /// The next episodes of the list with a large countdown; the soonest takes the accent.
-    fn up_next(
-        &self,
-        theme: &Theme,
-        now: i64,
-        slots: &[Slot],
-        covers: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut row = div().flex().flex_row().gap(px(24.0));
-        for (i, slot) in slots.iter().enumerate() {
-            let countdown = relative_airing(slot.at, now);
-            let countdown = countdown.trim_start_matches("in ").to_string();
-            let item = div()
-                .id(ElementId::from(SharedString::from(format!(
-                    "up-{}-{}",
-                    slot.id.0, slot.episode
-                ))))
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(14.0))
-                .p(px(8.0))
-                .m(px(-8.0))
-                .rounded(px(layout::PANEL_RADIUS))
-                .hover(|s| s.bg(wash(0.04)))
-                .when(covers, |el| {
-                    el.child(self.slot_poster(theme, slot, 40.0, cx))
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_BODY))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .truncate()
-                                .child(slot.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_faint)
-                                .truncate()
-                                .child(format!(
-                                    "Episode {} · {}",
-                                    slot.episode,
-                                    local_format(slot.at, "%a %H:%M")
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_TINY))
-                                .text_color(theme.text_faint)
-                                .child("in"),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_TITLE))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(if i == 0 { theme.accent } else { theme.text })
-                                .child(countdown),
-                        ),
-                );
-            row = row.child(opens(item, slot.id, self.preview_fn(slot.id, cx), cx));
-        }
-        // Keep each item a third of the row when fewer than three are coming.
-        for _ in slots.len()..3 {
-            row = row.child(div().flex_1().min_w(px(0.0)));
-        }
-        row
-    }
-
     /// Nothing to show this week: the title, and the two ways out as buttons.
     fn empty_week(&self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
         let filtered = !self.filter.is_empty();
@@ -908,7 +887,8 @@ impl Shell {
             )
     }
 
-    /// AIR-01: seven day columns; today carries the accent and a line at the current time.
+    /// AIR-01: seven day columns, each a timeline on a rail; today carries the accent and a
+    /// line at the current time.
     #[allow(clippy::too_many_arguments)]
     fn week_columns(
         &self,
@@ -918,7 +898,7 @@ impl Shell {
         slots: &[Slot],
         loading: bool,
         all: bool,
-        covers: bool,
+        week: WeekLayout,
         cx: &mut Context<Self>,
     ) -> Div {
         let today = local_midnight(local_date(now));
@@ -927,114 +907,163 @@ impl Shell {
             let (d0, d1) = (bounds[day], bounds[day + 1]);
             let is_today = d0 == today;
             let date = local_date(d0);
-            let mut col = div()
-                .flex_1()
-                .min_w(px(0.0))
+            let head_label = if is_today {
+                format!("{} · Today", local_format(d0, "%a"))
+            } else {
+                local_format(d0, "%a")
+            };
+            let head = div()
                 .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .px(px(8.0))
-                .py(px(10.0))
-                .rounded(px(layout::CARD_RADIUS))
-                .border_1()
-                .border_color(if is_today {
-                    theme.accent.opacity(0.45)
-                } else {
-                    gpui::transparent_black()
-                })
-                // A tint, not a plate: the day's text has to keep reading on it.
-                .when(is_today, |el| el.bg(theme.accent_strong.opacity(0.14)))
+                .flex_row()
+                .items_end()
+                .gap(px(6.0))
+                .when(d1 <= now, |el| el.opacity(0.7))
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_end()
-                        .gap(px(6.0))
-                        .px(px(6.0))
-                        .pb(px(4.0))
-                        .when(d1 <= now, |el| el.opacity(0.7))
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(date.day().to_string()),
-                        )
-                        .child(
-                            div()
-                                .pb(px(2.0))
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_muted)
-                                .child(local_format(d0, "%a")),
-                        )
-                        // Narrow columns have no room for it; the tinted column says it already.
-                        .when(is_today && covers, |el| {
-                            el.child(div().flex_1()).child(
-                                div()
-                                    .pb(px(3.0))
-                                    .text_size(ui_size(layout::TEXT_TINY))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.accent)
-                                    .child(seiton_ui::menu::tracked_upper("Today")),
-                            )
-                        }),
+                        .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .when(is_today, |el| el.text_color(theme.accent))
+                        .child(date.day().to_string()),
+                )
+                .child(
+                    div()
+                        .pb(px(2.0))
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .whitespace_nowrap()
+                        .text_color(if is_today {
+                            theme.accent
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(head_label),
                 );
+            let mut track = rail(theme);
             if loading {
                 for _ in 0..1 + (day * 5) % 3 {
-                    col = col.child(
+                    track = track.child(
                         div()
-                            .h(px(50.0))
+                            .h(px(92.0))
                             .rounded(px(layout::CONTROL_RADIUS))
                             .bg(wash(0.05)),
                     );
                 }
-                columns.push(col.into_any_element());
-                continue;
-            }
-            let items: Vec<&Slot> = slots.iter().filter(|s| s.at >= d0 && s.at < d1).collect();
-            if items.is_empty() {
-                col = col.child(
-                    div()
-                        .px(px(6.0))
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_faint)
-                        .child("No episodes"),
-                );
-            }
-            let mut now_drawn = !is_today;
-            for slot in items {
-                if !now_drawn && slot.at > now {
-                    col = col.child(now_line(theme, now));
-                    now_drawn = true;
+            } else {
+                let items: Vec<&Slot> = slots.iter().filter(|s| s.at >= d0 && s.at < d1).collect();
+                if items.is_empty() {
+                    let none = if all || !self.filter.is_empty() {
+                        "No episodes"
+                    } else {
+                        "Nothing on your list"
+                    };
+                    track = track.child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_faint)
+                            .child(none),
+                    );
                 }
-                col = col.child(self.airing_card(theme, now, slot, all, covers, cx));
+                let mut now_drawn = !is_today;
+                for group in items.chunk_by(|a, b| a.at == b.at) {
+                    if !now_drawn && group[0].at > now {
+                        track = track.child(now_line(theme, now));
+                        now_drawn = true;
+                    }
+                    track = track.child(self.airing_group(theme, now, group, all, week, cx));
+                }
+                if !now_drawn {
+                    track = track.child(now_line(theme, now));
+                }
             }
-            if !now_drawn {
-                col = col.child(now_line(theme, now));
-            }
-            columns.push(col.into_any_element());
+            columns.push(
+                div()
+                    .flex_none()
+                    .w(px(week.column))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(head)
+                    .child(track)
+                    .into_any_element(),
+            );
         }
         div()
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(14.0))
+            .gap(px(COLUMN_GAP))
             .children(columns)
     }
 
-    /// AIR-03/05: cover, local time, title, episode and its state (watched, behind,
-    /// countdown, or on the list when every airing anime shows).
+    /// The episodes airing at one moment: the time and countdown on the rail, then their cards.
+    fn airing_group(
+        &self,
+        theme: &Theme,
+        now: i64,
+        group: &[&Slot],
+        all: bool,
+        week: WeekLayout,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let at = group[0].at;
+        let aired = at <= now;
+        let own = group.iter().any(|s| s.entry.is_some());
+        let dot = if own && !aired {
+            theme.accent
+        } else {
+            theme.text_faint
+        };
+        let time = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(rail_dot(dot))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .font_family(MONO_FONT)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .text_color(if aired { theme.text_muted } else { theme.text })
+                    .child(local_format(at, "%H:%M")),
+            )
+            .when(!aired, |el| {
+                el.child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_TINY))
+                        .whitespace_nowrap()
+                        .text_color(if at - now < SOON_SECS {
+                            theme.accent
+                        } else {
+                            theme.text_faint
+                        })
+                        .child(relative_airing(at, now)),
+                )
+            });
+        let mut el = div().flex().flex_col().gap(px(8.0)).child(time);
+        for slot in group {
+            el = el.child(self.airing_card(theme, now, slot, all, week, cx));
+        }
+        el
+    }
+
+    /// AIR-03/05: cover, title, episode and its state (watched, behind, or on the list when
+    /// every airing anime shows). Shows on the list stand out by a ringed cover in All airing.
     fn airing_card(
         &self,
         theme: &Theme,
         now: i64,
         slot: &Slot,
         all: bool,
-        covers: bool,
+        week: WeekLayout,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let fit = week.fit;
         let aired = slot.at <= now;
-        let off_list = all && slot.entry.is_none();
-        let quiet = aired || off_list;
+        let on_list = slot.entry.is_some();
+        let quiet = aired || (all && !on_list);
         let mut meta = div()
             .flex()
             .flex_row()
@@ -1044,8 +1073,13 @@ impl Shell {
             .text_size(ui_size(layout::TEXT_TINY))
             .text_color(theme.text_faint)
             .child(format!("Ep {}", slot.episode));
-        if all && slot.entry.is_some() {
-            meta = meta.child(div().size(px(6.0)).rounded_full().bg(theme.accent));
+        if all && on_list {
+            meta = meta.child(
+                div()
+                    .text_color(theme.accent)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child("On your list"),
+            );
         }
         if let Some((progress, _)) = slot.entry.filter(|_| aired) {
             if slot.episode <= progress {
@@ -1066,84 +1100,88 @@ impl Shell {
                 );
             }
         }
-        if !aired {
-            meta = meta.child(
+        let body = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
                 div()
-                    .when(slot.at - now < SOON_SECS, |el| el.text_color(theme.accent))
-                    .child(relative_airing(slot.at, now)),
-            );
-        }
-        // The title gets the column's whole width: beside the poster, every season of a long
-        // title cuts to the same few words.
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .line_height(ui_size(17.0))
+                    .line_clamp(3)
+                    .text_ellipsis()
+                    .text_color(if quiet { theme.text_muted } else { theme.text })
+                    .when(!quiet, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                    .child(slot.title.clone()),
+            )
+            .child(meta);
         let card = div()
             .id(ElementId::from(SharedString::from(format!(
                 "air-{}-{}",
                 slot.id.0, slot.episode
             ))))
             .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .px(px(6.0))
-            .py(px(8.0))
-            .rounded(px(layout::CONTROL_RADIUS))
-            .hover(|s| s.bg(wash(0.06)))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
+            .when(fit == CardFit::Beside, |el| {
+                el.flex_row()
                     .items_start()
                     .gap(px(10.0))
-                    .when(covers, |el| {
-                        el.child(
-                            self.slot_poster(theme, slot, 28.0, cx)
-                                .when(quiet, |p| p.opacity(0.65)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_size(ui_size(layout::TEXT_TINY))
-                                    .font_family(MONO_FONT)
-                                    .whitespace_nowrap()
-                                    .text_color(theme.text_muted)
-                                    .child(local_format(slot.at, "%H:%M")),
-                            )
-                            .child(meta),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .line_height(ui_size(15.0))
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .text_color(if quiet { theme.text_muted } else { theme.text })
-                    .when(!quiet, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                    .child(slot.title.clone()),
-            );
+                    .h(px(week.beside_h))
+                    .overflow_hidden()
+            })
+            .when(fit != CardFit::Beside, |el| el.flex_col().gap(px(6.0)))
+            .p(px(CARD_PAD))
+            .m(px(-CARD_PAD))
+            .rounded(px(layout::CONTROL_RADIUS))
+            .hover(|s| s.bg(wash(0.06)))
+            .when(fit != CardFit::Bare, |el| {
+                el.child(
+                    self.slot_poster(theme, slot, COVER_W, cx)
+                        .when(aired, |p| p.opacity(0.65))
+                        .when(all && on_list, |p| p.border_2().border_color(theme.accent)),
+                )
+            })
+            .child(body);
         opens(card, slot.id, self.preview_fn(slot.id, cx), cx)
     }
 }
 
-/// The current time across today's column, between what aired and what is coming.
+/// A day's timeline: the vertical line its times hang on.
+fn rail(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(18.0))
+        .pl(px(RAIL_INSET))
+        .border_l_1()
+        .border_color(theme.border_strong)
+}
+
+/// The dot on the rail for the row it sits in (which must be `relative`).
+fn rail_dot(color: gpui::Hsla) -> Div {
+    div()
+        .absolute()
+        .left(px(-(RAIL_INSET + 4.0)))
+        .top(px(6.0))
+        .size(px(7.0))
+        .rounded_full()
+        .bg(color)
+}
+
+/// The current time on today's rail, between what aired and what is coming.
 fn now_line(theme: &Theme, now: i64) -> Div {
     div()
+        .relative()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(6.0))
-        .my(px(2.0))
         .text_size(ui_size(layout::TEXT_TINY))
         .font_family(MONO_FONT)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.accent)
-        .child(div().size(px(6.0)).rounded_full().bg(theme.accent))
+        .child(rail_dot(theme.accent))
         .child(local_format(now, "%H:%M"))
         .child(div().flex_1().h(px(1.5)).rounded_full().bg(theme.accent))
 }
@@ -1162,8 +1200,9 @@ fn airing_between(
 #[cfg(test)]
 mod tests {
     use super::{
-        STATUSES, airing_between, behind, local_date, relative_airing, status_shown, week_bounds,
-        week_name, week_offset,
+        COLUMN_GAP, CardFit, STATUSES, airing_between, behind, card_fit, local_date,
+        local_midnight, relative_airing, status_shown, week_bounds, week_layout, week_name,
+        week_offset,
     };
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
@@ -1193,15 +1232,15 @@ mod tests {
     }
 
     #[test]
-    fn week_is_seven_local_days_from_monday() {
+    fn week_is_seven_local_days_from_today() {
         let now = 1_727_700_000; // late September 2024
         let b = week_bounds(now, 0);
-        assert!(b[0] <= now && now < b[7]);
+        assert_eq!(b[0], local_midnight(local_date(now)));
+        assert!(b[0] <= now && now < b[1]);
         for w in b.windows(2) {
             let len = w[1] - w[0];
             assert!((82_800..=90_000).contains(&len), "day of {len} s");
         }
-        assert_eq!(local_date(b[0]).weekday(), chrono::Weekday::Mon);
         assert_eq!(week_bounds(now, 1)[0], b[7]);
     }
 
@@ -1218,6 +1257,26 @@ mod tests {
             assert_eq!(week_offset(now, d(b[6])), Some(offset));
         }
         assert_eq!(week_offset(now, FuzzyDate::new(2024, 2, 30)), None);
+    }
+
+    #[test]
+    fn week_sizes_fit_the_content_and_follow_the_text_size() {
+        let week = week_layout(1600.0, 16.0);
+        assert_eq!(7.0 * week.column + 6.0 * COLUMN_GAP, 1600.0);
+        assert_eq!(week.fit, CardFit::Beside);
+        // The cover decides at the default size, the text at a large one.
+        assert_eq!(week.beside_h, 104.0);
+        assert_eq!(week_layout(1600.0, 24.0).beside_h, 135.5);
+        assert_eq!(week_layout(0.0, 16.0).column, 0.0);
+    }
+
+    #[test]
+    fn covers_give_way_as_columns_narrow() {
+        assert_eq!(card_fit(224.0), CardFit::Beside);
+        assert_eq!(card_fit(170.0), CardFit::Beside);
+        assert_eq!(card_fit(144.0), CardFit::Above);
+        assert_eq!(card_fit(110.0), CardFit::Above);
+        assert_eq!(card_fit(96.0), CardFit::Bare);
     }
 
     #[test]

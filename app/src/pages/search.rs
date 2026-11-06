@@ -152,8 +152,8 @@ pub struct SearchState {
     pub schedule_week: i32,
     /// AIR-02: show every airing anime instead of the list only.
     pub show_all_airing: bool,
-    /// Week offset the `all_airing` rows belong to.
-    pub all_airing_week: Option<i32>,
+    /// First midnight of the week the `all_airing` rows belong to.
+    pub all_airing_week: Option<i64>,
     pub all_airing: Vec<seiton_anilist::AiringEntry>,
     pub all_airing_busy: bool,
     /// Why the schedule or All airing could not load; the page says so (UX.md C4).

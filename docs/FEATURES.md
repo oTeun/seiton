@@ -90,7 +90,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## AIR: airing schedule page
 
-- AIR-01 [CORE] [done] Schedule page: weekly calendar (7 day columns, local timezone, today highlighted, prev/next week, date picker to jump to any week) of airing times for list entries (Watching/Planning by default, status filter).
+- AIR-01 [CORE] [done] Schedule page: weekly calendar (7 day columns from today as timelines, local timezone, today highlighted, prev/next week, date picker to jump to any week) of airing times for list entries (Watching/Planning by default, status filter).
 - AIR-02 [CORE] [done] Toggle to show all currently airing anime (AniList AiringSchedule, paginated), with "in my list" marker and text filter.
 - AIR-03 [CORE] [done] Per-entry episode number, air time, countdown (d/h/m, ticks locally), aired/upcoming state, watched-behind indicator.
 - AIR-04 [CORE] [done] Cached offline (DATA-11): last schedule shown with "as of" stamp and offline banner; refresh per DATA-10 policy.

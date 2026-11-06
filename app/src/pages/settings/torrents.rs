@@ -878,10 +878,15 @@ impl Shell {
         let mut discovery = Section::new("Feeds")
             .keywords("rss nyaa source search")
             .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
+            .notice(caption(
+                theme,
+                "Feeds are third-party sites. Seiton does not host, index or endorse them. You \
+                 are responsible for what you download and for following the law where you live.",
+            ))
             .row(
                 theme,
                 "RSS feed for checking new releases",
-                "Nyaa is the default. Test fetches the feed once.",
+                "Nothing is contacted until you choose a feed. Test fetches it once.",
                 div()
                     .flex()
                     .flex_row()

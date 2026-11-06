@@ -380,6 +380,8 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 20. Card size gesture (MOTION.md G2): Ctrl+wheel or a touchpad pinch over a card grid steps the card size (small, medium, large), saved per page. There is no keyboard zoom: Ctrl+= / Ctrl+- stay the episode keys (LIST-06).
 
+21. No torrent site by default: a new install has no feed chosen, so Seiton contacts no torrent site (no automatic checks, no Find torrents search) until the user picks a feed or adds their own. The presets stay selectable, and saved choices are kept. Replaces TORRENTS.md D-2.
+
 
 
 ## Counts

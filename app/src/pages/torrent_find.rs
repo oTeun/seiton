@@ -43,12 +43,15 @@ const ALL_PROVIDERS: &str = "*all";
 
 /// Shown instead of results when no source can search.
 const NO_PROVIDERS: &str =
-    "No search providers. Add a source with a search URL in Settings > Torrents.";
+    "No search providers. Choose a feed or add your own in Settings > Torrents.";
 
 /// Ids of the sources the drawer can search, in source order.
-fn searchable_ids(sources: &[seiton_torrent::FeedSource]) -> Vec<String> {
+///
+/// Presets only count once the user has chosen a feed (Decisions 21); their own feeds always do.
+fn searchable_ids(sources: &[seiton_torrent::FeedSource], feed_chosen: bool) -> Vec<String> {
     sources
         .iter()
+        .filter(|s| feed_chosen || !s.builtin)
         .filter(|s| provider_settings(&s.id, s.search_url.is_some()).can_search)
         .map(|s| s.id.clone())
         .collect()
@@ -285,7 +288,10 @@ impl TorrentsPage {
             // opening this from an anime page first left the provider menu empty (#103).
             s.refresh_torrent_settings();
             let lookup = s.torrent_lookup();
-            let searchable = searchable_ids(&s.torrent.sources);
+            let discovery = &s.torrent.settings.discovery;
+            let feed_chosen =
+                !discovery.source_id.is_empty() || !discovery.search_source_id.is_empty();
+            let searchable = searchable_ids(&s.torrent.sources, feed_chosen);
             (
                 lookup.anime(id).cloned(),
                 initial_provider(&s.torrent.settings.discovery.search_source_id, &searchable),
@@ -1591,7 +1597,8 @@ mod tests {
 
     #[test]
     fn builtin_sources_are_searchable() {
-        let ids = searchable_ids(&seiton_torrent::feed::builtin_sources());
+        assert!(searchable_ids(&seiton_torrent::feed::builtin_sources(), false).is_empty());
+        let ids = searchable_ids(&seiton_torrent::feed::builtin_sources(), true);
         assert!(ids.contains(&"nyaa".to_string()));
         assert!(ids.contains(&"animetosho".to_string()));
     }

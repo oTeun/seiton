@@ -97,6 +97,9 @@ For automatic progress updates, install [mpv](https://mpv.io/installation/) and 
 Settings > Playback if it is not on your `PATH`. To sync, sign in with AniList in
 Settings > Account & Sync. Seiton works without an account too: your list is kept locally.
 
+Torrent features are off until you choose a feed in Settings > Torrents. See
+[Torrents and third-party sites](#torrents-and-third-party-sites).
+
 ## Build from source
 
 You need [rustup](https://rustup.rs). The Rust version is pinned in
@@ -119,6 +122,15 @@ cargo run --release -p seiton
 
 AniList sign-in through the browser needs the client secret, which only official builds have.
 Builds without it fall back to pasting a token by hand.
+
+## Torrents and third-party sites
+
+Seiton contains no torrent engine and hosts no content. It reads RSS feeds you choose and hands
+what you pick to your own BitTorrent client. It contacts no torrent site until you choose a feed.
+The feeds it offers to set up are run by third parties that Seiton does not control or endorse.
+You are responsible for what you download and for following the law where you live.
+
+Seiton is not affiliated with AniList or with any torrent site.
 
 ## Project layout
 

@@ -57,6 +57,23 @@ fn service(
     launcher: Arc<FakeLauncher>,
     dir: &std::path::Path,
 ) -> (TorrentService, async_channel::Receiver<TorrentEvent>) {
+    let (svc, rx) = unconfigured_service(store, http, launcher, dir);
+    // These tests run against the Nyaa fixture; a new install has no feed (see
+    // `nothing_is_contacted_until_a_feed_is_chosen`).
+    let mut s = svc.settings();
+    s.discovery.source_id = "nyaa".into();
+    s.discovery.search_source_id = "nyaa".into();
+    svc.set_settings(s);
+    drain(&rx);
+    (svc, rx)
+}
+
+fn unconfigured_service(
+    store: Store,
+    http: Arc<FakeHttp>,
+    launcher: Arc<FakeLauncher>,
+    dir: &std::path::Path,
+) -> (TorrentService, async_channel::Receiver<TorrentEvent>) {
     TorrentService::new(
         store,
         http,
@@ -73,6 +90,41 @@ fn service(
 
 fn drain(rx: &async_channel::Receiver<TorrentEvent>) -> Vec<TorrentEvent> {
     std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+/// Decisions 21: a new install contacts no torrent site until the user chooses a feed.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_contacted_until_a_feed_is_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = requests.clone();
+    let fake = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        req.url
+            .contains("nyaa.si")
+            .then(|| resp(200, &[("ETag", "e1")], NYAA))
+    })));
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = unconfigured_service(store(), fake, launcher, dir.path());
+    svc.startup();
+
+    assert!(svc.current_source().is_none());
+    assert!(svc.feed_search_source().is_none());
+    assert_eq!(svc.next_check_at(), None);
+    svc.check_feed(false).await;
+    svc.check_feed(true).await;
+    svc.run_search("Frieren".into()).await;
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // Choosing a feed turns it on, and searches follow it until a search source is chosen.
+    let mut s = svc.settings();
+    s.discovery.source_id = "nyaa".into();
+    svc.set_settings(s);
+    assert_eq!(svc.feed_search_source().unwrap().0.id, "nyaa");
+    assert!(svc.next_check_at().is_some());
+    svc.check_feed(false).await;
+    assert!(requests.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert_eq!(svc.feed().items.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -428,6 +480,9 @@ fn slow_service(
     .unwrap();
     let mut s = svc.settings();
     s.download.client = crate::settings::ClientKind::External;
+    svc.set_settings(s);
+    let mut s = svc.settings();
+    s.discovery.source_id = "nyaa".into();
     svc.set_settings(s);
     (svc, rx, http)
 }

@@ -185,6 +185,6 @@ mod tests {
         assert_eq!(t.discovery.check_interval_min, 60);
         assert_eq!(t.discovery.source_id, "animetosho");
         reset_torrents(TorrentTab::Discovery, &mut t);
-        assert_eq!(t.discovery.source_id, "nyaa");
+        assert_eq!(t.discovery.source_id, "");
     }
 }

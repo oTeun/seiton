@@ -1765,7 +1765,20 @@ impl TorrentsPage {
             window.focus(&self.ui.focus, cx);
         }
         let table = if rows.is_empty() {
+            let no_feed = self
+                .state
+                .read(cx)
+                .torrent
+                .settings
+                .discovery
+                .source_id
+                .is_empty();
             let (title, body) = match view {
+                _ if no_feed => (
+                    "Choose a feed",
+                    "Seiton contacts no torrent site until you choose a feed in the menu above, \
+                     or add your own in Settings > Torrents.",
+                ),
                 _ if checking => (
                     "Checking new torrents...",
                     "Check the feed, or search for a title with the search field.",

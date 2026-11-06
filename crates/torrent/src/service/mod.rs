@@ -425,9 +425,8 @@ impl TorrentService {
     /// When the next automatic feed check runs (toolbar countdown).
     pub fn next_check_at(&self) -> Option<i64> {
         let st = self.state();
-        st.settings
-            .discovery
-            .auto_check
+        let discovery = &st.settings.discovery;
+        (discovery.auto_check && !discovery.source_id.is_empty())
             .then_some(st.next_feed_check)
             .flatten()
     }

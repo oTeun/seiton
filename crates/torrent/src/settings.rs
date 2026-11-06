@@ -18,9 +18,10 @@ pub enum NewAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscoverySettings {
-    /// Source used for "Check new torrents".
+    /// Source used for "Check new torrents". Empty until the user chooses one: Seiton contacts
+    /// no torrent site on its own (Decisions 21).
     pub source_id: String,
-    /// Search source (`search_url` of this source).
+    /// Search source (`search_url` of this source). Empty: the source above.
     pub search_source_id: String,
     /// Custom search URL with `%title%`; wins when non-empty.
     pub search_url_override: String,
@@ -33,8 +34,8 @@ pub struct DiscoverySettings {
 impl Default for DiscoverySettings {
     fn default() -> Self {
         DiscoverySettings {
-            source_id: "nyaa".into(),
-            search_source_id: "nyaa".into(),
+            source_id: String::new(),
+            search_source_id: String::new(),
             search_url_override: String::new(),
             auto_check: true,
             check_interval_min: 60,
@@ -350,12 +351,6 @@ impl TorrentSettings {
         self.automatic.wait_minutes = self.automatic.wait_minutes.min(1440);
         self.discovery.check_interval_min = self.discovery.check_interval_min.clamp(10, 3600);
         self.filter.archive_limit = self.filter.archive_limit.min(100_000);
-        if self.discovery.source_id.is_empty() {
-            self.discovery.source_id = "nyaa".into();
-        }
-        if self.discovery.search_source_id.is_empty() {
-            self.discovery.search_source_id = "nyaa".into();
-        }
         self
     }
 }
@@ -374,7 +369,9 @@ mod tests {
     #[test]
     fn defaults_and_clamps() {
         let s = TorrentSettings::default();
-        assert_eq!(s.discovery.source_id, "nyaa");
+        assert_eq!(s.discovery.source_id, "");
+        assert_eq!(s.discovery.search_source_id, "");
+        assert_eq!(s.clone().validated().discovery.source_id, "");
         assert_eq!(s.download.client, ClientKind::QBittorrent);
         assert_eq!(s.clients.qbittorrent.host, "127.0.0.1");
         assert_eq!(s.clients.qbittorrent.port, 8080);
@@ -383,6 +380,17 @@ mod tests {
         let v = parsed.validated();
         assert_eq!(v.discovery.check_interval_min, 10);
         assert!(v.discovery.auto_check);
+    }
+
+    #[test]
+    fn saved_feed_choice_is_kept() {
+        // Existing installs saved their full settings on first start, so they keep their feed.
+        let parsed: TorrentSettings =
+            serde_json::from_str(r#"{"discovery":{"source_id":"nyaa","search_source_id":"nyaa"}}"#)
+                .unwrap();
+        let v = parsed.validated();
+        assert_eq!(v.discovery.source_id, "nyaa");
+        assert_eq!(v.discovery.search_source_id, "nyaa");
     }
 
     #[test]

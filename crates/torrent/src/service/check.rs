@@ -111,14 +111,11 @@ impl TorrentService {
         self.show(feed);
     }
 
+    /// The feed the user chose. None until they choose one: no preset is contacted on its own
+    /// (Decisions 21).
     pub(super) fn current_source(&self) -> Option<FeedSource> {
         let id = self.state().settings.discovery.source_id.clone();
-        let sources = self.sources();
-        sources
-            .iter()
-            .find(|s| s.id == id)
-            .or_else(|| sources.iter().find(|s| s.enabled))
-            .cloned()
+        self.sources().into_iter().find(|s| s.id == id)
     }
 
     pub(super) fn trackers(&self) -> Vec<String> {
@@ -292,7 +289,7 @@ impl TorrentService {
         let source = sources
             .iter()
             .find(|x| x.id == s.discovery.search_source_id)
-            .or_else(|| sources.first())
+            .or_else(|| sources.iter().find(|x| x.id == s.discovery.source_id))
             .cloned()?;
         let custom = Some(s.discovery.search_url_override).filter(|t| !t.trim().is_empty());
         Some((source, custom))

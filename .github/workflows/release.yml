@@ -6,9 +6,9 @@ name: Release
 # v<version> with the Windows installer and portable zip, the Linux AppImage, .deb and
 # tarball, and the macOS .dmg, marked latest (Seiton's update check reads it).
 #
-# Windows builds on the self-hosted runner; Linux and macOS use GitHub-hosted runners (Actions
-# minutes, macOS at 10x) and can be switched off per run. The release is published only when
-# every enabled build succeeded.
+# Everything runs on GitHub-hosted runners, from a clean checkout. Linux and macOS (10x Actions
+# minutes on a private repository) can be switched off per run. The release is published only
+# when every enabled build succeeded.
 on:
   workflow_dispatch:
     inputs:
@@ -24,8 +24,9 @@ on:
         type: boolean
         default: true
 
+# Only the publish job writes to the repository.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,8 +38,7 @@ concurrency:
 jobs:
   version:
     name: Version
-    # On the self-hosted runner, so a run with Linux and macOS off uses no Actions minutes.
-    runs-on: [self-hosted, windows, x64]
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -62,21 +62,18 @@ jobs:
   build:
     name: Windows installer + portable zip
     needs: version
-    # Self-hosted Windows runner (CONTRIBUTING.md, "CI runner"); `target/` stays between runs.
-    runs-on: [self-hosted, windows, x64]
+    # Has the MSVC build tools, the Windows SDK (fxc.exe, signtool.exe), rustup, pwsh and gh.
+    runs-on: windows-2025
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      # Hosted Windows images default to autocrlf=true; build the same LF sources as Linux.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
-          clean: false
+          persist-credentials: false
       # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
       - run: rustup toolchain install
-
-      # The checkout no longer wipes the work tree, so drop the previous run's files.
-      - name: Clean dist
-        shell: pwsh
-        run: if (Test-Path dist) { Remove-Item -Recurse -Force dist }
 
       # Stamp the version into the binary (About page, update check).
       - name: Stamp version
@@ -178,13 +175,21 @@ jobs:
           New-Item -ItemType File "dist/$name/portable" | Out-Null
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
 
+      # Not on the hosted image. Pinned release, checked against its sha256 before it runs.
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest -OutFile $setup https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          if ($hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw "Inno Setup checksum mismatch: $hash" }
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Inno Setup install failed: $($p.ExitCode)" }
+
       - name: Installer
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            throw "Inno Setup 6 is not installed on the runner machine (winget install JRSoftware.InnoSetup)"
-          }
           # VersionInfoVersion must be numeric (a.b.c), so drop any pre-release suffix.
           $numeric = ($env:VERSION -split '-')[0]
           & $iscc /Q "/DAppVersion=$env:VERSION" "/DNumericVersion=$numeric" "/DSourceDir=$PWD\dist\seiton" "/DOutputDir=$PWD\dist" installer\seiton.iss
@@ -368,15 +373,13 @@ jobs:
       !cancelled() && needs.build.result == 'success' &&
       (needs.linux.result == 'success' || needs.linux.result == 'skipped') &&
       (needs.macos.result == 'success' || needs.macos.result == 'skipped')
-    runs-on: [self-hosted, windows, x64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       TAG: ${{ needs.version.outputs.tag }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      # Not a checkout: drop the previous run's downloads by hand.
-      - name: Clean release files
-        shell: pwsh
-        run: if (Test-Path release) { Remove-Item -Recurse -Force release }
       - uses: actions/download-artifact@v4
         with:
           pattern: seiton-${{ env.VERSION }}-*

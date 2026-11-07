@@ -90,7 +90,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## AIR: airing schedule page
 
-- AIR-01 [CORE] [done] Schedule page: weekly calendar (7 day columns, local timezone, today highlighted, prev/next week, date picker to jump to any week) of airing times for list entries (Watching/Planning by default, status filter).
+- AIR-01 [CORE] [done] Schedule page: weekly calendar (7 day columns from today as timelines, local timezone, today highlighted, prev/next week, date picker to jump to any week) of airing times for list entries (Watching/Planning by default, status filter).
 - AIR-02 [CORE] [done] Toggle to show all currently airing anime (AniList AiringSchedule, paginated), with "in my list" marker and text filter.
 - AIR-03 [CORE] [done] Per-entry episode number, air time, countdown (d/h/m, ticks locally), aired/upcoming state, watched-behind indicator.
 - AIR-04 [CORE] [done] Cached offline (DATA-11): last schedule shown with "as of" stamp and offline banner; refresh per DATA-10 policy.
@@ -140,7 +140,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## SRCH: search page
 
-- SRCH-01 [CORE] [done] Remote AniList search: text + filters Year (current+1..1940), Season, Type (TV, OVA, Movie, Special, ONA, Music), Status (Airing, Finished, Not yet aired), List status (local filter); Enter or filter change triggers; paginated accumulation. Runs on the collection view (#112): the same toolbar, pills, views and selection as the Anime List; the query model (#107) is translated to AniList variables.
+- SRCH-01 [CORE] [done] Remote AniList search: text + filters Year (current+1..1940), Season, Type (TV, OVA, Movie, Special, ONA, Music), Status (Airing, Finished, Not yet aired), List status (local filter); Enter or filter change triggers; paginated accumulation. Runs on the collection view (#112): the same toolbar, pills, views and selection as the Anime List; the query model (#107) is translated to AniList variables. #202: titled "Search" until something is searched, starting from recent searches, two seasons and the non-adult genres.
 - SRCH-02 [CORE] [done] Sort (Title, Duration, Average, Type, Season, Started, Popularity; Relevance for text), view Cards/Table (default Cards), defaults year/season/TV and sort Average desc, persisted; Esc on an open filter menu clears that filter.
 - SRCH-03 [CORE] [done] Results carry list state (in list/not) and support full context menu; "No results found" empty state.
 - SRCH-04 [LATER] [done] Additional AniList filters: genres (several), tags, minimum average score, adult toggle (SEA `ListAnime`), as pills on the collection toolbar (#111).
@@ -158,7 +158,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## HIST: history and sync queue
 
-- HIST-01 [CORE] [done] History page: "Queued for update" plus "History" groups; columns Title, Details (episode/score/status/dates/add/remove), Last modified; details on double-click; sidebar counter = queue length.
+- HIST-01 [CORE] [done] History page: "Queued for update" plus "History" groups; columns Title, Details (episode/score/status/dates/add/remove), Last modified; details on double-click; sidebar counter = queue length. #202: the log leads with the date and merges unbroken episode runs of one anime in a period into one line ("Episodes 24-26"); removing that line removes its entries.
 - HIST-02 [CORE] [done] History log row added on every saved episode change; Remove entry (confirm); Clear history; Clear queue (confirm, warns unsynced changes lost).
 - HIST-03 [LATER] [done] Clear queue "Merge" option (apply queue locally without sync); edits blocked while update in progress (v1).
 - HIST-04 [LATER] [done] History size cap setting (`history.limit`) — retention tuning.
@@ -172,7 +172,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## LIBR: library folders, scanning, playing files
 
-- LIBR-01 [CORE] [done] Multiple library folders: add (picker) / remove / dedupe, case-insensitive prefix check, tolerate missing (unmounted) folders.
+- LIBR-01 [CORE] [done] Multiple library folders: add (picker) / remove / dedupe, case-insensitive prefix check, tolerate missing (unmounted) folders. #202: one folder shows as a slim line with its menu; "All folders" appears from two folders; Add folder lives in the header only.
 - LIBR-02 [CORE] [done] Recursive video discovery (`walkdir`): extension list, skip `._*`, follow symlinks with visited set, skip hidden, min file size (default 10 MiB).
 - LIBR-03 [CORE] [done] On-demand `findEpisode` / `findFolder` via matcher (Qt scanner); per-anime folder assigned when identified/played, cleared when missing.
 - LIBR-04 [CORE] [done] Play next episode (watched+1, wraps to 1 when complete) by launching mpv with `--input-ipc-server` (DET-17); "Could not find episode" message; open folder (`explorer`/`xdg-open`/`open`).
@@ -186,7 +186,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## NP: now playing and list-update session
 
-- NP-01 [CORE] [done] Now Playing bar: 64 px poster, title (click = details, right-click = menu), "Watching · Episode N/M · title", status row with icon, tooltip (player, episode title, group); hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110).
+- NP-01 [CORE] [done] Now Playing bar: 64 px poster, title (click = details, right-click = menu), "Watching · Episode N/M · title", status row with icon, tooltip (player, episode title, group); hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110). #202: nothing playing shows the next episode, player status and an Up next list with Play, instead of a second Home.
 - NP-02 [CORE] [done] Update session state machine: Idle, Denied, Countdown (mm:ss), WaitingForClose, Confirming, Committed, Cancelled; resets per new media; delay 10-3600 s default 120; immediate when delay 0.
 - NP-03 [CORE] [done] Update decision: Deny (outside library, invalid episode, already watched), Confirm (skips ahead), else Allow; status texts per reason.
 - NP-04 [CORE] [done] Triggers: after delay, on player close (after delay), or percent watched (NP-09). Taiga has no percent logic; Seiton adds it.
@@ -290,7 +290,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - TOR-02 [LATER] [done] Examine pipeline: habari parse, matcher identify, category Anime/Batch/Other, mark new episodes (episode > watched), then filters, archive filter, state sort.
 - TOR-03 [LATER] [done] Filter engine: elements (meta, user, episode, file; Seiton adds seeders and source, #165), operators, actions discard/select/prefer (Seiton adds rank, #194: order the selected releases of an episode by resolution, version, seeders or size), match all/any, discard options, anime scope, weak/strong prefer, two passes.
 - TOR-04 [LATER] [done] Filter presets (release group per anime, "[Show] Anime" since #165, bad video keywords, new versions, select watching, airing planned, discard dropped, deactivate not-in-list, discard watched, prefer 1080p), wizard UI, export (no import, #153), quick filters from context menu. Since #194 "Prefer high-resolution files" is a Rank filter (highest resolution first) and "Prefer well-seeded files" is a new Rank preset.
-- TOR-05 [LATER] [done] Torrents page: grouped checkable list, columns, mark/skip/download-marked, status messages, alt-row tints, context menu. #165: automatic downloads status card (last and next check as clock times, details), setup card, verdict column (Will download / Waiting until / why skipped), quick views, plain-sentence "Why?", waiting releases in Downloads (spec 8.11.5).
+- TOR-05 [LATER] [done] Torrents page: grouped checkable list, columns, mark/skip/download-marked, status messages, alt-row tints, context menu. #165: automatic downloads status card (last and next check as clock times, details), setup card, verdict column (Will download / Waiting until / why skipped), quick views, plain-sentence "Why?", waiting releases in Downloads (spec 8.11.5). #202: controls on one line above the tabs; columns the table has no room for drop out (least needed first) so the title keeps 180 px; the feed keeps its RSS order and rows.
 - TOR-06 [LATER] [done] Auto-check interval 10-3600 min (default 60), notification. "Download immediately" became Automatic downloads (#165, spec 8.11): after every check, download what the filters select (never watched, owned or already downloading episodes), optionally waiting for a better release, with group searches widening the feed and a stored check summary.
 - TOR-07 [LATER] [done] Download: queued, magnet-or-.torrent validation, sort by episode/date, save path, archive of downloaded titles (cap 1000).
 - TOR-08 [LATER] [done] Client launch with per-anime save path (aria2, Deluge, PicoTorrent, qBittorrent, Transmission, uTorrent) -> repl: `Command`, `xdg-open`/`open`, or SEA-style qBittorrent/Transmission API. Checked against real clients (#6); .bat/.cmd magnets escaped (#53).

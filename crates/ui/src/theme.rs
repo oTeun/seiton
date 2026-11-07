@@ -27,11 +27,11 @@ pub mod layout {
     pub const FADE_BAND: f32 = 24.0;
     /// Content card / panel corner radius.
     pub const PANEL_RADIUS: f32 = 10.0;
-    /// Widest a column of settings-style cards grows; narrower windows use their full width
-    /// (#3).
-    pub const CONTENT_MAX_W: f32 = 1100.0;
-    /// Buttons, chips.
-    pub const CONTROL_RADIUS: f32 = 6.0;
+    /// Widest the settings column grows, so a toggle stays near its label; narrower windows
+    /// use their full width (#3).
+    pub const CONTENT_MAX_W: f32 = 680.0;
+    /// Buttons, inputs, nav rows, icon buttons: every control shares one corner.
+    pub const CONTROL_RADIUS: f32 = 8.0;
     /// Popover/menu card radius.
     pub const CARD_RADIUS: f32 = 12.0;
     /// Padding inside a popover card.
@@ -85,6 +85,8 @@ pub mod layout {
     pub const TEXT_TITLE: f32 = 15.0;
     pub const TEXT_SECTION: f32 = 17.0;
     pub const TEXT_PAGE_TITLE: f32 = 22.0;
+    /// Hero titles over art and big figures: the one size above the page title.
+    pub const TEXT_DISPLAY: f32 = 28.0;
 }
 
 /// Named strengths of the interactive wash (UX.md 4.1), the dark-mode alphas [`wash`] takes.
@@ -407,7 +409,7 @@ impl Theme {
         let (surface, surface_raised, surface_raised_hover) = if dark {
             (plane(0.037, 1.0), plane(0.113, 1.0), plane(0.168, 1.0))
         } else {
-            (plane(-0.035, 1.25), plane(-0.06, 1.25), plane(-0.09, 1.25))
+            (plane(-0.055, 1.25), plane(-0.08, 1.25), plane(-0.11, 1.25))
         };
         let (surface_card, surface_dialog, surface_overlay, input_bg) = if dark {
             (
@@ -431,9 +433,9 @@ impl Theme {
             settle(&ink, if dark { dark_l } else { light_l }, out, reads(min))
         };
         let text = level(0.922, 0.25, 12.0);
-        let text_muted = level(0.725, 0.41, 4.6);
-        let text_faint = level(0.556, 0.50, 3.2);
-        let text_dim = level(0.67, 0.48, 3.6);
+        let text_muted = level(0.725, 0.41, 5.5);
+        let text_faint = level(0.556, 0.50, 4.5);
+        let text_dim = level(0.67, 0.48, 4.8);
         let (solid, on_solid, thumb) = if dark {
             (text, grey(14), text)
         } else {
@@ -485,7 +487,7 @@ impl Theme {
             )
         };
         // A plate under white text whatever the background.
-        let danger_strong = settle(&hued(0.20, 25.0), 0.58, -0.01, |c| {
+        let danger_strong = settle(&hued(0.17, 25.0), 0.58, -0.01, |c| {
             contrast(white, c) >= 4.6
         });
         // What the banner scrim darkens (or lightens) art with: the background, pushed to
@@ -518,9 +520,9 @@ impl Theme {
                 hsla(0.0, 0.0, 0.10, 0.10)
             },
             border: if dark {
-                hsla(0.0, 0.0, 1.0, 0.08)
+                hsla(0.0, 0.0, 1.0, 0.10)
             } else {
-                hsla(0.0, 0.0, 0.0, 0.10)
+                hsla(0.0, 0.0, 0.0, 0.12)
             },
             border_strong: if dark {
                 hsla(0.0, 0.0, 1.0, 0.14)
@@ -649,7 +651,7 @@ impl Theme {
     fn blurred_panel_alpha(&self) -> f32 {
         match self.appearance {
             Appearance::Dark => 0.40,
-            Appearance::Light => 0.45,
+            Appearance::Light => 0.55,
         }
     }
 
@@ -680,9 +682,9 @@ impl Theme {
     /// Fill of a floating card (popover, menu, dialog, tooltip).
     pub fn float_bg(&self) -> Hsla {
         match (self.is_frost(), self.appearance) {
-            (true, Appearance::Dark) => self.bg.opacity(self.frost_alpha(0.55)),
+            (true, Appearance::Dark) => self.bg.opacity(self.frost_alpha(0.84)),
             // Light frost keeps more coverage so menu text stays legible over posters.
-            (true, Appearance::Light) => self.surface_overlay.opacity(self.frost_alpha(0.72)),
+            (true, Appearance::Light) => self.surface_overlay.opacity(self.frost_alpha(0.92)),
             (false, _) => self.surface_overlay,
         }
     }

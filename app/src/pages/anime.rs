@@ -19,7 +19,7 @@ use seiton_core::format::{
     airing_status_name, format_date_range, format_duration_minutes, format_name, format_number,
     format_relative_time, format_season,
 };
-use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup, ListStatus, Titles};
+use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup, ListStatus, RelationType, Titles};
 use seiton_mapping::AnimeMapping;
 use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
@@ -38,6 +38,8 @@ use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, OrLog};
 
+/// Synonyms the details list spells out; AniList can hold dozens in a dozen scripts.
+const SYNONYMS_SHOWN: usize = 3;
 /// Opening an anime again within this long does not refetch it (F5 still does).
 const REFRESH_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Anime remembered from search results, relations and refreshes before the oldest go.
@@ -51,7 +53,12 @@ const POSTER_OVERLAP: f32 = BANNER_H - 24.0;
 const PANEL_W: f32 = 300.0;
 /// Page width from which the list panel heads the side column: unfolding it then pushes the
 /// details down instead of the synopsis. Narrower pages stack it under the title.
-const SIDE_COLUMN_MIN_W: f32 = 64.0 + 480.0 + 48.0 + PANEL_W;
+const SIDE_COLUMN_MIN_W: f32 = 64.0 + 480.0 + COLUMN_GAP + PANEL_W;
+/// Between the main column and the side column.
+const COLUMN_GAP: f32 = 48.0;
+/// Related entries shown before "Show all": long shows have dozens (One Piece 61), and every
+/// row is laid out on every scrolled frame.
+const RELATIONS_SHOWN: usize = 8;
 /// Synopses longer than this start collapsed to [`SYNOPSIS_LINES`] lines.
 const SYNOPSIS_COLLAPSE_CHARS: usize = 240;
 const SYNOPSIS_LINES: usize = 3;
@@ -110,6 +117,8 @@ pub struct AnimePage {
     entry_open: bool,
     /// Recognition settings unfolded.
     recognition_open: bool,
+    /// Every related entry shown, not just the first [`RELATIONS_SHOWN`].
+    relations_open: bool,
     /// Anime whose notes were typed in but not saved yet.
     notes_dirty: Option<AnimeId>,
     /// Bumped on every notes keystroke; only the last pending save runs.
@@ -162,6 +171,7 @@ impl AnimePage {
             synopsis_open: false,
             entry_open: false,
             recognition_open: false,
+            relations_open: false,
             notes_dirty: None,
             notes_generation: 0,
         }
@@ -233,6 +243,7 @@ impl Shell {
             self.pages.anime.synopsis_open = false;
             self.pages.anime.entry_open = false;
             self.pages.anime.recognition_open = false;
+            self.pages.anime.relations_open = false;
             self.fill_anime_form(id, window, cx);
         }
         if self.page_anime(id, cx).is_none() {
@@ -448,22 +459,30 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(36.0))
-            .child(self.anime_details(&theme, &anime, cx))
-            .children(anime_tags(&theme, &anime))
+            .child(card(&theme).child(self.anime_details(&theme, &anime, cx)))
+            .children(anime_tags(&theme, &anime).map(|tags| card(&theme).child(tags)))
             .children(self.anime_relations(&theme, &anime, cx))
             .child(self.anime_downloads(&theme, &anime, cx))
             .child(self.anime_recognition(&theme, id, cx));
         let content = if measured <= 0.0 || measured >= SIDE_COLUMN_MIN_W {
+            // Once the page is measured the main column gets its width outright: flex would
+            // lay the whole column out at trial widths first, several times a frame, and long
+            // shows made that the cost of every scrolled frame.
+            let main = if measured > 0.0 {
+                main.flex_none().w(px(main_column_w(measured)))
+            } else {
+                main
+            };
             // Title, synopsis and episodes on the left; the list panel heads the side column,
             // both reaching up into the banner.
             div()
                 .relative()
-                .px(px(32.0))
+                .px(px(layout::PAGE_GUTTER))
                 .mt(px(-POSTER_OVERLAP))
                 .flex()
                 .flex_row()
                 .items_start()
-                .gap(px(48.0))
+                .gap(px(COLUMN_GAP))
                 .child(
                     main.flex()
                         .flex_col()
@@ -479,7 +498,7 @@ impl Shell {
                 .child(
                     div()
                         .relative()
-                        .px(px(32.0))
+                        .px(px(layout::PAGE_GUTTER))
                         .mt(px(-POSTER_OVERLAP))
                         .flex()
                         .flex_col()
@@ -491,7 +510,7 @@ impl Shell {
                 )
                 .child(
                     div()
-                        .px(px(32.0))
+                        .px(px(layout::PAGE_GUTTER))
                         .pt(px(36.0))
                         .flex()
                         .flex_col()
@@ -551,7 +570,7 @@ impl Shell {
             format_season(&anime.season_info(), ""),
             anime
                 .total_episodes()
-                .map(|n| format!("{n} episodes"))
+                .map(|n| format!("{n} episode{}", if n == 1 { "" } else { "s" }))
                 .unwrap_or_default(),
             seiton_core::score::format_average(anime.average_score, ""),
         ]
@@ -713,7 +732,7 @@ impl Shell {
             .id("anime-poster")
             .flex_none()
             .cursor_pointer()
-            .rounded(px(10.0))
+            .rounded(px(layout::PANEL_RADIUS))
             .shadow_lg()
             .child(poster(
                 theme,
@@ -927,14 +946,14 @@ impl Shell {
                 div()
                     .flex_1()
                     .h(px(6.0))
-                    .rounded(px(3.0))
+                    .rounded(px(layout::RADIUS_SM))
                     .bg(ink(0.10))
                     .overflow_hidden()
                     .child(
                         div()
                             .h_full()
                             .w(gpui::relative(ratio))
-                            .rounded(px(3.0))
+                            .rounded(px(layout::RADIUS_SM))
                             .bg(theme.accent),
                     ),
             )
@@ -942,11 +961,13 @@ impl Shell {
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(2.0))
+                    .gap(px(layout::SPACE_XS))
                     .child(
                         icon_button(theme, Icon::Minus, watched > 0)
                             .id("anime-dec")
                             .size(px(28.0))
+                            .border_1()
+                            .border_color(theme.border_strong)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.increment(id, -1, cx))
                             })),
@@ -955,6 +976,8 @@ impl Shell {
                         icon_button(theme, Icon::Plus, total.is_none_or(|t| watched < t))
                             .id("anime-inc")
                             .size(px(28.0))
+                            .border_1()
+                            .border_color(theme.border_strong)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.increment(id, 1, cx))
                             })),
@@ -1162,6 +1185,8 @@ impl Shell {
         now: i64,
         cx: &mut Context<Self>,
     ) -> (Div, Option<Div>) {
+        // Signed out there is nothing to be in sync with: no claim either way.
+        let signed_in = self.state.read(cx).viewer.is_some();
         let chip = |color: gpui::Hsla, glyph: Icon, text: &'static str| {
             div()
                 .flex()
@@ -1174,6 +1199,7 @@ impl Shell {
                 .child(text)
         };
         match queued {
+            None if !signed_in => (div(), None),
             None => (chip(theme.text_faint, Icon::Check, "Synced"), None),
             Some(q) if q.in_flight => (chip(theme.text_muted, Icon::Sync, "Sending..."), None),
             Some(q) if q.last_error.is_some() => {
@@ -1191,7 +1217,7 @@ impl Shell {
                     .gap(px(8.0))
                     .px(px(10.0))
                     .py(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .bg(theme.warning.opacity(0.12))
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.warning)
@@ -1337,8 +1363,19 @@ impl Shell {
         if let Some(s) = join(&anime.producers, ", ") {
             lines.push(("Producers", s));
         }
-        if let Some(s) = join(&anime.synonyms, "; ") {
-            lines.push(("Synonyms", s));
+        // Latin-script names first: they are the ones most readers can use (and most fonts hold).
+        let mut synonyms = anime.synonyms.clone();
+        synonyms.sort_by_key(|s| !s.is_ascii());
+        if let Some(s) = join(&synonyms[..synonyms.len().min(SYNONYMS_SHOWN)], "; ") {
+            let more = synonyms.len().saturating_sub(SYNONYMS_SHOWN);
+            lines.push((
+                "Synonyms",
+                if more > 0 {
+                    format!("{s} and {more} more")
+                } else {
+                    s
+                },
+            ));
         }
         let links = self
             .pages
@@ -1347,6 +1384,12 @@ impl Shell {
             .get(&anime.id)
             .cloned()
             .unwrap_or_default();
+        // AniList lists regional accounts separately; one "Twitter" is enough to read.
+        let mut seen = std::collections::HashSet::new();
+        let links: Vec<_> = links
+            .into_iter()
+            .filter(|l| seen.insert(l.site.clone()))
+            .collect();
         let link_row = (!links.is_empty()).then(|| {
             let text = theme.text;
             div()
@@ -1374,7 +1417,7 @@ impl Shell {
                             let url = l.url;
                             div()
                                 .id(("anime-link", i))
-                                .text_color(theme.text_muted)
+                                .text_color(theme.accent)
                                 .cursor_pointer()
                                 .hover(move |s| s.text_color(text))
                                 .child(l.site)
@@ -1404,7 +1447,7 @@ impl Shell {
             return None;
         }
         let state = self.state.read(cx);
-        let rows: Vec<_> = anime
+        let mut rows: Vec<_> = anime
             .relations
             .iter()
             .map(|r| {
@@ -1426,8 +1469,13 @@ impl Shell {
                 (r.clone(), title, on_list, known)
             })
             .collect();
+        // The story's own line first; recaps and character specials last.
+        rows.sort_by_key(|(r, ..)| relation_rank(r.relation_type));
+        let total = rows.len();
+        let open = self.pages.anime.relations_open;
+        let shown = if open { total } else { RELATIONS_SHOWN };
         let mut list = section(theme, "Related");
-        for (i, (rel, title, on_list, known)) in rows.into_iter().enumerate() {
+        for (i, (rel, title, on_list, known)) in rows.into_iter().take(shown).enumerate() {
             let source = known.as_ref().and_then(|a| self.poster_of(a, cx));
             let caption = [rel.relation_type.name(), format_name(rel.format)]
                 .into_iter()
@@ -1444,7 +1492,7 @@ impl Shell {
                     .px(px(6.0))
                     .py(px(5.0))
                     .mx(px(-6.0))
-                    .rounded(px(8.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .cursor_pointer()
                     .hover(|s| s.bg(ink(0.05)))
                     .child(poster(theme, ("anime-relation-poster", i), source, 34.0))
@@ -1496,7 +1544,39 @@ impl Shell {
                     ),
             );
         }
-        Some(list)
+        // The synopsis's "Show more" link.
+        Some(list.when(total > RELATIONS_SHOWN, |el| {
+            el.child(
+                div()
+                    .id("anime-relations-toggle")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .child(if open {
+                        "Show fewer".to_string()
+                    } else {
+                        format!("Show all {total}")
+                    })
+                    .child(
+                        icon(if open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        })
+                        .size(px(12.0))
+                        .text_color(theme.accent),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.anime.relations_open = !this.pages.anime.relations_open;
+                        cx.notify();
+                    })),
+            )
+        }))
     }
 
     /// MEDIA-11: display title, extra names and folder, folded to a one-line summary since
@@ -1683,7 +1763,7 @@ fn action_button(theme: &Theme, glyph: Icon, label: impl Into<SharedString>, out
         .gap(px(7.0))
         .px(px(12.0))
         .py(px(6.0))
-        .rounded(px(8.0))
+        .rounded(px(layout::CONTROL_RADIUS))
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if outline { text } else { muted })
@@ -1775,9 +1855,56 @@ fn info_line(theme: &Theme, label: &str, value: String) -> Div {
         .child(div().flex_1().min_w_0().text_color(theme.text).child(value))
 }
 
+/// Where a relation sits in the Related card: the story's own line, its sources and
+/// alternatives, then extras.
+fn relation_rank(t: RelationType) -> u8 {
+    match t {
+        RelationType::Prequel => 0,
+        RelationType::Sequel => 1,
+        RelationType::Parent => 2,
+        RelationType::Source | RelationType::Adaptation => 3,
+        RelationType::Alternative => 4,
+        RelationType::SpinOff => 5,
+        RelationType::SideStory => 6,
+        RelationType::Compilation | RelationType::Contains => 7,
+        RelationType::Summary => 8,
+        RelationType::Character => 9,
+        RelationType::Other => 10,
+    }
+}
+
+/// The main column's width beside the side column: the page less its gutters, the gap and
+/// the side column.
+fn main_column_w(page_w: f32) -> f32 {
+    (page_w - 2.0 * layout::PAGE_GUTTER - COLUMN_GAP - PANEL_W).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn related_entries_put_the_story_line_first() {
+        use RelationType::*;
+        let mut types = vec![
+            SideStory, Summary, Sequel, Character, Other, Prequel, SpinOff,
+        ];
+        types.sort_by_key(|t| relation_rank(*t));
+        assert_eq!(
+            types,
+            [
+                Prequel, Sequel, SpinOff, SideStory, Summary, Character, Other
+            ]
+        );
+    }
+
+    #[test]
+    fn the_main_column_takes_what_the_side_column_leaves() {
+        // 1200 = 36 + main + 48 + 300 + 36.
+        assert_eq!(main_column_w(1200.0), 780.0);
+        assert_eq!(main_column_w(SIDE_COLUMN_MIN_W), SIDE_COLUMN_MIN_W - 420.0);
+        assert_eq!(main_column_w(100.0), 0.0);
+    }
 
     #[test]
     fn alternative_titles_skip_the_shown_one() {

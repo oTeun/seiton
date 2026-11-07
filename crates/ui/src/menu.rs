@@ -222,7 +222,7 @@ fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .rounded(px(8.0))
+        .rounded(px(layout::CONTROL_RADIUS))
         .border_1()
         .border_color(if open {
             theme.border_strong

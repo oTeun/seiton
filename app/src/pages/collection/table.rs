@@ -50,7 +50,7 @@ impl Render for DragGhost {
             Some(label) => div()
                 .px(px(8.0))
                 .py(px(4.0))
-                .rounded(px(6.0))
+                .rounded(px(layout::CONTROL_RADIUS))
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.float_bg())
@@ -288,7 +288,7 @@ impl Shell {
                     .h_full()
                     .flex()
                     .items_center()
-                    .rounded(px(4.0))
+                    .rounded(px(layout::RADIUS_SM))
                     .drag_over::<ColumnDrag>(|s, _, _, _| s.bg(wash(0.08)))
                     .on_drop(cx.listener(move |this, d: &ColumnDrag, _, cx| {
                         let dragged = d.column;
@@ -588,7 +588,7 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .flex_none()
-                    .rounded(px(7.0))
+                    .rounded(px(layout::MENU_ITEM_RADIUS))
                     .border_1()
                     .border_color(theme.border)
                     .overflow_hidden()
@@ -637,7 +637,7 @@ impl Shell {
                     .gap(px(5.0))
                     .px(px(8.0))
                     .py(px(3.0))
-                    .rounded(px(6.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .border_1()
                     .border_color(gpui::transparent_black())
                     // No tooltip over its own open menu.

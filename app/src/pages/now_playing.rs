@@ -38,7 +38,7 @@ const WASH_H: f32 = 250.0;
 /// Width of the list update panel.
 const PANEL_W: f32 = 320.0;
 /// Side margin of the page.
-const PAGE_PAD: f32 = 40.0;
+const PAGE_PAD: f32 = layout::PAGE_GUTTER;
 /// Cover width in the candidate rows.
 const THUMB_W: f32 = 30.0;
 
@@ -140,7 +140,13 @@ impl Shell {
 
         if p.recognized.is_none() && !p.unrecognized {
             let next = self.continue_card(&theme, cx);
-            return nothing_playing(&theme, p.connected, detection, next).into_any_element();
+            let shelf = self.idle_queue(&theme, cx);
+            return seiton_ui::scroll::scroll_column(
+                "np-idle-scroll",
+                &self.scroll,
+                nothing_playing(&theme, p.connected, detection, next, shelf),
+            )
+            .into_any_element();
         }
         let hero = match p.recognized.clone() {
             Some(r) => self.np_hero(&theme, &p, &r, cx),
@@ -191,7 +197,7 @@ impl Shell {
         let poster_el = div()
             .id("np-page-poster")
             .flex_none()
-            .rounded(px(10.0))
+            .rounded(px(layout::PANEL_RADIUS))
             .shadow_lg()
             .child(poster(
                 theme,
@@ -229,7 +235,7 @@ impl Shell {
             .flex_none()
             .w(px(POSTER_W))
             .h(px(POSTER_W * 1.5))
-            .rounded(px(10.0))
+            .rounded(px(layout::PANEL_RADIUS))
             .border_1()
             .border_color(theme.border_strong)
             .bg(ink(0.04))
@@ -416,7 +422,9 @@ impl Shell {
                     .child(panel_head(
                         theme,
                         "List update",
-                        Some(sync_chip(theme, queued.as_ref())),
+                        // Signed out there is nothing to be in sync with.
+                        (queued.is_some() || self.state.read(cx).viewer.is_some())
+                            .then(|| sync_chip(theme, queued.as_ref())),
                     ))
                     .child(
                         div()
@@ -848,6 +856,10 @@ impl Shell {
         let id = anime.id;
         let title = self.state.read(cx).title_of(&anime);
         let cover = crate::posters::poster_for(&self.state, &anime, cx);
+        let ratio = anime
+            .total_episodes()
+            .filter(|t| *t > 0)
+            .map(|t| next.saturating_sub(1) as f32 / t as f32);
         let button = if on_disk {
             btn_primary(theme, format!("Play episode {next}"))
                 .id("np-continue-play")
@@ -859,104 +871,221 @@ impl Shell {
                 .id("np-continue-open")
                 .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
         };
-        Some(
-            div()
-                .w(px(420.0))
-                .max_w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(layout::SPACE_LG))
-                .p(px(layout::SPACE_MD))
-                .rounded(px(layout::CARD_RADIUS))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface_card)
-                .child(poster(theme, "np-continue-poster", cover, 64.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(layout::SPACE_XS))
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_TINY))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_faint)
-                                .child(seiton_ui::menu::tracked_upper("Continue")),
+        let card = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_XL))
+            .p(px(layout::SPACE_LG))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
+            .child(poster(theme, "np-continue-poster", cover, 104.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(layout::SPACE_SM))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_TINY))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_faint)
+                            .child(seiton_ui::menu::tracked_upper("Pick up where you left off")),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(ui_size(layout::TEXT_SECTION))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child(if on_disk {
+                                format!("Next: episode {next} \u{b7} on disk")
+                            } else {
+                                format!("Next: episode {next}")
+                            }),
+                    )
+                    .when_some(ratio, |el, ratio| {
+                        el.child(
+                            div().h(px(4.0)).rounded_full().bg(ink(0.10)).child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(ratio.clamp(0.0, 1.0)))
+                                    .rounded_full()
+                                    .bg(theme.accent_strong),
+                            ),
                         )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(ui_size(layout::TEXT_TITLE))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_muted)
-                                .child(if on_disk {
-                                    format!("Next: ep {next} \u{b7} on disk")
-                                } else {
-                                    format!("Next: ep {next}")
-                                }),
-                        )
-                        .child(div().pt(px(layout::SPACE_XS)).flex().child(button)),
-                )
-                .into_any_element(),
-        )
+                    })
+                    .child(div().pt(px(layout::SPACE_XS)).flex().child(button)),
+            )
+            .into_any_element();
+        Some(card)
     }
 }
 
-/// The empty page: what to do, whether mpv is open, and what to watch next.
+/// The player's state as a small labelled chip: the one thing this page must make obvious.
+fn player_chip(theme: &Theme, connected: bool) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(10.0))
+        .py(px(layout::SPACE_XS))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border_strong)
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_muted)
+        .child(div().size(px(6.0)).rounded_full().bg(if connected {
+            theme.success
+        } else {
+            theme.text_faint
+        }))
+        .child(if connected {
+            "mpv is open"
+        } else {
+            "mpv is not running"
+        })
+}
+
+/// The empty page: the art of what is next, whether mpv is open, and one way to start.
+/// What the player is doing and how a file gets here: the other half of the idle page.
+fn player_card(theme: &Theme, connected: bool, detection: bool) -> Div {
+    let note = match (detection, connected) {
+        (false, _) => "Detection is turned off in Settings > Playback.",
+        (true, true) => "Waiting for a file. It shows up here as soon as mpv plays one.",
+        (true, false) => "Play an episode from any page and it shows up here.",
+    };
+    div()
+        .w(px(280.0))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(layout::SPACE_MD))
+        .p(px(layout::SPACE_XL))
+        .rounded(px(layout::CARD_RADIUS))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_card)
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_TINY))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_faint)
+                .child(seiton_ui::menu::tracked_upper("Player")),
+        )
+        .child(div().flex().child(player_chip(theme, connected)))
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .child(note),
+        )
+}
+
 fn nothing_playing(
     theme: &Theme,
     connected: bool,
     detection: bool,
     next: Option<AnyElement>,
+    shelf: Option<Div>,
 ) -> Div {
     // Only say something when the user can act on it.
-    let hint = if !detection {
-        "Detection is turned off in Settings > Recognition."
-    } else {
-        // The status line under the card already says whether mpv is running.
+    let hint = if detection {
         ""
-    };
-    let dot = if connected {
-        theme.success
     } else {
-        theme.text_faint
+        "Detection is turned off in Settings > Playback."
+    };
+    let Some(card) = next else {
+        return div()
+            .h(px(560.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(layout::SPACE_MD))
+            .child(empty_state(theme, Icon::Play, "Nothing playing", hint).flex_none())
+            .child(player_chip(theme, connected));
     };
     div()
-        .size_full()
+        .px(px(PAGE_PAD))
+        .pt(px(layout::PAGE_TOP + 8.0))
         .flex()
         .flex_col()
-        .items_center()
-        .justify_center()
+        .gap(px(layout::SPACE_LG))
         .child(
-            empty_state(theme, Icon::Play, "Nothing playing", hint)
-                .flex_none()
-                .pb(px(12.0)),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(layout::SPACE_XS))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Now Playing"),
+                )
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_muted)
+                        .child("Nothing playing"),
+                ),
         )
-        .children(next.map(|card| div().pb(px(layout::SPACE_LG)).child(card)))
         .child(
             div()
                 .flex()
                 .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_faint)
-                .child(div().size(px(6.0)).rounded_full().bg(dot))
-                .child(if connected {
-                    "mpv is open"
-                } else {
-                    "mpv is not running"
-                }),
+                .gap(px(layout::SPACE_LG))
+                .child(card)
+                .child(player_card(theme, connected, detection)),
         )
+        .children(shelf.map(|s| {
+            div()
+                .pt(px(layout::SPACE_XL))
+                .pb(px(layout::SPACE_XL))
+                .child(s)
+        }))
+}
+
+/// The blurred cover at the top of the page, fading to transparent over a frosted page (#137)
+/// or the glow (UI-27).
+fn cover_wash(theme: &Theme, wash: Option<ImageSource>) -> impl gpui::IntoElement {
+    // Opaque scrim for legibility; `faded_out` lets a translucent page or the glow show through.
+    let bg = theme.bg;
+    faded_out(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(WASH_H))
+            .overflow_hidden()
+            .when_some(wash, |el, source| {
+                el.child(
+                    img(source)
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(0.6),
+                )
+            })
+            .child(div().absolute().size_full().bg(linear_gradient(
+                180.0,
+                linear_color_stop(bg.opacity(0.2), 0.0),
+                linear_color_stop(bg, 1.0),
+            ))),
+    )
 }
 
 /// Blurred cover fading into the page, with the poster, the identity column and the panel
@@ -968,37 +1097,11 @@ fn hero_frame(
     ident: Div,
     panel: Div,
 ) -> Div {
-    // Opaque scrim for legibility; `faded_out` lets a translucent page (#137) or the
-    // background glow (UI-27) show through at the foot.
-    let bg = theme.bg;
     div()
         .relative()
         .flex()
         .flex_col()
-        // The wash fades out to transparent, over a frosted page (#137) or the glow (UI-27).
-        .child(faded_out(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h(px(WASH_H))
-                .overflow_hidden()
-                .when_some(wash, |el, source| {
-                    el.child(
-                        img(source)
-                            .absolute()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .opacity(0.6),
-                    )
-                })
-                .child(div().absolute().size_full().bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(bg.opacity(0.2), 0.0),
-                    linear_color_stop(bg, 1.0),
-                ))),
-        ))
+        .child(cover_wash(theme, wash))
         .child(
             div()
                 .relative()

@@ -72,7 +72,7 @@ impl Shell {
             .mx(px(16.0))
             .px(px(12.0))
             .py(px(8.0))
-            .rounded(px(8.0))
+            .rounded(px(layout::CONTROL_RADIUS))
             .border_1()
             .border_color(hairline(0.08))
             .bg(ink(0.04))

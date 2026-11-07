@@ -192,7 +192,13 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
 /// Twelve card shapes that pulse while a grid loads (MOTION.md 4.6).
 pub(crate) fn card_skeleton(theme: &Theme, id: &'static str) -> gpui::AnyElement {
     use gpui::AnimationExt as _;
-    let bar = |w: f32| div().w(px(w)).h(px(10.0)).rounded(px(4.0)).bg(ink(0.06));
+    let bar = |w: f32| {
+        div()
+            .w(px(w))
+            .h(px(10.0))
+            .rounded(px(layout::RADIUS_SM))
+            .bg(ink(0.06))
+    };
     let w = seiton_ui::anime::CARD_W;
     div()
         .flex()
@@ -210,7 +216,7 @@ pub(crate) fn card_skeleton(theme: &Theme, id: &'static str) -> gpui::AnyElement
                     div()
                         .w(px(w))
                         .h(px(w * 1.5))
-                        .rounded(px(9.0))
+                        .rounded(px(layout::PANEL_RADIUS))
                         .bg(ink(0.06))
                         .border_1()
                         .border_color(theme.border),

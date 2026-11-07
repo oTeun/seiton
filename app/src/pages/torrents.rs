@@ -31,7 +31,7 @@ use seiton_ui::input::{search_field, text_input};
 use seiton_ui::menu::{menu_row, menu_separator, popover_card, select_row, select_trigger};
 use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
-use seiton_ui::typography::ui_size;
+use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use super::{empty_state, quiet_label, text_field};
 use crate::nav::Page;
@@ -48,7 +48,7 @@ pub(crate) fn checkbox(theme: &Theme, checked: bool) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(px(layout::RADIUS_SM))
         .border_1()
         .cursor_pointer()
         .border_color(if checked {
@@ -430,16 +430,16 @@ impl Col {
     fn label(self) -> &'static str {
         match self {
             Col::Title => "Anime title",
-            Col::Episode => "Episode",
+            Col::Episode => "Ep",
             Col::Group => "Group",
             Col::Size => "Size",
             Col::Video => "Video",
-            Col::Seeders => "S",
+            Col::Seeders => "Seeds",
             Col::Leechers => "L",
             Col::Downloads => "D",
             Col::Description => "Description",
             Col::Filename => "Filename",
-            Col::Date => "Release date",
+            Col::Date => "Released",
         }
     }
 
@@ -455,14 +455,16 @@ impl Col {
 
     fn default_width(self) -> f32 {
         match self {
-            Col::Episode => 64.0,
-            Col::Group => 120.0,
-            Col::Size => 76.0,
-            Col::Video => 130.0,
-            Col::Seeders | Col::Leechers => 40.0,
+            Col::Episode => 36.0,
+            Col::Group => 84.0,
+            Col::Size => 70.0,
+            Col::Video => 112.0,
+            Col::Seeders => 44.0,
+            Col::Leechers => 40.0,
             Col::Downloads => 50.0,
             Col::Description | Col::Filename => 200.0,
-            Col::Date | Col::Title => 130.0,
+            Col::Date => 72.0,
+            Col::Title => 130.0,
         }
     }
 
@@ -490,6 +492,39 @@ fn feed_columns(s: &AppState) -> Vec<(Col, f32)> {
             visible.then_some((*c, width))
         })
         .collect()
+}
+
+/// Least width the feed's title column keeps: a feed row without its title means nothing.
+const FEED_TITLE_MIN_W: f32 = 180.0;
+/// Width of a feed row's fixed parts: its padding, checkbox, marker, Status and hover actions.
+const FEED_ROW_CHROME: f32 = 268.0;
+/// Gap before each optional column.
+const FEED_COLUMN_GAP: f32 = 12.0;
+
+/// The columns that fit a table `table_w` wide while the title keeps its minimum: the least
+/// needed go first, and the Columns menu still lists them as switched on.
+fn fit_feed_columns(mut columns: Vec<(Col, f32)>, table_w: f32) -> Vec<(Col, f32)> {
+    let title_w = |columns: &[(Col, f32)]| {
+        let used: f32 = columns.iter().map(|(_, w)| w + FEED_COLUMN_GAP).sum();
+        table_w - FEED_ROW_CHROME - used
+    };
+    for drop in [
+        Col::Date,
+        Col::Description,
+        Col::Filename,
+        Col::Video,
+        Col::Leechers,
+        Col::Downloads,
+        Col::Size,
+        Col::Group,
+        Col::Seeders,
+    ] {
+        if title_w(&columns) >= FEED_TITLE_MIN_W {
+            break;
+        }
+        columns.retain(|(c, _)| *c != drop);
+    }
+    columns
 }
 
 /// Change the saved state of one column (creating it with the defaults).
@@ -813,6 +848,25 @@ fn archive_reason_label(theme: &Theme, reason: &str) -> (String, Option<gpui::Hs
 
 /// Width of the hover actions at the end of a feed row.
 const ROW_ACTIONS_W: f32 = 56.0;
+
+/// A release date as short as it can be: the feed is nearly all recent, so the title column
+/// needs those characters more. Today's show only the time, this year's lose the year.
+fn short_date(date: &SharedString, now: i64) -> SharedString {
+    let today = chrono::DateTime::from_timestamp(now, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d ")
+                .to_string()
+        })
+        .unwrap_or_default();
+    if let Some(time) = date.strip_prefix(today.as_str()) {
+        return time.to_string().into();
+    }
+    match date.strip_prefix(today.get(..5).unwrap_or_default()) {
+        Some(rest) if !today.is_empty() => rest.to_string().into(),
+        _ => date.clone(),
+    }
+}
 /// Width of the Feed's verdict column (8.11.4).
 const VERDICT_W: f32 = 136.0;
 
@@ -1207,30 +1261,119 @@ impl TorrentsPage {
         )
     }
 
-    /// Status line and controls above the tabs (redesign): where the feed came from and
-    /// when it is checked next, then the client, the source and Check now.
+    /// One line above the tabs: automatic downloads, then the client, the source and Check now.
     fn torrents_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (checking, settings, sources) = {
+            let t = &self.state.read(cx).torrent;
+            (t.checking, t.settings.clone(), t.sources.clone())
+        };
+        self.probe_client(cx);
+
+        // One plate per view: while the setup card offers "Turn on", Check now steps back.
+        let intro_up = {
+            let t = &self.state.read(cx);
+            !t.torrent.settings.automatic.enabled && !t.session.torrents.automatic_intro_dismissed
+        };
+        let check_label = if checking { "Checking..." } else { "Check now" };
+        let check = if intro_up {
+            btn_ghost(theme, check_label)
+        } else {
+            btn_primary(theme, check_label)
+        }
+        .id("tor-check")
+        .tooltip(text_tooltip(
+            "Ctrl+click: reload the cached feed without the network",
+        ))
+        .when(checking, |el| el.opacity(0.6))
+        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+            let svc = this.tor_svc(cx);
+            if ev.modifiers().secondary() {
+                svc.reload_cached();
+            } else {
+                svc.check_now();
+            }
+            this.ui.selected = None;
+            this.ui.tab = TorTab::Feed;
+            this.state.update(cx, |s, _| s.torrent.new_results = false);
+            // Both end a feed search: the field goes back to empty.
+            let field = this.ui.feed_search.clone();
+            set_input(&field, "", window, cx);
+            cx.notify();
+        }));
+        let source_options: Vec<(String, SharedString)> = sources
+            .iter()
+            .filter(|s| s.enabled || s.id == settings.discovery.source_id)
+            .map(|s| (s.id.clone(), s.name.clone().into()))
+            .collect();
+        let source = select_box(
+            theme,
+            self.ui.open.as_deref(),
+            "tor-source",
+            120.0,
+            &settings.discovery.source_id,
+            source_options,
+            |this, id, _, cx| {
+                this.state.update(cx, |s, _| {
+                    s.update_torrent_settings(|t| t.discovery.source_id = id);
+                    s.services.torrents.check_now();
+                });
+            },
+            cx,
+        );
+        let settings_btn = icon_button(theme, Icon::Settings, true)
+            .id("tor-settings")
+            .size(px(30.0))
+            .tooltip(text_tooltip("Torrent settings"))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(PageEvent::OpenSettings(
+                    super::settings::SettingsPage::Torrents,
+                ));
+            }));
+        let client = self.downloads_popover_button(theme, cx);
+        let automatic = self.automatic_card(theme, cx);
+        // One line: the page is the feed below it. Automation on the left, the source and
+        // client on the right; a narrow window wraps the right group whole.
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .child(automatic)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(layout::SPACE_SM))
+                    .child(client)
+                    .child(source)
+                    .child(check)
+                    .child(settings_btn),
+            )
+    }
+
+    /// Where the feed on screen came from and how fresh it is.
+    fn feed_status(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let now = AppState::now();
-        let (feed, checking, settings, sources, offline) = {
+        let (feed, checking, sources, offline) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
             (
                 t.feed.clone(),
                 t.checking,
-                t.settings.clone(),
                 t.sources.clone(),
                 s.connectivity == seiton_sync::Connectivity::Offline,
             )
         };
-        self.probe_client(cx);
         let source_name = sources
             .iter()
             .find(|s| s.id == feed.source_id)
             .map_or_else(|| feed.source_id.clone(), |s| s.name.clone());
-
         // Offline is a normal state: one grey line, never a warning chip. Times are clock
         // times, so the header does not redraw every second (8.11.4).
-        let status: Div = if offline {
+        if offline {
             quiet_label(
                 theme,
                 Icon::Cloud,
@@ -1256,78 +1399,7 @@ impl TorrentsPage {
                 parts.push("not updated yet".into());
             }
             caption(theme, parts.join(" · "))
-        };
-
-        let check = btn_primary(theme, if checking { "Checking..." } else { "Check now" })
-            .id("tor-check")
-            .tooltip(text_tooltip(
-                "Ctrl+click: reload the cached feed without the network",
-            ))
-            .when(checking, |el| el.opacity(0.6))
-            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                let svc = this.tor_svc(cx);
-                if ev.modifiers().secondary() {
-                    svc.reload_cached();
-                } else {
-                    svc.check_now();
-                }
-                this.ui.selected = None;
-                this.ui.tab = TorTab::Feed;
-                this.state.update(cx, |s, _| s.torrent.new_results = false);
-                // Both end a feed search: the field goes back to empty.
-                let field = this.ui.feed_search.clone();
-                set_input(&field, "", window, cx);
-                cx.notify();
-            }));
-        let source_options: Vec<(String, SharedString)> = sources
-            .iter()
-            .filter(|s| s.enabled || s.id == settings.discovery.source_id)
-            .map(|s| (s.id.clone(), s.name.clone().into()))
-            .collect();
-        let source = select_box(
-            theme,
-            self.ui.open.as_deref(),
-            "tor-source",
-            150.0,
-            &settings.discovery.source_id,
-            source_options,
-            |this, id, _, cx| {
-                this.state.update(cx, |s, _| {
-                    s.update_torrent_settings(|t| t.discovery.source_id = id);
-                    s.services.torrents.check_now();
-                });
-            },
-            cx,
-        );
-        let settings_btn = icon_button(theme, Icon::Settings, true)
-            .id("tor-settings")
-            .size(px(30.0))
-            .tooltip(text_tooltip("Torrent settings"))
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(PageEvent::OpenSettings(
-                    super::settings::SettingsPage::Torrents,
-                ));
-            }));
-        let client = self.downloads_popover_button(theme, cx);
-        let automatic = self.automatic_card(theme, cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(layout::SPACE_MD))
-            .child(automatic)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(layout::SPACE_SM))
-                    .child(div().flex_1().min_w_0().child(status))
-                    .child(client)
-                    .child(source)
-                    .child(check)
-                    .child(settings_btn),
-            )
+        }
     }
 
     /// Automatic downloads status card (8.11.4): the switch, what the last check did, when the
@@ -1464,27 +1536,14 @@ impl TorrentsPage {
         div()
             .flex()
             .flex_row()
-            .flex_wrap()
             .items_center()
-            .gap(px(14.0))
-            .px(px(layout::SPACE_LG))
-            .py(px(layout::SPACE_MD))
-            .rounded(px(layout::CARD_RADIUS))
-            .border_1()
-            .border_color(if on {
-                theme.accent.opacity(0.35)
-            } else {
-                theme.border
-            })
-            .bg(theme.surface_card)
+            .gap(px(layout::SPACE_MD))
             .child(switch)
             .child(title)
-            .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .items_end()
                     .gap(px(1.0))
                     .child(
                         div()
@@ -1738,6 +1797,7 @@ impl TorrentsPage {
                 cx,
             ));
         chips = chips.child(views);
+        let feed_status = self.feed_status(theme, cx);
         if new_results && feed.query.is_some() {
             chips = chips.child(
                 badge_accent(theme, "New results available")
@@ -1752,6 +1812,7 @@ impl TorrentsPage {
         if let Some(e) = &feed.error {
             chips = chips.child(notice_chip(theme, true, e.clone()));
         }
+        chips = chips.child(div().flex_1()).child(feed_status);
 
         // Focus the table when the page or the Feed tab opens (#7), unless the Find drawer
         // is open (it owns its own fields).
@@ -1802,7 +1863,7 @@ impl TorrentsPage {
             // While a check runs the list is dimmed and ignores the mouse (9.1).
             div()
                 .relative()
-                .child(self.feed_table(theme, &rows, cx))
+                .child(self.feed_table(theme, &rows, window, cx))
                 .when(checking, |el| {
                     el.opacity(0.5)
                         .child(div().id("tor-busy").absolute().inset_0().occlude())
@@ -1860,26 +1921,33 @@ impl TorrentsPage {
             let t = &self.state.read(cx).torrent;
             (t.settings.download.client, t.client_status.clone())
         };
-        let client_line = match (client, &client_status) {
-            (seiton_torrent::ClientKind::External, _) => {
-                "Torrents open in your torrent application.".to_string()
-            }
-            (_, Some((true, _, _))) => format!("{} is connected.", client.label()),
-            (_, Some((false, _, _))) => format!(
-                "{} is not reachable yet: check Settings > Torrents > Clients.",
+        let client_down = matches!(
+            (client, &client_status),
+            (c, Some((false, _, _))) if c != seiton_torrent::ClientKind::External
+        );
+        let would_line = match would {
+            0 => "Nothing in the feed right now would download.".to_string(),
+            1 => "1 torrent in the feed right now would download.".to_string(),
+            n => format!("{n} torrents in the feed right now would download."),
+        };
+        let detail = if client_down {
+            format!(
+                "{} is not reachable yet, so nothing can download.",
                 client.label()
-            ),
-            (_, None) => format!("Torrents go to {}.", client.label()),
+            )
+        } else {
+            would_line
         };
-        let point = |text: String| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(layout::SPACE_SM))
-                .child(icon(Icon::Check).size(px(12.0)).text_color(theme.accent))
-                .child(caption(theme, text))
-        };
+        // One plate of light per view: with the client down, reaching it is the only next step.
+        let setup = client_down.then(|| {
+            btn_primary(theme, format!("Set up {}", client.label()))
+                .id("tor-intro-client")
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PageEvent::OpenTorrentSettings(
+                        super::settings::TorrentTab::Clients,
+                    ));
+                }))
+        });
         let turn_on = btn_primary(theme, "Turn on")
             .id("tor-intro-on")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1907,37 +1975,40 @@ impl TorrentsPage {
                 });
                 cx.notify();
             }));
+        // A slim strip, not a card: it must not push the feed off the screen.
         div()
             .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .p(px(layout::SPACE_LG))
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .px(px(layout::SPACE_LG))
+            .py(px(10.0))
             .rounded(px(layout::CARD_RADIUS))
             .border_1()
-            .border_color(theme.accent.opacity(0.35))
+            .border_color(theme.border)
             .bg(theme.surface_card)
+            .when(client_down, |el| {
+                el.child(icon(Icon::Warning).size(px(14.0)).text_color(theme.warning))
+            })
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Download new episodes automatically"),
-            )
-            .child(point(client_line))
-            .child(point(match would {
-                0 => "Nothing in the feed right now would download.".to_string(),
-                1 => "1 torrent in the feed right now would download.".to_string(),
-                n => format!("{n} torrents in the feed right now would download."),
-            }))
-            .child(
-                div()
+                    .flex_1()
+                    .min_w(px(260.0))
                     .flex()
-                    .flex_row()
-                    .gap(px(layout::SPACE_SM))
-                    .pt(px(layout::SPACE_XS))
-                    .child(turn_on)
-                    .child(review)
-                    .child(div().flex_1())
-                    .child(dismiss),
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Download new episodes automatically"),
+                    )
+                    .child(caption(theme, detail)),
             )
+            .children(setup)
+            .when(!client_down, |el| el.child(turn_on))
+            .child(review)
+            .child(dismiss)
     }
 
     /// Shown only while rows are marked, by the user or by filters (9.1, redesign).
@@ -2137,6 +2208,7 @@ impl TorrentsPage {
         &mut self,
         theme: &Theme,
         rows: &[FeedRow],
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let ui = &self.ui;
@@ -2144,7 +2216,20 @@ impl TorrentsPage {
         let selected = ui.selected.clone();
         let collapsed = ui.collapsed;
         let focus = ui.focus.clone();
-        let columns = feed_columns(self.state.read(cx));
+        let columns = {
+            let s = self.state.read(cx);
+            let viewport = f32::from(window.viewport_size().width);
+            // As `Shell::sidebar_rest_width`, which this page can't reach.
+            let nav = if s.sidebar_collapsed {
+                0.0
+            } else if viewport < layout::RAIL_BELOW_WIDTH {
+                layout::RAIL_WIDTH
+            } else {
+                s.sidebar_width
+            };
+            let table_w = viewport - nav - 2.0 * layout::PAGE_GUTTER;
+            fit_feed_columns(feed_columns(s), table_w)
+        };
         // Rows in the order they are drawn (collapsed groups skipped), for the arrow keys (#7).
         let mut visible: Vec<String> = Vec::new();
 
@@ -2166,6 +2251,13 @@ impl TorrentsPage {
                 ))))
                 .flex_1()
                 .min_w_0()
+                .when(
+                    matches!(
+                        col,
+                        Col::Size | Col::Seeders | Col::Leechers | Col::Downloads
+                    ),
+                    |el| el.text_right(),
+                )
                 .cursor_pointer()
                 .truncate()
                 .hover(|s| s.text_color(theme.text))
@@ -2409,6 +2501,13 @@ impl TorrentsPage {
         );
         let is_selected = selected == Some(key.as_str());
         let cell = |text: SharedString, w: f32| div().w(px(w)).flex_none().truncate().child(text);
+        // Figures line up down the column: mono and right-aligned (Style DNA rule 6).
+        let figure = |text: SharedString, w: f32| {
+            cell(text, w)
+                .font_family(MONO_FONT)
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_right()
+        };
         let num = |v: Option<u32>| {
             v.map(|n| SharedString::from(n.to_string()))
                 .unwrap_or_default()
@@ -2485,7 +2584,7 @@ impl TorrentsPage {
             .items_center()
             .gap(px(12.0))
             .px(px(12.0))
-            .py(px(11.0))
+            .py(px(7.0))
             .border_b_1()
             .border_color(hairline(0.04))
             .text_size(ui_size(layout::TEXT_BODY))
@@ -2517,18 +2616,17 @@ impl TorrentsPage {
                 Col::Episode => cell(r.episode.clone(), w)
                     .when(r.new_episode && !inactive, |el| el.text_color(theme.accent)),
                 Col::Group => cell(r.release_group.clone(), w),
-                Col::Size => cell(r.size.clone(), w),
+                Col::Size => figure(r.size.clone(), w),
                 Col::Video => cell(r.video.clone(), w),
-                Col::Seeders => cell(num(r.seeders), w),
-                Col::Leechers => cell(num(r.leechers), w),
-                Col::Downloads => cell(num(r.downloads), w),
+                Col::Seeders => figure(num(r.seeders), w),
+                Col::Leechers => figure(num(r.leechers), w),
+                Col::Downloads => figure(num(r.downloads), w),
                 Col::Description => {
                     cell(r.description.clone(), w).text_size(ui_size(layout::TEXT_SMALL))
                 }
                 Col::Filename => cell(r.filename.clone(), w).text_size(ui_size(layout::TEXT_SMALL)),
-                Col::Date | Col::Title => {
-                    cell(r.date.clone(), w).text_size(ui_size(layout::TEXT_SMALL))
-                }
+                Col::Date | Col::Title => cell(short_date(&r.date, AppState::now()), w)
+                    .text_size(ui_size(layout::TEXT_SMALL)),
             });
         }
         let verdict = self.state.read(cx).torrent.verdicts.get(&r.key).cloned();
@@ -3754,6 +3852,45 @@ pub(crate) fn input_field(theme: &Theme, label: &str, e: &Entity<InputState>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_tables_drop_columns_before_the_title() {
+        let all = || -> Vec<(Col, f32)> {
+            [
+                Col::Episode,
+                Col::Group,
+                Col::Size,
+                Col::Video,
+                Col::Seeders,
+                Col::Date,
+            ]
+            .map(|c| (c, c.default_width()))
+            .to_vec()
+        };
+        // Wide: everything stays.
+        assert_eq!(fit_feed_columns(all(), 1000.0).len(), 6);
+        // The narrowest window: release date and video go, what picks a release stays.
+        let kept: Vec<Col> = fit_feed_columns(all(), 776.0).iter().map(|c| c.0).collect();
+        assert!(!kept.contains(&Col::Date) && !kept.contains(&Col::Video));
+        assert!(kept.contains(&Col::Group) && kept.contains(&Col::Seeders));
+        // Episode is never dropped: it says which release this is.
+        let least = fit_feed_columns(all(), 0.0);
+        assert_eq!(least.len(), 1);
+        assert_eq!(least[0].0, Col::Episode);
+    }
+
+    #[test]
+    fn release_dates_shrink_with_how_recent_they_are() {
+        use chrono::TimeZone as _;
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 11, 4, 12, 0, 0)
+            .unwrap()
+            .timestamp();
+        let short = |d: &str| short_date(&SharedString::from(d.to_string()), now).to_string();
+        assert_eq!(short("2026-11-04 14:42"), "14:42");
+        assert_eq!(short("2026-10-31 09:05"), "10-31 09:05");
+        assert_eq!(short("2025-12-31 09:05"), "2025-12-31 09:05");
+    }
 
     fn mv(key: &str) -> Option<SelectionMove> {
         selection_move(&gpui::Keystroke::parse(key).unwrap())

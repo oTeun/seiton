@@ -356,7 +356,7 @@ impl Shell {
                     .pl(px(8.0))
                     .pr(px(2.0))
                     .py(px(2.0))
-                    .rounded(px(6.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .bg(ink(0.06))
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .child(tag)
@@ -364,7 +364,7 @@ impl Shell {
                         div()
                             .id(ElementId::NamedInteger("st-qbt-tag-rm".into(), i as u64))
                             .p(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(px(layout::RADIUS_SM))
                             .cursor_pointer()
                             .hover(|s| s.bg(ink(0.10)))
                             .child(

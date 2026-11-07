@@ -17,10 +17,11 @@ use seiton_core::format::format_relative_time;
 use seiton_core::{Anime, AnimeId, ListGroup, ListStatus};
 use seiton_sync::AuthState;
 use seiton_ui::button::icon_button;
+use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::scroll::Sideways;
-use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::theme::{Theme, ink, layout, wash};
 
 use super::anime_item::ItemScope;
 use super::cards::{CardSpec, Foot};
@@ -33,8 +34,8 @@ use seiton_ui::anime::{RowSlots, anime_row};
 /// Continue watching keeps this many shows (NP-11).
 const SHELF_LIMIT: usize = 20;
 const SHELF_W: f32 = 140.0;
-const HERO_H: f32 = 268.0;
-const HERO_POSTER_W: f32 = 120.0;
+const HERO_H: f32 = 300.0;
+const HERO_POSTER_W: f32 = 148.0;
 const DONE_LIMIT: usize = 8;
 const DONE_ROW_W: f32 = 300.0;
 
@@ -50,6 +51,9 @@ struct Watch {
     next_on_disk: bool,
     playing: bool,
 }
+
+/// How many lines Now Playing's idle queue shows.
+const IDLE_QUEUE_LEN: usize = 6;
 
 /// One recently completed show.
 struct Done {
@@ -124,27 +128,7 @@ impl Shell {
             .count();
         let queued = state.queue.len();
 
-        let mut rows: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
-        rows.sort_by_key(|r| Reverse(r.entry.updated_at));
-        let watching: Vec<Watch> = rows
-            .iter()
-            .take(SHELF_LIMIT)
-            .map(|r| {
-                let id = r.anime.id;
-                let total = r.anime.total_episodes();
-                let next = seiton_library::next_episode_number(Some(&r.entry), total);
-                let finished = total.is_some_and(|t| r.entry.progress >= t);
-                Watch {
-                    id,
-                    title: r.title.clone(),
-                    progress: r.entry.progress,
-                    total,
-                    next,
-                    next_on_disk: !finished && state.available_episodes(id).contains(&next),
-                    playing: super::list_library::is_playing(state, id),
-                }
-            })
-            .collect();
+        let (rows, watching) = watch_rows(state);
         // "Last watched": the newest episode change in the history, else the entry's edit time.
         let last_watched = watching.first().map(|w| {
             history
@@ -197,7 +181,10 @@ impl Shell {
         if let (Some(first), Some(last)) = (watching.first(), last_watched) {
             body = body.child(self.up_next_hero(theme, first, last, now, cx));
         }
-        body = body.child(self.continue_watching(theme, &watching, watching_count, cx));
+        // The hero is the first one: the shelf holds what comes after it.
+        if watching.len() > 1 {
+            body = body.child(self.continue_watching(theme, &watching[1..], watching_count, cx));
+        }
         if !finished.is_empty() {
             body = body.child(self.recently_completed(theme, &finished, cx));
         }
@@ -230,15 +217,23 @@ impl Shell {
                     img(source)
                         .absolute()
                         .size_full()
+                        // overflow_hidden clips square: every layer carries the corner.
+                        .rounded(px(layout::CARD_RADIUS - 1.0))
                         .object_fit(ObjectFit::Cover)
                         .opacity(if has_banner { 1.0 } else { 0.6 }),
                 )
             })
-            .child(div().absolute().size_full().bg(linear_gradient(
-                90.0,
-                linear_color_stop(gpui::black().opacity(0.78), 0.0),
-                linear_color_stop(gpui::black().opacity(0.05), 1.0),
-            )));
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(layout::CARD_RADIUS - 1.0))
+                    .bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(gpui::black().opacity(0.78), 0.0),
+                        linear_color_stop(gpui::black().opacity(0.05), 1.0),
+                    )),
+            );
 
         let eyebrow = div()
             .flex()
@@ -297,7 +292,13 @@ impl Shell {
                         .h(px(5.0))
                         .rounded_full()
                         .bg(white.opacity(0.2))
-                        .child(div().h_full().w(relative(ratio)).rounded_full().bg(white)),
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(ratio))
+                                .rounded_full()
+                                .bg(theme.accent_strong),
+                        ),
                 )
             });
 
@@ -346,7 +347,7 @@ impl Shell {
             .child(eyebrow)
             .child(
                 div()
-                    .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                    .text_size(ui_size(layout::TEXT_DISPLAY))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(white)
                     .child(w.title.clone()),
@@ -362,7 +363,7 @@ impl Shell {
             .flex()
             .flex_row()
             .items_end()
-            .rounded(px(12.0))
+            .rounded(px(layout::CARD_RADIUS))
             .overflow_hidden()
             .border_1()
             .border_color(theme.border)
@@ -416,6 +417,152 @@ impl Shell {
         let state = self.state.clone();
         cx.defer(move |cx| state.update(cx, |s, cx| s.request_banner(&url, blur, cx)));
         None
+    }
+
+    /// Now Playing's idle queue: what's next after the first, as a list to pick from. Home has
+    /// the poster shelf; this page is about what to start, so episode and file come first.
+    pub(super) fn idle_queue(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let (_, watching) = watch_rows(self.state.read(cx));
+        let rest: Vec<&Watch> = watching
+            .iter()
+            .skip(1)
+            .filter(|w| !w.finished())
+            .take(IDLE_QUEUE_LEN)
+            .collect();
+        if rest.is_empty() {
+            return None;
+        }
+        let rows: Vec<AnyElement> = rest
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| self.queue_row(theme, w, i == 0, cx))
+            .collect();
+        let count = self.state.read(cx).list_counts[0];
+        let link = text_link(theme, "np-all-watching", format!("All {count} in Watching"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |s, cx| {
+                    s.navigate(Page::AnimeList(ListGroup::Watching), cx)
+                });
+            }));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(layout::SPACE_MD))
+                .child(section_head(theme, "Up next", Some(link)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(layout::CARD_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.surface_card)
+                        .overflow_hidden()
+                        .children(rows),
+                ),
+        )
+    }
+
+    /// One queue line: poster, title, next episode and progress; Play when the file is here.
+    fn queue_row(
+        &mut self,
+        theme: &Theme,
+        w: &Watch,
+        first: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = w.id;
+        let cover = self
+            .state
+            .read(cx)
+            .row(id)
+            .map(|r| r.anime.clone())
+            .and_then(|a| crate::posters::poster_for(&self.state, &a, cx));
+        let ratio = w
+            .total
+            .filter(|t| *t > 0)
+            .map(|t| (w.progress as f32 / t as f32).clamp(0.0, 1.0));
+        let progress = match w.total {
+            Some(t) => format!("{} / {t}", w.progress),
+            None => w.progress.to_string(),
+        };
+        div()
+            .id(("np-queue-row", id.0 as usize))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_MD))
+            .px(px(layout::SPACE_LG))
+            .py(px(layout::SPACE_SM))
+            .when(!first, |el| el.border_t_1().border_color(theme.border))
+            .cursor_pointer()
+            .hover(|s| s.bg(wash(0.04)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
+            .child(poster(
+                theme,
+                ("np-queue-poster", id.0 as usize),
+                cover,
+                32.0,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(w.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child(w.caption()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(120.0))
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(ink(0.10))
+                    .children(ratio.map(|r| {
+                        div()
+                            .h_full()
+                            .w(gpui::relative(r))
+                            .rounded_full()
+                            .bg(theme.accent_strong)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(64.0))
+                    .flex()
+                    .justify_end()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(progress),
+            )
+            .child(div().flex_none().w(px(28.0)).when(w.next_on_disk, |el| {
+                el.child(
+                    icon_button(theme, Icon::Play, true)
+                        .id(("np-queue-play", id.0 as usize))
+                        .size(px(28.0))
+                        .tooltip(text_tooltip(format!("Play episode {}", w.next)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.state.update(cx, |s, cx| s.play_next(id, cx));
+                        })),
+                )
+            }))
+            .into_any_element()
     }
 
     /// Continue watching: one row that scrolls sideways, newest first.
@@ -623,7 +770,7 @@ impl Shell {
         let row = Self::item_events(anime_row(theme, &m, slots), id, ItemScope::Plain, cx);
         div()
             .w(px(DONE_ROW_W))
-            .rounded(px(8.0))
+            .rounded(px(layout::CONTROL_RADIUS))
             .overflow_hidden()
             .child(row)
             .into_any_element()
@@ -845,6 +992,32 @@ impl Shell {
 }
 
 /// The page title, the week in one line, and the sync state when there is an account.
+/// The Watching rows, newest first, with what the shelves show for each.
+fn watch_rows(state: &AppState) -> (Vec<Arc<Row>>, Vec<Watch>) {
+    let mut rows: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
+    rows.sort_by_key(|r| Reverse(r.entry.updated_at));
+    let watching = rows
+        .iter()
+        .take(SHELF_LIMIT)
+        .map(|r| {
+            let id = r.anime.id;
+            let total = r.anime.total_episodes();
+            let next = seiton_library::next_episode_number(Some(&r.entry), total);
+            let finished = total.is_some_and(|t| r.entry.progress >= t);
+            Watch {
+                id,
+                title: r.title.clone(),
+                progress: r.entry.progress,
+                total,
+                next,
+                next_on_disk: !finished && state.available_episodes(id).contains(&next),
+                playing: super::list_library::is_playing(state, id),
+            }
+        })
+        .collect();
+    (rows, watching)
+}
+
 fn home_header(theme: &Theme, summary: String, queued: Option<usize>) -> Div {
     let greeting = div()
         .flex()
@@ -949,7 +1122,7 @@ fn hero_button(label: impl Into<SharedString>, glyph: Option<Icon>, primary: boo
         .gap(px(7.0))
         .px(px(14.0))
         .py(px(8.0))
-        .rounded(px(8.0))
+        .rounded(px(layout::CONTROL_RADIUS))
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(fg)
         .cursor_pointer();
@@ -959,10 +1132,10 @@ fn hero_button(label: impl Into<SharedString>, glyph: Option<Icon>, primary: boo
             .hover(|s| s.opacity(0.9))
     } else {
         // A real button over the art, not bare text (R3).
-        base.bg(white.opacity(0.14))
+        base.bg(white.opacity(0.20))
             .border_1()
-            .border_color(white.opacity(0.28))
-            .hover(move |s| s.bg(white.opacity(0.22)).text_color(white))
+            .border_color(white.opacity(0.38))
+            .hover(move |s| s.bg(white.opacity(0.30)).text_color(white))
     };
     base.when_some(glyph, |el, glyph| {
         el.child(icon(glyph).size(px(12.0)).text_color(fg))
@@ -981,7 +1154,7 @@ fn action_button(theme: &Theme, glyph: Icon, label: &'static str, primary: bool)
         .gap(px(7.0))
         .px(px(12.0))
         .py(px(7.0))
-        .rounded(px(8.0))
+        .rounded(px(layout::CONTROL_RADIUS))
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(fg)
         .cursor_pointer();
@@ -1011,7 +1184,7 @@ fn onboarding_step(theme: &Theme, n: usize, title: &'static str, step: Step, hin
     let badge = div()
         .flex_none()
         .size(px(26.0))
-        .rounded(px(7.0))
+        .rounded(px(layout::MENU_ITEM_RADIUS))
         .flex()
         .items_center()
         .justify_center()
@@ -1035,7 +1208,7 @@ fn onboarding_step(theme: &Theme, n: usize, title: &'static str, step: Step, hin
         .flex()
         .flex_col()
         .p(px(12.0))
-        .rounded(px(10.0))
+        .rounded(px(layout::PANEL_RADIUS))
         .border_1()
         .border_color(if step == Step::Active {
             theme.border_strong
@@ -1103,7 +1276,7 @@ fn empty_shelf(theme: &Theme) -> Div {
                     div()
                         .w(px(96.0))
                         .h(px(144.0))
-                        .rounded(px(8.0))
+                        .rounded(px(layout::CONTROL_RADIUS))
                         .border_1()
                         .border_dashed()
                         .border_color(theme.border_strong)

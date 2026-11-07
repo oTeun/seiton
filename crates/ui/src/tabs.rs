@@ -182,11 +182,12 @@ pub fn segment_track(theme: &Theme, bar: impl Into<SharedString>) -> Div {
         .flex_none()
         .items_center()
         .gap(px(layout::SPACE_2XS))
-        // A filled track without an outline: the active plate draws the only line, so the
-        // switch is not a box in a box. The extra pixel of padding keeps it 30 px tall.
-        .p(px(layout::SPACE_2XS + 1.0))
+        // With the 1 px outline this keeps the track 30 px tall.
+        .p(px(layout::SPACE_2XS))
         .rounded(px(layout::CONTROL_RADIUS + 2.0))
-        .bg(crate::theme::ink(0.05))
+        .bg(crate::theme::ink(0.04))
+        .border_1()
+        .border_color(theme.border_strong)
         .child(indicator(theme, bar.into(), Style::Segment))
 }
 

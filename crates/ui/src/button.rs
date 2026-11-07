@@ -17,7 +17,7 @@ use crate::theme::{Theme, layout, wash, wash_level};
 fn base_button(theme: &Theme, hover: Hsla, press: Hsla) -> Div {
     crate::focus::control(div(), theme)
         .relative()
-        .child(wash_layer("wash", hover, press, 8.0))
+        .child(wash_layer("wash", hover, press, layout::CONTROL_RADIUS))
         // Buttons keep their label on one line; rows shrink their text, not the button.
         .flex_none()
         .flex()
@@ -27,7 +27,7 @@ fn base_button(theme: &Theme, hover: Hsla, press: Hsla) -> Div {
         .gap(px(6.0))
         .px(px(12.0))
         .py(px(6.0))
-        .rounded(px(8.0))
+        .rounded(px(layout::CONTROL_RADIUS))
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
 }

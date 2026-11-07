@@ -293,7 +293,7 @@ impl Shell {
                         .min_w(px(28.0))
                         .px(px(4.0))
                         .py(px(2.0))
-                        .rounded(px(4.0))
+                        .rounded(px(layout::RADIUS_SM))
                         .border_1()
                         .border_color(theme.border)
                         .text_size(ui_size(layout::TEXT_SMALL))

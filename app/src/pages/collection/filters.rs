@@ -66,12 +66,13 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
         .h(px(30.0))
         .px(px(9.0))
         .rounded(px(layout::MENU_ITEM_RADIUS))
-        // Filled like the filter pills, without an outline: the toolbar is one row of shapes.
-        .bg(if open { ink(0.09) } else { ink(0.04) })
+        .border_1()
+        .border_color(theme.border_strong)
         .text_size(ui_size(layout::TEXT_SMALL))
         .cursor_pointer()
         .text_color(if open { text } else { theme.text_muted })
-        .hover(move |s| s.bg(ink(0.08)).text_color(text))
+        .when(open, |el| el.bg(wash(0.06)))
+        .hover(move |s| s.bg(wash(0.06)).text_color(text))
 }
 
 /// Comma-separated tags, trimmed, without blanks or case-insensitive duplicates.

@@ -800,14 +800,16 @@ impl Shell {
                     .gap(px(6.0))
                     .px(px(10.0))
                     .h(px(30.0))
-                    // The collection toolbar's button recipe: radius 7, small text, filled
-                    // without an outline.
+                    // The collection toolbar's button recipe: radius 7, small text, a 1 px
+                    // outline.
                     .rounded(px(layout::MENU_ITEM_RADIUS))
-                    .bg(if open { ink(0.09) } else { ink(0.04) })
+                    .border_1()
+                    .border_color(theme.border_strong)
                     .cursor_pointer()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(if open { text } else { muted })
-                    .hover(move |s| s.bg(ink(0.08)).text_color(text))
+                    .when(open, |el| el.bg(wash(0.06)))
+                    .hover(move |s| s.bg(wash(0.06)).text_color(text))
                     .child(icon(Icon::Filter).size(px(14.0)))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {

@@ -61,11 +61,13 @@ impl GlowStyle {
     pub fn of(theme: &Theme, strength: f32) -> Self {
         let (la, c, h) = rgb_to_oklch(theme.accent_pick);
         let share = (c / max_chroma(la, h).max(1e-4)).clamp(0.0, 1.0);
+        let dark = theme.appearance.is_dark();
+        // Light pages take the accent as a tint: at full chroma it fights a warm paper.
+        let share = if dark { share } else { share * 0.7 };
         let tone = |l: f32, dh: f32| {
             let h = h + dh * share;
             srgb(hsla_to_rgb24(oklch(l, share * max_chroma(l, h), h)))
         };
-        let dark = theme.appearance.is_dark();
         let (hot, deep) = if dark {
             (tone(0.78, 14.0), tone(0.44, -26.0))
         } else {

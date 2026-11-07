@@ -538,11 +538,15 @@ fn history_ops() {
     let s = store();
     s.apply_edit(A, &watching(A, 1), 100).unwrap();
     s.apply_edit(A, &watching(A, 2), 200).unwrap();
+    s.apply_edit(A, &watching(A, 3), 300).unwrap();
     let h = s.history_list(10).unwrap();
-    assert_eq!(h[0].episode, Some(2));
+    assert_eq!(h[0].episode, Some(3));
     assert_eq!(s.history_recent_anime(5).unwrap(), [A]);
-    assert!(s.history_remove(h[0].id).unwrap());
-    assert_eq!(s.history_clear().unwrap(), 1);
+    // A merged run removes all its rows at once; an unknown id deletes nothing.
+    assert_eq!(s.history_remove(&[h[0].id, h[1].id, -1]).unwrap(), 2);
+    assert_eq!(s.history_list(10).unwrap().len(), h.len() - 2);
+    assert_eq!(s.history_remove(&[]).unwrap(), 0);
+    assert_eq!(s.history_clear().unwrap(), h.len() - 2);
 }
 
 #[test]

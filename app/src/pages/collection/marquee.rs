@@ -156,7 +156,7 @@ impl Shell {
                 .top(r.origin.y - origin.y)
                 .w(r.size.width)
                 .h(r.size.height)
-                .rounded(px(3.0))
+                .rounded(px(seiton_ui::theme::layout::RADIUS_SM))
                 .border_1()
                 .border_color(theme.accent.opacity(0.7))
                 .bg(theme.accent.opacity(0.12))

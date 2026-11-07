@@ -121,7 +121,7 @@ fn modal_inner(
                 })
                 .w(viewport.width)
                 .h(viewport.height)
-                .bg(scrim(0.35).opacity(shown))
+                .bg(scrim(0.60).opacity(shown))
                 .flex()
                 .items_center()
                 .justify_center()

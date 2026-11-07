@@ -239,7 +239,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.0))
+                .rounded(px(seiton_ui::theme::layout::RADIUS_SM))
                 .cursor_pointer()
                 .bg(gpui::white().opacity(0.16))
                 .hover(|s| s.bg(gpui::white().opacity(0.28)))

@@ -675,7 +675,7 @@ impl TorrentsPage {
                     .gap(px(1.0))
                     .px(px(12.0))
                     .py(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(layout::CONTROL_RADIUS))
                     .cursor_pointer()
                     .border_1()
                     .border_color(if i == current {

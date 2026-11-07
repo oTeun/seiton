@@ -52,6 +52,7 @@ const PAGE_CHIPS_MAX: usize = 8;
 /// Grid width before the first paint measured it.
 const GRID_W_GUESS: f32 = 700.0;
 const MINIMAP_H: f32 = 22.0;
+const MINIMAP_GAP: f32 = 2.0;
 
 /// Sync state of one episode's watched mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +184,12 @@ fn minimap_ticks(count: u32) -> Vec<u32> {
         .collect()
 }
 
+/// Width of each of `pages` minimap segments sharing `width` with the gaps between them.
+fn minimap_segment_w(width: f32, pages: usize) -> f32 {
+    let n = pages.max(1) as f32;
+    ((width - MINIMAP_GAP * (n - 1.0)) / n).max(0.0)
+}
+
 /// The episode a "Go to episode" entry names, when it is one of the show's.
 fn parse_episode(text: &str, count: u32) -> Option<u32> {
     text.trim()
@@ -274,6 +281,13 @@ impl Shell {
             .min(pages.len() - 1);
         let (first, last) = pages[current];
         let next_episode = (in_list && progress < count).then_some(progress + 1);
+        // The grid follows its measured width: 3, 4, 6 or 8 columns.
+        let measured = self.pages.anime.episode_grid_w.get();
+        let grid_w = if measured > 0.0 {
+            measured
+        } else {
+            GRID_W_GUESS
+        };
         let nav = match pages.len() {
             1 => None,
             n if n <= PAGE_CHIPS_MAX => {
@@ -284,7 +298,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .child(self.episode_minimap(theme, current, &stats, count, cx))
+                    .child(self.episode_minimap(theme, current, &stats, count, grid_w, cx))
                     .child(self.episode_pager(
                         theme,
                         current,
@@ -297,13 +311,6 @@ impl Shell {
             ),
         };
 
-        // The grid follows its measured width: 3, 4, 6 or 8 columns.
-        let measured = self.pages.anime.episode_grid_w.get();
-        let grid_w = if measured > 0.0 {
-            measured
-        } else {
-            GRID_W_GUESS
-        };
         let cols = columns_for(grid_w);
         let card_w = card_width(grid_w, cols);
         let backdrop = {
@@ -381,7 +388,12 @@ impl Shell {
                 title: title
                     .map_or_else(|| format!("Episode {n}"), str::to_owned)
                     .into(),
-                caption: caption.into(),
+                // The same words as Home's shelves: which episodes you could play right now.
+                caption: if file {
+                    format!("{caption} \u{b7} on disk").into()
+                } else {
+                    caption.into()
+                },
                 art,
                 watched,
                 up_next: next_episode == Some(n),
@@ -568,7 +580,7 @@ impl Shell {
                 div()
                     .id(("anime-ep-retry", n as usize))
                     .p(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(px(layout::RADIUS_SM))
                     .cursor_pointer()
                     .hover(|s| s.bg(ink(0.10)))
                     .child(icon(Icon::Warning).size(px(12.0)).text_color(warn))
@@ -837,30 +849,34 @@ impl Shell {
     }
 
     /// Long shows: one segment per page showing what was watched, what is on disk and what is
-    /// left to download, with episode ticks under it (#144).
+    /// left to download, with episode ticks under it (#144). `width` is the grid's.
     fn episode_minimap(
         &self,
         theme: &Theme,
         current: usize,
         stats: &[PageStats],
         count: u32,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Segments get their width outright: a hundred flexible ones were most of the page's
+        // layout time on every scrolled frame.
+        let segment_w = minimap_segment_w(width, stats.len());
         let mut bar = div()
             .h(px(MINIMAP_H))
             .w_full()
             .flex()
             .flex_row()
-            .gap(px(2.0));
+            .gap(px(MINIMAP_GAP));
         for (i, s) in stats.iter().enumerate() {
             bar = bar.child(
                 div()
                     .id(("anime-ep-map", i))
                     .relative()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .w(px(segment_w))
                     .h_full()
-                    .rounded(px(3.0))
+                    .rounded(px(layout::RADIUS_SM))
                     .overflow_hidden()
                     .bg(ink(0.08))
                     .cursor_pointer()
@@ -902,7 +918,7 @@ impl Shell {
                             div()
                                 .absolute()
                                 .inset_0()
-                                .rounded(px(3.0))
+                                .rounded(px(layout::RADIUS_SM))
                                 .border_2()
                                 .border_color(theme.solid),
                         )
@@ -1204,5 +1220,14 @@ mod tests {
         assert_eq!(parse_episode("0", 1184), None);
         assert_eq!(parse_episode("1185", 1184), None);
         assert_eq!(parse_episode("abc", 1184), None);
+    }
+
+    #[test]
+    fn minimap_segments_share_the_width() {
+        // 79 pages of One Piece over 790 px: 78 gaps of 2, the rest split evenly.
+        let w = minimap_segment_w(790.0, 79);
+        assert!((w * 79.0 + MINIMAP_GAP * 78.0 - 790.0).abs() < 0.01);
+        assert_eq!(minimap_segment_w(100.0, 1), 100.0);
+        assert_eq!(minimap_segment_w(10.0, 200), 0.0);
     }
 }

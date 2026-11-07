@@ -6,7 +6,8 @@ use std::path::Path;
 
 use gpui::{
     Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px, relative,
 };
 use seiton_core::ListGroup;
 use seiton_core::stats::{
@@ -14,8 +15,9 @@ use seiton_core::stats::{
     format_long_duration, format_mean_score, format_short_duration,
 };
 use seiton_store::CacheKind;
+use seiton_ui::anime::{group_color, status_dot};
 use seiton_ui::theme::{Theme, ink, layout};
-use seiton_ui::typography::ui_size;
+use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use super::section_title;
 use super::settings::{setting_row, settings_card};
@@ -23,6 +25,89 @@ use crate::shell::Shell;
 use crate::state::OrLog;
 
 const BAR_MAX_H: f32 = 140.0;
+/// Room under the plot for the bucket labels, where the gridlines start counting.
+const AXIS_H: f32 = 21.0;
+
+/// The list by status as one strip with its legend, in the status colours the list itself
+/// uses, the same segmented-progress idea as the Library's episode strips.
+fn group_strip(theme: &Theme, total_label: String, by_group: &[usize; 5]) -> Div {
+    let total = by_group.iter().sum::<usize>().max(1) as f32;
+    let shown = || ListGroup::ALL.iter().zip(by_group).filter(|(_, n)| **n > 0);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(layout::SPACE_MD))
+        .p(px(layout::SPACE_LG))
+        .rounded(px(layout::PANEL_RADIUS))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_card)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_baseline()
+                .gap(px(layout::SPACE_SM))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_DISPLAY))
+                        .font_family(MONO_FONT)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(total_label),
+                )
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_muted)
+                        .child("anime in your list"),
+                ),
+        )
+        .child(
+            div()
+                .h(px(8.0))
+                .w_full()
+                .flex()
+                .flex_row()
+                .rounded_full()
+                .overflow_hidden()
+                .bg(ink(0.06))
+                .children(shown().map(|(g, n)| {
+                    div()
+                        .h_full()
+                        .w(relative(*n as f32 / total))
+                        .border_r_1()
+                        .border_color(theme.surface_card)
+                        // Paused and Planning share a grey; Planning is lighter here, as it is
+                        // a ring where the list draws its dot.
+                        .bg(
+                            group_color(theme, *g, false).opacity(if *g == ListGroup::Planning {
+                                0.65
+                            } else {
+                                1.0
+                            }),
+                        )
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_x(px(layout::SPACE_LG))
+                .gap_y(px(layout::SPACE_XS))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .children(shown().map(|(g, n)| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(status_dot(theme, *g, false))
+                        .child(format!("{n} {}", g.name().to_lowercase()))
+                })),
+        )
+}
 
 /// Measured local data (STAT-03).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +147,14 @@ pub fn dir_usage(dir: &Path) -> (u64, u64) {
     (files, bytes)
 }
 
+/// `6 d 16 h` as `6d 16h`: a monospaced space is a full cell wide and would split the figure.
+fn tight(duration: String) -> String {
+    duration
+        .replace(" d", "d")
+        .replace(" h", "h")
+        .replace(" min", "m")
+}
+
 fn stat_tile(theme: &Theme, label: &str, value: String, hint: Option<String>) -> Div {
     stat_tile_full(theme, label, value, None, hint)
 }
@@ -93,8 +186,9 @@ fn stat_tile_full(
         .child(
             div()
                 .id(SharedString::from(format!("stat-{label}")))
-                .text_size(ui_size(layout::TEXT_TITLE))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(ui_size(layout::TEXT_DISPLAY))
+                .font_family(MONO_FONT)
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .child(value)
                 .when_some(full, |el, full| {
                     el.tooltip(seiton_ui::dialog::text_tooltip(full))
@@ -150,24 +244,11 @@ impl Shell {
         let stats = ListStats::compute(state.rows.iter().map(|r| (&r.entry, &r.anime)));
 
         // STAT-01: list totals.
-        let groups = ListGroup::ALL
-            .iter()
-            .zip(stats.by_group)
-            .filter(|(_, n)| *n > 0)
-            .map(|(g, n)| format!("{n} {}", g.name().to_lowercase()))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        // Three columns: six tiles fill two rows with no orphan half row (D7).
+        // The list total leads as its own band, so the tiles below can all be the same height.
         let tiles = div()
             .grid()
-            .grid_cols(3)
+            .grid_cols(5)
             .gap(px(12.0))
-            .child(stat_tile(
-                theme,
-                "Anime in list",
-                stats.anime_count.to_string(),
-                (!groups.is_empty()).then_some(groups),
-            ))
             .child(stat_tile(
                 theme,
                 "Episodes watched",
@@ -177,14 +258,14 @@ impl Shell {
             .child(stat_tile_full(
                 theme,
                 "Time spent watching",
-                format_short_duration(stats.minutes_watched),
+                tight(format_short_duration(stats.minutes_watched)),
                 Some(format_long_duration(stats.minutes_watched)),
                 None,
             ))
             .child(stat_tile_full(
                 theme,
                 "Time to complete planned",
-                format_short_duration(stats.minutes_planned),
+                tight(format_short_duration(stats.minutes_planned)),
                 Some(format_long_duration(stats.minutes_planned)),
                 None,
             ))
@@ -200,12 +281,34 @@ impl Shell {
                 format_deviation(format, &stats, "-"),
                 None,
             ));
+        let by_status = group_strip(theme, stats.anime_count.to_string(), &stats.by_group);
 
         // STAT-02: score distribution, labels in the user's format.
         let labels = distribution_labels(format);
         let ratios = stats.distribution_ratios();
+        let peak = stats.distribution.iter().copied().max().unwrap_or(0);
         let mut bars = div()
+            .relative()
             .h(px(BAR_MAX_H + 44.0))
+            .children([0.25_f32, 0.5, 0.75, 1.0].map(|f| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(AXIS_H + BAR_MAX_H * f))
+                    .h(px(1.0))
+                    .bg(ink(0.05))
+            }))
+            // The baseline the bars stand on.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(AXIS_H))
+                    .h(px(1.0))
+                    .bg(ink(0.16)),
+            )
             .flex()
             .flex_row()
             .items_end()
@@ -228,14 +331,37 @@ impl Shell {
                     .child(
                         div()
                             .text_size(ui_size(layout::TEXT_TINY))
-                            .text_color(theme.text_muted)
-                            .child(n.to_string()),
+                            .font_family(MONO_FONT)
+                            .text_color(theme.text)
+                            // Empty buckets stay quiet: no column of zeros.
+                            .child(if n > 0 {
+                                n.to_string()
+                            } else {
+                                " ".to_string()
+                            }),
                     )
-                    .child(div().w_full().h(px(h)).rounded(px(4.0)).bg(if n > 0 {
-                        theme.accent_strong
-                    } else {
-                        ink(0.06)
-                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(h))
+                            .rounded_t(px(layout::RADIUS_SM))
+                            .map(|el| {
+                                if n > 0 {
+                                    let top = theme.accent_strong;
+                                    let foot = top.opacity(if n == peak { 0.8 } else { 0.55 });
+                                    el.bg(linear_gradient(
+                                        180.0,
+                                        linear_color_stop(
+                                            top.opacity(if n == peak { 1.0 } else { 0.85 }),
+                                            0.0,
+                                        ),
+                                        linear_color_stop(foot, 1.0),
+                                    ))
+                                } else {
+                                    el.bg(ink(0.06))
+                                }
+                            }),
+                    )
                     .child(
                         div()
                             .text_size(ui_size(layout::TEXT_SMALL))
@@ -292,6 +418,7 @@ impl Shell {
             .flex_col()
             .gap(px(14.0))
             .child(section_title(theme, "Anime list"))
+            .child(by_status)
             .child(tiles)
             .child(section_title(theme, "Score distribution"))
             .child(distribution)

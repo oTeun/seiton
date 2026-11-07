@@ -438,8 +438,8 @@ impl Default for AppearanceSettings {
             background_hsb: None,
             accent_hsb: None,
             surface: SurfaceStyle::Frosted,
-            background_style: BackgroundStyle::None,
-            glow_strength: GlowStrength::Bright,
+            background_style: BackgroundStyle::LightLeak,
+            glow_strength: GlowStrength::Soft,
             font_family: String::new(),
             font_size: 16,
             reduced_motion: ReducedMotion::System,
@@ -861,6 +861,21 @@ mod appearance_tests {
         assert_eq!(s.appearance, AppearanceSettings::default());
         assert_eq!(s.appearance.background_color, "#040a1c");
         assert!(s.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn a_saved_backdrop_outlives_the_new_default() {
+        // The default became Light Leak / Soft; someone who saved no backdrop keeps it.
+        let mut s = Settings::default();
+        s.appearance.background_style = BackgroundStyle::None;
+        s.appearance.glow_strength = GlowStrength::Bright;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.appearance.background_style, BackgroundStyle::None);
+        assert_eq!(back.appearance.glow_strength, GlowStrength::Bright);
+        // Only a file without the field gets the new default.
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"font_size":15}}"#).unwrap();
+        assert_eq!(old.appearance.background_style, BackgroundStyle::LightLeak);
+        assert_eq!(old.appearance.font_size, 15);
     }
 
     #[test]

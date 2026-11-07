@@ -48,8 +48,6 @@ use crate::shell::{Confirm, Shell};
 
 /// Width of the settings page list.
 const NAV_WIDTH: f32 = 232.0;
-/// Widest a settings page gets; rows past this are hard to scan.
-const PAGE_MAX_W: f32 = 760.0;
 /// `select_open` key of the page's ⋯ menu.
 const PAGE_MENU: &str = "settings-page-menu";
 /// The groups of the page list, in order.
@@ -235,13 +233,15 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> Stateful<Div> {
         .items_center()
         .gap(px(10.0))
         .px(px(10.0))
-        .rounded(px(8.0))
+        .rounded(px(layout::CONTROL_RADIUS))
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })
         .when(active, |el| {
-            el.bg(theme.selected_bg())
+            el.relative()
+                .bg(theme.selected_bg())
                 .font_weight(gpui::FontWeight::MEDIUM)
+                .child(crate::sidebar::sel_tick(theme, 32.0))
         })
         .when(!active, |el| {
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))
@@ -538,7 +538,7 @@ impl Shell {
             .gap(px(10.0))
             .px(px(10.0))
             .py(px(8.0))
-            .rounded(px(10.0))
+            .rounded(px(layout::PANEL_RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(wash(0.06)))
             .child(avatar)
@@ -590,23 +590,25 @@ impl Shell {
                 .gap(px(1.0))
                 .child(section_title(theme, group).px(px(10.0)).pb(px(4.0)));
             for p in SettingsPage::ALL.into_iter().filter(|p| p.group() == group) {
+                // The same count badges as the main sidebar's rows.
                 let badge = if p != SettingsPage::Account {
                     None
                 } else if sum.failed > 0 {
-                    Some((sum.failed, theme.warning))
+                    Some(
+                        seiton_ui::badge::badge(theme, sum.failed.to_string())
+                            .text_color(theme.warning),
+                    )
                 } else if sum.waiting > 0 {
-                    Some((sum.waiting, theme.text_faint))
+                    Some(seiton_ui::badge::badge_accent(
+                        theme,
+                        sum.waiting.to_string(),
+                    ))
                 } else {
                     None
                 };
                 list = list.child(
                     nav_row(theme, p, !searching && p == current)
-                        .when_some(badge, |el, (n, color)| {
-                            // The same count badge as the main sidebar's rows.
-                            el.child(
-                                seiton_ui::badge::badge(theme, n.to_string()).text_color(color),
-                            )
-                        })
+                        .children(badge)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.show_settings_page(p, window, cx)
                         })),
@@ -735,7 +737,17 @@ impl Shell {
                         .px(px(48.0))
                         .pt(px(40.0))
                         .pb(px(64.0))
-                        .child(div().w_full().max_w(px(PAGE_MAX_W)).child(content)),
+                        // In a row, so the capped width is settled before heights are measured: on the
+                        // cards themselves the cap let wrapped rows outgrow their card and clip.
+                        .flex()
+                        .flex_row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .max_w(px(layout::CONTENT_MAX_W))
+                                .child(content),
+                        ),
                 )),
         )
     }

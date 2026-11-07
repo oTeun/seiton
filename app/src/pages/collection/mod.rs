@@ -51,12 +51,24 @@ use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
 
-/// Base card widths for the small, medium and large card sizes (MOTION.md G2).
-const CARD_SIZES: [(f32, &str); 3] = [(132.0, "Small"), (CARD_W, "Medium"), (200.0, "Large")];
+/// Base card widths for the small, medium and large card sizes (MOTION.md G2): your own anime
+/// get more room for the art, pages for browsing fit more titles.
+const CARD_SIZES: [(f32, f32, &str); 3] = [
+    (132.0, 112.0, "Small"),
+    (160.0, CARD_W, "Medium"),
+    (200.0, 180.0, "Large"),
+];
 
-/// The base width of card size `size` (1, medium, for anything unknown).
-fn card_base(size: u8) -> f32 {
-    CARD_SIZES.get(usize::from(size)).map_or(CARD_W, |s| s.0)
+/// The base width of card size `size` in `c` (1, medium, for anything unknown).
+fn card_base(c: Collection, size: u8) -> f32 {
+    let (own, browsing, _) = CARD_SIZES
+        .get(usize::from(size))
+        .copied()
+        .unwrap_or(CARD_SIZES[1]);
+    match c {
+        Collection::List | Collection::Library => own,
+        Collection::Search | Collection::Seasons => browsing,
+    }
 }
 
 /// Cards stretch to share a line's width so the grid has no ragged right edge (UX.md D5),
@@ -742,7 +754,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> usize {
         let (w, gap) = match view {
-            ViewMode::Cards => (card_base(self.card_size(c, cx)), CARD_GAP),
+            ViewMode::Cards => (card_base(c, self.card_size(c, cx)), CARD_GAP),
             ViewMode::Details => (DETAILS_W, DETAILS_GAP_X),
             ViewMode::Table => return 1,
         };
@@ -768,7 +780,7 @@ impl Shell {
         self.state.update(cx, |s, _| {
             s.session.card_sizes.insert(c.surface().to_string(), next);
             s.save_session();
-            s.flash(format!("Cards: {}", CARD_SIZES[usize::from(next)].1), false);
+            s.flash(format!("Cards: {}", CARD_SIZES[usize::from(next)].2), false);
         });
         cx.notify();
     }
@@ -901,7 +913,7 @@ impl Shell {
             card_w: grid_card_width(
                 self.content_width(window, cx),
                 self.per_line(c, view, window, cx),
-                card_base(self.card_size(c, cx)),
+                card_base(c, self.card_size(c, cx)),
             ),
             // Every collection's header scrolls away with the items (UX.md D1).
             top_scrolls: true,
@@ -1152,8 +1164,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let header = self.collection_header(c, window, cx);
-        let toolbar = self.collection_toolbar(c, &theme, layout.view, window, cx);
+        let controls = self.collection_controls(c, &theme, layout.view, cx);
+        let header = self.collection_header(c, controls, window, cx);
+        let toolbar = self.collection_toolbar(c, &theme, cx);
         let notice = self.collection_notice(c, &theme, cx);
         // Full width: as a list item it is otherwise measured at its widest, and the filter
         // pills would never wrap.
@@ -1401,7 +1414,7 @@ impl Shell {
             .pl(px(14.0))
             .pr(px(6.0))
             .py(px(5.0))
-            .rounded(px(12.0))
+            .rounded(px(layout::CARD_RADIUS))
             .bg(theme.float_bg())
             .border_1()
             .border_color(theme.border_strong)
@@ -1605,14 +1618,15 @@ impl Shell {
     fn collection_header(
         &mut self,
         c: Collection,
+        controls: Div,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
         match c {
-            Collection::List => self.list_header(&theme, _window, cx),
-            Collection::Search => self.search_header(&theme, cx),
-            Collection::Seasons | Collection::Library => self.seasons_header(&theme, cx),
+            Collection::List => self.list_header(&theme, controls, _window, cx),
+            Collection::Search => self.search_header(&theme, controls, cx),
+            Collection::Seasons | Collection::Library => self.seasons_header(&theme, controls, cx),
         }
     }
 
@@ -1701,7 +1715,10 @@ mod tests {
             grid_card_width(2000.0, 1, CARD_W),
             (CARD_W * 1.33).floor() as u32
         );
-        assert_eq!(grid_card_width(100.0, 1, card_base(2)), 200);
+        assert_eq!(card_base(Collection::Seasons, 2), 180.0);
+        assert_eq!(card_base(Collection::Seasons, 1), CARD_W);
+        // Your own list keeps bigger art at the same size setting.
+        assert!(card_base(Collection::List, 1) > card_base(Collection::Seasons, 1));
     }
 
     #[test]
@@ -1711,7 +1728,7 @@ mod tests {
         assert_eq!(zoom_step(1, -1.2), (0, 0.0));
         assert_eq!(zoom_step(2, 3.0), (2, 0.0));
         assert_eq!(zoom_step(0, -1.0), (0, 0.0));
-        assert_eq!(card_base(9), CARD_W);
+        assert_eq!(card_base(Collection::Search, 9), CARD_W);
     }
 
     #[test]

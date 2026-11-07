@@ -286,14 +286,14 @@ impl Shell {
                             .gap(px(10.0))
                             .px(px(28.0))
                             .py(px(36.0))
-                            .rounded(px(14.0))
+                            .rounded(px(layout::PALETTE_RADIUS))
                             .border_1()
                             .border_dashed()
                             .border_color(theme.border_strong)
                             .child(
                                 div()
                                     .size(px(48.0))
-                                    .rounded(px(12.0))
+                                    .rounded(px(layout::CARD_RADIUS))
                                     .bg(ink(0.06))
                                     .flex()
                                     .items_center()
@@ -611,10 +611,7 @@ impl Shell {
                 .rounded(px(layout::PANEL_RADIUS))
                 .border_1()
                 .cursor_pointer()
-                .when(selected, |el| {
-                    el.border_color(theme.accent.opacity(0.45))
-                        .bg(theme.accent.opacity(0.08))
-                })
+                .when(selected, |el| el.border_color(theme.accent).bg(ink(0.04)))
                 .when(!selected, |el| {
                     el.border_color(theme.border)
                         .bg(theme.surface_card)
@@ -644,27 +641,30 @@ impl Shell {
             .flex_row()
             .flex_wrap()
             .gap(px(12.0));
-        row = row.child(
-            card("library-scope-all".into(), scope.is_none())
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(9.0))
-                        .child(icon(Icon::Grid).size(px(16.0)).text_color(theme.text_muted))
-                        .child(name("All folders".to_string(), false)),
-                )
-                .child(sub().child(format!(
-                    "{} folder{}",
-                    folders.len(),
-                    if folders.len() == 1 { "" } else { "s" }
-                )))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.pages.browser.scope = None;
-                    cx.notify();
-                })),
-        );
+        // "All folders" only means something with more than one.
+        row = row.when(folders.len() > 1, |row| {
+            row.child(
+                card("library-scope-all".into(), scope.is_none())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(9.0))
+                            .child(icon(Icon::Grid).size(px(16.0)).text_color(theme.text_muted))
+                            .child(name("All folders".to_string(), false)),
+                    )
+                    .child(sub().child(format!(
+                        "{} folder{}",
+                        folders.len(),
+                        if folders.len() == 1 { "" } else { "s" }
+                    )))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.browser.scope = None;
+                        cx.notify();
+                    })),
+            )
+        });
         for (i, folder) in folders.iter().enumerate() {
             let offline = !folder.is_dir();
             let stats = index.map(|ix| folder_stats(ix, folder));
@@ -740,8 +740,12 @@ impl Shell {
                     }),
                 ));
             }
+            // The only folder has nothing to choose between and the header already counts it:
+            // a slim line with its path and menu.
+            let only = folders.len() == 1;
             row = row.child(
-                card(("library-scope", i).into(), scope == Some(i))
+                card(("library-scope", i).into(), !only && scope == Some(i))
+                    .when(only, |el| el.py(px(10.0)).cursor_default())
                     .child(
                         div()
                             .flex()
@@ -760,45 +764,18 @@ impl Shell {
                             .child(name(folder.display().to_string(), offline))
                             .child(more),
                     )
-                    .child(sub().child(detail))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.browser.scope = Some(i);
-                        this.pages.browser.selected = None;
-                        cx.notify();
-                    })),
+                    .when(!only || offline, |el| el.child(sub().child(detail)))
+                    .when(!only, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.pages.browser.scope = Some(i);
+                            this.pages.browser.selected = None;
+                            cx.notify();
+                        }))
+                    }),
             );
         }
-        let faint = theme.text_faint;
-        let text = theme.text;
-        row.child(
-            div()
-                .id("library-add-card")
-                .flex_basis(px(150.0))
-                .flex_none()
-                .min_w(px(150.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(4.0))
-                .px(px(18.0))
-                .py(px(16.0))
-                .rounded(px(layout::PANEL_RADIUS))
-                .border_1()
-                .border_dashed()
-                .border_color(theme.border_strong)
-                .cursor_pointer()
-                .text_color(faint)
-                .hover(move |s| s.text_color(text))
-                .child(icon(Icon::Plus).size(px(14.0)))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child("Add folder"),
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.add_library_folder(cx))),
-        )
+        // Adding a folder is the header's button; a tile here would say it twice.
+        row
     }
 
     /// Anime / Files / Not recognized, with counts for the current scope.
@@ -947,7 +924,13 @@ impl Shell {
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint)
             .child(swatch("Watched", div().bg(theme.accent_strong)))
-            .child(swatch("Up next", div().bg(theme.solid)))
+            .child(swatch(
+                "Up next",
+                div()
+                    .border_1()
+                    .border_color(theme.accent_strong)
+                    .bg(theme.accent_strong.opacity(0.25)),
+            ))
             .child(swatch(
                 "File here",
                 div().border_1().border_color(theme.accent.opacity(0.45)),
@@ -1006,13 +989,37 @@ impl Shell {
                         if on_list && e <= l.progress {
                             seg.bg(theme.accent_strong)
                         } else if next_here && e == next {
-                            seg.h(px(14.0)).bg(theme.solid)
+                            seg.h(px(14.0))
+                                .border_1()
+                                .border_color(theme.accent_strong)
+                                .bg(theme.accent_strong.opacity(0.25))
                         } else if here {
                             seg.border_1().border_color(theme.accent.opacity(0.45))
                         } else {
                             seg.bg(ink(0.05))
                         }
                     }))
+            });
+            // Too long for segments: the same accent progress as one bar, so no row loses it.
+            let strip = strip.or_else(|| {
+                (length > MAX_STRIP).then(|| {
+                    div().h(px(14.0)).flex().items_center().child(
+                        div()
+                            .w_full()
+                            .h(px(8.0))
+                            .rounded(px(2.0))
+                            .bg(ink(0.05))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(
+                                        (l.progress as f32 / length as f32).clamp(0.0, 1.0),
+                                    ))
+                                    .rounded(px(2.0))
+                                    .bg(theme.accent_strong),
+                            ),
+                    )
+                })
             });
             // #109: the shared row (checkbox, cover, title, status line) with the library's
             // episode strip and progress as cells; #104 click rules, Library selection.
@@ -1064,7 +1071,7 @@ impl Shell {
             ];
             let play_slot = div().w(px(28.0)).flex_none();
             cells.push(if next_here {
-                let filled = l.group == Some(ListGroup::Watching);
+                // Quiet until hovered: a plate on every row would mean no row stands out.
                 let (solid, on_solid, muted) = (theme.solid, theme.on_solid, theme.text_muted);
                 play_slot
                     .child(
@@ -1078,21 +1085,14 @@ impl Shell {
                             .justify_center()
                             .border_1()
                             .cursor_pointer()
-                            .when(filled, |el| {
-                                el.bg(solid).border_color(solid).text_color(on_solid)
-                            })
-                            .when(!filled, |el| {
-                                el.border_color(theme.border_strong)
-                                    .text_color(muted)
-                                    .hover(move |s| {
-                                        s.bg(solid).border_color(solid).text_color(on_solid)
-                                    })
-                            })
+                            .border_color(theme.border_strong)
+                            .text_color(muted)
+                            .hover(move |s| s.bg(solid).border_color(solid).text_color(on_solid))
                             .tooltip(seiton_ui::dialog::text_tooltip("Play the next episode"))
                             .child(
                                 icon(Icon::Play)
                                     .size(px(11.0))
-                                    .text_color(if filled { on_solid } else { muted })
+                                    .text_color(muted)
                                     .group_hover("library-play", move |s| s.text_color(on_solid)),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1174,7 +1174,7 @@ impl Shell {
             .gap(px(6.0))
             .px(px(14.0))
             .py(px(12.0))
-            .rounded(px(8.0))
+            .rounded(px(layout::CONTROL_RADIUS))
             .bg(ink(0.04))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)

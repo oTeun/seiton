@@ -145,7 +145,6 @@ pub(crate) fn settings_card(theme: &Theme) -> Div {
         .overflow_hidden()
         .flex_shrink_0()
         .w_full()
-        .max_w(px(layout::CONTENT_MAX_W))
         .rounded(px(layout::CARD_RADIUS))
         .border_1()
         .border_color(theme.border)

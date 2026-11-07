@@ -87,8 +87,17 @@ impl Store {
         })
     }
 
-    pub fn history_remove(&self, id: i64) -> Result<bool> {
-        self.write(|tx| Ok(tx.execute("DELETE FROM history WHERE id = ?1", [id])? > 0))
+    /// HIST-02: delete rows by id in one transaction, so a merged run goes whole or not at all.
+    /// Returns the rows deleted.
+    pub fn history_remove(&self, ids: &[i64]) -> Result<usize> {
+        self.write(|tx| {
+            let mut st = tx.prepare("DELETE FROM history WHERE id = ?1")?;
+            let mut deleted = 0;
+            for id in ids {
+                deleted += st.execute([id])?;
+            }
+            Ok(deleted)
+        })
     }
 
     pub fn history_clear(&self) -> Result<usize> {

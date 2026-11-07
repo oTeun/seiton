@@ -277,11 +277,12 @@ impl Shell {
         });
     }
 
-    /// HIST-02: delete one history log row.
-    fn remove_history_row(&mut self, id: i64, cx: &mut Context<Self>) {
+    /// HIST-02: delete a history log line: one row, or every row of a merged run together.
+    fn remove_history_rows(&mut self, ids: &[i64], cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            if let Err(e) = s.services.store.history_remove(id) {
-                s.flash(format!("Could not remove the history entry: {e}"), true);
+            if let Err(e) = s.services.store.history_remove(ids) {
+                let what = if ids.len() > 1 { "entries" } else { "entry" };
+                s.flash(format!("Could not remove the history {what}: {e}"), true);
             }
             s.refresh_log();
             s.data_version += 1;
@@ -733,9 +734,7 @@ impl Shell {
                             .id(("hist-remove-yes", hid as usize))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages.history_remove = None;
-                                for id in &ids {
-                                    this.remove_history_row(*id, cx);
-                                }
+                                this.remove_history_rows(&ids, cx);
                             })),
                     )
                     .child(

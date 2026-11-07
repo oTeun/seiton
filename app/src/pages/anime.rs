@@ -38,10 +38,9 @@ use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, OrLog};
 
-/// Opening an anime again within this long does not refetch it (F5 still does).
 /// Synonyms the details list spells out; AniList can hold dozens in a dozen scripts.
 const SYNONYMS_SHOWN: usize = 3;
-
+/// Opening an anime again within this long does not refetch it (F5 still does).
 const REFRESH_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Anime remembered from search results, relations and refreshes before the oldest go.
 const MAX_HINTS: usize = 200;

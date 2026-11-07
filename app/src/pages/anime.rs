@@ -19,7 +19,7 @@ use seiton_core::format::{
     airing_status_name, format_date_range, format_duration_minutes, format_name, format_number,
     format_relative_time, format_season,
 };
-use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup, ListStatus, Titles};
+use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup, ListStatus, RelationType, Titles};
 use seiton_mapping::AnimeMapping;
 use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
@@ -54,7 +54,12 @@ const POSTER_OVERLAP: f32 = BANNER_H - 24.0;
 const PANEL_W: f32 = 300.0;
 /// Page width from which the list panel heads the side column: unfolding it then pushes the
 /// details down instead of the synopsis. Narrower pages stack it under the title.
-const SIDE_COLUMN_MIN_W: f32 = 64.0 + 480.0 + 48.0 + PANEL_W;
+const SIDE_COLUMN_MIN_W: f32 = 64.0 + 480.0 + COLUMN_GAP + PANEL_W;
+/// Between the main column and the side column.
+const COLUMN_GAP: f32 = 48.0;
+/// Related entries shown before "Show all": long shows have dozens (One Piece 61), and every
+/// row is laid out on every scrolled frame.
+const RELATIONS_SHOWN: usize = 8;
 /// Synopses longer than this start collapsed to [`SYNOPSIS_LINES`] lines.
 const SYNOPSIS_COLLAPSE_CHARS: usize = 240;
 const SYNOPSIS_LINES: usize = 3;
@@ -113,6 +118,8 @@ pub struct AnimePage {
     entry_open: bool,
     /// Recognition settings unfolded.
     recognition_open: bool,
+    /// Every related entry shown, not just the first [`RELATIONS_SHOWN`].
+    relations_open: bool,
     /// Anime whose notes were typed in but not saved yet.
     notes_dirty: Option<AnimeId>,
     /// Bumped on every notes keystroke; only the last pending save runs.
@@ -165,6 +172,7 @@ impl AnimePage {
             synopsis_open: false,
             entry_open: false,
             recognition_open: false,
+            relations_open: false,
             notes_dirty: None,
             notes_generation: 0,
         }
@@ -236,6 +244,7 @@ impl Shell {
             self.pages.anime.synopsis_open = false;
             self.pages.anime.entry_open = false;
             self.pages.anime.recognition_open = false;
+            self.pages.anime.relations_open = false;
             self.fill_anime_form(id, window, cx);
         }
         if self.page_anime(id, cx).is_none() {
@@ -457,6 +466,14 @@ impl Shell {
             .child(self.anime_downloads(&theme, &anime, cx))
             .child(self.anime_recognition(&theme, id, cx));
         let content = if measured <= 0.0 || measured >= SIDE_COLUMN_MIN_W {
+            // Once the page is measured the main column gets its width outright: flex would
+            // lay the whole column out at trial widths first, several times a frame, and long
+            // shows made that the cost of every scrolled frame.
+            let main = if measured > 0.0 {
+                main.flex_none().w(px(main_column_w(measured)))
+            } else {
+                main
+            };
             // Title, synopsis and episodes on the left; the list panel heads the side column,
             // both reaching up into the banner.
             div()
@@ -466,7 +483,7 @@ impl Shell {
                 .flex()
                 .flex_row()
                 .items_start()
-                .gap(px(48.0))
+                .gap(px(COLUMN_GAP))
                 .child(
                     main.flex()
                         .flex_col()
@@ -1431,7 +1448,7 @@ impl Shell {
             return None;
         }
         let state = self.state.read(cx);
-        let rows: Vec<_> = anime
+        let mut rows: Vec<_> = anime
             .relations
             .iter()
             .map(|r| {
@@ -1453,8 +1470,13 @@ impl Shell {
                 (r.clone(), title, on_list, known)
             })
             .collect();
+        // The story's own line first; recaps and character specials last.
+        rows.sort_by_key(|(r, ..)| relation_rank(r.relation_type));
+        let total = rows.len();
+        let open = self.pages.anime.relations_open;
+        let shown = if open { total } else { RELATIONS_SHOWN };
         let mut list = section(theme, "Related");
-        for (i, (rel, title, on_list, known)) in rows.into_iter().enumerate() {
+        for (i, (rel, title, on_list, known)) in rows.into_iter().take(shown).enumerate() {
             let source = known.as_ref().and_then(|a| self.poster_of(a, cx));
             let caption = [rel.relation_type.name(), format_name(rel.format)]
                 .into_iter()
@@ -1523,7 +1545,39 @@ impl Shell {
                     ),
             );
         }
-        Some(list)
+        // The synopsis's "Show more" link.
+        Some(list.when(total > RELATIONS_SHOWN, |el| {
+            el.child(
+                div()
+                    .id("anime-relations-toggle")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .child(if open {
+                        "Show fewer".to_string()
+                    } else {
+                        format!("Show all {total}")
+                    })
+                    .child(
+                        icon(if open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        })
+                        .size(px(12.0))
+                        .text_color(theme.accent),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.anime.relations_open = !this.pages.anime.relations_open;
+                        cx.notify();
+                    })),
+            )
+        }))
     }
 
     /// MEDIA-11: display title, extra names and folder, folded to a one-line summary since
@@ -1802,9 +1856,56 @@ fn info_line(theme: &Theme, label: &str, value: String) -> Div {
         .child(div().flex_1().min_w_0().text_color(theme.text).child(value))
 }
 
+/// Where a relation sits in the Related card: the story's own line, its sources and
+/// alternatives, then extras.
+fn relation_rank(t: RelationType) -> u8 {
+    match t {
+        RelationType::Prequel => 0,
+        RelationType::Sequel => 1,
+        RelationType::Parent => 2,
+        RelationType::Source | RelationType::Adaptation => 3,
+        RelationType::Alternative => 4,
+        RelationType::SpinOff => 5,
+        RelationType::SideStory => 6,
+        RelationType::Compilation | RelationType::Contains => 7,
+        RelationType::Summary => 8,
+        RelationType::Character => 9,
+        RelationType::Other => 10,
+    }
+}
+
+/// The main column's width beside the side column: the page less its gutters, the gap and
+/// the side column.
+fn main_column_w(page_w: f32) -> f32 {
+    (page_w - 2.0 * layout::PAGE_GUTTER - COLUMN_GAP - PANEL_W).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn related_entries_put_the_story_line_first() {
+        use RelationType::*;
+        let mut types = vec![
+            SideStory, Summary, Sequel, Character, Other, Prequel, SpinOff,
+        ];
+        types.sort_by_key(|t| relation_rank(*t));
+        assert_eq!(
+            types,
+            [
+                Prequel, Sequel, SpinOff, SideStory, Summary, Character, Other
+            ]
+        );
+    }
+
+    #[test]
+    fn the_main_column_takes_what_the_side_column_leaves() {
+        // 1200 = 36 + main + 48 + 300 + 36.
+        assert_eq!(main_column_w(1200.0), 780.0);
+        assert_eq!(main_column_w(SIDE_COLUMN_MIN_W), SIDE_COLUMN_MIN_W - 420.0);
+        assert_eq!(main_column_w(100.0), 0.0);
+    }
 
     #[test]
     fn alternative_titles_skip_the_shown_one() {

@@ -99,7 +99,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## LIST: anime list page (status pages)
 
-- LIST-01 [CORE] [partial] Status views via sidebar children with counts; rewatching entries appear under Watching; "all" list view. Audit: no "all" list view; the page always shows one status group.
+- LIST-01 [CORE] [done] Status views via sidebar children with counts; rewatching entries appear under Watching; "all" list view. The "All" tab (sidebar, header tabs, Ctrl+Tab, palette) lists every entry grouped by list status unless another grouping is picked (#214).
 - LIST-02 [CORE] [done] Table view: columns Title, Progress, Duration, Rewatches, Score, Average, Type, Season, Started, Completed, Last updated, Notes; header show/hide, reorder, resize, persisted; Reset to defaults (v1 header menu; Qt code-only); status icon column (v1).
 - LIST-03 [CORE] [done] Sorting: header click, Sort menu (Title, Progress, Duration, Rewatches, Score, Average, Type, Season, Started, Completed, Last updated, Notes, Popularity), per-column default direction, persisted; v1 secondary sort. Part of the shared query model (#107) and toolbar (#111); group-by (status, type, season, year, airing) on every collection.
 - LIST-04 [CORE] [done] Cards view (Qt-only): poster grid, progress overlay, summary "Type · N eps · Season · Score", genres/studios lines, 5-line synopsis; View menu List/Cards persisted. The shared card (#109) shows poster, status, progress and "Type · score"; episodes, season, genres, studios and the synopsis are in the hover preview (#110).

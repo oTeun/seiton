@@ -47,7 +47,7 @@ use super::anime_item::{Collection, ItemScope};
 use super::cards::{CardSpec, Foot, next_episode_day};
 use super::empty_state;
 use super::list_actions::{BatchInput, MenuSub};
-use crate::nav::Page;
+use crate::nav::{ListTab, Page};
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
 
@@ -896,7 +896,7 @@ impl Shell {
         let page = self.state.read(cx).page();
         let (view, group_by) = {
             let v = self.pages.views.get(c);
-            (v.view, v.group_by)
+            (v.view, effective_group_by(c, page, v.group_by))
         };
         let shown = self.shown_items(c, page, group_by, cx);
         let (items, groups) = (shown.items.clone(), &shown.groups);
@@ -1068,7 +1068,7 @@ impl Shell {
         }
         let page = self.state.read(cx).page();
         let title: SharedString = match page {
-            Page::AnimeList(g) => g.name().into(),
+            Page::AnimeList(tab) => tab.name().into(),
             p => p.title().into(),
         };
         let (shown, _) = self.collection_counts(c);
@@ -1701,9 +1701,48 @@ pub(crate) fn set_query_season(query: &mut AnimeQuery, season: seiton_core::Seas
     query.season = season.name;
 }
 
+/// The grouping a collection page shows (LIST-01): the Anime List's All tab groups by list
+/// status unless another grouping is picked, and a status tab never does (it holds one).
+pub(crate) fn effective_group_by(
+    c: Collection,
+    page: Page,
+    stored: Option<GroupBy>,
+) -> Option<GroupBy> {
+    match (c, page, stored) {
+        (Collection::List, Page::AnimeList(ListTab::All), None) => Some(GroupBy::ListStatus),
+        (Collection::List, Page::AnimeList(ListTab::Group(_)), Some(GroupBy::ListStatus)) => None,
+        _ => stored,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_all_tab_groups_by_status_and_status_tabs_never_do() {
+        use crate::nav::ListGroup;
+        let all = Page::AnimeList(ListTab::All);
+        let paused = Page::AnimeList(ListGroup::Paused.into());
+        let c = Collection::List;
+        assert_eq!(effective_group_by(c, all, None), Some(GroupBy::ListStatus));
+        assert_eq!(
+            effective_group_by(c, all, Some(GroupBy::Type)),
+            Some(GroupBy::Type)
+        );
+        assert_eq!(
+            effective_group_by(c, paused, Some(GroupBy::ListStatus)),
+            None
+        );
+        assert_eq!(
+            effective_group_by(c, paused, Some(GroupBy::Type)),
+            Some(GroupBy::Type)
+        );
+        assert_eq!(
+            effective_group_by(Collection::Search, Page::Search, None),
+            None
+        );
+    }
     use seiton_core::SeasonName;
 
     fn layout(view: ViewMode, per_line: usize, top_scrolls: bool) -> Layout {

@@ -23,7 +23,8 @@ use seiton_ui::tabs::{segment_icon, segment_track};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use super::{PAGE_X, caps, modes};
+use super::{PAGE_X, caps, effective_group_by, modes};
+use crate::nav::{ListTab, Page};
 use crate::pages::anime_item::Collection;
 use crate::shell::Shell;
 
@@ -925,7 +926,10 @@ impl Shell {
 
     /// Group-by (SEAS-03), on every collection.
     fn group_select(&mut self, c: Collection, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let current = self.pages.views.get(c).group_by;
+        let page = self.state.read(cx).page();
+        // LIST-01: the All tab is always grouped, by list status unless another is picked.
+        let all_tab = c == Collection::List && page == Page::AnimeList(ListTab::All);
+        let current = effective_group_by(c, page, self.pages.views.get(c).group_by);
         let key = "c-group";
         let open = self.select_open == Some(key);
         div()
@@ -953,17 +957,19 @@ impl Shell {
                 let mut card = popover_card(theme)
                     .w(px(170.0))
                     .child(menu_heading(theme, "Group by"))
-                    .child(
-                        select_row(theme, "None", current.is_none())
-                            .id("group-none")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_open = None;
-                                this.set_group_by(c, None, cx);
-                            })),
-                    );
+                    .when(!all_tab, |el| {
+                        el.child(
+                            select_row(theme, "None", current.is_none())
+                                .id("group-none")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_open = None;
+                                    this.set_group_by(c, None, cx);
+                                })),
+                        )
+                    });
                 for g in GroupBy::ALL {
-                    // The list's tabs already split it by status.
-                    if c == Collection::List && g == GroupBy::ListStatus {
+                    // A status tab of the list holds one status only.
+                    if c == Collection::List && !all_tab && g == GroupBy::ListStatus {
                         continue;
                     }
                     card = card.child(

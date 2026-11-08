@@ -8,7 +8,6 @@ use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use seiton_core::ListGroup;
 use seiton_sync::Connectivity;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::page::page_header;
@@ -18,15 +17,23 @@ use seiton_ui::theme::{Theme, layout};
 use super::anime_item::Collection;
 use super::collection::{Item, Shown, evaluate, fallback_sort};
 use super::empty_state;
-use crate::nav::Page;
+use crate::nav::{ListTab, Page};
 use crate::shell::Shell;
 use crate::state::AppState;
 
 /// The tab the page shows.
-fn current_group(state: &AppState) -> ListGroup {
+fn current_tab(state: &AppState) -> ListTab {
     match state.page() {
-        Page::AnimeList(g) => g,
-        _ => ListGroup::Watching,
+        Page::AnimeList(tab) => tab,
+        _ => ListTab::All,
+    }
+}
+
+/// The header title of a tab: "All anime" reads better than "All" on its own.
+fn tab_title(tab: ListTab) -> &'static str {
+    match tab {
+        ListTab::All => "All anime",
+        ListTab::Group(g) => g.name(),
     }
 }
 
@@ -49,8 +56,10 @@ impl Shell {
     pub(crate) fn list_items(&mut self, cx: &mut Context<Self>) -> Shown {
         let query = self.collection_query(Collection::List, cx);
         let state = self.state.read(cx);
-        let group = current_group(state);
-        let rows: Vec<Item> = state.rows_in(group).cloned().map(Item::Listed).collect();
+        let rows: Vec<Item> = match current_tab(state).group() {
+            Some(group) => state.rows_in(group).cloned().map(Item::Listed).collect(),
+            None => state.rows.iter().cloned().map(Item::Listed).collect(),
+        };
         let total = rows.len();
         let mut items = evaluate(state, &query, fallback_sort(Collection::List), rows);
         if state.settings.library.float_available && state.library.is_some() {
@@ -72,16 +81,11 @@ impl Shell {
         if total > 0 {
             return None;
         }
-        let group = current_group(self.state.read(cx));
-        Some(
-            empty_state(
-                theme,
-                Icon::List,
-                &format!("Nothing in {}", group.name()),
-                "",
-            )
-            .into_any_element(),
-        )
+        let title = match current_tab(self.state.read(cx)) {
+            ListTab::All => "Your list is empty".to_string(),
+            ListTab::Group(g) => format!("Nothing in {}", g.name()),
+        };
+        Some(empty_state(theme, Icon::List, &title, "").into_any_element())
     }
 
     /// Title, entry count and sync state; the status tabs only while the sidebar does not
@@ -93,7 +97,7 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let group = current_group(self.state.read(cx));
+        let tab = current_tab(self.state.read(cx));
         let (counts, sync) = {
             let state = self.state.read(cx);
             (
@@ -106,10 +110,10 @@ impl Shell {
                 },
             )
         };
-        let n = counts[group as usize];
+        let n = tab.count(&counts);
         let sync = Self::sync_status(theme, sync, cx);
         let header = page_header(if self.sidebar_shows_statuses(window, cx) {
-            group.name()
+            tab_title(tab)
         } else {
             "Anime list"
         })
@@ -121,23 +125,23 @@ impl Shell {
             return header.eyebrow("Anime list").into_any_element();
         }
         let mut tabs = underline_bar(theme, "list-tabs");
-        for (ix, g) in ListGroup::ALL.into_iter().enumerate() {
+        for (ix, t) in ListTab::ALL.into_iter().enumerate() {
             tabs = tabs.child(
                 underline_tab(
                     theme,
                     "list-tabs",
                     ix,
-                    g.name(),
-                    Some(counts[g as usize]),
-                    g == group,
+                    t.name(),
+                    Some(t.count(&counts)),
+                    t == tab,
                 )
                 .id(ElementId::from(SharedString::from(format!(
                     "list-tab-{}",
-                    g.name()
+                    t.name()
                 ))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.state
-                        .update(cx, |s, cx| s.navigate(Page::AnimeList(g), cx));
+                        .update(cx, |s, cx| s.navigate(Page::AnimeList(t), cx));
                 })),
             );
         }

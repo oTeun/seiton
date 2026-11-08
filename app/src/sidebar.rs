@@ -12,21 +12,22 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use crate::nav::{ListGroup, Page};
+use crate::nav::{ListGroup, ListTab, Page};
 use crate::shell::Shell;
 
 const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 2.0;
 
-/// The row a page's selection sits on, counting Home as 0 and the status children as rows
-/// 2..=6 (the Anime List header between them never holds the selection). `None`: the page
-/// has no row, or (Settings) sits below the flexible gap where the slide can't reach.
+/// The row a page's selection sits on, counting Home as 0 and the list children (All, then
+/// each status) as rows 2..=7 (the Anime List header between them never holds the
+/// selection). `None`: the page has no row, or (Settings) sits below the flexible gap where
+/// the slide can't reach.
 fn sel_row(page: Page) -> Option<f32> {
-    let n = ListGroup::ALL.len() as f32;
+    let n = ListTab::ALL.len() as f32;
     Some(match page {
         Page::Home => 0.0,
         Page::NowPlaying => 1.0,
-        Page::AnimeList(g) => 2.0 + g as usize as f32,
+        Page::AnimeList(tab) => 2.0 + tab.index() as f32,
         Page::Schedule => 2.0 + n,
         Page::Search => 3.0 + n,
         Page::Seasons => 4.0 + n,
@@ -42,7 +43,7 @@ fn sel_row(page: Page) -> Option<f32> {
 /// `list_h` tall, so the slide follows the block as it opens or closes.
 fn sel_y(row: f32, list_h: f32) -> f32 {
     let step = ROW_HEIGHT + ROW_GAP;
-    let n = ListGroup::ALL.len() as f32;
+    let n = ListTab::ALL.len() as f32;
     let at = |k: f32| {
         if k < 2.0 {
             k * step
@@ -103,7 +104,7 @@ fn record_top(slot: impl Fn(f32) + 'static) -> impl gpui::IntoElement {
 }
 
 /// Full height of the expanded status-children block.
-pub const LIST_CHILDREN_HEIGHT: f32 = ListGroup::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
+pub const LIST_CHILDREN_HEIGHT: f32 = ListTab::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
 
 /// The accent tick on the selected row: "where you are" is accent, like progress.
 pub(crate) fn sel_tick(theme: &Theme, row_height: f32) -> Div {
@@ -271,24 +272,17 @@ impl Shell {
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         };
 
-        let list_children = ListGroup::ALL.map(|group| {
-            let target = Page::AnimeList(group);
+        let list_children = ListTab::ALL.map(|tab| {
+            let target = Page::AnimeList(tab);
             measured(
-                nav_row(
-                    &theme,
-                    group.name(),
-                    None,
-                    group.name(),
-                    page == target,
-                    slide,
-                ),
+                nav_row(&theme, tab.name(), None, tab.name(), page == target, slide),
                 target,
             )
             .child({
                 // A count that changed flashes the accent (MOTION.md 4.7).
-                let n = counts[group as usize];
+                let n = tab.count(&counts);
                 let flash = seiton_ui::eased::flash_amount(
-                    ElementId::NamedInteger("count-flash".into(), group as u64),
+                    ElementId::NamedInteger("count-flash".into(), tab.index() as u64),
                     &n,
                     window,
                 );
@@ -325,7 +319,7 @@ impl Shell {
                 if matches!(s.page(), Page::AnimeList(_)) {
                     s.toggle_list_expanded(cx);
                 } else {
-                    s.navigate(Page::AnimeList(ListGroup::Watching), cx);
+                    s.navigate(Page::AnimeList(ListGroup::Watching.into()), cx);
                 }
             })
         }));
@@ -475,7 +469,7 @@ impl Shell {
         let in_list = matches!(page, Page::AnimeList(_));
         let list_target = match page {
             Page::AnimeList(g) => Page::AnimeList(g),
-            _ => Page::AnimeList(ListGroup::Watching),
+            _ => Page::AnimeList(ListGroup::Watching.into()),
         };
         div()
             .w(px(layout::RAIL_WIDTH))
@@ -598,8 +592,11 @@ mod tests {
     fn selection_rows_follow_the_status_block() {
         let step = ROW_HEIGHT + ROW_GAP;
         assert_eq!(sel_y(sel_row(Page::Home).unwrap(), 0.0), 0.0);
-        let watching = sel_row(Page::AnimeList(ListGroup::Watching)).unwrap();
-        assert_eq!(sel_y(watching, LIST_CHILDREN_HEIGHT), 3.0 * step);
+        // The status block: All, then Watching.
+        let all = sel_row(Page::AnimeList(ListTab::All)).unwrap();
+        assert_eq!(sel_y(all, LIST_CHILDREN_HEIGHT), 3.0 * step);
+        let watching = sel_row(Page::AnimeList(ListGroup::Watching.into())).unwrap();
+        assert_eq!(sel_y(watching, LIST_CHILDREN_HEIGHT), 4.0 * step);
         let schedule = sel_row(Page::Schedule).unwrap();
         // Closed block: Schedule sits right under the Anime List header.
         assert_eq!(sel_y(schedule, 0.0), 3.0 * step + ROW_GAP);

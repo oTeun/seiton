@@ -322,7 +322,7 @@ impl AppState {
         s.refresh_log();
         // NAV-02: Anime List > Watching when non-empty.
         if s.list_counts[0] > 0 {
-            s.nav = NavHistory::new(Page::AnimeList(ListGroup::Watching));
+            s.nav = NavHistory::new(Page::AnimeList(ListGroup::Watching.into()));
         }
         s
     }

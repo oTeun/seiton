@@ -758,6 +758,9 @@ pub struct Session {
     /// Card size per collection (MOTION.md G2): 0 small, 1 medium (missing), 2 large.
     #[serde(default)]
     pub card_sizes: std::collections::BTreeMap<String, u8>,
+    /// Modification time (Unix seconds) of the newest crash log already announced (#191).
+    #[serde(default)]
+    pub crash_seen: u64,
 }
 
 /// TOR-05: Torrents page state. Column ids are owned by the app.

@@ -126,6 +126,17 @@ jobs:
       - run: cargo build --release -p seiton
         env:
           SEITON_ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
+          # #191: line tables in a separate symbol file (kept as a workflow artifact, never
+          # shipped) so a crash.log backtrace can be symbolized; MSVC puts it in seiton.pdb, the exe only names it.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: "false"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          # Not "seiton-<version>-*": the publish job would attach it to the release.
+          name: symbols-seiton-${{ env.VERSION }}-windows-x64
+          path: target/release/seiton.pdb
+          if-no-files-found: error
 
       - name: Stage files
         shell: pwsh
@@ -284,6 +295,19 @@ jobs:
       - run: cargo build --release -p seiton
         env:
           SEITON_ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
+          # #191: line tables in a separate symbol file (kept as a workflow artifact, never
+          # shipped) so a crash.log backtrace can be symbolized; the shipped binary is stripped.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: "false"
+      - name: Split debug symbols
+        run: |
+          objcopy --only-keep-debug target/release/seiton seiton.debug
+          objcopy --strip-all --add-gnu-debuglink=seiton.debug target/release/seiton
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symbols-seiton-${{ env.VERSION }}-linux-x86_64
+          path: seiton.debug
+          if-no-files-found: error
       - name: Size budget
         run: |
           size=$(stat -c %s target/release/seiton)
@@ -329,6 +353,22 @@ jobs:
       - run: cargo build --release -p seiton
         env:
           SEITON_ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
+          # #191: line tables in a separate symbol file (kept as a workflow artifact, never
+          # shipped) so a crash.log backtrace can be symbolized; the shipped binary is stripped.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: "false"
+      # The debug info stays in the object files until dsymutil collects it; the package
+      # script signs the app after this strip.
+      - name: Split debug symbols
+        run: |
+          dsymutil target/release/seiton -o seiton.dSYM
+          strip target/release/seiton
+          ditto -c -k --keepParent seiton.dSYM seiton.dSYM.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symbols-seiton-${{ env.VERSION }}-macos
+          path: seiton.dSYM.zip
+          if-no-files-found: error
       - name: Size budget
         run: |
           size=$(stat -f %z target/release/seiton)

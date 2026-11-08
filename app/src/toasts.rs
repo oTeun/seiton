@@ -57,6 +57,16 @@ impl Shell {
                             })),
                     )
                 })
+                .when_some(t.action.clone(), |el, action| {
+                    el.child(
+                        btn_ghost(&theme, action.label)
+                            .id(ElementId::NamedInteger("toast-action".into(), id))
+                            .py(px(3.0))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.open_with_system(&action.path);
+                            })),
+                    )
+                })
                 .child(
                     icon_button(&theme, Icon::Close, true)
                         .id(ElementId::NamedInteger("toast-close".into(), id))

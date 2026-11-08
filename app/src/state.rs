@@ -91,6 +91,15 @@ pub struct Toast {
     /// When the toast (re)started its countdown; hovering it holds the countdown.
     pub at: std::time::Instant,
     pub undo: Option<Undo>,
+    /// A button that opens a file or folder (the crash log, #191).
+    pub action: Option<ToastAction>,
+}
+
+/// A toast button that opens `path` with the system's default program.
+#[derive(Clone, Debug)]
+pub struct ToastAction {
+    pub label: SharedString,
+    pub path: std::path::PathBuf,
 }
 
 /// What Undo restores: each entry as it was before the edit (`None`: it was not on the list,
@@ -155,7 +164,7 @@ pub const TOASTS_MAX: usize = 3;
 
 impl Toast {
     pub fn lifetime(&self) -> f32 {
-        if self.error || self.undo.is_some() {
+        if self.error || self.undo.is_some() || self.action.is_some() {
             TOAST_LONG_SECS
         } else {
             TOAST_SECS
@@ -763,9 +772,27 @@ impl AppState {
             error,
             at: std::time::Instant::now(),
             undo,
+            action: None,
         });
         if self.toasts.len() > TOASTS_MAX {
             self.toasts.remove(0);
+        }
+    }
+
+    /// An error toast with a button that opens `path` (the crash log, #191).
+    pub fn flash_with_open(
+        &mut self,
+        text: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        path: std::path::PathBuf,
+    ) {
+        let text = text.into();
+        self.push_toast(text.clone(), true, None);
+        if let Some(t) = self.toasts.iter_mut().rev().find(|t| t.text == text) {
+            t.action = Some(ToastAction {
+                label: label.into(),
+                path,
+            });
         }
     }
 
@@ -1137,6 +1164,7 @@ mod tests {
             text: "edit".into(),
             error: false,
             at: std::time::Instant::now(),
+            action: None,
             undo: Some(Undo {
                 kind: UndoKind::Batch,
                 before: ids.iter().map(|&a| (AnimeId(a), None)).collect(),

@@ -1071,6 +1071,9 @@ impl AppState {
         self.services
             .sync
             .set_config(crate::services::sync_config(&self.settings));
+        self.services
+            .images
+            .set_ttl(self.settings.cache.images_secs);
         self.services.torrents.set_config(self.torrent_config());
     }
 }

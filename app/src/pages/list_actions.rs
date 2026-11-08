@@ -184,7 +184,6 @@ impl AppState {
 }
 
 impl Shell {
-    /// The selected entries among those shown, or the single selected entry of the page (#98).
     /// MEDIA-03: remove the listed ones among `ids` (Del, the batch menu). Ten or fewer go at
     /// once with Undo; more ask first, listing the titles (UX.md 4.2).
     pub(crate) fn remove_entries(&mut self, ids: Vec<AnimeId>, cx: &mut Context<Self>) {
@@ -200,6 +199,7 @@ impl Shell {
         }
     }
 
+    /// The selected entries among those shown, or the single selected entry of the page (#98).
     pub(crate) fn selected_ids(&self, cx: &Context<Self>) -> Vec<AnimeId> {
         let ids = self
             .current_collection(cx)

@@ -855,7 +855,7 @@ impl AppState {
     }
 
     /// The display title of `id` for messages.
-    fn display_title(&self, id: AnimeId) -> String {
+    pub(crate) fn display_title(&self, id: AnimeId) -> String {
         self.row(id).map_or_else(
             || {
                 self.anime(id)

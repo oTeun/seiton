@@ -121,7 +121,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## MEDIA: anime context menu and anime page
 
-- MEDIA-01 [CORE] [partial] Context menu core: Details (Enter), Search (fills search box), Refresh (search context), Open on AniList (adult flag honoured), Open folder, Play submenu, Copy. Audit: no "Search" (fill the search box) or "Refresh" entry in the menu; F5 refreshes on the anime page.
+- MEDIA-01 [CORE] [done] Context menu core: Details (Enter), Search, Refresh, Open on AniList (adult flag honoured), Open folder, Play submenu, Copy. Search opens the Search page with the title and searches AniList; Refresh refetches the anime from AniList (a toast reports the result away from the anime page), like F5 on the anime page (#215).
 - MEDIA-02 [CORE] [done] Add to list submenu (Watching, Planning; change the status after adding) for not-in-list anime; list-status change for entries.
 - MEDIA-03 [CORE] [partial] Edit... (single) opens the anime page; Remove... with confirmation listing titles. Audit: Remove handles one entry, not a multi-selection (#95).
 - MEDIA-04 [CORE] [done] Set as now playing... (manual match of unidentified playing media; adds detected title as user synonym) — see MATCH-11.

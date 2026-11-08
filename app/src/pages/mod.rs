@@ -653,10 +653,31 @@ impl Shell {
                 .child(label)
         };
 
-        let mut card = popover_card(&theme).w(px(220.0)).child(
-            item("details", Some(Icon::Info), "Details".into())
-                .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
-        );
+        let mut card = popover_card(&theme)
+            .w(px(220.0))
+            .child(
+                item("details", Some(Icon::Info), "Details".into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
+            )
+            // MEDIA-01: search AniList for the title; refetch the anime from AniList.
+            .child(
+                item("search", Some(Icon::Search), "Search".into()).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.menu = None;
+                        let title = this.state.read(cx).display_title(id);
+                        this.search_for(title, false, window, cx);
+                    },
+                )),
+            )
+            .child(
+                item("refresh", Some(Icon::Sync), "Refresh".into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.menu = None;
+                        this.refresh_anime(id, cx);
+                        cx.notify();
+                    },
+                )),
+            );
         // Primary (N7): open, play, mark the next episode.
         if in_list {
             // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).

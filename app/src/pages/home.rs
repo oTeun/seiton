@@ -1,7 +1,8 @@
 //! Home dashboard (NAV-10, NP-11): a greeting with the sync state, an "Up next" hero for the
-//! Watching entry changed last, Continue watching as one scrolling shelf, and recently completed.
+//! Watching entry changed last, Continue watching as one scrolling shelf, then compact rows for
+//! what airs soon (from the cached schedule), recently started and recently completed.
 //! A new install sees the first-run steps here instead (SHELL-03, #155). Renders offline from
-//! the store. Airing times live on the Schedule page.
+//! the store.
 
 use seiton_ui::typography::ui_size;
 use std::cmp::Reverse;
@@ -14,7 +15,8 @@ use gpui::{
     prelude::FluentBuilder as _, px, relative,
 };
 use seiton_core::format::format_relative_time;
-use seiton_core::{Anime, AnimeId, ListGroup, ListStatus};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, ListStatus};
+use seiton_store::AiringRow;
 use seiton_sync::AuthState;
 use seiton_ui::button::icon_button;
 use seiton_ui::dialog::text_tooltip;
@@ -55,13 +57,68 @@ struct Watch {
 /// How many lines Now Playing's idle queue shows.
 const IDLE_QUEUE_LEN: usize = 6;
 
-/// One recently completed show.
-struct Done {
+/// Airing soon and Recently started keep this many rows (NP-11).
+const LINES_LIMIT: usize = 8;
+/// Airing soon looks this far ahead.
+const AIRING_AHEAD_SECS: i64 = 7 * 86_400;
+/// Recently started looks this far back.
+const STARTED_WITHIN_DAYS: i64 = 30;
+
+/// One compact row of Airing soon, Recently started or Recently completed.
+struct Line {
     id: AnimeId,
-    /// "Finished 2 Oct 2026", or "Completed" when the date is unknown.
-    when: SharedString,
-    score: SharedString,
-    scored: bool,
+    /// Under the title: "Finished 2 Oct 2026", "Episode 5 · in 3h 20m", "Started 1 Nov 2026".
+    sub: SharedString,
+    /// After the title: the score, or nothing.
+    trailing: SharedString,
+    /// The trailing text reads as a value (a score) rather than a placeholder.
+    bright: bool,
+}
+
+/// Airing soon (NP-11, AIR-*): the next episode of each `listed` anime airing within the
+/// next week, soonest first. `airing` is the cached schedule, in any order.
+fn airing_soon(
+    airing: &[AiringRow],
+    listed: impl Fn(AnimeId) -> bool,
+    now: i64,
+) -> Vec<&AiringRow> {
+    let mut next: Vec<&AiringRow> = Vec::new();
+    let mut soon: Vec<&AiringRow> = airing
+        .iter()
+        .filter(|a| a.airing_at >= now && a.airing_at < now + AIRING_AHEAD_SECS)
+        .filter(|a| listed(a.anime_id))
+        .collect();
+    soon.sort_by_key(|a| a.airing_at);
+    for a in soon {
+        if !next.iter().any(|n| n.anime_id == a.anime_id) {
+            next.push(a);
+        }
+        if next.len() == LINES_LIMIT {
+            break;
+        }
+    }
+    next
+}
+
+/// Recently started (NP-11): entries whose start date is within the last month, newest
+/// first. Planning entries have not started.
+fn recently_started(rows: &[Arc<Row>], today: &FuzzyDate) -> Vec<Arc<Row>> {
+    let mut started: Vec<(i64, Arc<Row>)> = rows
+        .iter()
+        .filter(|r| r.entry.status.group() != ListGroup::Planning)
+        .filter_map(|r| {
+            let ago = today.days_since(&r.entry.started_at)?;
+            (0..=STARTED_WITHIN_DAYS)
+                .contains(&ago)
+                .then(|| (ago, r.clone()))
+        })
+        .collect();
+    started.sort_by_key(|(ago, r)| (*ago, Reverse(r.entry.updated_at)));
+    started
+        .into_iter()
+        .take(LINES_LIMIT)
+        .map(|(_, r)| r)
+        .collect()
 }
 
 /// The shelf's glide key.
@@ -91,7 +148,13 @@ impl Watch {
 
 impl Shell {
     pub(crate) fn load_home(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, _| s.posters.forget_missing());
+        self.state.update(cx, |s, _| {
+            s.posters.forget_missing();
+            // Airing soon reads the cached schedule (NP-11).
+            s.reload_airing();
+        });
+        // Fetches only when the cached schedule is stale and Seiton is online.
+        self.refresh_schedule(false, cx);
     }
 
     /// Home draws its own greeting instead of the shared title row.
@@ -145,25 +208,57 @@ impl Shell {
             .cloned()
             .collect();
         finished.sort_by_key(|r| Reverse(r.entry.updated_at));
-        let finished: Vec<Done> = finished
+        let score_line = |r: &Row, sub: String| Line {
+            id: r.anime.id,
+            sub: sub.into(),
+            trailing: state
+                .score_format()
+                .format_or(r.entry.score, "Unscored")
+                .into(),
+            bright: r.entry.score > 0,
+        };
+        let finished: Vec<Line> = finished
             .iter()
             .take(DONE_LIMIT)
             .map(|r| {
                 let date = r.entry.completed_at.display("");
-                Done {
-                    id: r.anime.id,
-                    when: if date.is_empty() {
-                        "Completed".into()
-                    } else {
-                        format!("Finished {date}").into()
-                    },
-                    score: state
-                        .score_format()
-                        .format_or(r.entry.score, "Unscored")
-                        .into(),
-                    scored: r.entry.score > 0,
-                }
+                let sub = if date.is_empty() {
+                    "Completed".to_string()
+                } else {
+                    format!("Finished {date}")
+                };
+                score_line(r, sub)
             })
+            .collect();
+        // NP-11: what airs in the next week, from the cached schedule (AIR-*).
+        let airing: Vec<Line> = airing_soon(
+            &state.airing,
+            |id| {
+                state.row(id).is_some_and(|r| {
+                    matches!(
+                        r.entry.status.group(),
+                        ListGroup::Watching | ListGroup::Planning
+                    )
+                })
+            },
+            now,
+        )
+        .into_iter()
+        .map(|a| Line {
+            id: a.anime_id,
+            sub: format!(
+                "Episode {} \u{b7} {}",
+                a.episode,
+                super::schedule::relative_airing(a.airing_at, now)
+            )
+            .into(),
+            trailing: SharedString::default(),
+            bright: false,
+        })
+        .collect();
+        let started: Vec<Line> = recently_started(&state.rows, &AppState::today())
+            .iter()
+            .map(|r| score_line(r, format!("Started {}", r.entry.started_at.display(""))))
             .collect();
         let watching_count = state.list_counts[0];
 
@@ -185,8 +280,33 @@ impl Shell {
         if watching.len() > 1 {
             body = body.child(self.continue_watching(theme, &watching[1..], watching_count, cx));
         }
+        if !airing.is_empty() {
+            let link = text_link(theme, "home-schedule", "Schedule".to_string()).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.state
+                        .update(cx, |s, cx| s.navigate(Page::Schedule, cx));
+                }),
+            );
+            body = body.child(self.line_section(theme, "Airing soon", link, &airing, cx));
+        }
+        if !started.is_empty() {
+            let link = text_link(theme, "home-watching", "Watching list".to_string()).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |s, cx| {
+                        s.navigate(Page::AnimeList(ListGroup::Watching), cx)
+                    });
+                }),
+            );
+            body = body.child(self.line_section(theme, "Recently started", link, &started, cx));
+        }
         if !finished.is_empty() {
-            body = body.child(self.recently_completed(theme, &finished, cx));
+            let link = text_link(theme, "home-all-completed", "Completed list".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |s, cx| {
+                        s.navigate(Page::AnimeList(ListGroup::Completed), cx)
+                    });
+                }));
+            body = body.child(self.line_section(theme, "Recently completed", link, &finished, cx));
         }
         body
     }
@@ -708,21 +828,25 @@ impl Shell {
         self.anime_card_item(theme, &anime, &spec, ItemScope::Plain, cx)
     }
 
-    /// Recently completed: compact rows in columns, with the score as plain text.
-    fn recently_completed(&mut self, theme: &Theme, done: &[Done], cx: &mut Context<Self>) -> Div {
-        let link = text_link(theme, "home-all-completed", "Completed list".to_string()).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    s.navigate(Page::AnimeList(ListGroup::Completed), cx)
-                });
-            }),
-        );
-        let rows: Vec<AnyElement> = done.iter().map(|d| self.done_row(theme, d, cx)).collect();
+    /// A section of compact rows in columns (Airing soon, Recently started, Recently
+    /// completed), with `link` to the full page.
+    fn line_section(
+        &mut self,
+        theme: &Theme,
+        title: &str,
+        link: gpui::Stateful<Div>,
+        lines: &[Line],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let rows: Vec<AnyElement> = lines
+            .iter()
+            .map(|d| self.line_row(theme, title, d, cx))
+            .collect();
         div()
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(section_head(theme, "Recently completed", Some(link)))
+            .child(section_head(theme, title, Some(link)))
             .child(
                 div()
                     .flex()
@@ -734,35 +858,46 @@ impl Shell {
             )
     }
 
-    /// A Recently completed row (#109): the shared row with the finish date below the
-    /// title and the score after it.
-    fn done_row(&mut self, theme: &Theme, d: &Done, cx: &mut Context<Self>) -> AnyElement {
+    /// A compact Home row (#109): the shared row with `d.sub` below the title and
+    /// `d.trailing` after it. `section` keeps the element ids apart between sections.
+    fn line_row(
+        &mut self,
+        theme: &Theme,
+        section: &str,
+        d: &Line,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = d.id;
         let Some(anime) = self.state.read(cx).row(id).map(|r| r.anime.clone()) else {
             return div().into_any_element();
         };
-        let m = self.row_model(&anime, "home-done", ItemScope::Plain, (6.0, 6.0), cx);
+        let key = match section {
+            "Airing soon" => "home-airing",
+            "Recently started" => "home-started",
+            _ => "home-done",
+        };
+        let m = self.row_model(&anime, key, ItemScope::Plain, (6.0, 6.0), cx);
         let slots = RowSlots {
             check: None,
             subline: Some(
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
-                    .child(d.when.clone())
+                    .child(d.sub.clone())
                     .into_any_element(),
             ),
-            trailing: Some(
+            trailing: (!d.trailing.is_empty()).then(|| {
                 div()
                     .flex_none()
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(if d.scored {
+                    .text_color(if d.bright {
                         theme.text_muted
                     } else {
                         theme.text_faint
                     })
-                    .child(d.score.clone())
-                    .into_any_element(),
-            ),
+                    .child(d.trailing.clone())
+                    .into_any_element()
+            }),
             cells: Vec::new(),
             preview: Some(self.preview_fn(id, cx)),
             title_tip: None,
@@ -1282,4 +1417,40 @@ fn empty_shelf(theme: &Theme) -> Div {
                         .border_color(theme.border_strong)
                 })),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: u32, episode: u32, airing_at: i64) -> AiringRow {
+        AiringRow {
+            anime_id: AnimeId(id),
+            episode,
+            airing_at,
+        }
+    }
+
+    #[test]
+    fn airing_soon_keeps_the_next_episode_of_listed_anime_this_week() {
+        let now = 1_000_000;
+        let day = 86_400;
+        let airing = [
+            row(1, 6, now + 2 * day),
+            row(1, 5, now + 3600),
+            row(2, 3, now - 60),      // already aired
+            row(3, 1, now + 8 * day), // beyond the week
+            row(4, 9, now + day),     // not on the list
+            row(5, 2, now + 2 * 3600),
+        ];
+        let listed = |id: AnimeId| id != AnimeId(4);
+        let soon: Vec<(u32, u32)> = airing_soon(&airing, listed, now)
+            .iter()
+            .map(|a| (a.anime_id.0, a.episode))
+            .collect();
+        assert_eq!(soon, [(1, 5), (5, 2)]);
+
+        let many: Vec<AiringRow> = (0..20).map(|i| row(i, 1, now + i64::from(i) + 1)).collect();
+        assert_eq!(airing_soon(&many, |_| true, now).len(), LINES_LIMIT);
+    }
 }

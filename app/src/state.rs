@@ -477,7 +477,7 @@ impl AppState {
     }
 
     /// [`Self::save_entry`] with an Undo toast saying `text` (UX.md 4.2).
-    fn save_undoable(
+    pub(crate) fn save_undoable(
         &mut self,
         id: AnimeId,
         e: ListEntry,
@@ -855,7 +855,7 @@ impl AppState {
     }
 
     /// The display title of `id` for messages.
-    fn display_title(&self, id: AnimeId) -> String {
+    pub(crate) fn display_title(&self, id: AnimeId) -> String {
         self.row(id).map_or_else(
             || {
                 self.anime(id)

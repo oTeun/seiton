@@ -109,6 +109,7 @@ fn action_glyph(name: &str) -> Icon {
         "IncrementEpisode" => Icon::Plus,
         "DecrementEpisode" => Icon::Minus,
         "RemoveSelected" => Icon::Trash,
+        "OpenFolder" => Icon::Folder,
         "OpenDetails" => Icon::Info,
         "Quit" => Icon::Close,
         "OpenHelp" => Icon::Info,

@@ -37,6 +37,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Undo Last Episode", DecrementEpisode),
             MenuItem::separator(),
             MenuItem::action("Details", OpenDetails),
+            MenuItem::action("Open Folder", OpenFolder),
             MenuItem::action("Remove from List", RemoveSelected),
         ]),
         Menu::new("View").items([MenuItem::action("Toggle Sidebar", ToggleSidebar)]),

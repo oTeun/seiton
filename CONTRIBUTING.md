@@ -26,9 +26,21 @@ through a pull request. Releases are cut by hand (see "Releases" below).
 ## Releases
 
 Nothing is released automatically. To release, run **Actions > Release > Run workflow** on
-branch `main` with a version, for example `0.2.0`.
+branch `main` with a version, for example `0.2.0`, or from a terminal:
 
-The workflow refuses a version that is not `major.minor.patch` or that is already released. It
+```sh
+gh workflow run release.yml --ref main -f version=0.2.0
+# test release: a GitHub pre-release, never offered by the update check
+gh workflow run release.yml --ref main -f version=1.0.0-rc.1 -f prerelease=true
+```
+
+Tick **prerelease** for a test run. The release is then published as a GitHub pre-release and
+not marked latest; Seiton's update check reads `/releases/latest`, which skips pre-releases, so
+users are not offered it. A version with a suffix (`1.0.0-rc.1`) must be a pre-release. Delete
+a test release afterwards with `gh release delete <tag> --cleanup-tag`.
+
+The workflow refuses a version that is not `major.minor.patch` (plus an optional `-suffix`) or
+that is already released. It
 runs entirely on GitHub-hosted runners, from a clean checkout. On `windows-2025` it runs fmt,
 clippy and the tests and builds the installer and the portable zip. It also builds the Linux
 packages (`ubuntu-22.04`: AppImage, `.deb` and tarball, x86_64) and the macOS `.dmg` (`macos-14`,

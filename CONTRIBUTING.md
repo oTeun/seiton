@@ -67,6 +67,21 @@ macOS asks for confirmation (right click > Open) the first time.
 Between releases nothing compiles the app automatically, so a broken `main` shows up at the
 next release (or the next manual CI run), not at merge time.
 
+### Crash reports and symbols
+
+A panic in any build appends a report to `crash.log` in the data folder (`app/src/crash.rs`):
+the message with its `file:line`, the thread, the OS, a backtrace and an *anchor* (the runtime
+address of `crash::install`). The next start shows "Seiton closed unexpectedly last time" with
+Open crash log. Nothing is uploaded.
+
+Release binaries ship without symbols, so the backtrace is raw addresses. Each release run
+keeps the symbols as workflow artifacts (**Actions > the release run > Artifacts**,
+`symbols-seiton-<version>-*`: `seiton.pdb`, `seiton.debug`, `seiton.dSYM.zip`); they are not
+attached to the release. To symbolize, subtract `anchor` from an address, add the static
+address of `crash::install` from the symbol file, and look that up (`addr2line -e seiton.debug`,
+`atos -o seiton.dSYM/...`, or WinDbg/`llvm-symbolizer` with the `.pdb`). Artifacts expire after
+90 days by default; download them for releases you support for longer.
+
 ### Code signing
 
 Unsigned installers make Windows SmartScreen warn ("Windows protected your PC"). The release

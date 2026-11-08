@@ -8,6 +8,7 @@ mod airing;
 mod app_menu;
 mod appearance;
 mod chrome;
+mod crash;
 mod date_picker;
 mod desktop;
 mod geometry;
@@ -66,12 +67,19 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // #191: before anything else can panic, so every panic leaves a report.
+    crash::install(dirs.root());
     let _log_guard = services::init_logging(&dirs);
     let settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
         tracing::warn!("settings.json unreadable, using defaults: {e}");
         seiton_store::Settings::default()
     });
-    let session = seiton_store::Session::load(&dirs.session_path()).unwrap_or_default();
+    let mut session = seiton_store::Session::load(&dirs.session_path()).unwrap_or_default();
+    // #191: a crash log newer than the last one announced means the last run crashed.
+    let crashed = crash::unseen(dirs.root(), session.crash_seen);
+    if let Some(modified) = crashed {
+        session.crash_seen = modified;
+    }
 
     startup_mark("settings loaded");
     let preparing = std::thread::spawn({
@@ -137,7 +145,18 @@ fn main() {
         })
         .detach();
 
-        let state = cx.new(|_| AppState::new(services, settings, session, list));
+        let crash_log = crash::path(dirs.root());
+        let state = cx.new(|_| {
+            let mut state = AppState::new(services, settings, session, list);
+            if crashed.is_some() {
+                state.flash_with_open(
+                    "Seiton closed unexpectedly last time.",
+                    "Open crash log",
+                    crash_log,
+                );
+            }
+            state
+        });
         startup_mark("list loaded");
         state::pump_events(&state, events, cx);
         torrents::start(&state, torrent_events, &runtime, cx);

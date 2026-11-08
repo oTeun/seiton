@@ -50,6 +50,9 @@ use crate::nav::Page;
 use crate::shell::{Confirm, ContextMenu, Shell};
 use crate::state::OrLog;
 
+/// How many titles the bulk Remove confirmation names before "and N more" (MEDIA-03).
+const REMOVE_TITLES_SHOWN: usize = 5;
+
 /// Per-page UI state that is not shared through `AppState`.
 pub struct PageState {
     pub settings: settings::SettingsForm,
@@ -843,11 +846,24 @@ impl Shell {
         let (confirm, phase) = shown?;
         let theme = Theme::of(cx).clone();
         let (title, body, action): (SharedString, SharedString, SharedString) = match &confirm {
-            Confirm::Remove { ids } => (
-                format!("Remove {} anime from your list?", ids.len()).into(),
-                "They are removed from your AniList list too. Undo brings them back.".into(),
-                "Remove".into(),
-            ),
+            Confirm::Remove { ids } => {
+                // MEDIA-03: name what goes, the first few titles and how many more.
+                let titles: Vec<String> = {
+                    let s = self.state.read(cx);
+                    ids.iter()
+                        .filter_map(|id| s.row(*id).map(|r| r.title.to_string()))
+                        .collect()
+                };
+                (
+                    format!("Remove {} anime from your list?", ids.len()).into(),
+                    format!(
+                        "{}. They are removed from your AniList list too. Undo brings them back.",
+                        seiton_core::selection::title_list(&titles, REMOVE_TITLES_SHOWN)
+                    )
+                    .into(),
+                    "Remove".into(),
+                )
+            }
             Confirm::ClearQueue => (
                 "Clear the update queue?".into(),
                 "Changes that have not been sent to AniList will be lost. Keep locally applies \

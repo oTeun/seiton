@@ -107,6 +107,20 @@ pub fn selection_summary(
     out
 }
 
+/// "A, B, C and 4 more": the first `shown` of `titles`, then how many are left out.
+pub fn title_list(titles: &[String], shown: usize) -> String {
+    let shown = shown.max(1);
+    match titles.len() {
+        0 => String::new(),
+        n if n <= shown => match titles {
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => String::new(),
+        },
+        n => format!("{} and {} more", titles[..shown].join(", "), n - shown),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::SelectionMove::*;
@@ -240,5 +254,14 @@ mod tests {
             selection_summary(2, &[(1, 80), (1, 71)], Point100),
             "2 selected · 2 episodes · avg 76"
         );
+    }
+
+    #[test]
+    fn title_list_names_the_first_few() {
+        let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(title_list(&[], 3), "");
+        assert_eq!(title_list(&t(&["A"]), 3), "A");
+        assert_eq!(title_list(&t(&["A", "B", "C"]), 3), "A, B and C");
+        assert_eq!(title_list(&t(&["A", "B", "C", "D", "E"]), 3), "A, B, C and 2 more");
     }
 }

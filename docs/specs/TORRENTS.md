@@ -1,6 +1,6 @@
 # Seiton torrents subsystem specification (feeds, filters, automatic downloads, clients)
 
-Status: implementation-ready draft v1. Owner crate: `seiton-torrent` (LATER milestone). Feature IDs covered: TOR-01..TOR-15, SET-TOR-01..03, SET-ADV-02 (torrent part), MEDIA-13, DATA-07 (torrent part), STAT-03, SHELL-04 (torrent notifications). Master index: `docs/FEATURES.md`. Architecture: `docs/ARCHITECTURE.md`. Matching port: `docs/recon/seanime_matching.md`.
+Status: implementation-ready draft v1. Owner crate: `seiton-torrent` (LATER milestone). Feature IDs covered: TOR-01..TOR-15, SET-TOR-01..03, SET-ADV-02 (torrent part), MEDIA-13, DATA-07 (torrent part), STAT-03, SHELL-04 (torrent notifications). Master index: `docs/FEATURES.md`. Architecture: `docs/ARCHITECTURE.md`. Matching port: `seiton-matching` (Seanime scanner).
 
 Source path abbreviations used throughout (paths inside the upstream repositories; clone commands in CONTRIBUTING.md, "Reference sources"):
 
@@ -1199,7 +1199,7 @@ Only fields that are set become conditions; with nothing set and *Like my other 
 
 ## 9. Torrents page UI (TOR-05)
 
-Ports `T1:ui/dlg/dlg_torrent.cpp` (+ `resource.rc` IDD_TORRENT), restyled per `docs/recon/zeron_design.md` (inset card page, hairline borders, Zeron Dark tokens, Geist 13 px body, 150 ms hover fades, thin auto-fading scrollbars, virtualized list). Sidebar item **Torrents** (icon: Solar "rss"/"download" outline, `rss_feed` in Taiga), after Library; View menu radio "Torrents"; `F5` on this page = "Check new torrents"; `Ctrl+F`/`F3` focuses the global search box whose cue text is `Search for torrents` on this page (Enter runs a feed search, 9.6).
+Ports `T1:ui/dlg/dlg_torrent.cpp` (+ `resource.rc` IDD_TORRENT), restyled per Zeron's design (inset card page, hairline borders, Zeron Dark tokens, Geist 13 px body, 150 ms hover fades, thin auto-fading scrollbars, virtualized list). Sidebar item **Torrents** (icon: Solar "rss"/"download" outline, `rss_feed` in Taiga), after Library; View menu radio "Torrents"; `F5` on this page = "Check new torrents"; `Ctrl+F`/`F3` focuses the global search box whose cue text is `Search for torrents` on this page (Enter runs a feed search, 9.6).
 
 ### 9.1 Layout
 
@@ -1263,7 +1263,7 @@ Row visuals: checkbox = `state == Selected`. Text colour: `DiscardedInactive` ->
 - After a successful download the item becomes `DiscardedNormal`, is archived, and the list refreshes (`OnFeedDownloadSuccess` -> `RefreshList`).
 - Mouse wheel over the toolbar or empty area scrolls the list.
 
-### 9.5 Context menu (`TorrentListRightClick`, `QuickFilters` in `docs/recon/menu.xml:270-285`)
+### 9.5 Context menu (`TorrentListRightClick`, `QuickFilters` in Taiga's `res/menu.xml:270-285`)
 
 Shown on right-click or the context-menu key for the selected row (first selected row only). Enable rules from `T1:ui/menu.cpp:UpdateTorrentsList`.
 
@@ -1285,7 +1285,7 @@ Seiton additions (P1/P2, listed so nothing is ambiguous): **Copy magnet link** /
 
 ### 9.6 Search (feed search) and status strings
 
-- Search box Enter on this page (or right-click "Search for more torrents", or anime-list "Search > Custom RSS feed") runs `Search(url_template, title)`: navigate to the Torrents page, put `title` in the search box, status `Searching torrents for "{title}"...`, replace `%title%` with the encoded title (6.3), fetch and examine as a normal feed (filters and archive apply). The header shows a chip `Results for "{title}"` with a close button; closing or pressing "Check new torrents" returns to the latest feed and clears the search box (Taiga `DlgMain.edit.SetText("")`). The anime-list context menu entries **Search > Custom RSS feed** (`SearchTorrents()` with the configured search URL) and **Search > Nyaa.si** (`SearchTorrents(https://nyaa.si/?page=rss&c=1_2&f=0&q=%title%)`) exist (`docs/recon/menu.xml:192-193`).
+- Search box Enter on this page (or right-click "Search for more torrents", or anime-list "Search > Custom RSS feed") runs `Search(url_template, title)`: navigate to the Torrents page, put `title` in the search box, status `Searching torrents for "{title}"...`, replace `%title%` with the encoded title (6.3), fetch and examine as a normal feed (filters and archive apply). The header shows a chip `Results for "{title}"` with a close button; closing or pressing "Check new torrents" returns to the latest feed and clears the search box (Taiga `DlgMain.edit.SetText("")`). The anime-list context menu entries **Search > Custom RSS feed** (`SearchTorrents()` with the configured search URL) and **Search > Nyaa.si** (`SearchTorrents(https://nyaa.si/?page=rss&c=1_2&f=0&q=%title%)`) exist (Taiga's `res/menu.xml:192-193`).
 - Auto-check does not replace a visible search list (D-25); the latest-feed snapshot is updated in the background and the chip "New results available" appears; clicking it switches to the latest view.
 - Status strings (verbatim from `T1:track/feed_aggregator.cpp`, `T1:ui/ui.cpp`): `Checking new torrents via {host}...`, `Checking new torrents via {host}... ({progress})`, `There are new torrents available!`, `No new torrents found.`, `Opening magnet link for "{title}"...`, `Downloading "{title}"...`, `Downloading "{title}"... ({progress})`, `Successfully downloaded the torrent file.`, `Found magnet link for the torrent file.`, `Torrent download error: {message}`, `Searching torrents for "{title}"...`, `Marked N torrents.`/`Marked 1 torrent.`, error texts of 6.2 and 14.4.
 
@@ -2188,7 +2188,7 @@ Fields: `title=Show A`, `episode=4`, `total=`(empty), `group=SubsPlease`. Rows: 
 | `ui/dlg/dlg_settings.cpp`: `AddTorrentFilterToList`, `RefreshCache` | 11.3, 11.6 |
 | `ui/ui.cpp`: `OnFeedCheck`, `OnFeedDownloadSuccess/Error`, `OnFeedNotify` | 6.5, 9.6, 18.1 |
 | `ui/command.cpp`: `SearchTorrents`, `TorrentAddFilter` | 9.6, 10 |
-| `ui/menu.cpp`: `UpdateTorrentsList`; `docs/recon/menu.xml` `TorrentListRightClick`, `QuickFilters`, anime-list Search submenu entries | 9.5, 9.6 |
+| `ui/menu.cpp`: `UpdateTorrentsList`; Taiga's `res/menu.xml` `TorrentListRightClick`, `QuickFilters`, anime-list Search submenu entries | 9.5, 9.6 |
 | `ui/dlg/dlg_main.cpp`: search bar mode Feed (cue, Enter), sidebar item, `Torrent` tray tip navigation | 9, 9.6, 18.1 |
 | `ui/dlg/dlg_anime_list.cpp`: drag to sidebar Torrents | 24 (NAV-13 excluded) |
 | `ui/dlg/dlg_anime_info_page.cpp`: fansub preference link, "use alternative" | 8.10, 11.7, 6.3 |

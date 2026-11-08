@@ -7,7 +7,7 @@
 //! so a 1 px edge survives a bright surround ([`INK_HAIRLINE_SCALE`]). The free paint
 //! helpers ([`ink`], [`hairline`], [`wash`], [`scrim`], [`band`]) have no `cx`, so the
 //! installed appearance is mirrored in an atomic that [`Theme::install`] writes.
-//! See `docs/recon/zeron_design.md` sections 2.1-2.4.
+//! Values follow Zeron's `crates/ui` theme.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 

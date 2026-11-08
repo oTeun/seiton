@@ -289,7 +289,8 @@ impl Shell {
         set(&f.notes, notes, window, cx);
     }
 
-    /// Refetch the anime from AniList (page open, F5); offline the cache stays.
+    /// Refetch the anime from AniList (page open, F5, the context menu's Refresh); offline the
+    /// cache stays. Away from the anime's page the result comes as a toast (MEDIA-01).
     pub(super) fn refresh_anime(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         let sync = self.state.read(cx).services.sync.clone();
         self.pages.anime.refreshing = Some(id);
@@ -301,12 +302,24 @@ impl Shell {
                 if page.refreshing == Some(id) {
                     page.refreshing = None;
                 }
-                if let Ok(Ok(d)) = result {
-                    page.refreshed.insert(id, Instant::now());
-                    page.links.insert(id, d.external_links);
-                    this.state
-                        .update(cx, |s, cx| s.request_posters(std::iter::once(&d.anime), cx));
-                    this.pages.anime.hint(d.anime);
+                let elsewhere = this.state.read(cx).page() != Page::Anime(id);
+                match result {
+                    Ok(Ok(d)) => {
+                        page.refreshed.insert(id, Instant::now());
+                        page.links.insert(id, d.external_links);
+                        this.state.update(cx, |s, cx| {
+                            s.request_posters(std::iter::once(&d.anime), cx);
+                            if elsewhere {
+                                let title = s.display_title(id);
+                                s.flash(format!("Refreshed {title} from AniList."), false);
+                            }
+                        });
+                        this.pages.anime.hint(d.anime);
+                    }
+                    Ok(Err(e)) if elsewhere => this.state.update(cx, |s, _| {
+                        s.flash(format!("Could not refresh from AniList: {e}"), true);
+                    }),
+                    _ => {}
                 }
                 cx.notify();
             });

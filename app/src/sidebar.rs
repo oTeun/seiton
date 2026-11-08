@@ -18,9 +18,10 @@ use crate::shell::Shell;
 const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 2.0;
 
-/// The row a page's selection sits on, counting Home as 0 and the list children (All, then each
-/// 2..=6 (the Anime List header between them never holds the selection). `None`: the page
-/// has no row, or (Settings) sits below the flexible gap where the slide can't reach.
+/// The row a page's selection sits on, counting Home as 0 and the list children (All, then
+/// each status) as rows 2..=7 (the Anime List header between them never holds the
+/// selection). `None`: the page has no row, or (Settings) sits below the flexible gap where
+/// the slide can't reach.
 fn sel_row(page: Page) -> Option<f32> {
     let n = ListTab::ALL.len() as f32;
     Some(match page {

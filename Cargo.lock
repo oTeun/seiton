@@ -5885,6 +5885,7 @@ dependencies = [
  "seiton-sync",
  "seiton-torrent",
  "seiton-ui",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-appender",

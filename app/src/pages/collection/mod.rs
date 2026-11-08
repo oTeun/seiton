@@ -1404,6 +1404,16 @@ impl Shell {
             ids.iter().any(|id| state.row(*id).is_some())
         };
         let episode_ids = ids.clone();
+        // NAV-06: the selection summary, from the listed entries among the selected.
+        let summary = {
+            let state = self.state.read(cx);
+            let entries: Vec<(u32, u8)> = ids
+                .iter()
+                .filter_map(|id| state.row(*id))
+                .map(|r| (r.entry.progress, r.entry.score))
+                .collect();
+            seiton_core::selection::selection_summary(n, &entries, state.score_format())
+        };
         let bar = div()
             .id("selection-bar")
             .occlude()
@@ -1424,7 +1434,7 @@ impl Shell {
                     .mr(px(8.0))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!("{n} selected")),
+                    .child(summary),
             )
             .child(menu_button(
                 "batch-bar-status",

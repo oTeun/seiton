@@ -185,6 +185,21 @@ impl AppState {
 
 impl Shell {
     /// The selected entries among those shown, or the single selected entry of the page (#98).
+    /// MEDIA-03: remove the listed ones among `ids` (Del, the batch menu). Ten or fewer go at
+    /// once with Undo; more ask first, listing the titles (UX.md 4.2).
+    pub(crate) fn remove_entries(&mut self, ids: Vec<AnimeId>, cx: &mut Context<Self>) {
+        let ids: Vec<AnimeId> = {
+            let s = self.state.read(cx);
+            ids.into_iter().filter(|id| s.row(*id).is_some()).collect()
+        };
+        if ids.len() > crate::shell::REMOVE_CONFIRM_ABOVE {
+            self.confirm = Some(crate::shell::Confirm::Remove { ids });
+            cx.notify();
+        } else if !ids.is_empty() {
+            self.state.update(cx, |s, cx| s.remove_many(&ids, cx));
+        }
+    }
+
     pub(crate) fn selected_ids(&self, cx: &Context<Self>) -> Vec<AnimeId> {
         let ids = self
             .current_collection(cx)
@@ -518,7 +533,11 @@ impl Shell {
     fn batch_root(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let ids = self.selected_ids(cx);
         let n = ids.len();
-        let (a, b, c, d) = (ids.clone(), ids.clone(), ids.clone(), ids);
+        let any_listed = {
+            let state = self.state.read(cx);
+            ids.iter().any(|id| state.row(*id).is_some())
+        };
+        let (a, b, c, d, e) = (ids.clone(), ids.clone(), ids.clone(), ids.clone(), ids);
         popover_card(theme)
             .w(px(220.0))
             .child(menu_heading(theme, &format!("{n} selected")))
@@ -595,6 +614,20 @@ impl Shell {
                     },
                 )),
             )
+            // MEDIA-03: remove the whole selection.
+            .when(any_listed, |el| {
+                el.child(menu_separator()).child(
+                    menu_row(theme, false)
+                        .id("batch-remove")
+                        .text_color(theme.danger)
+                        .child(icon(Icon::Trash).size(px(14.0)))
+                        .child("Remove from list")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.remove_entries(e.clone(), cx);
+                        })),
+                )
+            })
     }
 
     fn submenu(&self, theme: &Theme, sub: MenuSub, anime: AnimeId, cx: &mut Context<Self>) -> Div {

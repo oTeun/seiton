@@ -729,20 +729,13 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &RemoveSelected, _, cx| {
-                // Del removes the selection (or the focused entry) at once with Undo; more
-                // than ten at a time still asks first (UX.md 4.2).
-                let ids: Vec<AnimeId> = {
-                    let s = this.state.read(cx);
-                    this.selected_ids(cx)
-                        .into_iter()
-                        .filter(|id| s.row(*id).is_some())
-                        .collect()
-                };
-                if ids.len() > REMOVE_CONFIRM_ABOVE {
-                    this.confirm = Some(Confirm::Remove { ids });
-                    cx.notify();
-                } else if !ids.is_empty() {
-                    this.state.update(cx, |s, cx| s.remove_many(&ids, cx));
+                let ids = this.selected_ids(cx);
+                this.remove_entries(ids, cx);
+            }))
+            // LIST-09: Ctrl+O opens the focused entry's folder.
+            .on_action(cx.listener(|this, _: &OpenFolder, _, cx| {
+                if let Some(id) = this.page_selected(cx) {
+                    this.state.update(cx, |s, cx| s.open_folder(id, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyTitle, _, cx| this.copy_selection(cx)))

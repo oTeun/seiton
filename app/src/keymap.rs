@@ -329,6 +329,7 @@ pub fn describe(name: &str) -> (String, &'static str) {
         "DecrementEpisode" => Some(("Undo last episode", "Anime")),
         "OpenDetails" => Some(("Open details", "Anime")),
         "RemoveSelected" => Some(("Remove from list", "Anime")),
+        "OpenFolder" => Some(("Open folder", "Anime")),
         "CopyTitle" => Some(("Copy title", "Anime")),
         "SelectAll" => Some(("Select all", "Anime")),
         "PlayRandom" => Some(("Play a random anime", "Anime")),

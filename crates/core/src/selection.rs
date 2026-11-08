@@ -77,6 +77,36 @@ pub fn reveal_offset(
     Some((offset + delta).clamp(-max_offset.max(0.0), 0.0))
 }
 
+/// The selection summary of the Anime List's batch bar (NAV-06): "3 selected · 36 episodes ·
+/// avg 7.5". `entries` are the listed ones among the `selected` (progress, internal 0-100
+/// score); the average counts scored entries only and is left out when none is scored.
+pub fn selection_summary(
+    selected: usize,
+    entries: &[(u32, u8)],
+    format: crate::ScoreFormat,
+) -> String {
+    let mut out = format!("{selected} selected");
+    if entries.is_empty() {
+        return out;
+    }
+    let episodes: u64 = entries.iter().map(|(p, _)| u64::from(*p)).sum();
+    out.push_str(&format!(
+        " · {episodes} episode{}",
+        if episodes == 1 { "" } else { "s" }
+    ));
+    let scores: Vec<u32> = entries
+        .iter()
+        .filter(|(_, s)| *s > 0)
+        .map(|(_, s)| u32::from(*s))
+        .collect();
+    if !scores.is_empty() {
+        let n = scores.len() as u32;
+        let mean = (scores.iter().sum::<u32>() + n / 2) / n;
+        out.push_str(&format!(" · avg {}", format.format(mean as u8)));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::SelectionMove::*;
@@ -190,6 +220,25 @@ mod tests {
         assert_eq!(
             reveal_offset(VIEW, (50.0, 600.0), -200.0, 1000.0),
             Some(-150.0)
+        );
+    }
+
+    #[test]
+    fn selection_summary_counts_listed_entries_and_scored_average() {
+        use crate::ScoreFormat::*;
+        assert_eq!(selection_summary(2, &[], Point10Decimal), "2 selected");
+        assert_eq!(
+            selection_summary(1, &[(1, 0)], Point10Decimal),
+            "1 selected · 1 episode"
+        );
+        // Unscored entries count for episodes but not for the average: (80 + 70) / 2.
+        assert_eq!(
+            selection_summary(4, &[(12, 80), (24, 70), (0, 0)], Point10Decimal),
+            "4 selected · 36 episodes · avg 7.5"
+        );
+        assert_eq!(
+            selection_summary(2, &[(1, 80), (1, 71)], Point100),
+            "2 selected · 2 episodes · avg 76"
         );
     }
 }

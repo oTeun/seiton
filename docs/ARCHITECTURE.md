@@ -4,7 +4,7 @@ Seiton is a lightweight, offline-first anime tracker: Taiga's feature set, AniLi
 service, Zeron's frosted-dark GPUI frontend, and Seanime's title/episode matching.
 
 Companion docs: `docs/FEATURES.md` (feature index, IDs referenced below), `docs/PLAN.md`
-(milestones), `docs/specs/*` (subsystem specs), `docs/recon/*` (source inventories).
+(milestones), and `docs/specs/*` (subsystem specs).
 
 ## Principles
 
@@ -124,7 +124,7 @@ everything. No crate below `app` depends on gpui.
 `path -> seiton_parse::parse (habari) -> LocalFile{parsed, folder titles} -> Matcher over
 MediaContainer(user list + one-hop relations) -> media id -> Hydrator(episode, type) ->
 MediaTreeAnalysis + MappingProvider for absolute numbering -> (media id, relative episode)`.
-Constants, thresholds and tie-breaks follow `docs/recon/seanime_matching.md` exactly; the 218
+Constants, thresholds and tie-breaks follow Seanime's scanner exactly; the 218
 habari golden cases and Seanime's table tests are ported as Rust tests. User synonyms and manual
 matches (MATCH-11) take priority.
 

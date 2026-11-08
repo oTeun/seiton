@@ -23,7 +23,7 @@ GitHub flow; see CONTRIBUTING.md for the full version.
    where the change can be tried by hand (page > control > menu path), or "Not user-visible: ..."
    when there is nothing to see.
 4. The checks are `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-   and `cargo test --workspace`. They run when CI is started by hand and before every release.
+   and `cargo test --workspace`. CI runs them on Linux and Windows for every PR and before every release.
    Fix failures. Do not weaken lints or skip tests.
 5. Merge with **squash and merge**. Merging does not release: releases are cut by hand with a
    chosen version (CONTRIBUTING.md, "Releases"). `main` must still always be releasable.
@@ -58,6 +58,6 @@ GitHub flow; see CONTRIBUTING.md for the full version.
 
 ## Reference sources
 
-Behaviour is ported from Taiga, Seanime/habari and Zeron. Check `docs/recon/` first: it already
-quotes the relevant constants and algorithms with source paths. Clone the upstream repos outside
-this repository only if you need more (commands in CONTRIBUTING.md).
+Behaviour is ported from Taiga, Seanime/habari and Zeron. The specs in `docs/specs/` and the
+code comments name the upstream source paths. Clone the upstream repos outside this repository
+when you need them (commands in CONTRIBUTING.md).

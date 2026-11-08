@@ -18,8 +18,8 @@ through a pull request. Releases are cut by hand (see "Releases" below).
      menu or shortcut to use (for example "Anime List > right-click > Batch edit > Date
      started > Pick a date..."). Name every location the change affects, not only the main
      one. Changes with no user-visible effect say so (for example "Not user-visible: CI only").
-   - No workflow runs on pull requests by default. Run fmt, clippy and the tests locally, or
-     start the CI workflow by hand on the branch (Actions > CI > Run workflow).
+   - CI runs fmt, clippy and the tests on Linux and Windows for every pull request (see
+     "CI"); it is quicker to run them locally first.
 5. **Merge with "Squash and merge"** once the change has been checked and tried in the
    locations the PR lists. The branch is deleted automatically. Merging does not release.
 
@@ -215,22 +215,13 @@ uv pip install --python ~/.cache/seiton-icon-venv resvg-py pillow
 ~/.cache/seiton-icon-venv/bin/python -I scripts/app_icon.py
 ```
 
-## CI runner
+## CI
 
-The Windows CI job runs on a self-hosted runner (labels `self-hosted`, `windows`, `x64`), so it
-uses no GitHub Actions minutes. It queues until that machine is on. Releases do not use it.
-It needs:
-
-- the [GitHub Actions runner](https://github.com/oTeun/seiton/settings/actions/runners/new),
-  installed as a service;
-- rustup, the MSVC build tools and the Windows 10/11 SDK (gpui's `fxc.exe`).
-
-The checkout keeps `target/` between runs, so builds stay incremental. If it ever gets into a
-bad state, delete `_work\seiton\seiton\target` in the runner folder.
-
-The Linux CI job runs on GitHub-hosted `ubuntu-latest` when CI is started by hand. To skip it
-(to save Actions minutes), set the repository variable `HOSTED_LINUX` to `off`
-(`gh variable set HOSTED_LINUX --body off`). The Windows job also runs fmt and clippy.
+CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`, and can be
+started by hand (**Actions > CI > Run workflow**). It has two jobs on GitHub-hosted runners:
+`Linux (fmt, clippy, test)` on `ubuntu-latest` and `Windows (fmt, clippy, build, test)` on
+`windows-2025`, the same image the Release workflow builds on. Both are required to merge into
+`main`.
 
 ## PR reviews
 
@@ -246,7 +237,7 @@ code; agents working in this repo can use it too); the workflow adds the Seiton 
 `AGENTS.md` on top. It may run fmt, clippy and tests to confirm a finding, but it is not a
 substitute for the CI checks.
 
-It runs on a second self-hosted runner (Linux ARM64, label `seiton-review`) that the maintainer
+It runs on a self-hosted runner (Linux ARM64, label `seiton-review`) that the maintainer
 runs, so it uses no Actions minutes:
 
 - It calls the `claude` CLI that is installed and logged in on that machine, so no Claude secret
@@ -285,8 +276,8 @@ Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` (
 ## Reference sources
 
 Seiton ports behaviour from these projects; clone them outside the repo when you need them.
-`docs/recon/` already quotes the relevant constants and algorithms with source paths (and has
-Taiga's `res/menu.xml`, which shallow clones miss), so check it first.
+The specs in `docs/specs/` and the code comments name the upstream source paths. Taiga's
+`res/menu.xml` is missing from shallow clones; fetch the full history for it.
 
 ```sh
 git clone --depth 1 https://github.com/erengy/taiga    # src/v1 = legacy app, src/gui = Qt rewrite

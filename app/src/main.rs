@@ -79,6 +79,10 @@ fn main() {
     let crashed = crash::unseen(dirs.root(), session.crash_seen);
     if let Some(modified) = crashed {
         session.crash_seen = modified;
+        // Saved now, so the toast shows once even if this run never saves the session.
+        if let Err(e) = session.save(&dirs.session_path()) {
+            tracing::warn!("could not save session: {e}");
+        }
     }
 
     startup_mark("settings loaded");

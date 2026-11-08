@@ -146,7 +146,7 @@ question 1).
 ### 3.2 `Presence`: exit animations
 
 A small state machine, modeled on Zeron's `Popup<T>` (`begin_close` / `finish_close` /
-`reap_popup`, recon §2.9):
+`reap_popup` in Zeron's `crates/ui`):
 
 ```text
 Hidden ──open──▶ Entering ──(done)──▶ Shown ──close──▶ Exiting ──(done)──▶ Hidden

@@ -48,7 +48,7 @@ Closes: remaining CORE items; FEATURES.md re-audited so every CORE item is check
 4. Light theme/accents/command palette/keybinding editor, macOS backend.
 
 ## Working method
-Sonnet subagents implement one crate or page at a time from the spec sections and recon docs,
+Sonnet subagents implement one crate or page at a time from the spec sections and the upstream sources,
 test-first for pure crates. The lead reviews each diff, runs the full check suite, and commits.
 Crates in different directories are built in parallel; the workspace manifest and CI are owned
 by the lead.

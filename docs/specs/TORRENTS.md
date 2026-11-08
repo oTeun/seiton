@@ -730,11 +730,11 @@ Passes 7-8: "Preferences have lower priority, so we need to handle other filters
 
 ### 7.3 Identification contract (replaces Taiga Anitomy + `Meow.Identify`)
 
-`ReleaseIdentifier::identify(parsed, ctx) -> Option<Identification>`, implemented in `seiton-matching` by reusing the scanner matcher (recon sections 2.4-2.9, 2.11) with these specifics:
+`ReleaseIdentifier::identify(parsed, ctx) -> Option<Identification>`, implemented in `seiton-matching` by reusing the scanner matcher (`crates/matching/src/matcher.rs`, `normalize.rs`, `comparison.rs`) with these specifics:
 
 - **Input**: a synthetic local file with `parsed_data = parsed`, empty `parsed_folder_data`, name = torrent title.
 - **Candidate pool**: (a) every entry in the user's list (any status), (b) plus cached anime whose status is RELEASING or NOT_YET_RELEASED or that started within the last 2 seasons, so the "Discard not-in-list" preset (deactivate) can still label airing shows the user has not added (Taiga's `anime::db` contains everything cached from seasons/search). Configurable `torrents.identify.include_cached_airing` (default true). One-hop relations of pool members are added as candidates as the scanner does (sequel/prequel handling for "2nd Season" naming).
-- **Title variations and scoring**: identical to the scanner's `GetTitleVariations()` + matcher (normalization, season/part signals, Sorensen-Dice `EfficientDice`, thresholds from recon 2.9) minus folder-derived variations.
+- **Title variations and scoring**: identical to the scanner's `GetTitleVariations()` + matcher (normalization, season/part signals, Sorensen-Dice `EfficientDice`, thresholds in `crates/matching/src/matcher.rs`) minus folder-derived variations.
 - **Validation after a candidate is chosen** (`T1:track/recognition_validate.cpp:ValidateOptions`, all four match options were `true` for feeds: `allow_sequels`, `check_airing_date`, `check_anime_type`, `check_episode_number`):
   1. *Airing date*: reject when the candidate has a start date and has not aired yet (start date after local today + 1 day of slack).
   2. *Anime type*: reject when any `parsed.anime_type` is invalid (7.4 invalid set).
@@ -1482,7 +1482,7 @@ Offline (D-29): a failed search returns the cached entry for the same key regard
 
 ### 12.4 Query builders (helper semantics from `SEA:goja/goja_bindings/scanner_utils.go`, `util/strings.go`)
 
-Normalization functions come from the matching crate (`seiton-matching::title_normalization`, recon 2.8): `normalize_title(title) -> {normalized, clean_base, denoised, season, part}`. Search helpers:
+Normalization functions come from the matching crate (`seiton-matching::title_normalization`, `crates/matching/src/normalize.rs`): `normalize_title(title) -> {normalized, clean_base, denoised, season, part}`. Search helpers:
 
 ```rust
 fn sanitize_for_search(s) -> String   // replace each of [ ( ) [ ] { } | " ' ~ * ? \ ^ ! ] with a space, collapse runs of spaces, trim
@@ -1498,7 +1498,7 @@ fn build_smart_search_titles(titles: &[String]) -> SmartTitles { titles, season,
 }
 fn clean_media_title(t) -> String   // simple search: replace " - " with " ", remove : ! ' ; * ( ) [ ] then trim
 ```
-`ordinal(n)`: 1st, 2nd, 3rd, 4th ... 11th, 12th, 13th, 21st (`util.IntegerToOrdinal`). `extract_season_number` is recon 3.1.
+`ordinal(n)`: 1st, 2nd, 3rd, 4th ... 11th, 12th, 13th, 21st (`util.IntegerToOrdinal`). `extract_season_number` is in `crates/matching/src/comparison.rs`.
 
 **Smart query assembly for Nyaa/AnimeTosho (Seiton design, U-3):** Seanime's extension code is not available, so the following is Seiton's design using the helpers above; it is deliberately conservative because results are re-parsed and filtered client-side.
 

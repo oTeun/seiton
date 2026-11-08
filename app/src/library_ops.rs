@@ -16,7 +16,7 @@ use seiton_library::watch::FolderWatcher;
 use seiton_library::{LibraryIndex, ScanOptions, StoreEpisodeData};
 use seiton_store::FileAction;
 
-use crate::state::{AppState, OrLog};
+use crate::state::{AppState, OrLog, UndoKind};
 
 /// How long the folders must be quiet before a watcher rescan, and the longest wait.
 const WATCH_QUIET: Duration = Duration::from_secs(5);
@@ -455,6 +455,7 @@ impl AppState {
     }
 
     /// "Start new rewatch": a completed anime becomes Rewatching at 0, then episode 1 plays.
+    /// It resets the progress, so it comes with Undo instead of a dialog (UI-12, UX.md 4.2).
     pub fn start_rewatch(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         let Some(entry) = self.row(id).map(|r| r.entry.clone()) else {
             return;
@@ -464,7 +465,8 @@ impl AppState {
             cx.notify();
             return;
         };
-        self.edit_entry(id, move |e| *e = next, cx);
+        let text = format!("Started a rewatch of {}", self.display_title(id));
+        self.save_undoable(id, next, UndoKind::Status, text, cx);
         self.play_episode(id, 1, cx);
     }
 

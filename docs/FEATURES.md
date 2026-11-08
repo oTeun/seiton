@@ -52,7 +52,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-09 [CORE] [done] Loaders: spinner, poster-loading spinner, skeleton rows/bars.
 - UI-10 [CORE] [done] Inline notice chips (error/warning) and status strip (ZER 24 px) hosting sync/playback messages.
 - UI-11 [CORE] [done] Client-side window controls: Linux self-drawn caption buttons, Windows 36 px caption buttons, macOS traffic lights. Audit: GNOME button layout: #21, PR #86.
-- UI-12 [CORE] [partial] Confirmation dialogs (remove entries, clear history/queue, delete file, cancel update, start rewatch) in ZER dialog style; input dialogs (episode, notes). Audit: remove, clear history/queue, merge queue, delete file and the batch episode/notes inputs exist; "Start new rewatch" and cancelling an update ask nothing.
+- UI-12 [CORE] [done] Confirmation dialogs (remove entries, clear history/queue, delete file, cancel update, start rewatch) in ZER dialog style; input dialogs (episode, notes). Following UX.md 4.2, edits that can be taken back get an Undo toast instead of a dialog: Start new rewatch (#213) and single removes; a cancelled Now Playing update can be resumed with Update. Dialogs stay for bulk removes, clearing history/queue, merging the queue and deleting files.
 - UI-13 [CORE] [done] Poster image element: 2:3 cover crop, rounded mask, spinner while loading, progress overlay (Qt cards).
 - UI-14 [CORE] [done] Formatting rules: list status names, airing status, type, "Winter 2024", durations "Nm", relative times, episode ranges, HTML synopsis stripping.
 - UI-15 [CORE] [done] Third-party notices: Geist OFL, Solar CC BY attribution, Apache (gpui), MIT (Symbols) — licence compliance.

@@ -343,7 +343,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.
 - SET-APP-08 [LATER] [done] Startup: autostart, check for updates, scan library at startup (SHELL-09/12).
 - SET-MPV-01 [CORE] [done] MPV group: mpv executable path, IPC pipe/socket name, extra args, "Add input-ipc-server to mpv.conf" action (DET-18).
-- SET-CAC-01 [CORE] [partial] Cache page: sizes per kind, clear buttons, TTL/refresh options, offline status (DATA-07/09/10). Audit: sizes, Clear per kind and the offline state exist; the TTLs live in settings.json only, no UI.
+- SET-CAC-01 [CORE] [done] Cache page: sizes per kind, clear buttons, TTL/refresh options, offline status (DATA-07/09/10). Settings > Network & Storage: Storage (sizes, Clear) and Cache lifetimes (one select per kind, 1 hour to 30 days, applied at once, #216).
 
 
 ---

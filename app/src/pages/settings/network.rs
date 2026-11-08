@@ -1,5 +1,5 @@
 //! Settings > Network & Storage: connection state and the proxy (SET-ADV-01), cache sizes with
-//! Clear (SET-CAC-01) and the history size (HIST-04). Also holds the text fields of the
+//! Clear and their lifetimes (SET-CAC-01), and the history size (HIST-04). Also holds the text fields of the
 //! Library and Playback pages ([`MoreForm`]).
 
 use gpui::{
@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_base::input::InputState;
 use seiton_store::settings::{ProxyKind, ProxySettings};
-use seiton_store::{CacheKind, CacheSize, Settings};
+use seiton_store::{CacheKind, CacheSize, CacheTtls, Settings};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
@@ -243,6 +243,32 @@ fn human_bytes(b: u64) -> String {
     }
 }
 
+/// The lifetimes a cache can be set to (SET-CAC-01).
+const TTL_CHOICES: [i64; 7] = [
+    HOUR_SECS,
+    6 * HOUR_SECS,
+    DAY_SECS,
+    3 * DAY_SECS,
+    7 * DAY_SECS,
+    14 * DAY_SECS,
+    30 * DAY_SECS,
+];
+const HOUR_SECS: i64 = 3600;
+const DAY_SECS: i64 = 24 * HOUR_SECS;
+
+/// "1 hour", "6 hours", "1 day", "30 days"; anything else (an edited settings.json) in
+/// minutes.
+fn ttl_label(secs: i64) -> String {
+    let plural = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    if secs > 0 && secs % DAY_SECS == 0 {
+        plural(secs / DAY_SECS, "day")
+    } else if secs > 0 && secs % HOUR_SECS == 0 {
+        plural(secs / HOUR_SECS, "hour")
+    } else {
+        plural((secs / 60).max(0), "minute")
+    }
+}
+
 fn cache_label(k: CacheKind) -> &'static str {
     match k {
         CacheKind::Images => "Images",
@@ -303,6 +329,51 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// A cache lifetime select (SET-CAC-01): `field` picks the TTL it changes.
+    fn ttl_select(
+        &mut self,
+        theme: &Theme,
+        key: &'static str,
+        current: i64,
+        field: fn(&mut CacheTtls) -> &mut i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.select_open == Some(key);
+        div()
+            .relative()
+            .w(px(170.0))
+            .child(
+                select_trigger(theme, ttl_label(current), open)
+                    .id(ElementId::from(SharedString::from(format!("{key}-select"))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_open = if this.select_open == Some(key) {
+                            None
+                        } else {
+                            Some(key)
+                        };
+                        cx.notify();
+                    })),
+            )
+            .when(open, |el| {
+                let card = popover_card(theme)
+                    .w(px(170.0))
+                    .children(TTL_CHOICES.map(|v| {
+                        select_row(theme, ttl_label(v), v == current)
+                            .id(ElementId::from(SharedString::from(format!("{key}-{v}"))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_open = None;
+                                this.state.update(cx, |s, cx| {
+                                    *field(&mut s.settings.cache) = v;
+                                    s.save_settings();
+                                    cx.notify();
+                                });
+                            }))
+                    }));
+                el.child(float("ttl-menu", card, 34.0, Shell::dismiss_select(cx)))
+            })
+            .into_any_element()
     }
 
     fn history_limit_select(
@@ -478,6 +549,70 @@ impl Shell {
             );
         }
 
+        // ---- cache lifetimes (SET-CAC-01) ----
+        type Field = fn(&mut CacheTtls) -> &mut i64;
+        let ttl_rows: [(&'static str, &'static str, &'static str, i64, Field); 7] = [
+            (
+                "ttl-meta-airing",
+                "Anime info, airing",
+                "Episodes, dates and scores of anime that are still airing.",
+                s.cache.metadata_airing_secs,
+                |c| &mut c.metadata_airing_secs,
+            ),
+            (
+                "ttl-meta-finished",
+                "Anime info, finished",
+                "The same for anime that finished airing; it rarely changes.",
+                s.cache.metadata_finished_secs,
+                |c| &mut c.metadata_finished_secs,
+            ),
+            (
+                "ttl-schedule",
+                "Airing schedule",
+                "Air times on Home and the Schedule page.",
+                s.cache.schedule_secs,
+                |c| &mut c.schedule_secs,
+            ),
+            (
+                "ttl-search",
+                "Search and seasons",
+                "AniList search results and season charts.",
+                s.cache.search_secs,
+                |c| &mut c.search_secs,
+            ),
+            (
+                "ttl-mapping",
+                "Episode titles",
+                "Episode titles and stills from AniZip.",
+                s.cache.mapping_secs,
+                |c| &mut c.mapping_secs,
+            ),
+            (
+                "ttl-mapping-airing",
+                "Episode titles, airing",
+                "The same for airing anime, whose new episodes get titles after they air.",
+                s.cache.mapping_airing_secs,
+                |c| &mut c.mapping_airing_secs,
+            ),
+            (
+                "ttl-images",
+                "Images",
+                "Posters, banners and episode stills.",
+                s.cache.images_secs,
+                |c| &mut c.images_secs,
+            ),
+        ];
+        let mut lifetimes = Section::new("Cache lifetimes")
+            .keywords("cache ttl refresh lifetime stale expire")
+            .description(
+                "How long downloaded data counts as fresh. Older data is still shown, and \
+                 Seiton refreshes it in the background when online.",
+            );
+        for (key, label, help, current, field) in ttl_rows {
+            let select = self.ttl_select(theme, key, current, field, cx);
+            lifetimes = lifetimes.row(theme, label, help, select);
+        }
+
         // ---- history ----
         let history = Section::new("History").row(
             theme,
@@ -487,6 +622,38 @@ impl Shell {
         );
 
         let torrent_caches = self.settings_torrent_caches(theme, cx);
-        vec![network, cache, torrent_caches, history]
+        vec![network, cache, lifetimes, torrent_caches, history]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttl_labels_read_as_durations() {
+        let labels: Vec<String> = TTL_CHOICES.iter().map(|v| ttl_label(*v)).collect();
+        assert_eq!(
+            labels,
+            [
+                "1 hour", "6 hours", "1 day", "3 days", "7 days", "14 days", "30 days"
+            ]
+        );
+        // Values edited by hand in settings.json still read sensibly.
+        assert_eq!(ttl_label(90 * 60), "90 minutes");
+        assert_eq!(ttl_label(36 * HOUR_SECS), "36 hours");
+        // Every default lifetime is one of the choices, so the select shows it checked.
+        let d = CacheTtls::default();
+        for v in [
+            d.metadata_airing_secs,
+            d.metadata_finished_secs,
+            d.schedule_secs,
+            d.search_secs,
+            d.mapping_secs,
+            d.mapping_airing_secs,
+            d.images_secs,
+        ] {
+            assert!(TTL_CHOICES.contains(&v), "{v}");
+        }
     }
 }

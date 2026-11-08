@@ -262,6 +262,9 @@ mod tests {
         assert_eq!(title_list(&[], 3), "");
         assert_eq!(title_list(&t(&["A"]), 3), "A");
         assert_eq!(title_list(&t(&["A", "B", "C"]), 3), "A, B and C");
-        assert_eq!(title_list(&t(&["A", "B", "C", "D", "E"]), 3), "A, B, C and 2 more");
+        assert_eq!(
+            title_list(&t(&["A", "B", "C", "D", "E"]), 3),
+            "A, B, C and 2 more"
+        );
     }
 }

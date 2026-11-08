@@ -4,18 +4,21 @@
 
 # Seiton
 
-**A fast, offline-first anime tracker for the desktop, synced with AniList.**
+**Your anime list, always one click away. Fast, good-looking, and it works offline.**
+
+Seiton keeps track of everything you watch. Press play and your progress updates itself, see at
+a glance when the next episode airs, and keep your AniList in sync without opening a browser.
 
 [![Latest release](https://img.shields.io/github/v/release/oTeun/seiton?style=flat-square&label=release&color=6366f1)](https://github.com/oTeun/seiton/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/oTeun/seiton/total?style=flat-square&color=6366f1)](https://github.com/oTeun/seiton/releases)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
-[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?style=flat-square&logo=rust)](rust-toolchain.toml)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey?style=flat-square)](#install)
-[![Built with GPUI](https://img.shields.io/badge/UI-GPUI-black?style=flat-square)](https://github.com/zed-industries/zed/tree/main/crates/gpui)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
-[Download](https://github.com/oTeun/seiton/releases/latest) ·
+### [⬇ Download for Windows](https://github.com/oTeun/seiton/releases/latest)
+
 [Features](#features) ·
-[Build from source](#build-from-source) ·
+[Screenshots](#screenshots) ·
+[Install](#install) ·
 [Contributing](CONTRIBUTING.md)
 
 <br>
@@ -24,66 +27,63 @@
 
 </div>
 
-## Why Seiton
-
-- **Offline first.** Your list lives in a local SQLite database. Every change works without a
-  network and is queued, then synced to AniList when you are back online.
-- **Native and light.** Written in Rust with a GPU-rendered UI. It starts in under half a second
-  and stays light with a list of a thousand entries.
-- **Knows what you watch.** Point it at your anime folders and play episodes in mpv. Seiton
-  recognises the files, follows playback and updates your progress when an episode is done.
-
 ## Features
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-**Your list**
-- Watching, Completed, Paused, Dropped and Planning pages
-- Card and table views with filters, sorting and grouping
-- Multi-select: the right-click menu edits every selected anime
-- Scores, rewatches, start and finish dates, notes
-
-**Discover**
-- Home dashboard with the next episode to watch
-- Airing schedule with countdowns
-- Seasons browser and AniList search
-- History and statistics
+**AniList, Local-first**<br>
+Your list lives on your computer. Everything works offline and **syncs to AniList** when you are back online.
 
 </td>
 <td width="50%" valign="top">
 
-**Library and playback**
-- Scans your folders and matches files to anime
-- Episode titles and stills, and what is on disk per episode
-- Plays in mpv and updates progress after 85% (configurable)
-- Now Playing page and tray status
+**Automatic downloads**<br>
+Follow RSS feeds and new episodes go straight to your torrent client.
 
-**Torrents**
-- RSS feeds with filters and automatic downloads
-- Sends downloads to qBittorrent or Transmission
-- Finds torrents for a single anime or episode
+</td>
+</tr>
+<tr>
+<td valign="top">
 
-**And more:** light and dark themes with accent colours, native notifications, tray icon.
+**Airing schedule**<br>
+A weekly calendar with a countdown to every show you follow, and a notification when it airs.
+
+</td>
+<td valign="top">
+
+**Knows what you watch**<br>
+Detects what you play in mpv, updates your progress and remembers where you stopped.
 
 </td>
 </tr>
 </table>
 
-<details>
-<summary><b>More screenshots</b></summary>
-<br>
+Plus card and table views, seasons, stats, light and dark themes and a tray icon. It opens in
+under half a second, stays smooth with a thousand shows on your list, and is free and open
+source: no ads, no tracking.
+
+## Screenshots
+
+<table>
+<tr>
+<td width="50%" valign="top">
 
 **Anime page**: details, your list entry and the episodes on disk.
 
-<img src="docs/screenshots/anime.png" alt="Anime page for Death Note" width="880">
+<img src="docs/screenshots/anime.png" alt="Anime page for Death Note">
 
-**Anime list**: cards with progress, filter pills, sort and grouping.
+</td>
+<td width="50%" valign="top">
 
-<img src="docs/screenshots/list.png" alt="Anime list in the card view" width="880">
+**Anime list**: cards with progress, filters, sorting and grouping.
 
-</details>
+<img src="docs/screenshots/list.png" alt="Anime list in the card view">
+
+</td>
+</tr>
+</table>
 
 ## Install
 
@@ -101,6 +101,13 @@ Torrent features are off until you choose a feed in Settings > Torrents. See
 [Torrents and third-party sites](#torrents-and-third-party-sites).
 
 ## Build from source
+
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?style=flat-square&logo=rust)](rust-toolchain.toml)
+[![Built with GPUI](https://img.shields.io/badge/UI-GPUI-black?style=flat-square)](https://github.com/zed-industries/zed/tree/main/crates/gpui)
+
+Seiton is written in Rust with a GPU-rendered UI ([GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)).
+Your list lives in a local SQLite database; every change is queued and synced to AniList when a
+network is available.
 
 You need [rustup](https://rustup.rs). The Rust version is pinned in
 [`rust-toolchain.toml`](rust-toolchain.toml) and installed automatically.
@@ -131,6 +138,21 @@ The feeds it offers to set up are run by third parties that Seiton does not cont
 You are responsible for what you download and for following the law where you live.
 
 Seiton is not affiliated with AniList or with any torrent site.
+
+## AI disclosure
+
+<a href="https://0rwx.com/" title="AI:X (Execute) on the 0rwx scale: AI made, human curated">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/badges/ai-x-white.png">
+    <img src="assets/badges/ai-x-black.png" width="64" align="left" alt="AI:X, AI made (0rwx framework)">
+  </picture>
+</a>
+
+Seiton is **AI:X** on the [0rwx](https://0rwx.com/) scale: most of its code is written by AI
+coding agents, and a human decides what gets built, tests it and curates what is merged. Keep
+this in mind when you rely on it, and please [report anything that looks wrong](https://github.com/oTeun/seiton/issues).
+
+<br clear="left">
 
 ## Project layout
 

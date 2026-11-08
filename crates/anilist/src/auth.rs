@@ -20,7 +20,7 @@ pub const AUTHORIZE_URL: &str = "https://anilist.co/api/v2/oauth/authorize";
 pub const TOKEN_URL: &str = "https://anilist.co/api/v2/oauth/token";
 
 /// Seiton's AniList API client. Its redirect URL is [`REDIRECT_URI`].
-pub const CLIENT_ID: &str = "15298";
+pub const CLIENT_ID: &str = "56356";
 /// The redirect URL registered for [`CLIENT_ID`]; AniList requires an exact match.
 pub const REDIRECT_URI: &str = "http://127.0.0.1:47653/callback";
 
@@ -537,7 +537,7 @@ mod tests {
     fn authorize_url_shape() {
         assert_eq!(
             authorize_url(CLIENT_ID, REDIRECT_URI, Grant::AuthorizationCode, "s1"),
-            "https://anilist.co/api/v2/oauth/authorize?client_id=15298\
+            "https://anilist.co/api/v2/oauth/authorize?client_id=56356\
              &redirect_uri=http%3A%2F%2F127.0.0.1%3A47653%2Fcallback&response_type=code&state=s1"
         );
         assert!(
@@ -777,7 +777,7 @@ mod tests {
         )
         .await;
         let http = reqwest::Client::new();
-        let t = exchange_code_at(&http, &url, "15298", "s3cret", REDIRECT_URI, "abc", 1000)
+        let t = exchange_code_at(&http, &url, "56356", "s3cret", REDIRECT_URI, "abc", 1000)
             .await
             .unwrap();
         assert_eq!(t.token, "jwt.tok.en");
@@ -791,7 +791,7 @@ mod tests {
             body,
             serde_json::json!({
                 "grant_type": "authorization_code",
-                "client_id": "15298",
+                "client_id": "56356",
                 "client_secret": "s3cret",
                 "redirect_uri": REDIRECT_URI,
                 "code": "abc",

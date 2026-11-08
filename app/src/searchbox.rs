@@ -19,13 +19,13 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 use crate::actions::*;
-use crate::nav::Page;
+use crate::nav::{ListTab, Page};
 use crate::shell::Shell;
 
 /// The page whose text a page shares: every status tab of the Anime List shares one.
 fn slot(page: Page) -> Page {
     match page {
-        Page::AnimeList(_) => Page::AnimeList(ListGroup::Watching),
+        Page::AnimeList(_) => Page::AnimeList(ListGroup::Watching.into()),
         Page::Anime(_) => Page::Anime(seiton_core::AnimeId(0)),
         p => p,
     }
@@ -87,10 +87,10 @@ pub fn remember_search(recent: &mut Vec<String>, text: &str) {
     recent.truncate(RECENT_SEARCHES);
 }
 
-/// Ctrl+Tab / Ctrl+Shift+Tab: the next or previous status tab, wrapping (NAV-08).
-pub fn cycle_group(group: ListGroup, forward: bool) -> ListGroup {
-    let all = ListGroup::ALL;
-    let i = all.iter().position(|g| *g == group).unwrap_or(0);
+/// Ctrl+Tab / Ctrl+Shift+Tab through the Anime List tabs, All then the groups, wrapping (NAV-08).
+pub fn cycle_tab(tab: ListTab, forward: bool) -> ListTab {
+    let all = ListTab::ALL;
+    let i = tab.index();
     let n = all.len();
     all[if forward {
         (i + 1) % n
@@ -274,7 +274,7 @@ impl Shell {
     fn cycle_list_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             if let Page::AnimeList(g) = s.page() {
-                s.navigate(Page::AnimeList(cycle_group(g, forward)), cx);
+                s.navigate(Page::AnimeList(cycle_tab(g, forward)), cx);
             }
         });
     }
@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn text_is_remembered_per_page_and_list_tabs_share_it() {
         let mut t = PageTexts::default();
-        let list = Page::AnimeList(ListGroup::Watching);
+        let list = Page::AnimeList(ListGroup::Watching.into());
         assert_eq!(t.switch(None, list, ""), "");
         // Typed "fri" on the list, go to Schedule.
         assert_eq!(t.switch(Some(list), Page::Schedule, "fri"), "");
@@ -462,13 +462,13 @@ mod tests {
         assert_eq!(
             t.switch(
                 Some(Page::Schedule),
-                Page::AnimeList(ListGroup::Paused),
+                Page::AnimeList(ListGroup::Paused.into()),
                 "mon"
             ),
             "fri"
         );
         assert_eq!(
-            t.switch(Some(Page::AnimeList(ListGroup::Paused)), Page::Schedule, ""),
+            t.switch(Some(Page::AnimeList(ListGroup::Paused.into())), Page::Schedule, ""),
             "mon"
         );
         t.set(Page::Search, "frieren".into());
@@ -478,14 +478,14 @@ mod tests {
     #[test]
     fn placeholders_depend_on_the_page() {
         assert_eq!(
-            placeholder(Page::AnimeList(ListGroup::Dropped)),
+            placeholder(Page::AnimeList(ListGroup::Dropped.into())),
             "Filter this list"
         );
         assert_eq!(placeholder(Page::Schedule), "Filter the schedule");
         assert_eq!(placeholder(Page::Search), "Search AniList");
         // Short enough that the Search page's key hints never cover it.
         for page in [
-            Page::AnimeList(ListGroup::Watching),
+            Page::AnimeList(ListGroup::Watching.into()),
             Page::Seasons,
             Page::Search,
         ] {
@@ -497,9 +497,11 @@ mod tests {
 
     #[test]
     fn status_tabs_cycle_both_ways() {
-        assert_eq!(cycle_group(ListGroup::Watching, true), ListGroup::Completed);
-        assert_eq!(cycle_group(ListGroup::Planning, true), ListGroup::Watching);
-        assert_eq!(cycle_group(ListGroup::Watching, false), ListGroup::Planning);
+        let tab = |g: ListGroup| ListTab::Group(g);
+        assert_eq!(cycle_tab(tab(ListGroup::Watching), true), tab(ListGroup::Completed));
+        assert_eq!(cycle_tab(tab(ListGroup::Planning), true), ListTab::All);
+        assert_eq!(cycle_tab(ListTab::All, true), tab(ListGroup::Watching));
+        assert_eq!(cycle_tab(ListTab::All, false), tab(ListGroup::Planning));
     }
 
     #[test]

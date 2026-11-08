@@ -3,13 +3,69 @@
 use seiton_core::AnimeId;
 pub use seiton_core::ListGroup;
 
+/// LIST-01: what the Anime List shows, every entry or one status group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListTab {
+    All,
+    Group(ListGroup),
+}
+
+impl ListTab {
+    /// The tabs in sidebar and header order: All, then the status groups.
+    pub const ALL: [ListTab; 6] = [
+        ListTab::All,
+        ListTab::Group(ListGroup::Watching),
+        ListTab::Group(ListGroup::Completed),
+        ListTab::Group(ListGroup::Paused),
+        ListTab::Group(ListGroup::Dropped),
+        ListTab::Group(ListGroup::Planning),
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            ListTab::All => "All",
+            ListTab::Group(g) => g.name(),
+        }
+    }
+
+    /// The status group, `None` for All.
+    pub const fn group(self) -> Option<ListGroup> {
+        match self {
+            ListTab::All => None,
+            ListTab::Group(g) => Some(g),
+        }
+    }
+
+    /// Position in [`Self::ALL`].
+    pub const fn index(self) -> usize {
+        match self {
+            ListTab::All => 0,
+            ListTab::Group(g) => 1 + g as usize,
+        }
+    }
+
+    /// How many entries the tab shows, from the per-group counts.
+    pub fn count(self, counts: &[usize; 5]) -> usize {
+        match self {
+            ListTab::All => counts.iter().sum(),
+            ListTab::Group(g) => counts[g as usize],
+        }
+    }
+}
+
+impl From<ListGroup> for ListTab {
+    fn from(g: ListGroup) -> Self {
+        ListTab::Group(g)
+    }
+}
+
 /// A navigable page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
     /// NAV-12: what is playing and how it was recognized.
     NowPlaying,
-    AnimeList(ListGroup),
+    AnimeList(ListTab),
     Schedule,
     Search,
     Seasons,
@@ -28,7 +84,7 @@ impl Page {
         match self {
             Page::Home => "Home",
             Page::NowPlaying => "Now Playing",
-            Page::AnimeList(group) => group.name(),
+            Page::AnimeList(tab) => tab.name(),
             Page::Schedule => "Schedule",
             Page::Search => "Search",
             Page::Seasons => "Seasons",
@@ -108,6 +164,18 @@ impl<T: Copy + PartialEq> NavHistory<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_tabs_put_all_first_and_count_every_group() {
+        for (i, tab) in ListTab::ALL.into_iter().enumerate() {
+            assert_eq!(tab.index(), i);
+        }
+        assert_eq!(ListTab::All.group(), None);
+        assert_eq!(ListTab::from(ListGroup::Paused).name(), "Paused");
+        let counts = [3, 10, 1, 0, 6];
+        assert_eq!(ListTab::All.count(&counts), 20);
+        assert_eq!(ListTab::Group(ListGroup::Completed).count(&counts), 10);
+    }
 
     #[test]
     fn back_and_forward_walk_the_stack() {

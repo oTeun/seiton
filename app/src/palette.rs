@@ -10,7 +10,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{Input, InputState};
-use seiton_core::{AnimeId, ListGroup};
+use seiton_core::AnimeId;
 use seiton_ui::frost::frosted;
 use seiton_ui::fuzzy::fuzzy_match;
 use seiton_ui::icons::{Icon, icon};
@@ -20,7 +20,7 @@ use seiton_ui::theme::{Theme, ThemePreset, format_hex, layout, scrim};
 use seiton_ui::typography::ui_size;
 
 use crate::keymap::{self, Keymap};
-use crate::nav::Page;
+use crate::nav::{ListTab, Page};
 use crate::shell::Shell;
 use crate::state::OrLog;
 
@@ -69,8 +69,8 @@ pub struct Item {
 /// Pages the palette can jump to.
 pub fn pages() -> Vec<(Page, &'static str, Icon)> {
     let mut out = vec![(Page::Home, "Home", Icon::Home)];
-    for g in ListGroup::ALL {
-        out.push((Page::AnimeList(g), g.name(), Icon::List));
+    for tab in ListTab::ALL {
+        out.push((Page::AnimeList(tab), tab.name(), Icon::List));
     }
     out.extend([
         (Page::NowPlaying, "Now Playing", Icon::Play),
@@ -745,7 +745,7 @@ mod tests {
             p.iter()
                 .filter(|(pg, _, _)| matches!(pg, Page::AnimeList(_)))
                 .count(),
-            ListGroup::ALL.len()
+            ListTab::ALL.len()
         );
     }
 

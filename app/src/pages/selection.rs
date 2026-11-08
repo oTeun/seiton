@@ -278,7 +278,7 @@ mod tests {
         let unlisted = |_: AnimeId| false;
         // Pages that show the entry act on it; the same pages without it do not.
         for page in [
-            Page::AnimeList(ListGroup::Watching),
+            Page::AnimeList(ListGroup::Watching.into()),
             Page::Search,
             Page::Seasons,
         ] {

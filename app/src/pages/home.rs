@@ -293,7 +293,7 @@ impl Shell {
             let link = text_link(theme, "home-watching", "Watching list".to_string()).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.state.update(cx, |s, cx| {
-                        s.navigate(Page::AnimeList(ListGroup::Watching), cx)
+                        s.navigate(Page::AnimeList(ListGroup::Watching.into()), cx)
                     });
                 }),
             );
@@ -303,7 +303,7 @@ impl Shell {
             let link = text_link(theme, "home-all-completed", "Completed list".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.state.update(cx, |s, cx| {
-                        s.navigate(Page::AnimeList(ListGroup::Completed), cx)
+                        s.navigate(Page::AnimeList(ListGroup::Completed.into()), cx)
                     });
                 }));
             body = body.child(self.line_section(theme, "Recently completed", link, &finished, cx));
@@ -561,7 +561,7 @@ impl Shell {
         let link = text_link(theme, "np-all-watching", format!("All {count} in Watching"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |s, cx| {
-                    s.navigate(Page::AnimeList(ListGroup::Watching), cx)
+                    s.navigate(Page::AnimeList(ListGroup::Watching.into()), cx)
                 });
             }));
         Some(
@@ -701,7 +701,7 @@ impl Shell {
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |s, cx| {
-                    s.navigate(Page::AnimeList(ListGroup::Watching), cx)
+                    s.navigate(Page::AnimeList(ListGroup::Watching.into()), cx)
                 });
             }))
         });

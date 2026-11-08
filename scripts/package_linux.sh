@@ -106,9 +106,11 @@ if command -v dpkg-shlibdeps > /dev/null; then
 fi
 depends="${shlibs:-libc6}, $depends"
 installed_kb=$(du -sk "$deb/usr" | cut -f1)
+# dpkg reads "-" as the Debian revision (1.0.0-rc.1 would sort after 1.0.0); "~" sorts before.
+deb_version=${version//-/\~}
 cat > "$deb/DEBIAN/control" << EOF
 Package: seiton
-Version: $version
+Version: $deb_version
 Architecture: $deb_arch
 Maintainer: Seiton <https://github.com/oTeun/seiton>
 Installed-Size: $installed_kb

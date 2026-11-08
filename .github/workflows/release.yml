@@ -4,23 +4,29 @@ name: Release
 # merges or pull requests, to save runner time and Actions minutes. Run this workflow from the
 # Actions tab with a version (for example `0.2.0`): it checks, builds and publishes release
 # v<version> with the Windows installer and portable zip, the Linux AppImage, .deb and
-# tarball, and the macOS .dmg, marked latest (Seiton's update check reads it).
+# tarball, and the macOS .dmg, marked latest (Seiton's update check reads it). Tick
+# "prerelease" for a test run: it is published as a GitHub pre-release, never marked latest,
+# so the update check does not offer it.
 #
-# Everything runs on GitHub-hosted runners, from a clean checkout. Linux and macOS (10x Actions
-# minutes on a private repository) can be switched off per run. The release is published only
+# Everything runs on GitHub-hosted runners, from a clean checkout. Linux and macOS can be
+# switched off per run. The release is published only
 # when every enabled build succeeded.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, major.minor.patch (for example 0.2.0)"
+        description: "Version to release, major.minor.patch with an optional pre-release suffix (0.2.0, 1.0.0-rc.1)"
         required: true
+      prerelease:
+        description: "Test release: publish as a pre-release, not marked latest (the update check skips it)"
+        type: boolean
+        default: false
       linux:
         description: "Build the Linux packages (GitHub-hosted runner)"
         type: boolean
         default: true
       macos:
-        description: "Build the macOS .dmg (GitHub-hosted runner, 10x minutes)"
+        description: "Build the macOS .dmg (GitHub-hosted runner)"
         type: boolean
         default: true
 
@@ -48,9 +54,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           $version = $env:INPUT_VERSION.Trim().TrimStart('v')
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version '$version' is not major.minor.patch" }
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw "version '$version' is not major.minor.patch[-suffix]" }
+          if ($version.Contains('-') -and $env:INPUT_PRERELEASE -ne 'true') { throw "version '$version' has a pre-release suffix: tick prerelease" }
           $tag = "v$version"
           gh release view $tag --repo ${{ github.repository }} 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "release $tag already exists" }
@@ -389,8 +397,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           $files = @(Get-ChildItem release -File | ForEach-Object FullName)
           $files | ForEach-Object { Split-Path $_ -Leaf }
+          # A test release is a pre-release and never "latest": /releases/latest (the update
+          # check) skips it.
+          $kind = if ($env:PRERELEASE -eq 'true') { @('--prerelease', '--latest=false') } else { @('--latest') }
           gh release create $env:TAG @files --repo ${{ github.repository }} --target ${{ github.sha }} `
-            --latest --title "Seiton $env:VERSION" --generate-notes
+            @kind --title "Seiton $env:VERSION" --generate-notes

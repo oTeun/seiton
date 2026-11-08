@@ -241,7 +241,7 @@ Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` (
   gpui only in `seiton-ui` and the app. OS-specific code only in `seiton-platform`.
 - Offline-first: every edit goes through the store and the sync queue.
 - The AniList token lives in the OS keyring, never on disk. Login uses Seiton's AniList client
-  (id 15298, redirect URL `http://127.0.0.1:47653/callback`). Its secret is never committed:
+  (id 56356, redirect URL `http://127.0.0.1:47653/callback`). Its secret is never committed:
   release builds get it from the `ANILIST_CLIENT_SECRET` repository secret through the
   `SEITON_ANILIST_CLIENT_SECRET` build-time variable and use the authorization code grant;
   builds without it use the implicit grant with the same client.

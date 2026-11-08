@@ -85,15 +85,7 @@ impl Shell {
             ListTab::All => "Your list is empty".to_string(),
             ListTab::Group(g) => format!("Nothing in {}", g.name()),
         };
-        Some(
-            empty_state(
-                theme,
-                Icon::List,
-                &title,
-                "",
-            )
-            .into_any_element(),
-        )
+        Some(empty_state(theme, Icon::List, &title, "").into_any_element())
     }
 
     /// Title, entry count and sync state; the status tabs only while the sidebar does not

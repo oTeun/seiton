@@ -468,7 +468,11 @@ mod tests {
             "fri"
         );
         assert_eq!(
-            t.switch(Some(Page::AnimeList(ListGroup::Paused.into())), Page::Schedule, ""),
+            t.switch(
+                Some(Page::AnimeList(ListGroup::Paused.into())),
+                Page::Schedule,
+                ""
+            ),
             "mon"
         );
         t.set(Page::Search, "frieren".into());
@@ -498,7 +502,10 @@ mod tests {
     #[test]
     fn status_tabs_cycle_both_ways() {
         let tab = |g: ListGroup| ListTab::Group(g);
-        assert_eq!(cycle_tab(tab(ListGroup::Watching), true), tab(ListGroup::Completed));
+        assert_eq!(
+            cycle_tab(tab(ListGroup::Watching), true),
+            tab(ListGroup::Completed)
+        );
         assert_eq!(cycle_tab(tab(ListGroup::Planning), true), ListTab::All);
         assert_eq!(cycle_tab(ListTab::All, true), tab(ListGroup::Watching));
         assert_eq!(cycle_tab(ListTab::All, false), tab(ListGroup::Planning));

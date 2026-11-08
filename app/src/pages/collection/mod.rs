@@ -1726,10 +1726,22 @@ mod tests {
         let paused = Page::AnimeList(ListGroup::Paused.into());
         let c = Collection::List;
         assert_eq!(effective_group_by(c, all, None), Some(GroupBy::ListStatus));
-        assert_eq!(effective_group_by(c, all, Some(GroupBy::Type)), Some(GroupBy::Type));
-        assert_eq!(effective_group_by(c, paused, Some(GroupBy::ListStatus)), None);
-        assert_eq!(effective_group_by(c, paused, Some(GroupBy::Type)), Some(GroupBy::Type));
-        assert_eq!(effective_group_by(Collection::Search, Page::Search, None), None);
+        assert_eq!(
+            effective_group_by(c, all, Some(GroupBy::Type)),
+            Some(GroupBy::Type)
+        );
+        assert_eq!(
+            effective_group_by(c, paused, Some(GroupBy::ListStatus)),
+            None
+        );
+        assert_eq!(
+            effective_group_by(c, paused, Some(GroupBy::Type)),
+            Some(GroupBy::Type)
+        );
+        assert_eq!(
+            effective_group_by(Collection::Search, Page::Search, None),
+            None
+        );
     }
     use seiton_core::SeasonName;
 

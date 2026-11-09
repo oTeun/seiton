@@ -8,9 +8,10 @@ name: Release
 # "prerelease" for a test run: it is published as a GitHub pre-release, never marked latest,
 # so the update check does not offer it.
 #
-# Everything runs on GitHub-hosted runners, from a clean checkout. Linux and macOS can be
-# switched off per run. The release is published only
-# when every enabled build succeeded.
+# Everything runs on GitHub-hosted runners, from a clean checkout. Each build job restores the
+# previous release's compiled dependencies (Swatinem/rust-cache, #230); Seiton's own crates
+# always compile fresh. Linux and macOS can be switched off per run. The release is published
+# only when every enabled build succeeded.
 on:
   workflow_dispatch:
     inputs:
@@ -82,6 +83,9 @@ jobs:
           persist-credentials: false
       # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
       - run: rustup toolchain install
+      # Restores the dependencies of both the check and the release build (#230). It skips the
+      # workspace crates, so the one that embeds the AniList client secret is never cached.
+      - uses: Swatinem/rust-cache@v2
 
       # Stamp the version into the binary (About page, update check).
       - name: Stamp version
@@ -273,6 +277,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
       - name: Install build tools and gpui system dependencies
         run: |
           sudo apt-get update
@@ -353,6 +358,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
       - name: Stamp version
         run: perl -pi -e 's/^version = ".*"/version = "$ENV{VERSION}"/' Cargo.toml
       - run: cargo build --release -p seiton

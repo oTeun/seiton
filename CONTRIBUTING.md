@@ -41,7 +41,9 @@ a test release afterwards with `gh release delete <tag> --cleanup-tag`.
 
 The workflow refuses a version that is not `major.minor.patch` (plus an optional `-suffix`) or
 that is already released. It
-runs entirely on GitHub-hosted runners, from a clean checkout. On `windows-2025` it runs fmt,
+runs entirely on GitHub-hosted runners, from a clean checkout; each build job restores the
+previous release's compiled dependencies from the Actions cache (GitHub drops a cache unused for
+7 days, so a release after a longer gap builds everything again). On `windows-2025` it runs fmt,
 clippy and the tests and builds the installer and the portable zip. It also builds the Linux
 packages (`ubuntu-22.04`: AppImage, `.deb` and tarball, x86_64) and the macOS `.dmg` (`macos-14`,
 Apple silicon); untick **linux** or **macos** when starting the run to skip them. Once every enabled build succeeded it publishes release `v<version>` with all packages,

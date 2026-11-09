@@ -476,7 +476,8 @@ jobs:
           $files = @(Get-ChildItem release -File | ForEach-Object FullName)
           $files | ForEach-Object { Split-Path $_ -Leaf }
           # A test release is a pre-release and never "latest": /releases/latest (the update
-          # check) skips it.
-          $kind = if ($env:PRERELEASE -eq 'true') { @('--prerelease', '--latest=false') } else { @('--latest') }
+          # check) skips it. The outer @() keeps $kind an array: an `if` unwraps a one-element
+          # array to a string, and @kind would then pass '--latest' one character at a time (#234).
+          $kind = @(if ($env:PRERELEASE -eq 'true') { @('--prerelease', '--latest=false') } else { @('--latest') })
           gh release create $env:TAG @files --repo ${{ github.repository }} --target ${{ github.sha }} `
             @kind --title "Seiton $env:VERSION" --generate-notes

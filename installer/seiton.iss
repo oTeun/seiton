@@ -31,6 +31,11 @@ DefaultGroupName=Seiton
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+; Inno Setup 6.7 enables RedirectionGuard on Setup by default, and a non-elevated Setup passes it
+; on to the Seiton it starts after installing. That Seiton then cannot follow junctions made by
+; the user, such as Scoop's `apps\mpv\current` or linked library folders. A per-user install
+; writes only where the user can already write, so the guard protects nothing here.
+RedirectionGuard=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}

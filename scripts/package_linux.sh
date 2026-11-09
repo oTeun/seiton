@@ -2,7 +2,7 @@
 # Linux packages for a built Seiton binary: a .tar.gz, a .deb and (when `appimagetool` is
 # available) an AppImage. Used by the release workflow; runs locally the same way:
 #
-#   cargo build --release -p seiton
+#   CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo build --release -p seiton   # as the release does
 #   scripts/package_linux.sh target/release/seiton 0.2.0 dist
 #
 # Every package installs the same tree: bin/seiton, the desktop entry

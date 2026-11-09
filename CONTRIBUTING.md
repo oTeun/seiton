@@ -269,7 +269,8 @@ Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` (
   (the release workflow fails above 30 MB). Last measured (2026-09, `seed --bulk 1000`):
   exe 16 MB; first frame 376-396 ms from `main` (~310 ms of it is gpui's D3D/DirectWrite
   init and window creation; `--debug` logs `startup:` stages); ~75 MB idle, ~105 MB after
-  scrolling 501 cards.
+  scrolling 501 cards. Linux builds with `opt-level = "s"` (release workflow): at 3 it was
+  37 MB, mostly wgpu, naga and zbus, which Windows does not ship.
 - After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with
   `python scripts/crate_notices.py`.
 

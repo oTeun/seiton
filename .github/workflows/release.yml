@@ -299,6 +299,11 @@ jobs:
           # shipped) so a crash.log backtrace can be symbolized; the shipped binary is stripped.
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_STRIP: "false"
+          # Linux renders through wgpu (Vulkan + GL, naga) and D-Bus (zbus), which Windows does
+          # not ship: at opt-level 3 the binary was 37 MB, over the 30 MB budget. "s" cuts it by
+          # ~28% for ~8% on the first frame (measured on aarch64 with 1000 entries); "z" was
+          # ~39% smaller but pushed the first frame past the 400 ms budget. Windows stays at 3.
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: s
       - name: Split debug symbols
         run: |
           objcopy --only-keep-debug target/release/seiton seiton.debug

@@ -68,6 +68,39 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "Version $version, tag $tag"
 
+  # Nothing else compiles the app between releases, so a release checks everything first. It runs
+  # next to the builds instead of before them (#232); publish waits for it, so a failing check
+  # still blocks the release.
+  check:
+    name: Check (fmt, clippy, test)
+    needs: version
+    runs-on: windows-2025
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      # Hosted Windows images default to autocrlf=true; check the same LF sources as Linux.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
+      - run: rustup toolchain install
+      # Its own cache, separate from the release build's (#230).
+      - uses: Swatinem/rust-cache@v2
+
+      # Same stamp as the builds, so the tests see the version that ships (test build tag).
+      - name: Stamp version
+        shell: pwsh
+        run: |
+          (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$env:VERSION`"" | Set-Content Cargo.toml
+
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: cargo test --workspace
+
   build:
     name: Windows installer + portable zip
     needs: version
@@ -81,10 +114,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
+      # Installs the toolchain pinned in rust-toolchain.toml.
       - run: rustup toolchain install
-      # Restores the dependencies of both the check and the release build (#230). It skips the
-      # workspace crates, so the one that embeds the AniList client secret is never cached.
+      # Restores the release build's dependencies (#230). It skips the workspace crates, so the
+      # one that embeds the AniList client secret is never cached.
       - uses: Swatinem/rust-cache@v2
 
       # Stamp the version into the binary (About page, update check).
@@ -92,17 +125,6 @@ jobs:
         shell: pwsh
         run: |
           (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$env:VERSION`"" | Set-Content Cargo.toml
-
-      # Nothing else compiles the app between releases, so a release checks everything first.
-      - name: Check (fmt, clippy, test)
-        shell: pwsh
-        run: |
-          cargo fmt --all --check
-          if ($LASTEXITCODE -ne 0) { throw "cargo fmt failed" }
-          cargo clippy --workspace --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed" }
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
       # Code signing (#17, CONTRIBUTING.md "Releases" > "Code signing"). Azure Artifact Signing
       # when its secrets and variables are set, else a certificate (PFX secret or a thumbprint
@@ -296,7 +318,7 @@ jobs:
       # Same stamp as the Windows job: the version in the binary (About page, update check).
       - name: Stamp version
         run: perl -pi -e 's/^version = ".*"/version = "$ENV{VERSION}"/' Cargo.toml
-      # fmt, clippy and the tests run in the Windows job; this one only builds and packages.
+      # fmt, clippy and the tests run in the check job; this one only builds and packages.
       - run: cargo build --release -p seiton
         env:
           SEITON_ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
@@ -426,10 +448,11 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [version, build, linux, macos]
-    # Linux and macOS may be switched off (skipped); every build that ran must have succeeded.
+    needs: [version, check, build, linux, macos]
+    # Linux and macOS may be switched off (skipped); the check and every build that ran must
+    # have succeeded.
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
+      !cancelled() && needs.check.result == 'success' && needs.build.result == 'success' &&
       (needs.linux.result == 'success' || needs.linux.result == 'skipped') &&
       (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     runs-on: ubuntu-latest

@@ -197,6 +197,7 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("panic: boom 42"), "{text}");
         assert!(text.contains("thread: crash-test"), "{text}");
-        assert!(text.contains("app/src/crash.rs:"), "{text}");
+        // `file!()` rather than a literal: on Windows the location is `app\src\crash.rs`.
+        assert!(text.contains(&format!("at: {}:", file!())), "{text}");
     }
 }

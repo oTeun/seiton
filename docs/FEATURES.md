@@ -44,7 +44,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-01 [CORE] [done] Shell layout: unified custom titlebar, animated sidebar that drags to resize and snaps closed (an icon rail below 1100 px), main content as inset rounded card over glass (ZER shell, PANEL_RADIUS 10).
 - UI-02 [CORE] [done] Frosted-glass surfaces via zeronsh/zui gpui fork (BackdropBlur, EdgeFade); Linux window opaque (GLASS_ALPHA 1.0), macOS/Windows 0.80; the content card and Now Playing bar are frosted too (0.40 over the glass, light 0.45, #137).
 - UI-03 [CORE] [done] Zeron Dark token set (oklch neutrals, indigo accent, danger/warning/success, ink/hairline/wash helpers, layout constants).
-- UI-04 [CORE] [done] Typography: bundled Geist + Geist Mono (16 TTF, OFL), optional bundled Libron (OFL), rem-based sizes, fallback fonts per OS.
+- UI-04 [CORE] [done] Typography: bundled Geist + Geist Mono (Regular, Medium and SemiBold: 6 TTF, OFL), optional bundled Libron (OFL), rem-based sizes, fallback fonts per OS.
 - UI-05 [CORE] [done] Solar icon set (CC BY 4.0, tinted SVG), replaces Taiga Material Symbols; only icons Seiton needs.
 - UI-06 [CORE] [done] Motion (docs/specs/MOTION.md): semantic tokens, exit animations (Presence), springs, hover and press washes on the shared widgets, sliding tab indicators, directional page entrances with scroll restore, smooth wheel scrolling, eased progress bars and value flashes, poster fade-in, skeletons, first-load stagger, card reveal fades, anime page parallax and pager slide; all honour reduced motion (UI-19).
 - UI-07 [CORE] [done] Component recipes as free fns over Theme: buttons (ghost/primary/danger), inputs, toggle switch, select/dropdown, menu rows, popover card, modal + scrim, tooltip, tabs, badges.

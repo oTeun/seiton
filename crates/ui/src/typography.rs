@@ -5,12 +5,13 @@
 //! Text sizes are rem based: [`ui_size`] takes the Zeron px value at the default base of
 //! 16 and the window's rem size (`window.set_rem_size`, from [`Typography::base_size`])
 //! scales every label at once. Weights used across the UI are NORMAL, MEDIUM and
-//! SEMIBOLD; italics are not bundled. Libron ships only Regular and Bold, so MEDIUM
-//! renders as Regular and SEMIBOLD as Bold.
+//! SEMIBOLD ([`UI_WEIGHTS`]), so only those Geist faces are bundled; Bold and italics
+//! are not. Libron ships only Regular and Bold, so MEDIUM renders as Regular and
+//! SEMIBOLD as Bold.
 
 use std::borrow::Cow;
 
-use gpui::{App, Global, Rems, SharedString, Styled, rems};
+use gpui::{App, FontWeight, Global, Rems, SharedString, Styled, rems};
 
 /// UI font family name.
 pub const UI_FONT: &str = "Geist";
@@ -23,15 +24,18 @@ pub const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 /// The design base size; layout px constants are quoted at this size.
 pub const DEFAULT_BASE_SIZE: f32 = 16.0;
 
-const FACES: [&[u8]; 10] = [
+/// The only font weights the UI may ask for: the bundled Geist faces cover exactly these.
+/// A heavier weight would make the text system synthesize or substitute a face (#261).
+pub const UI_WEIGHTS: [FontWeight; 3] =
+    [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD];
+
+const FACES: [&[u8]; 8] = [
     include_bytes!("../assets/fonts/Geist.ttf"),
     include_bytes!("../assets/fonts/Geist-Medium.ttf"),
     include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/Geist-Bold.ttf"),
     include_bytes!("../assets/fonts/GeistMono.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
     include_bytes!("../assets/fonts/GeistMono-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/GeistMono-Bold.ttf"),
     include_bytes!("../assets/fonts/Libron.ttf"),
     include_bytes!("../assets/fonts/Libron-Bold.ttf"),
 ];
@@ -138,6 +142,73 @@ impl<T: Styled + Sized> UiText for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every weight the UI code names must have a bundled Geist face (#261): scans the
+    /// non-test sources of `app` and `seiton-ui` for `FontWeight::*`, numeric weights and
+    /// the `font_*` weight helpers.
+    #[test]
+    fn ui_uses_only_bundled_weights() {
+        use std::path::Path;
+
+        fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    rs_files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let allowed = ["NORMAL", "MEDIUM", "SEMIBOLD"];
+        assert_eq!(
+            UI_WEIGHTS,
+            [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD]
+        );
+        let helpers = [
+            "font_thin()",
+            "font_extralight()",
+            "font_light()",
+            "font_bold()",
+            "font_extrabold()",
+            "font_black()",
+        ];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        rs_files(&root.join("src"), &mut files);
+        rs_files(&root.join("../../app/src"), &mut files);
+        assert!(files.len() > 10, "source scan found too few files");
+
+        let mut bad = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            // Tests (this one included) may name any weight.
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            for (n, line) in code.lines().enumerate() {
+                let mut rest = line;
+                while let Some(i) = rest.find("FontWeight::") {
+                    rest = &rest[i + "FontWeight::".len()..];
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+                        .collect();
+                    if !allowed.contains(&name.as_str()) {
+                        bad.push(format!("{}:{}: FontWeight::{name}", file.display(), n + 1));
+                    }
+                }
+                if line.contains("FontWeight(") {
+                    bad.push(format!("{}:{}: numeric weight", file.display(), n + 1));
+                }
+                for h in helpers {
+                    if line.contains(&format!(".{h}")) {
+                        bad.push(format!("{}:{}: {h}", file.display(), n + 1));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "weights without a bundled face: {bad:#?}");
+    }
 
     #[test]
     fn ui_size_is_relative_to_sixteen() {

@@ -56,8 +56,8 @@ The GPUI crates are unmodified dependencies; Seiton uses only the Apache-2.0 cra
 
 ## Geist and Geist Mono fonts (SIL OFL 1.1)
 
-Copyright 2024 The Geist Project Authors (<https://github.com/vercel/geist-font>), embedded from
-`crates/ui/assets/fonts/`. Licensed under the SIL Open Font License, Version 1.1; the full text is
+Copyright 2024 The Geist Project Authors (<https://github.com/vercel/geist-font>). Regular, Medium
+and SemiBold of both families are embedded unmodified from `crates/ui/assets/fonts/`. Licensed under the SIL Open Font License, Version 1.1; the full text is
 in `crates/ui/assets/fonts/Geist-OFL.txt` and at <https://openfontlicense.org>.
 
 ## Libron font (SIL OFL 1.1)

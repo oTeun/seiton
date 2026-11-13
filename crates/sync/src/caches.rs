@@ -365,8 +365,9 @@ impl SyncService {
         Ok(true)
     }
 
-    /// Every airing anime in a window (AIR-02 "show all"); media are cached for details, the
-    /// rows are not (the cached schedule holds the list's rows only).
+    /// Every airing anime in a window (AIR-02 "show all"); media not cached yet are stored for
+    /// details, the rows are not (the cached schedule holds the list's rows only). The query
+    /// carries card fields only, so it never overwrites cached metadata (#242).
     pub async fn airing_all(&self, from: i64, to: i64) -> Result<Vec<seiton_anilist::AiringEntry>> {
         let q = AiringQuery {
             from: Some(from),
@@ -383,7 +384,7 @@ impl SyncService {
             Ok(entries) => {
                 self.note_success();
                 let animes: Vec<Anime> = entries.iter().filter_map(|e| e.anime.clone()).collect();
-                self.store().upsert_animes(&animes, self.now())?;
+                self.store().insert_missing_animes(&animes)?;
                 let mut entries = entries;
                 if !self.state().config.show_adult {
                     // SYNC-12: adult anime stay visible only when they are on the list.

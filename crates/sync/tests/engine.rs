@@ -964,6 +964,35 @@ async fn airing_mappings_refresh_within_the_week() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn airing_all_keeps_full_metadata() {
+    // #242: "show all" media are card-sized; cached full rows must keep their details.
+    let h = Harness::new(SyncConfig::default());
+    let mut full = anime(1, "Frieren");
+    full.description = "Synopsis".into();
+    h.store.upsert_anime(&full, T0).unwrap();
+    h.api.with(|s| {
+        s.airing = [1, 2]
+            .into_iter()
+            .map(|id| AiringEntry {
+                id: id.into(),
+                media_id: AnimeId(id),
+                episode: 1,
+                airing_at: T0 + 3600,
+                anime: Some(anime(id, "Card")),
+            })
+            .collect();
+    });
+    let entries = h.svc.airing_all(T0, T0 + 86_400).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    let kept = h.store.get_anime(AnimeId(1)).unwrap().unwrap();
+    assert_eq!(kept.description, "Synopsis");
+    assert_eq!(kept.title_safe(), "Frieren");
+    assert_eq!(kept.fetched_at, T0);
+    let added = h.store.get_anime(AnimeId(2)).unwrap().unwrap();
+    assert_eq!(added.title_safe(), "Card");
+}
+
+#[tokio::test(start_paused = true)]
 async fn schedule_and_stale_metadata() {
     let h = Harness::logged_in(SyncConfig {
         sync_at_startup: false,

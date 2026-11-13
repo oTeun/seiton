@@ -399,7 +399,7 @@ impl Shell {
         self.pages.score_open = None;
         self.pages.column_menu = None;
         self.pages.browser.menu = None;
-        self.pages.fonts.open = false;
+        self.close_settings_overlays(cx);
         self.pages.list.batch = None;
         self.torrents.update(cx, |t, cx| {
             t.ui.close_overlays();

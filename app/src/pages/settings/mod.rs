@@ -273,6 +273,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.clear_settings_search(window, cx);
+        self.close_settings_overlays(cx);
         if self.pages.settings.page != page {
             self.commit_settings_fields(window, cx);
             self.pages.settings.page = page;
@@ -280,6 +281,17 @@ impl Shell {
             self.scroll.set_offset(point(px(0.0), px(0.0)));
         }
         cx.notify();
+    }
+
+    /// Stop shortcut recording (UI-21) and close the colour (UI-17) and font (UI-18) pickers.
+    /// They belong to the settings page they opened on: left running, recording would bind
+    /// the next key pressed anywhere in the app (#240).
+    pub(crate) fn close_settings_overlays(&mut self, cx: &mut Context<Self>) {
+        self.pages.shortcuts.stop();
+        self.pages.fonts.open = false;
+        if self.pages.colors.is_open() {
+            self.close_color_picker(cx);
+        }
     }
 
     fn clear_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

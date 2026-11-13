@@ -52,6 +52,20 @@ pub fn startup_mark(stage: &str) {
     }
 }
 
+/// Keeps the tokio runtime built in `main` alive for the app's lifetime; shut down without
+/// waiting when gpui drops its globals, like `gpui_tokio::init` does with its own runtime.
+struct OwnedRuntime(Option<tokio::runtime::Runtime>);
+
+impl gpui::Global for OwnedRuntime {}
+
+impl Drop for OwnedRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// Report a startup failure where the user sees it: release builds have no console.
 fn startup_failed(message: &str) {
     eprintln!("{message}");
@@ -70,6 +84,34 @@ fn main() {
     // #191: before anything else can panic, so every panic leaves a report.
     crash::install(dirs.root());
     let _log_guard = services::init_logging(&dirs);
+    // Same shape as `gpui_tokio::init`, built here so the instance check can run before gpui.
+    let tokio_runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            startup_failed(&format!("Seiton could not start its async runtime: {e}"));
+            std::process::exit(1);
+        }
+    };
+    // SHELL-01, #248: claim the instance before anything touches the data folder (session,
+    // database migrations and backup) or pays for platform start-up. A second launch only
+    // asks the running window to show itself and exits.
+    let instance = services::instance_name(dirs.root());
+    let show_requests = match tokio_runtime.block_on(seiton_platform::instance::claim(&instance)) {
+        Ok(seiton_platform::instance::Claim::Secondary) => {
+            tracing::info!("another Seiton is running; asked it to show its window");
+            return;
+        }
+        Ok(seiton_platform::instance::Claim::Primary(rx)) => Some(rx),
+        Err(e) => {
+            tracing::warn!("single instance check failed: {e}");
+            None
+        }
+    };
+    startup_mark("instance claimed");
     let settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
         tracing::warn!("settings.json unreadable, using defaults: {e}");
         seiton_store::Settings::default()
@@ -98,21 +140,10 @@ fn main() {
     startup_mark("platform created");
     app.run(move |cx: &mut App| {
         startup_mark("gpui running");
-        gpui_tokio::init(cx);
-        let runtime = gpui_tokio::Tokio::handle(cx);
-        // SHELL-01: a second launch shows the running window and exits.
-        let instance = services::instance_name(dirs.root());
-        let show_requests = match runtime.block_on(seiton_platform::instance::claim(&instance)) {
-            Ok(seiton_platform::instance::Claim::Secondary) => {
-                cx.quit();
-                return;
-            }
-            Ok(seiton_platform::instance::Claim::Primary(rx)) => Some(rx),
-            Err(e) => {
-                tracing::warn!("single instance check failed: {e}");
-                None
-            }
-        };
+        // The runtime the instance listener already runs on; it lives as long as the app.
+        let runtime = tokio_runtime.handle().clone();
+        gpui_tokio::init_from_handle(cx, runtime.clone());
+        cx.set_global(OwnedRuntime(Some(tokio_runtime)));
         let prepared = preparing
             .join()
             .unwrap_or_else(|_| Err("startup thread panicked".into()));

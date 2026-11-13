@@ -204,7 +204,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## DET: media detection
 
-- DET-01 [CORE] [done] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 1-60 s (default 3), reconnect on close, enable toggle, reset on no media.
+- DET-01 [CORE] [done] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 1-60 s (default 3), reconnect on close, enable toggle, reset on no media. A changed IPC name or poll interval applies at once, without a restart (#239).
 - DET-02 [SKIP] Linux MPRIS over D-Bus and `/proc/<pid>/fd` scan — MPV only by decision.
 - DET-03 [SKIP] Windows window/handle enumeration with `players.anisthesia`, UI Automation — MPV only by decision.
 - DET-04 [SKIP] macOS backend (AppleScript/MediaRemote/`lsof`) — MPV only by decision (macOS mpv IPC works via DET-01 later).

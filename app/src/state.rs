@@ -250,6 +250,8 @@ pub struct AppState {
     pub window_active: bool,
     /// Torrent page caches (TOR-*), see `torrents.rs`.
     pub torrent: crate::torrents::TorrentRuntime,
+    /// Feeds the mpv watcher its IPC name and poll interval (#239), see `playing::start_player`.
+    pub(crate) player_watch: Option<tokio::sync::watch::Sender<seiton_player::WatchConfig>>,
 }
 
 impl AppState {
@@ -305,6 +307,7 @@ impl AppState {
             tray: None,
             window_active: true,
             torrent: Default::default(),
+            player_watch: None,
         };
         match list {
             Ok(list) => s.apply_list(list),
@@ -1102,6 +1105,15 @@ impl AppState {
             .images
             .set_ttl(self.settings.cache.images_secs);
         self.services.torrents.set_config(self.torrent_config());
+        // #239: a new mpv IPC name or poll interval applies without a restart.
+        if let Some(watch) = &self.player_watch {
+            let config = crate::playing::watch_config(&self.settings);
+            watch.send_if_modified(|c| {
+                let changed = *c != config;
+                *c = config;
+                changed
+            });
+        }
     }
 }
 

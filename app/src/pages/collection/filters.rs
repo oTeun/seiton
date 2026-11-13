@@ -1,7 +1,7 @@
 //! The collection view's filter bar and toolbar (#111, SRCH-01/02/04, SEAS-03): a pill per
 //! filter the source supports, each removable, and Clear all; then the text and match count,
 //! sort with its direction, group-by, columns (table mode), the view switch and More.
-//! Esc on an open filter menu clears that filter (SRCH-02).
+//! Esc on an open filter menu only closes it; the pill's x clears it (SRCH-02, #238).
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
@@ -307,8 +307,8 @@ fn genre_tile(theme: &Theme, name: &'static str, selected: bool) -> Div {
 }
 
 impl Shell {
-    /// Esc with a filter's menu open (or the pill's clear button) clears that filter
-    /// (SRCH-02). Returns whether `key` was a collection menu.
+    /// The pill's clear button clears that filter (SRCH-02). Returns whether `key` was a
+    /// collection menu.
     pub(crate) fn clear_filter_menu(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(c) = self.current_collection(cx) else {
             return false;

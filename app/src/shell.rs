@@ -700,9 +700,9 @@ impl Render for Shell {
                     cx.notify();
                     return;
                 }
-                if let Some(key) = this.select_open.take() {
-                    // SRCH-02: Esc on an open filter menu clears that filter.
-                    this.clear_filter_menu(key, cx);
+                // SRCH-02: Esc on an open filter menu only closes it. Clearing stays on the
+                // pill's x, so Esc never wipes several genre or tag picks (#238).
+                if this.select_open.take().is_some() {
                     cx.notify();
                     return;
                 }

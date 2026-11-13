@@ -239,7 +239,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - MATCH-11 [CORE] [done] Manual match/unmatch on unrecognized files and playing media; user synonyms saved (highest priority, non-main titles), display-title override, service synonyms.
 - MATCH-12 [CORE] [done] Now-playing matching: run habari + matcher against collection on the detected file/title (no prior scan needed); falls back to scanned local-file lookup by path.
 - MATCH-13 [CORE] [done] Episode validation vs episode count: unknown count passes; batch/no-episode rules; number 0 handling; AniList airing count used for currently-airing shows.
-- MATCH-14 [CORE] [done] Absolute -> relative episode numbering via media tree (prequel/sequel walk) and mapping data from the MappingProvider (MATCH-23; offset = first absolute number - 1, part-relative normalization), cached offline (DATA-11). Without mapping: prequel-chain sums, else special `S{diff}`.
+- MATCH-14 [CORE] [done] Absolute -> relative episode numbering via media tree (prequel/sequel walk) and mapping data from the MappingProvider (MATCH-23; offset = first absolute number - 1, part-relative normalization), cached offline (DATA-11). An unknown absolute number (0) gives no range and falls back to air-date order (#245). Without mapping: prequel-chain sums, else special `S{diff}`.
 - MATCH-15 [SKIP] Taiga anime-relations.txt redirection — outdated; MappingProvider replaces.
 - MATCH-16 [LATER] [done] Lock / ignore / unmatch actions, persistent LocalFile store, scan summary and progress events, shelving of unmounted drives.
 - MATCH-17 [LATER] [done] Config regex matching rules (path -> media id) and hydration rules (episode calc expressions) — power-user overrides.

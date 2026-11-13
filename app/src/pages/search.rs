@@ -156,6 +156,9 @@ pub struct SearchState {
     pub all_airing_week: Option<i64>,
     pub all_airing: Vec<seiton_anilist::AiringEntry>,
     pub all_airing_busy: bool,
+    /// First midnight of the week whose All airing fetch failed. The page does not load that
+    /// week again on its own; Try again, Refresh or a reconnect clears it (#250).
+    pub all_airing_failed: Option<i64>,
     /// Why the schedule or All airing could not load; the page says so (UX.md C4).
     pub schedule_error: Option<String>,
     /// Schedule statuses switched off: Watching, Planning, Rewatching (AIR-01).

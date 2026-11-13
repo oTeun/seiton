@@ -153,6 +153,13 @@ fn week_bounds(now: i64, offset: i32) -> [i64; 8] {
     std::array::from_fn(|i| local_midnight(first + Duration::days(i as i64)))
 }
 
+/// AIR-02: whether the All airing week starting at `start` should be fetched now. Not while a
+/// fetch runs, not when it is already loaded, and not after it failed: render calls this, so a
+/// failed week would otherwise be requested again on every frame (#250).
+fn all_airing_due(start: i64, loaded: Option<i64>, failed: Option<i64>, busy: bool) -> bool {
+    !busy && loaded != Some(start) && failed != Some(start)
+}
+
 /// Weeks from the current week to the week holding `date`.
 fn week_offset(now: i64, date: FuzzyDate) -> Option<i32> {
     let picked =
@@ -323,7 +330,13 @@ impl Shell {
         let now = crate::state::AppState::now();
         let bounds = week_bounds(now, offset);
         let start = bounds[0];
-        if self.pages.search.all_airing_week == Some(start) || self.pages.search.all_airing_busy {
+        let st = &self.pages.search;
+        if !all_airing_due(
+            start,
+            st.all_airing_week,
+            st.all_airing_failed,
+            st.all_airing_busy,
+        ) {
             return;
         }
         let sync = self.state.read(cx).services.sync.clone();
@@ -343,10 +356,19 @@ impl Shell {
                     Ok(Ok(entries)) => {
                         st.all_airing = entries;
                         st.all_airing_week = Some(start);
+                        st.all_airing_failed = None;
                     }
+                    // Remember the failed week so the next render does not ask again (#250).
                     // Offline is a normal state: the page falls back to the list.
-                    Ok(Err(e)) if !e.is_offline() => st.schedule_error = Some(e.to_string()),
-                    _ => {}
+                    Ok(Err(e)) if e.is_offline() => st.all_airing_failed = Some(start),
+                    Ok(Err(e)) => {
+                        st.all_airing_failed = Some(start);
+                        st.schedule_error = Some(e.to_string());
+                    }
+                    Err(e) => {
+                        st.all_airing_failed = Some(start);
+                        st.schedule_error = Some(e.to_string());
+                    }
                 }
                 cx.notify();
             });
@@ -437,10 +459,16 @@ impl Shell {
         let show_all = self.pages.search.show_all_airing;
         // AIR-02 needs AniList; offline the page shows the saved schedule of the list.
         let all = show_all && !offline;
+        if offline {
+            // Back online, the shown week loads once more (#250).
+            self.pages.search.all_airing_failed = None;
+        }
         if all {
             self.load_all_airing(cx);
         }
-        let loading = all && self.pages.search.all_airing_week != Some(start);
+        let loading = all
+            && self.pages.search.all_airing_week != Some(start)
+            && self.pages.search.all_airing_failed != Some(start);
         let slots = if loading {
             Vec::new()
         } else {
@@ -507,6 +535,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if all {
                                 this.pages.search.all_airing_week = None;
+                                this.pages.search.all_airing_failed = None;
                                 this.load_all_airing(cx);
                             } else {
                                 this.refresh_schedule(true, cx);
@@ -757,6 +786,7 @@ impl Shell {
                         this.refresh_schedule(true, cx);
                         // All airing reloads the shown week as well.
                         this.pages.search.all_airing_week = None;
+                        this.pages.search.all_airing_failed = None;
                         cx.notify();
                     }))
             })
@@ -1202,13 +1232,26 @@ fn airing_between(
 #[cfg(test)]
 mod tests {
     use super::{
-        COLUMN_GAP, CardFit, STATUSES, airing_between, behind, card_fit, local_date,
-        local_midnight, relative_airing, status_shown, week_bounds, week_layout, week_name,
-        week_offset,
+        COLUMN_GAP, CardFit, STATUSES, airing_between, all_airing_due, behind, card_fit,
+        local_date, local_midnight, relative_airing, status_shown, week_bounds, week_layout,
+        week_name, week_offset,
     };
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
     use seiton_core::ListStatus;
+
+    #[test]
+    fn all_airing_skips_a_failed_week() {
+        // Nothing loaded yet: fetch.
+        assert!(all_airing_due(100, None, None, false));
+        // A fetch is running or the week is loaded: wait.
+        assert!(!all_airing_due(100, None, None, true));
+        assert!(!all_airing_due(100, Some(100), None, false));
+        // The week failed: no retry from render until something clears it (#250).
+        assert!(!all_airing_due(100, None, Some(100), false));
+        // Another week is still due, whatever happened to the failed one.
+        assert!(all_airing_due(200, Some(100), Some(100), false));
+    }
 
     #[test]
     fn airing_slice_is_half_open() {

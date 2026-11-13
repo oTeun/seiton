@@ -176,6 +176,9 @@ pub struct SettingsForm {
     pub token: Entity<InputState>,
     pub login_busy: bool,
     pub login_error: Option<String>,
+    /// #243: a verified token for another account, held while the user decides what happens
+    /// to the edits queued for the previous one (`Confirm::SwitchAccount`). Memory only.
+    pub switch_token: Option<seiton_anilist::AccessToken>,
     pub more: network::MoreForm,
     /// Inline messages and saved texts of the auto-saving fields.
     pub fields: fields::FieldState,
@@ -213,6 +216,7 @@ impl SettingsForm {
             token: super::text_field(window, cx, "Paste an access token"),
             login_busy: false,
             login_error: None,
+            switch_token: None,
             more: network::MoreForm::new(window, cx),
             fields: Default::default(),
             folds: HashSet::new(),

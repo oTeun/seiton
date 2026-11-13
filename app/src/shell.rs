@@ -109,6 +109,13 @@ pub enum Confirm {
     /// HIST-03 "Keep locally": apply the queue to the local list without sending it.
     MergeQueue,
     ClearHistory,
+    /// #243: logging in as `next` while edits made as `previous` are still queued. The token
+    /// waits in `SettingsForm::switch_token`.
+    SwitchAccount {
+        previous: String,
+        next: String,
+        queued: usize,
+    },
     /// Settings > Reset to defaults for one page (#36).
     ResetSettings {
         page: crate::pages::settings::SettingsPage,

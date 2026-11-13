@@ -10,8 +10,8 @@ use seiton_core::{
 use seiton_mapping::{BoxFuture, FetchedMapping, MappingError, MappingProvider};
 use seiton_store::Store;
 use seiton_sync::{
-    AniListApi, AuthState, Connectivity, NetworkHint, SearchSource, SyncConfig, SyncEvent,
-    SyncService, TokioClock,
+    AniListApi, AuthState, Connectivity, NetworkHint, QueuedEdits, SearchSource, SyncConfig,
+    SyncError, SyncEvent, SyncService, TokioClock,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +21,30 @@ use tokio::sync::Notify;
 
 const T0: i64 = 1_700_000_000;
 const VIEWER_ID: u64 = 42;
+/// A second AniList account (token "other"), for account switches (#243).
+const OTHER_ID: u64 = 43;
+
+/// The account a fake token belongs to.
+fn viewer_of(token: Option<&str>) -> Option<Viewer> {
+    let (id, name) = match token {
+        Some("good") => (VIEWER_ID, "tester"),
+        Some("other") => (OTHER_ID, "second"),
+        _ => return None,
+    };
+    Some(Viewer {
+        id,
+        name: name.into(),
+        avatar_url: None,
+        score_format: ScoreFormat::Point100,
+    })
+}
+
+fn token(t: &str) -> AccessToken {
+    AccessToken {
+        token: t.into(),
+        expires_at: None,
+    }
+}
 
 fn anime(id: u32, title: &str) -> Anime {
     Anime {
@@ -88,15 +112,8 @@ impl AniListApi for FakeApi {
             if !s.online {
                 return Err(Self::offline());
             }
-            match s.token.as_deref() {
-                Some("good") => Ok(Viewer {
-                    id: VIEWER_ID,
-                    name: "tester".into(),
-                    avatar_url: None,
-                    score_format: ScoreFormat::Point100,
-                }),
-                _ => Err(ApiError::Unauthorized("Invalid token".into())),
-            }
+            viewer_of(s.token.as_deref())
+                .ok_or_else(|| ApiError::Unauthorized("Invalid token".into()))
         });
         Box::pin(async move { r })
     }
@@ -220,7 +237,7 @@ impl AniListApi for FakeApi {
     ) -> BoxFuture<'_, seiton_anilist::Result<()>> {
         let r = self.with(|s| {
             s.calls.push(format!("delete:{}", media.0));
-            assert_eq!(user_id, VIEWER_ID);
+            assert_eq!(Some(user_id), viewer_of(s.token.as_deref()).map(|v| v.id));
             if !s.online {
                 return Err(Self::offline());
             }
@@ -702,13 +719,7 @@ async fn expired_token_pauses_the_queue() {
     assert_eq!(h.store.queue_len().unwrap(), 1);
 
     // Re-authorize: the queue resumes.
-    h.svc
-        .login(AccessToken {
-            token: "good".into(),
-            expires_at: None,
-        })
-        .await
-        .unwrap();
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
     advance(1).await;
     // Still inside its 5 min retry window from the failure? No: 600 s passed.
     assert_eq!(h.store.queue_len().unwrap(), 0);
@@ -803,36 +814,152 @@ async fn login_verifies_and_caches_the_viewer() {
         sync_at_startup: false,
         ..Default::default()
     });
-    let bad = h
-        .svc
-        .login(AccessToken {
-            token: "bad".into(),
-            expires_at: None,
-        })
-        .await;
+    let bad = h.svc.login(token("bad"), QueuedEdits::Ask).await;
     assert!(bad.is_err());
     assert!(!h.api.has_token());
     let expired = h
         .svc
-        .login(AccessToken {
-            token: "good".into(),
-            expires_at: Some(T0 - 1),
-        })
+        .login(
+            AccessToken {
+                token: "good".into(),
+                expires_at: Some(T0 - 1),
+            },
+            QueuedEdits::Ask,
+        )
         .await;
     assert!(matches!(expired, Err(seiton_sync::SyncError::TokenExpired)));
-    let v = h
-        .svc
-        .login(AccessToken {
-            token: "good".into(),
-            expires_at: None,
-        })
-        .await
-        .unwrap();
+    let v = h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
     assert_eq!(v.id, VIEWER_ID);
     assert!(h.store.kv_get(seiton_sync::VIEWER_KEY).unwrap().is_some());
     h.svc.logout().unwrap();
     assert_eq!(h.svc.viewer(), None);
     assert_eq!(h.svc.auth_state(), AuthState::LoggedOut);
+}
+
+/// #243: account A's queued edits are never pushed with account B's token.
+#[tokio::test(start_paused = true)]
+async fn switching_account_asks_before_dropping_the_previous_queue() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 3));
+    });
+    h.start();
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(1).await;
+    assert_eq!(h.svc.list_owner().map(|v| v.id), Some(VIEWER_ID));
+    assert!(
+        h.store
+            .get_entry(AnimeId(1))
+            .unwrap()
+            .unwrap()
+            .remote_id
+            .is_some()
+    );
+
+    // Logged out, the user edits A's list: queued for A.
+    h.svc.logout().unwrap();
+    h.edit(1, |e| e.progress = 9);
+    advance(60).await;
+
+    // Logging in as B refuses and keeps everything as it was.
+    let err = h.svc.login(token("other"), QueuedEdits::Ask).await;
+    match err {
+        Err(SyncError::AccountSwitch {
+            previous,
+            next,
+            queued,
+        }) => {
+            assert_eq!(
+                (previous.as_str(), next.as_str(), queued),
+                ("tester", "second", 1)
+            );
+        }
+        other => panic!("expected AccountSwitch, got {other:?}"),
+    }
+    assert!(!h.api.has_token());
+    assert_eq!(h.svc.auth_state(), AuthState::LoggedOut);
+    assert_eq!(h.store.queue_len().unwrap(), 1);
+    advance(60).await;
+    assert!(saves(&h).is_empty());
+
+    // The user chose to discard them: B's list replaces A's, nothing is sent.
+    let v = h
+        .svc
+        .login(token("other"), QueuedEdits::Discard)
+        .await
+        .unwrap();
+    assert_eq!(v.id, OTHER_ID);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+    assert_eq!(h.svc.list_owner().map(|v| v.id), Some(OTHER_ID));
+    advance(1).await;
+    assert!(saves(&h).is_empty());
+    assert!(h.api.calls().contains(&format!("list:Id({OTHER_ID})")));
+    assert_eq!(h.store.get_entry(AnimeId(1)).unwrap().unwrap().progress, 3);
+}
+
+/// #243: the same account logs in again: its queue is sent as usual, no question asked.
+#[tokio::test(start_paused = true)]
+async fn logging_in_again_as_the_same_account_keeps_the_queue() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 3));
+    });
+    h.start();
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(1).await;
+    h.svc.logout().unwrap();
+    h.edit(1, |e| e.progress = 9);
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(15).await;
+    assert_eq!(saves(&h), ["save:1"]);
+    assert_eq!(h.api.with(|s| s.list[&AnimeId(1)].progress), 9);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+}
+
+/// #243: when the list's owner is unknown (a public list was read), its entry ids are not
+/// trusted: the new account's list is pulled first and the queued edit goes out with the new
+/// account's entry id.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_owner_pulls_before_pushing() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    // On AniList, the account's entry for anime 1 has id 101 (`on_server`).
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 3));
+    });
+    h.start();
+    // Locally: an entry carrying somebody else's entry id, edited while logged out.
+    h.edit(1, |e| {
+        e.remote_id = Some(EntryId(99));
+        e.progress = 5;
+    });
+    advance(60).await;
+    assert!(h.svc.list_owner().is_none());
+
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(15).await;
+    let calls: Vec<String> = h
+        .api
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("save") || c.starts_with("list"))
+        .collect();
+    assert_eq!(calls, [format!("list:Id({VIEWER_ID})").as_str(), "save:1"]);
+    // The fake asserts the entry id it is sent; the save landed on the right entry.
+    assert_eq!(h.api.with(|s| s.list[&AnimeId(1)].progress), 5);
+    assert_eq!(
+        h.store.get_entry(AnimeId(1)).unwrap().unwrap().remote_id,
+        h.api.with(|s| s.list[&AnimeId(1)].remote_id)
+    );
+    assert_eq!(h.store.queue_len().unwrap(), 0);
 }
 
 #[tokio::test(start_paused = true)]

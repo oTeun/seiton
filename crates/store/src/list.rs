@@ -217,6 +217,18 @@ impl Store {
             Ok(a + b > 0)
         })
     }
+
+    /// Forget every AniList entry id (#243): the local list belongs to another account, whose
+    /// entry ids must never be sent with this account's token. Saves then go by media id and
+    /// the next pull fills in the new account's ids. Returns how many entries had one.
+    pub fn clear_remote_ids(&self) -> Result<usize> {
+        self.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE list_entry SET remote_id = NULL WHERE remote_id IS NOT NULL",
+                [],
+            )?)
+        })
+    }
 }
 
 fn apply_update(

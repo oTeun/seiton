@@ -16,6 +16,20 @@ use tokio::sync::Notify;
 /// Store key of the cached viewer (so the account is known offline).
 pub const VIEWER_KEY: &str = "anilist.viewer";
 
+/// Store key of the AniList account whose list (and entry ids, and queued edits) the store
+/// holds (#243). Unlike [`VIEWER_KEY`] it survives logout: logging in as someone else must
+/// not push this account's queue with the new token.
+pub const LIST_OWNER_KEY: &str = "anilist.list_owner";
+
+/// What [`SyncService::login`] does with edits queued for another account (#243).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueuedEdits {
+    /// Refuse with [`SyncError::AccountSwitch`] so the user can choose.
+    Ask,
+    /// Drop them (the user confirmed); the new account's list replaces the local one.
+    Discard,
+}
+
 /// Engine options (from `Settings`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncConfig {
@@ -56,6 +70,11 @@ pub(crate) struct State {
     pub refresh_stale: bool,
     /// Rate limit or server trouble: no queue pushes before this time.
     pub hold_until: Option<i64>,
+    /// A login is verifying a token: nothing is pushed until it knows whose token it is.
+    pub login_pending: bool,
+    /// #243: the account changed. Pull the new account's list (and its entry ids) before
+    /// pushing anything.
+    pub pull_first: bool,
     pub shutdown: bool,
 }
 
@@ -148,6 +167,8 @@ impl SyncService {
                     pull_at: None,
                     refresh_stale: false,
                     hold_until: None,
+                    login_pending: false,
+                    pull_first: false,
                     shutdown: false,
                 }),
             }),
@@ -193,14 +214,34 @@ impl SyncService {
 
     /// Log in with a token (loopback redirect or pasted): verifies it with a `Viewer` query and
     /// caches the viewer. Requires connectivity.
-    pub async fn login(&self, token: AccessToken) -> Result<Viewer> {
+    ///
+    /// #243: when the local list belongs to another account, its entry ids are forgotten and
+    /// the new account's list is pulled before anything is pushed. If edits made for that
+    /// other account are still queued, `queued` decides: [`QueuedEdits::Ask`] refuses with
+    /// [`SyncError::AccountSwitch`] (nothing changes, the token is not kept),
+    /// [`QueuedEdits::Discard`] drops them.
+    pub async fn login(&self, token: AccessToken, queued: QueuedEdits) -> Result<Viewer> {
         if token.is_expired(self.now()) {
             return Err(SyncError::TokenExpired);
         }
+        // No pushes while we do not know whose token this is.
+        self.state().login_pending = true;
         self.inner.api.set_token(Some(token.token));
-        match self.inner.api.viewer().await {
+        let result = match self.inner.api.viewer().await {
             Ok(v) => {
                 self.note_success();
+                self.adopt_account(&v, queued).map(|()| v)
+            }
+            Err(e) => {
+                if e.is_offline() {
+                    self.note_offline();
+                }
+                Err(e.into())
+            }
+        };
+        self.state().login_pending = false;
+        match result {
+            Ok(v) => {
                 self.save_viewer(&v)?;
                 self.set_auth(AuthState::LoggedIn);
                 self.synchronize();
@@ -208,16 +249,73 @@ impl SyncService {
             }
             Err(e) => {
                 self.inner.api.set_token(None);
-                if e.is_offline() {
-                    self.note_offline();
-                }
-                Err(e.into())
+                self.wake();
+                Err(e)
             }
         }
     }
 
-    /// Forget the token and the cached viewer. Queued edits stay queued.
+    /// The account whose list the store holds; for stores from before #243, the cached viewer.
+    pub fn list_owner(&self) -> Option<Viewer> {
+        let store = &self.inner.store;
+        [LIST_OWNER_KEY, VIEWER_KEY].into_iter().find_map(|key| {
+            store
+                .kv_get(key)
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str::<Viewer>(&s).ok())
+        })
+    }
+
+    fn set_list_owner(&self, v: &Viewer) -> Result<()> {
+        let json = serde_json::to_string(v).unwrap_or_default();
+        self.inner.store.kv_set(LIST_OWNER_KEY, &json)?;
+        Ok(())
+    }
+
+    /// #243: make `v` the owner of the local list. Same account: nothing to do. Another (or an
+    /// unknown) account: its queued edits are refused or dropped, the old entry ids are
+    /// forgotten, and the next tick pulls before it pushes.
+    fn adopt_account(&self, v: &Viewer, queued: QueuedEdits) -> Result<()> {
+        let owner = self.list_owner();
+        if owner.as_ref().is_some_and(|o| o.id == v.id) {
+            // Same account: refresh the stored name.
+            return self.set_list_owner(v);
+        }
+        let store = &self.inner.store;
+        if let Some(previous) = owner {
+            let len = store.queue_len()?;
+            if len > 0 {
+                match queued {
+                    QueuedEdits::Ask => {
+                        return Err(SyncError::AccountSwitch {
+                            previous: previous.name,
+                            next: v.name.clone(),
+                            queued: len,
+                        });
+                    }
+                    QueuedEdits::Discard => {
+                        store.queue_clear()?;
+                        self.emit_queue_len();
+                    }
+                }
+            }
+        }
+        // An unknown owner (a public list, a logged-out upgrade) keeps its queue: those edits
+        // were not made for another account we know of. Without entry ids they go by media
+        // id, so they can only ever change this account's list.
+        store.clear_remote_ids()?;
+        self.state().pull_first = true;
+        self.set_list_owner(v)
+    }
+
+    /// Forget the token and the cached viewer. Queued edits stay queued (for this account:
+    /// logging in as someone else asks first, #243).
     pub fn logout(&self) -> Result<()> {
+        // Stores from before #243 only know the owner through the cached viewer: keep it.
+        if let Some(owner) = self.list_owner() {
+            self.set_list_owner(&owner)?;
+        }
         self.inner.api.set_token(None);
         self.inner.store.kv_delete(VIEWER_KEY)?;
         self.state().viewer = None;
@@ -400,6 +498,8 @@ impl SyncService {
         let now = self.now();
         let s = self.state();
         s.hold_until.is_none_or(|h| h <= now)
+            && !s.login_pending
+            && !s.pull_first
             && s.config.sync_enabled
             && s.auth == AuthState::LoggedIn
             && s.conn.is_online()
@@ -486,7 +586,8 @@ impl SyncService {
             let s = self.state();
             (
                 s.conn.next_probe_at(),
-                s.pull_at,
+                // A login in progress holds the pull and wakes the loop when it is done.
+                s.pull_at.filter(|_| !s.login_pending),
                 s.hold_until.filter(|&h| h > now),
             )
         };
@@ -648,11 +749,18 @@ impl SyncService {
     /// (#55).
     pub(crate) async fn pull_list(&self) {
         let store = &self.inner.store;
+        if self.state().login_pending {
+            // A login is deciding whose list this is; it asks for a pull when it is done.
+            return;
+        }
         let logged_in = self.state().auth == AuthState::LoggedIn && self.inner.api.has_token();
         let username = self.state().config.username.clone();
 
+        let pull_first = self.state().pull_first;
         let user = if logged_in {
-            if store.queue_len_unsent().unwrap_or(0) > 0 {
+            // #243: after an account switch the pull comes first, so the queued edits go out
+            // with the new account's entry ids.
+            if !pull_first && store.queue_len_unsent().unwrap_or(0) > 0 {
                 // Items not yet due (settling, retry wait) or failing: pull once they are sent.
                 // (Never reuse the current `pull_at`: it is due, and the loop would spin.)
                 let now = self.now();
@@ -684,7 +792,17 @@ impl SyncService {
         let res = store
             .upsert_animes(&animes, now)
             .and_then(|()| store.replace_list_from_server(&entries));
-        self.state().pull_at = None;
+        {
+            let mut s = self.state();
+            s.pull_at = None;
+            if logged_in && res.is_ok() {
+                s.pull_first = false;
+            }
+        }
+        if !logged_in && res.is_ok() {
+            // A public list: whoever owns the entry ids now, it is not a known account.
+            let _ = store.kv_delete(LIST_OWNER_KEY);
+        }
         match res {
             Ok(stats) => {
                 self.emit(SyncEvent::ListReplaced(stats));
@@ -710,7 +828,14 @@ impl SyncService {
                 None
             }
         };
-        self.state().pull_at = retry;
+        let mut s = self.state();
+        s.pull_at = retry;
+        if retry.is_none() {
+            // #243: do not hold the queue forever. The old entry ids are gone, so pushes go
+            // by media id and cannot touch another account's list.
+            s.pull_first = false;
+        }
+        drop(s);
         self.emit(SyncEvent::Activity(Activity::Idle));
     }
 }

@@ -307,7 +307,7 @@ pub struct DownloadRequest {          // one unit of work for DownloadService
     pub state: DownloadState, pub attempts: u32, pub last_error: Option<String>, pub next_attempt_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>, pub torrent_file: Option<PathBuf>,
 }
-pub enum DownloadState { Queued, Fetching, Adding, HandedOff, Failed, Cancelled }
+pub enum DownloadState { Queued, Fetching, Adding, AwaitingFiles, HandedOff, Failed, Cancelled }
 
 // The auto-downloader's rule, profile and item types were removed in #165 (13); its rows are read
 // once as prefs::LegacyRule / LegacyProfile for the migration (13.2).
@@ -1629,7 +1629,7 @@ One `DownloadService` serves manual downloads (Torrents page, search drawer, con
 1. `media_id` ascending (unidentified = 0 sorts first; Taiga compared `anime_id`),
 2. then by `settings.download.sort_by`: `episode_number` -> first parsed episode number, or `release_date` -> parsed `pub_date`; direction `settings.download.sort_order` (`ascending` default = oldest/lowest first, so episodes are queued in watch order). Unknown `sort_by` = keep feed order (stable sort; Taiga's `std::sort` returned false = unspecified order, D-35).
 
-Deduplicate: an item whose `ItemKey`/hash already has an active (`Queued|Fetching|Adding`) row is not enqueued twice. Each row stores the resolved `destination` (14.3) and `client` so a later change of settings does not retarget queued items.
+Deduplicate: an item whose `ItemKey`/hash already has an active (`Queued|Fetching|Adding|AwaitingFiles`) row is not enqueued twice. Each row stores the resolved `destination` (14.3) and `client` so a later change of settings does not retarget queued items.
 
 Processing is strictly one job at a time in FIFO order (`Fetching` = downloading the `.torrent` over HTTP, `Adding` = handing to the client). On terminal success or permanent failure the next job starts automatically (Taiga stalled the queue after an error because `HandleFeedDownloadError` did not resume, D-36). The UI shows status text per 9.6.
 
@@ -1703,6 +1703,8 @@ Fields: **Destination** (directory selector prefilled with `download_path` for t
 
 `torrent_download.state` machine: `Queued -> Fetching -> Adding -> HandedOff`; failures: transient (transport error, client unreachable, HTTP 5xx/429, DDoS challenge) -> back to `Queued` with `attempts += 1` and `next_attempt_at = now + [30 s, 2 min, 10 min, 1 h][min(attempts-1, 3)]`; after 8 transient attempts -> `Failed`. Permanent failures (404, invalid torrent, client rejected the torrent, destination invalid) -> `Failed` immediately with `last_error`. On app start: rows in `Fetching`/`Adding` reset to `Queued`; the service resumes when connectivity allows (19).
 
+A job never holds the service loop while it waits (#256). With a file selection (14.8) it goes `Adding -> AwaitingFiles` once the torrent is in the client and is looked at once per pass (`next_attempt_at = now + 1 s`) until the file list is there or the two minutes are over; the row survives a restart, where the two minutes start again. While a client that Seiton started (15.1) does not answer yet, the job goes back to `Queued` with `next_attempt_at = now + 1 s` and without counting an attempt; after 30 s the client counts as unreachable (transient failure).
+
 (`retry_queued` belonged to the auto-downloader and went with it in #165.)
 
 Queue UI (P1): a "Downloads" popover from the Torrents toolbar listing queued/failed jobs with state, attempts, error text and actions **Retry now**, **Cancel/Remove**, **Open folder**. Badge on the toolbar button with the count of jobs not HandedOff.
@@ -1713,7 +1715,7 @@ Applies to API clients only. **Smart select** (`SmartSelect(torrent, wanted_epis
 
 1. Reject if media is a movie or single-episode ("smart select is not supported for movies or single-episode series") or `wanted_episodes` empty.
 2. Add the magnet to the client (`destination`).
-3. Poll `get_files(hash)` every 1 s up to 2 minutes until at least one file is listed; timeout -> remove torrent, error `Unable to retrieve torrent files (timeout)`.
+3. Poll `get_files(hash)` every 1 s up to 2 minutes until at least one file is listed (one look per pass of the service loop, state `AwaitingFiles`, 14.7); timeout -> remove torrent, error `Unable to retrieve torrent files (timeout)`.
 4. Pause the torrent (failure -> remove, error).
 5. Analyze: build synthetic local files from the file paths (no folders assumed beyond the torrent-internal path), force-match every file to the target media (`ForceMatch`, skips the matcher), run the hydrator so each main file gets `Metadata.Episode` (season/absolute normalization via mapping). Collect main files of the target media (`GetCorrespondingMainFiles`).
 6. Duplicate check: count episode numbers that appear more than once among main files; if that count > 2 -> remove the torrent, error `failed to select files, can't tell seasons apart`.

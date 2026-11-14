@@ -13,7 +13,7 @@ use crate::net::{Http, Launcher};
 use crate::notify::Notification;
 use crate::repo::TorrentDb;
 use crate::search::{SmartSearchOptions, TorrentPreview};
-use crate::settings::{ClientSecrets, TorrentSettings};
+use crate::settings::{ClientKind, ClientSecrets, TorrentSettings};
 use seiton_core::TitleLanguage;
 use seiton_store::Store;
 use serde::{Deserialize, Serialize};
@@ -217,6 +217,11 @@ struct State {
     /// Memory-only archive when `archive_limit == 0`.
     memory_archive: ArchiveSet,
     client_offline_notified: bool,
+    /// The client executable was started at this time and is not reachable yet (#256).
+    client_started: Option<(ClientKind, i64)>,
+    /// Until when each job in `AwaitingFiles` waits for its file list (#256). Memory only: after
+    /// a restart the wait starts over.
+    files_deadline: HashMap<i64, i64>,
     search_cache: HashMap<String, (i64, i64, SearchResponse)>,
 }
 
@@ -291,6 +296,8 @@ impl TorrentService {
                     manual_running: false,
                     memory_archive: ArchiveSet::default(),
                     client_offline_notified: false,
+                    client_started: None,
+                    files_deadline: HashMap::new(),
                     search_cache: HashMap::new(),
                 }),
                 clients: ClientCache::default(),

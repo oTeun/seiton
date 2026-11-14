@@ -17,7 +17,7 @@
 
 use seiton_store::Store;
 use seiton_torrent::clients::{AddOutcome, AddRequest, ClientBackend, ClientCache, TorrentStatus};
-use seiton_torrent::download::FileSelection;
+use seiton_torrent::download::{DownloadState, FileSelection};
 use seiton_torrent::model::TorrentItem;
 use seiton_torrent::net::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse};
 use seiton_torrent::search::ProviderTorrent;
@@ -269,6 +269,15 @@ async fn wait_for<F: std::future::Future<Output = bool>>(what: &str, mut f: impl
 /// Runs the queued download jobs and returns the last job's error, if any.
 async fn run_jobs(svc: &TorrentService) -> Vec<Option<String>> {
     svc.tick().await;
+    // A job that waits for its file list is looked at again on later passes (#256).
+    while svc
+        .downloads()
+        .iter()
+        .any(|d| d.state == DownloadState::AwaitingFiles)
+    {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        svc.tick().await;
+    }
     svc.downloads().into_iter().map(|d| d.last_error).collect()
 }
 

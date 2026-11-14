@@ -83,6 +83,9 @@ pub enum SyncError {
         next: String,
         queued: usize,
     },
+    /// The request cannot run right now (a login or an update is in progress); try again.
+    #[error("{0}")]
+    Busy(&'static str),
 }
 
 impl SyncError {

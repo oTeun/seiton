@@ -101,6 +101,45 @@ async fn viewer_sends_headers_and_body() {
     assert!(req.contains("query Viewer"));
 }
 
+/// #243: a request keeps the token it started with across a 429 retry, and `viewer_as` uses
+/// the token it is given without replacing the client's.
+#[tokio::test]
+async fn a_request_keeps_its_token() {
+    let (base, seen) = serve(vec![
+        reply(
+            "429 Too Many Requests",
+            "Retry-After: 1\r\n",
+            r#"{"errors":[{"message":"Too Many Requests.","status":429}]}"#,
+        ),
+        reply("200 OK", "", VIEWER),
+        reply("200 OK", "", VIEWER),
+        reply("200 OK", "", VIEWER),
+    ])
+    .await;
+    let c = client(base, Some("first"));
+    let c2 = c.clone();
+    let waiting = tokio::spawn(async move { c2.viewer().await });
+    // The first attempt got its 429 and is backing off: another account's token arrives.
+    while seen.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    c.set_token(Some("second".into()));
+    waiting.await.unwrap().unwrap();
+    c.viewer_as("third").await.unwrap();
+    c.viewer().await.unwrap();
+    let auth: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let lower = r.to_ascii_lowercase();
+            let at = lower.find("authorization: bearer ").unwrap() + 22;
+            lower[at..].lines().next().unwrap().trim().to_owned()
+        })
+        .collect();
+    assert_eq!(auth, ["first", "first", "third", "second"]);
+}
+
 #[tokio::test]
 async fn retries_429_with_retry_after_then_succeeds() {
     let (base, seen) = serve(vec![

@@ -37,7 +37,9 @@ pub use clock::{Clock, SystemClock, TokioClock};
 pub use connectivity::{
     Connectivity, ConnectivityTracker, NetworkHint, PROBE_MAX_SECS, PROBE_MIN_SECS,
 };
-pub use engine::{LIST_OWNER_KEY, QueuedEdits, SyncConfig, SyncService, VIEWER_KEY};
+pub use engine::{
+    LIST_OWNER_KEY, LIST_PUBLIC_KEY, QueuedEdits, SyncConfig, SyncService, VIEWER_KEY,
+};
 pub use events::{Activity, AuthState, Result, SyncError, SyncEvent};
 pub use images::{
     HttpImages, ImageCache, ImageRequest, ImageResponse, ImageTransport, RETRY_COOLDOWN_SECS,

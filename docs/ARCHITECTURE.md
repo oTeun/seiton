@@ -108,7 +108,11 @@ everything. No crate below `app` depends on gpui.
   by an explicit user action. Exception (#55): a change AniList rejects for good (validation
   error, deleted media) is marked stuck, is not retried automatically and does not hold back
   the pull; the next pull restores AniList's version and drops it ("Retry now" sends it once
-  more).
+  more). Exception (#243): the store remembers which account its list and queue belong to
+  (`anilist.list_owner`, kept across logout). A login checks whose token it is before the
+  token is used for anything else. For another account it asks before dropping the queued
+  edits, forgets the entry ids and pulls the new list before it pushes; the same happens
+  (without the question) after a public list was read.
 - Connectivity: a `Connectivity` state (Online / Offline / Degraded) fed by request outcomes;
   while offline, services back off and a cheap probe (HEAD to graphql.anilist.co) runs with
   exponential backoff (15 s -> 5 min). On recovery the queue drains, then stale caches refresh.

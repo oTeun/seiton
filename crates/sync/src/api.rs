@@ -15,6 +15,8 @@ pub trait AniListApi: Send + Sync + 'static {
     /// Cheap reachability check.
     fn probe(&self) -> BoxFuture<'_, bool>;
     fn viewer(&self) -> BoxFuture<'_, Result<Viewer>>;
+    /// The account `token` belongs to, without replacing the token in use (#243).
+    fn viewer_as(&self, token: String) -> BoxFuture<'_, Result<Viewer>>;
     fn fetch_list(&self, user: UserRef) -> BoxFuture<'_, Result<Vec<ListItem>>>;
     fn media_details(&self, id: AnimeId) -> BoxFuture<'_, Result<MediaDetails>>;
     fn search(&self, params: SearchParams) -> BoxFuture<'_, Result<Page<Anime>>>;
@@ -49,6 +51,9 @@ impl AniListApi for Client {
     }
     fn viewer(&self) -> BoxFuture<'_, Result<Viewer>> {
         Box::pin(Client::viewer(self))
+    }
+    fn viewer_as(&self, token: String) -> BoxFuture<'_, Result<Viewer>> {
+        Box::pin(async move { Client::viewer_as(self, &token).await })
     }
     fn fetch_list(&self, user: UserRef) -> BoxFuture<'_, Result<Vec<ListItem>>> {
         Box::pin(async move { Client::fetch_list(self, &user).await })

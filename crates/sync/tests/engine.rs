@@ -117,6 +117,16 @@ impl AniListApi for FakeApi {
         });
         Box::pin(async move { r })
     }
+    fn viewer_as(&self, token: String) -> BoxFuture<'_, seiton_anilist::Result<Viewer>> {
+        let r = self.with(|s| {
+            s.calls.push("viewer".into());
+            if !s.online {
+                return Err(Self::offline());
+            }
+            viewer_of(Some(&token)).ok_or_else(|| ApiError::Unauthorized("Invalid token".into()))
+        });
+        Box::pin(async move { r })
+    }
     fn fetch_list(&self, user: UserRef) -> BoxFuture<'_, seiton_anilist::Result<Vec<ListItem>>> {
         let r = self.with(|s| {
             s.calls.push(format!("list:{user:?}"));
@@ -960,6 +970,119 @@ async fn an_unknown_owner_pulls_before_pushing() {
         h.api.with(|s| s.list[&AnimeId(1)].remote_id)
     );
     assert_eq!(h.store.queue_len().unwrap(), 0);
+}
+
+/// #243: reading a public list while logged out does not forget whose queue this is, and
+/// the entry ids it brought are not trusted when the owner logs in again.
+#[tokio::test(start_paused = true)]
+async fn a_public_pull_keeps_the_queue_owner() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        username: "someone".into(),
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 3));
+    });
+    h.start();
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(1).await;
+
+    // Logged out, an edit is queued for A; then the public list is read.
+    h.svc.logout().unwrap();
+    h.edit(1, |e| e.progress = 9);
+    h.svc.synchronize();
+    advance(5).await;
+    assert!(
+        h.api
+            .calls()
+            .contains(&"list:Name(\"someone\")".to_string())
+    );
+    assert_eq!(h.svc.list_owner().map(|v| v.id), Some(VIEWER_ID));
+
+    // B is still asked first.
+    let err = h.svc.login(token("other"), QueuedEdits::Ask).await;
+    assert!(
+        matches!(err, Err(SyncError::AccountSwitch { .. })),
+        "{err:?}"
+    );
+    assert_eq!(h.store.queue_len().unwrap(), 1);
+
+    // A logs in again: its queue is kept, but the list is pulled before the push.
+    let before = h.api.calls().len();
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(15).await;
+    let calls: Vec<String> = h.api.calls()[before..]
+        .iter()
+        .filter(|c| c.starts_with("save") || c.starts_with("list"))
+        .cloned()
+        .collect();
+    assert_eq!(calls, [format!("list:Id({VIEWER_ID})").as_str(), "save:1"]);
+    assert_eq!(h.api.with(|s| s.list[&AnimeId(1)].progress), 9);
+    assert_eq!(h.store.queue_len().unwrap(), 0);
+}
+
+/// #243: a refused switch while logged in leaves the running session alone: the token in use
+/// stays the first account's and its queue is still sent.
+#[tokio::test(start_paused = true)]
+async fn a_refused_switch_keeps_the_session() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 3));
+    });
+    h.start();
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(1).await;
+    // Still settling, so queued, when the second token is pasted.
+    h.edit(1, |e| e.progress = 9);
+    let err = h.svc.login(token("other"), QueuedEdits::Ask).await;
+    assert!(
+        matches!(err, Err(SyncError::AccountSwitch { .. })),
+        "{err:?}"
+    );
+    assert_eq!(h.api.with(|s| s.token.clone()).as_deref(), Some("good"));
+    assert_eq!(h.svc.auth_state(), AuthState::LoggedIn);
+    assert_eq!(h.svc.viewer().map(|v| v.id), Some(VIEWER_ID));
+    advance(15).await;
+    assert_eq!(saves(&h), ["save:1"]);
+    assert_eq!(h.api.with(|s| s.list[&AnimeId(1)].progress), 9);
+}
+
+/// #243: the account does not change while an update is on its way. Its answer would put the
+/// previous account's entry id back after the switch forgot them.
+#[tokio::test(start_paused = true)]
+async fn no_switch_while_an_update_is_in_flight() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 3));
+    });
+    h.start();
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(1).await;
+    let gate = Arc::new(Notify::new());
+    h.api.with(|s| s.gate = Some(gate.clone()));
+    h.edit(1, |e| e.progress = 9);
+    advance(11).await;
+    assert!(h.store.queue_in_flight().unwrap());
+
+    let err = h.svc.login(token("other"), QueuedEdits::Discard).await;
+    assert!(matches!(err, Err(SyncError::Busy(_))), "{err:?}");
+    assert_eq!(h.svc.list_owner().map(|v| v.id), Some(VIEWER_ID));
+    assert_eq!(h.api.with(|s| s.token.clone()).as_deref(), Some("good"));
+
+    // The update lands on the first account's list; then the switch goes through.
+    h.api.with(|s| s.gate = None);
+    gate.notify_one();
+    advance(1).await;
+    assert_eq!(h.api.with(|s| s.list[&AnimeId(1)].progress), 9);
+    h.svc.login(token("other"), QueuedEdits::Ask).await.unwrap();
+    assert_eq!(h.svc.list_owner().map(|v| v.id), Some(OTHER_ID));
 }
 
 #[tokio::test(start_paused = true)]

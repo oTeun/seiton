@@ -141,7 +141,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 ## SRCH: search page
 
 - SRCH-01 [CORE] [done] Remote AniList search: text + filters Year (current+1..1940), Season, Type (TV, OVA, Movie, Special, ONA, Music), Status (Airing, Finished, Not yet aired), List status (local filter); Enter or filter change triggers; paginated accumulation. Runs on the collection view (#112): the same toolbar, pills, views and selection as the Anime List; the query model (#107) is translated to AniList variables. #202: titled "Search" until something is searched, starting from recent searches, two seasons and the non-adult genres.
-- SRCH-02 [CORE] [done] Sort (Title, Duration, Average, Type, Season, Started, Popularity; Relevance for text), view Cards/Table (default Cards), defaults year/season/TV and sort Average desc, persisted; Esc on an open filter menu clears that filter.
+- SRCH-02 [CORE] [done] Sort (Title, Duration, Average, Type, Season, Started, Popularity; Relevance for text), view Cards/Table (default Cards), defaults year/season/TV and sort Average desc, persisted; Esc on an open filter menu closes it and keeps its picks; the pill's x clears the filter (#238).
 - SRCH-03 [CORE] [done] Results carry list state (in list/not) and support full context menu; "No results found" empty state.
 - SRCH-04 [LATER] [done] Additional AniList filters: genres (several), tags, minimum average score, adult toggle (SEA `ListAnime`), as pills on the collection toolbar (#111).
 - SRCH-05 [LATER] [done] Ctrl+Enter local-only title search (v1) — LIST-08 filter suffices.

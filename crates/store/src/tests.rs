@@ -415,6 +415,28 @@ fn anime_roundtrip_and_ttl() {
 }
 
 #[test]
+fn card_media_never_overwrite_cached_metadata() {
+    // #242: the "show all" schedule stores card-sized media; a full row must survive it.
+    let s = store();
+    let mut full = Anime::new(AnimeId(20));
+    full.titles.romaji = "Full".into();
+    full.description = "Synopsis".into();
+    s.upsert_anime(&full, 1000).unwrap();
+    let mut card = Anime::new(AnimeId(20));
+    card.titles.romaji = "Card".into();
+    let mut new = Anime::new(AnimeId(21));
+    new.titles.romaji = "New".into();
+    s.insert_missing_animes(&[card, new]).unwrap();
+    let got = s.get_anime(AnimeId(20)).unwrap().unwrap();
+    assert_eq!(got.description, "Synopsis");
+    assert_eq!(got.titles.romaji, "Full");
+    assert_eq!(got.fetched_at, 1000, "not re-stamped by a partial block");
+    let got = s.get_anime(AnimeId(21)).unwrap().unwrap();
+    assert_eq!(got.titles.romaji, "New");
+    assert_eq!(got.fetched_at, 0, "card-only rows read as never fetched");
+}
+
+#[test]
 fn anime_user_settings() {
     let s = store();
     let u = AnimeUserSettings {

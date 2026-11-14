@@ -35,16 +35,29 @@ impl Store {
     }
 
     pub fn upsert_animes(&self, animes: &[Anime], now: i64) -> Result<()> {
+        self.write_animes(animes, now, "INSERT OR REPLACE")
+    }
+
+    /// Store partial media (the card-sized block of the "show all" airing query, AIR-02) only
+    /// for ids that are not cached yet; cached rows keep their full data and `fetched_at`
+    /// (#242). New rows get `fetched_at = 0` ("never fetched"), so they read as stale until a
+    /// full fetch fills in the synopsis, tags, relations and the rest.
+    pub fn insert_missing_animes(&self, animes: &[Anime]) -> Result<()> {
+        self.write_animes(animes, 0, "INSERT OR IGNORE")
+    }
+
+    fn write_animes(&self, animes: &[Anime], fetched_at: i64, insert: &str) -> Result<()> {
+        let sql = format!(
+            "{insert} INTO anime(id, title_romaji, title_english, title_native,
+                format, status, episodes, season, season_year, start_year, mean_score,
+                popularity, is_adult, data, fetched_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
+        );
         self.write(|tx| {
-            let mut st = tx.prepare_cached(
-                "INSERT OR REPLACE INTO anime(id, title_romaji, title_english, title_native,
-                    format, status, episodes, season, season_year, start_year, mean_score,
-                    popularity, is_adult, data, fetched_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            )?;
+            let mut st = tx.prepare_cached(&sql)?;
             for a in animes {
                 let mut a = a.clone();
-                a.fetched_at = now;
+                a.fetched_at = fetched_at;
                 st.execute(params![
                     a.id.0,
                     a.titles.romaji,
@@ -60,7 +73,7 @@ impl Store {
                     a.popularity,
                     a.is_adult,
                     serde_json::to_string(&a)?,
-                    now,
+                    fetched_at,
                 ])?;
             }
             Ok(())

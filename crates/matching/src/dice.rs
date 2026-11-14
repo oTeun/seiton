@@ -11,47 +11,92 @@ use std::collections::HashMap;
 /// Edge cases follow Seanime's `EfficientDice`: two empty strings are identical (1.0), one empty
 /// string gives 0.0, and a one-character string contributes a single unigram.
 pub fn dice(a: &str, b: &str) -> f64 {
-    if a.is_empty() && b.is_empty() {
-        return 1.0;
-    }
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let (ga, na) = grams(&go_lower(a));
-    let (gb, nb) = grams(&go_lower(b));
-    if na == 0 && nb == 0 {
-        return 1.0;
-    }
-    if na == 0 || nb == 0 {
-        return 0.0;
-    }
-    let inter: usize = ga
-        .iter()
-        .filter_map(|(g, ca)| gb.get(g).map(|cb| (*ca).min(*cb)))
-        .sum();
-    (2 * inter) as f64 / (na + nb) as f64
+    Bigrams::new(&go_lower(a)).dice(&Bigrams::new(&go_lower(b)))
 }
 
-fn grams(s: &str) -> (HashMap<(char, char), usize>, usize) {
-    let chars: Vec<char> = s.chars().collect();
-    let mut map = HashMap::new();
-    if chars.len() < 2 {
-        if let [c] = chars[..] {
-            // Seanime hashes a lone rune as (0, rune); it can only equal another lone rune.
-            map.insert(('\0', c), 1);
-            return (map, 1);
+/// The bigram multiset of one string, so a string compared against many others is split
+/// only once (#260). Case-sensitive: lowercase first, as [`dice`] does, unless the string
+/// already is (normalized titles are).
+#[derive(Clone, Debug, Default)]
+pub struct Bigrams {
+    map: HashMap<(char, char), usize>,
+    /// Number of bigrams (1 for a one-character string, 0 for the empty one).
+    len: usize,
+}
+
+impl Bigrams {
+    pub fn new(s: &str) -> Self {
+        let mut map = HashMap::new();
+        let mut chars = s.chars();
+        let Some(mut prev) = chars.next() else {
+            return Bigrams { map, len: 0 };
+        };
+        let mut len = 0;
+        for c in chars {
+            *map.entry((prev, c)).or_insert(0) += 1;
+            prev = c;
+            len += 1;
         }
-        return (map, 0);
+        if len == 0 {
+            // Seanime hashes a lone rune as (0, rune); it can only equal another lone rune.
+            map.insert(('\0', prev), 1);
+            len = 1;
+        }
+        Bigrams { map, len }
     }
-    for w in chars.windows(2) {
-        *map.entry((w[0], w[1])).or_insert(0) += 1;
+
+    /// Dice coefficient of the two strings; same edge cases as [`dice`].
+    pub fn dice(&self, other: &Bigrams) -> f64 {
+        if self.len == 0 && other.len == 0 {
+            return 1.0;
+        }
+        if self.len == 0 || other.len == 0 {
+            return 0.0;
+        }
+        // Walk the smaller map.
+        let (small, large) = if self.map.len() <= other.map.len() {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let inter: usize = small
+            .map
+            .iter()
+            .filter_map(|(g, ca)| large.map.get(g).map(|cb| (*ca).min(*cb)))
+            .sum();
+        (2 * inter) as f64 / (self.len + other.len) as f64
     }
-    (map, chars.len() - 1)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::dice;
+    use super::{Bigrams, dice};
+
+    // #260: bigrams split once give the same coefficient as `dice` on the two strings.
+    #[test]
+    fn precomputed_bigrams_agree_with_dice() {
+        let words = [
+            "",
+            "a",
+            "b",
+            "ab",
+            "aa",
+            "aaaa",
+            "attack on titan",
+            "attack on titan 2",
+            "shingeki no kyojin",
+            "re zero kara hajimeru isekai seikatsu",
+            "86 eighty six",
+        ];
+        for a in words {
+            for b in words {
+                let d = Bigrams::new(a).dice(&Bigrams::new(b));
+                assert_eq!(d, dice(a, b), "{a:?} vs {b:?}");
+                assert_eq!(d, Bigrams::new(b).dice(&Bigrams::new(a)), "{a:?} vs {b:?}");
+            }
+        }
+        assert_eq!(Bigrams::new("night").dice(&Bigrams::new("nacht")), 0.25);
+    }
 
     #[test]
     fn edge_cases() {

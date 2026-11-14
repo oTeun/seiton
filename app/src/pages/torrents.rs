@@ -581,6 +581,8 @@ pub struct TorrentsUi {
     focus: FocusHandle,
     /// Focus the feed table the next time it is drawn (page or Feed tab opened, #7).
     focus_on_show: bool,
+    /// The time the Feed tab was last drawn at, read once per draw (#253).
+    now: i64,
     /// Scroll the selected row into view on the next draw (keyboard navigation, #7).
     reveal: bool,
     /// Height of the last drawn selected row, for the PageUp/PageDown step (#7).
@@ -614,6 +616,7 @@ impl TorrentsUi {
             col_menu: None,
             focus: cx.focus_handle(),
             focus_on_show: false,
+            now: 0,
             reveal: false,
             row_h: Rc::default(),
             transfers_polling: false,
@@ -1263,9 +1266,17 @@ impl TorrentsPage {
 
     /// One line above the tabs: automatic downloads, then the client, the source and Check now.
     fn torrents_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (checking, settings, sources) = {
+        // Only what the header shows is copied out (#253), not the settings and every source.
+        let (checking, source_id, source_options) = {
             let t = &self.state.read(cx).torrent;
-            (t.checking, t.settings.clone(), t.sources.clone())
+            let source_id = t.settings.discovery.source_id.clone();
+            let options: Vec<(String, SharedString)> = t
+                .sources
+                .iter()
+                .filter(|s| s.enabled || s.id == source_id)
+                .map(|s| (s.id.clone(), s.name.clone().into()))
+                .collect();
+            (t.checking, source_id, options)
         };
         self.probe_client(cx);
 
@@ -1300,17 +1311,12 @@ impl TorrentsPage {
             set_input(&field, "", window, cx);
             cx.notify();
         }));
-        let source_options: Vec<(String, SharedString)> = sources
-            .iter()
-            .filter(|s| s.enabled || s.id == settings.discovery.source_id)
-            .map(|s| (s.id.clone(), s.name.clone().into()))
-            .collect();
         let source = select_box(
             theme,
             self.ui.open.as_deref(),
             "tor-source",
             120.0,
-            &settings.discovery.source_id,
+            &source_id,
             source_options,
             |this, id, _, cx| {
                 this.state.update(cx, |s, _| {
@@ -1659,7 +1665,10 @@ impl TorrentsPage {
     // ---- feed ----------------------------------------------------------------------------
 
     fn feed_tab(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let (feed, rows, status, checking, new_results, show_hidden) = {
+        // Row times and verdict countdowns of this draw share one clock reading (#253).
+        self.ui.now = AppState::now();
+        // `all_rows` and `verdicts` are shared with the cache; the views below are references.
+        let (feed, all_rows, status, checking, new_results, show_hidden) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
             (
@@ -1683,7 +1692,7 @@ impl TorrentsPage {
             )
         };
         // Every marked row, whatever the quick view: the bar acts on all of them.
-        let marked: Vec<String> = rows
+        let marked: Vec<String> = all_rows
             .iter()
             .filter(|r| r.state == ItemState::Selected)
             .map(|r| r.key.clone())
@@ -1691,15 +1700,16 @@ impl TorrentsPage {
         // Quick views (8.11.4): what downloads, what does not.
         let counts = {
             let n = |download: bool| {
-                rows.iter()
+                all_rows
+                    .iter()
                     .filter(|r| show_hidden || r.state != ItemState::DiscardedHidden)
                     .filter(|r| verdicts.get(&r.key).is_some_and(|v| v.is_download()) == download)
                     .count()
             };
             (n(true), n(false))
         };
-        let rows: Vec<FeedRow> = rows
-            .into_iter()
+        let rows: Vec<&FeedRow> = all_rows
+            .iter()
             .filter(|r| {
                 let download = verdicts.get(&r.key).is_some_and(|v| v.is_download());
                 match view {
@@ -1713,7 +1723,7 @@ impl TorrentsPage {
             .iter()
             .filter(|r| r.state == ItemState::DiscardedHidden)
             .count();
-        let rows: Vec<FeedRow> = rows
+        let rows: Vec<&FeedRow> = rows
             .into_iter()
             .filter(|r| show_hidden || r.state != ItemState::DiscardedHidden)
             .collect();
@@ -2111,15 +2121,17 @@ impl TorrentsPage {
     /// Toolbar "Downloads" button with the client status dot and the queue popover (14.7).
     fn downloads_popover_button(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         const KEY: &str = "tor-dl-pop";
+        let open = self.ui.open.as_deref() == Some(KEY);
+        // The queue is only copied for the open popover, and only the rows it shows (#253).
         let (client, status, downloads) = {
             let t = &self.state.read(cx).torrent;
+            let shown = if open { 8 } else { 0 };
             (
                 t.settings.download.client,
                 t.client_status.clone(),
-                t.downloads.clone(),
+                t.downloads.iter().take(shown).cloned().collect::<Vec<_>>(),
             )
         };
-        let open = self.ui.open.as_deref() == Some(KEY);
         // The dot gets words too (UX.md 4.4): "qBittorrent · not running".
         let (dot, tip, word) = match (client, &status) {
             (seiton_torrent::ClientKind::External, _) => (
@@ -2179,7 +2191,7 @@ impl TorrentsPage {
                         .child(caption(theme, SharedString::new_static("No downloads"))),
                 );
             }
-            for d in downloads.into_iter().take(8) {
+            for d in downloads {
                 list = list.child(self.download_row(theme, d, now, "pop", true, cx));
             }
             let card = popover_card(theme)
@@ -2207,7 +2219,7 @@ impl TorrentsPage {
     fn feed_table(
         &mut self,
         theme: &Theme,
-        rows: &[FeedRow],
+        rows: &[&FeedRow],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
@@ -2373,7 +2385,8 @@ impl TorrentsPage {
             TorrentCategory::Other,
         ] {
             let gi = group_index(cat);
-            let mut group: Vec<&FeedRow> = rows.iter().filter(|r| r.group == cat).collect();
+            let mut group: Vec<&FeedRow> =
+                rows.iter().copied().filter(|r| r.group == cat).collect();
             if group.is_empty() {
                 continue;
             }
@@ -2626,12 +2639,18 @@ impl TorrentsPage {
                     cell(r.description.clone(), w).text_size(ui_size(layout::TEXT_SMALL))
                 }
                 Col::Filename => cell(r.filename.clone(), w).text_size(ui_size(layout::TEXT_SMALL)),
-                Col::Date | Col::Title => cell(short_date(&r.date, AppState::now()), w)
-                    .text_size(ui_size(layout::TEXT_SMALL)),
+                Col::Date | Col::Title => {
+                    cell(short_date(&r.date, self.ui.now), w).text_size(ui_size(layout::TEXT_SMALL))
+                }
             });
         }
-        let verdict = self.state.read(cx).torrent.verdicts.get(&r.key).cloned();
-        row = row.child(verdict_cell(theme, &key, verdict.as_ref(), AppState::now()));
+        let verdict = verdict_cell(
+            theme,
+            &key,
+            self.state.read(cx).torrent.verdicts.get(&r.key),
+            self.ui.now,
+        );
+        row = row.child(verdict);
         // The selected row reports its height (PageUp/PageDown step) and, after a keyboard
         // move, scrolls itself into view (#7).
         if is_selected {
@@ -3460,28 +3479,33 @@ impl TorrentsPage {
     fn archive_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let filter = read_input(&self.ui.archive_filter, cx).to_lowercase();
         let reason = self.ui.archive_reason;
+        // Shared with the cache; each row's lowercase title, day and time are ready (#253).
         let archive = self.state.read(cx).torrent.archive.clone();
         let offset = chrono::Local::now().offset().local_minus_utc();
-        let today = seiton_torrent::util::format_local(AppState::now(), offset);
-        let yesterday = seiton_torrent::util::format_local(AppState::now() - 86_400, offset);
+        let now = AppState::now();
+        let today = seiton_torrent::util::format_local(now, offset);
+        let yesterday = seiton_torrent::util::format_local(now - 86_400, offset);
         let total = archive.len();
-        let shown: Vec<_> = archive
-            .into_iter()
-            .filter(|e| filter.is_empty() || e.title.to_lowercase().contains(&filter))
-            .filter(|e| match reason {
+        let shown = archive
+            .iter()
+            .filter(|row| filter.is_empty() || row.title_lower.contains(&filter))
+            .filter(|row| match reason {
                 None => true,
-                Some("discarded") => e.reason == "discarded" || e.reason == "discard_all",
-                Some(r) => e.reason == r,
+                Some("discarded") => {
+                    row.entry.reason == "discarded" || row.entry.reason == "discard_all"
+                }
+                Some(r) => row.entry.reason == r,
             })
-            .take(500)
-            .collect();
+            .take(500);
         let mut list = list_card(theme);
         let mut last_day = String::new();
-        for e in &shown {
+        let mut none_shown = true;
+        for row in shown {
+            none_shown = false;
+            let e = &row.entry;
             let id = e.id;
-            // `format_local` is "YYYY-MM-DD HH:MM": group rows by the day.
-            let stamp = seiton_torrent::util::format_local(e.created_at, offset);
-            let (day, time) = stamp.split_once(' ').unwrap_or((stamp.as_str(), ""));
+            // Rows are grouped by the day.
+            let (day, time) = (row.day.as_str(), row.time.as_str());
             if day != last_day {
                 last_day = day.to_string();
                 let label = if today.starts_with(day) {
@@ -3603,7 +3627,8 @@ impl TorrentsPage {
                             .id("arch-refresh")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |s, _| {
-                                    s.torrent.archive = s.services.torrents.archive()
+                                    s.torrent.archive =
+                                        crate::torrents::archive_rows(s.services.torrents.archive())
                                 });
                                 cx.notify();
                             })),
@@ -3620,7 +3645,7 @@ impl TorrentsPage {
                         )
                     }),
             )
-            .child(if shown.is_empty() {
+            .child(if none_shown {
                 empty_state(
                     theme,
                     Icon::History,

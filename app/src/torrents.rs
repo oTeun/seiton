@@ -92,17 +92,52 @@ pub struct FeedRow {
     pub magnet: Option<String>,
 }
 
+/// An archive entry with what its row shows and filters on, worked out once when the archive
+/// changes instead of on every render (#253).
+pub struct ArchiveRow {
+    pub entry: ArchiveEntry,
+    /// For the filter field.
+    pub title_lower: String,
+    /// Local "YYYY-MM-DD" and "HH:MM" of `entry.created_at`.
+    pub day: String,
+    pub time: String,
+}
+
+/// The archive as the Archive tab shows it.
+pub fn archive_rows(entries: Vec<ArchiveEntry>) -> Arc<Vec<ArchiveRow>> {
+    let offset = chrono::Local::now().offset().local_minus_utc();
+    Arc::new(
+        entries
+            .into_iter()
+            .map(|entry| archive_row(entry, offset))
+            .collect(),
+    )
+}
+
+fn archive_row(entry: ArchiveEntry, offset: i32) -> ArchiveRow {
+    // `format_local` is "YYYY-MM-DD HH:MM".
+    let stamp = seiton_torrent::util::format_local(entry.created_at, offset);
+    let (day, time) = stamp.split_once(' ').unwrap_or((stamp.as_str(), ""));
+    ArchiveRow {
+        title_lower: entry.title.to_lowercase(),
+        day: day.to_string(),
+        time: time.to_string(),
+        entry,
+    }
+}
+
 /// UI caches of the torrent service, refreshed on its events.
 #[derive(Default)]
 pub struct TorrentRuntime {
     pub feed: Arc<ExaminedFeed>,
-    pub rows: Vec<FeedRow>,
+    /// Shared, so a render takes a reference instead of copying every row (#253).
+    pub rows: Arc<Vec<FeedRow>>,
     pub status: Option<SharedString>,
     pub checking: bool,
     pub new_results: bool,
     pub downloads: Vec<DownloadRequest>,
     pub filters: Vec<Filter>,
-    pub archive: Vec<ArchiveEntry>,
+    pub archive: Arc<Vec<ArchiveRow>>,
     pub sources: Vec<FeedSource>,
     pub settings: TorrentSettings,
     /// The one-time notice after the auto-downloader's rules became Torrent preferences.
@@ -112,7 +147,7 @@ pub struct TorrentRuntime {
     pub last_check: Option<CheckSummary>,
     /// Feed verdicts by item key (8.11.4), refreshed when the feed, downloads, waiting
     /// releases, filters or settings change.
-    pub verdicts: HashMap<String, Verdict>,
+    pub verdicts: Arc<HashMap<String, Verdict>>,
     /// With automatic downloads off: how many feed items turning them on would download now
     /// (the Feed's setup card).
     pub would_download: usize,
@@ -281,7 +316,7 @@ impl AppState {
         let lookup = self.torrent_lookup();
         let offset = chrono::Local::now().offset().local_minus_utc();
         // Hidden items are kept for "Show hidden (N)"; the page filters them out.
-        self.torrent.rows = feed
+        let rows: Vec<FeedRow> = feed
             .items
             .iter()
             .map(|it| {
@@ -333,6 +368,7 @@ impl AppState {
                 }
             })
             .collect();
+        self.torrent.rows = Arc::new(rows);
         self.torrent.feed = feed;
         self.refresh_verdicts();
         // Examining the feed may have raised the hints.
@@ -369,13 +405,14 @@ impl AppState {
                 .filter(|v| **v == Verdict::WillDownload)
                 .count()
         };
-        self.torrent.verdicts = t
+        let verdicts: HashMap<String, Verdict> = t
             .feed
             .items
             .iter()
             .map(|i| i.item.key.clone())
             .zip(v)
             .collect();
+        self.torrent.verdicts = Arc::new(verdicts);
         self.torrent.would_download = would_download;
     }
 
@@ -388,7 +425,7 @@ impl AppState {
         self.torrent.rules_notice = svc.rules_notice();
         self.torrent.waiting = svc.waiting();
         self.torrent.last_check = svc.last_check();
-        self.torrent.archive = svc.archive();
+        self.torrent.archive = archive_rows(svc.archive());
         self.torrent.sources = svc.sources();
         self.rebuild_feed_rows();
         self.torrent.version += 1;
@@ -465,7 +502,7 @@ impl AppState {
                 ..
             } => {
                 self.torrent.downloads = svc.downloads();
-                self.torrent.archive = svc.archive();
+                self.torrent.archive = archive_rows(svc.archive());
                 // 14.6: "Add to my list (Planning)" applies after a successful download; the
                 // job carries the choice, so it survives a restart (#8).
                 if let Some(id) = add_to_list
@@ -485,7 +522,7 @@ impl AppState {
                 self.torrent.filters = svc.filters();
                 self.refresh_verdicts();
             }
-            TorrentEvent::ArchiveChanged => self.torrent.archive = svc.archive(),
+            TorrentEvent::ArchiveChanged => self.torrent.archive = archive_rows(svc.archive()),
             TorrentEvent::SettingsChanged => self.refresh_torrent_settings(),
             TorrentEvent::AutomaticChanged => {
                 self.torrent.waiting = svc.waiting();
@@ -578,6 +615,29 @@ mod tests {
             downloading: false,
             verdicts,
         }
+    }
+
+    /// #253: what the Archive tab filters on and shows is worked out once per entry.
+    #[test]
+    fn archive_rows_carry_their_filter_text_and_local_time() {
+        let entry = ArchiveEntry {
+            id: 1,
+            title: "[Group] Sousou no FRIEREN - 12".into(),
+            info_hash: None,
+            media_id: None,
+            episode: Some(12),
+            source_id: None,
+            reason: "downloaded".into(),
+            // 2024-03-29 16:35 UTC.
+            created_at: 1_711_730_100,
+        };
+        let row = archive_row(entry, 3600);
+        assert_eq!(row.title_lower, "[group] sousou no frieren - 12");
+        assert_eq!(
+            (row.day.as_str(), row.time.as_str()),
+            ("2024-03-29", "17:35")
+        );
+        assert_eq!(row.entry.id, 1);
     }
 
     #[test]

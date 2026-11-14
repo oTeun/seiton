@@ -235,7 +235,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - MATCH-07 [CORE] [done] Matcher scoring: title compare (exact 15, normalized 14, token, Dice), season/part/year/format scores, threshold 6.0, deterministic tie-break by collection order then id; byte-length parity. A wrong year tag no longer vetoes a near-exact title (#73).
 - MATCH-08 [CORE] [done] Helper library: ExtractSeasonNumber/PartNumber/Year, ValueContains{Season,Special,NC,Batch,IgnoredKeywords}, ExtractNCType, resolution normalize, EfficientDice, `strsim`.
 - MATCH-09 [CORE] [done] File format type detection (NC, OVA, Special, Movie, Extras/Specials folder) feeding format score.
-- MATCH-10 [CORE] [done] Hydrator: episode/AniDB-episode assignment for main, NC (OP/ED), special (S-numbering), movie, unnumbered, episode 0 (progress = Episode+1), batch ranges.
+- MATCH-10 [CORE] [done] Hydrator: episode/AniDB-episode assignment for main, NC (OP/ED), special (S-numbering), movie, unnumbered, episode 0 (progress = Episode+1), batch ranges (a "01-02" file is a main file for its last episode; the whole range is marked watched).
 - MATCH-11 [CORE] [done] Manual match/unmatch on unrecognized files and playing media; user synonyms saved (highest priority, non-main titles), display-title override, service synonyms.
 - MATCH-12 [CORE] [done] Now-playing matching: run habari + matcher against collection on the detected file/title (no prior scan needed); falls back to scanned local-file lookup by path.
 - MATCH-13 [CORE] [done] Episode validation vs episode count: unknown count passes; batch/no-episode rules; number 0 handling; AniList airing count used for currently-airing shows.

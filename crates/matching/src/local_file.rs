@@ -230,11 +230,20 @@ impl LocalFile {
     }
 
     /// Parsed episode as a number (decimals truncated), if any.
+    ///
+    /// A file carrying a range ("Show - 01-02.mkv", a double episode) stands for the highest
+    /// number of the range (MATCH-10): watching it completes progress up to that episode. The
+    /// highest, not the last, so a reversed range ("02-01") agrees with Now Playing (DET-05).
+    /// The range itself stays in `parsed.episode_range` for the progress update.
     pub fn parsed_episode(&self) -> Option<i32> {
-        if self.parsed.episode.is_empty() {
-            None
-        } else {
+        if !self.parsed.episode.is_empty() {
             string_to_int(&self.parsed.episode)
+        } else {
+            self.parsed
+                .episode_range
+                .iter()
+                .filter_map(|e| string_to_int(e))
+                .max()
         }
     }
 
@@ -498,6 +507,23 @@ mod tests {
             assert_eq!(f.name, name);
             assert_eq!(f.parsed_folders.len(), folders, "{path}");
         }
+    }
+
+    // #244: a double-episode file parses to a range and stands for its highest episode.
+    #[test]
+    fn range_episode_uses_highest_number() {
+        let f = lf("E:/Anime/Show/[G] Show - 01-02 [1080p].mkv", "E:/Anime");
+        assert_eq!(f.parsed.episode, "");
+        assert_eq!(f.parsed.episode_range, ["01", "02"]);
+        assert_eq!(f.parsed_episode(), Some(2));
+
+        let f = lf("E:/Anime/Show/[G] Show - 05 [1080p].mkv", "E:/Anime");
+        assert_eq!(f.parsed_episode(), Some(5));
+
+        // A reversed range still stands for its highest number.
+        let mut f = lf("E:/Anime/Show/[G] Show - 01-02 [1080p].mkv", "E:/Anime");
+        f.parsed.episode_range = vec!["02".into(), "01".into()];
+        assert_eq!(f.parsed_episode(), Some(2));
     }
 
     #[test]

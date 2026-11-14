@@ -598,6 +598,39 @@ fn settings_defaults_and_roundtrip() {
     assert_eq!(s.proxy.url().as_deref(), Some("socks5://h:1080"));
 }
 
+/// #249: the proxy password is a secret. It is never written to settings.json, but a file
+/// from an older version that has one is still read, so the app can move it to the keyring.
+#[test]
+fn proxy_password_is_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let s = Settings {
+        proxy: ProxySettings {
+            kind: ProxyKind::Http,
+            host: "h".into(),
+            port: 8080,
+            username: "me".into(),
+            password: "hunter2".into(),
+        },
+        ..Default::default()
+    };
+    s.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("hunter2") && !text.contains("password"),
+        "{text}"
+    );
+    let loaded = Settings::load(&path).unwrap();
+    assert_eq!(loaded.proxy.username, "me");
+    assert_eq!(loaded.proxy.password, "");
+
+    // A file from before #249.
+    let legacy = text.replace("\"username\"", "\"password\": \"hunter2\", \"username\"");
+    assert_ne!(legacy, text);
+    std::fs::write(&path, legacy).unwrap();
+    assert_eq!(Settings::load(&path).unwrap().proxy.password, "hunter2");
+}
+
 #[test]
 fn settings_fill_missing_fields() {
     let dir = tempfile::tempdir().unwrap();

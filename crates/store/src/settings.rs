@@ -243,6 +243,10 @@ pub struct ProxySettings {
     pub host: String,
     pub port: u16,
     pub username: String,
+    /// Kept in the OS keyring, never in settings.json (#249): read from a file written by
+    /// an older version, so the app can move it, but never written. The app fills it in
+    /// from the keyring after loading.
+    #[serde(skip_serializing)]
     pub password: String,
 }
 

@@ -423,6 +423,14 @@ impl Shell {
             _ => {
                 let before = self.state.read(cx).settings.clone();
                 self.update_settings(cx, |s| reset::reset_settings(page, s));
+                if page == SettingsPage::Network {
+                    // The proxy password is not in the settings: remove it too (#249).
+                    if let Err(e) =
+                        seiton_platform::secrets::save_secret(crate::services::PROXY_SECRET, "")
+                    {
+                        tracing::warn!("could not remove the proxy password: {e}");
+                    }
+                }
                 let after = self.state.read(cx).settings.clone();
                 self.state.update(cx, |s, cx| {
                     if before.startup.autostart != after.startup.autostart {

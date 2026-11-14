@@ -35,6 +35,55 @@ pub fn sync_config(settings: &Settings) -> SyncConfig {
     }
 }
 
+/// Keyring account of the proxy password (#249).
+pub const PROXY_SECRET: &str = "proxy";
+
+/// Where the proxy password comes from at startup (#249).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProxyPassword {
+    /// settings.json still has one, written by an older version: move it to the keyring.
+    Migrate,
+    /// Read it from the keyring.
+    Load,
+    /// No username, so no password is used: leave the keyring alone.
+    Unused,
+}
+
+pub fn proxy_password_source(p: &ProxySettings) -> ProxyPassword {
+    if !p.password.is_empty() {
+        ProxyPassword::Migrate
+    } else if p.username.is_empty() {
+        ProxyPassword::Unused
+    } else {
+        ProxyPassword::Load
+    }
+}
+
+/// Fill in the proxy password from the OS keyring after loading the settings, moving one
+/// that an older version left in settings.json (#249). Returns whether the settings file
+/// has to be saved again, which drops the password from it.
+pub fn restore_proxy_password(p: &mut ProxySettings) -> bool {
+    use seiton_platform::secrets;
+    match proxy_password_source(p) {
+        ProxyPassword::Migrate => match secrets::save_secret(PROXY_SECRET, &p.password) {
+            Ok(()) => true,
+            Err(e) => {
+                // Still used for this run. The file keeps it until the next save.
+                tracing::warn!("could not move the proxy password to the keyring: {e}");
+                false
+            }
+        },
+        ProxyPassword::Load => {
+            match secrets::load_secret(PROXY_SECRET) {
+                Ok(pw) => p.password = pw.unwrap_or_default(),
+                Err(e) => tracing::warn!("could not read the proxy password: {e}"),
+            }
+            false
+        }
+        ProxyPassword::Unused => false,
+    }
+}
+
 pub fn proxy_config(p: &ProxySettings) -> ProxyConfig {
     let kind = match p.kind {
         StoreProxyKind::None => return ProxyConfig::System,
@@ -226,6 +275,30 @@ pub fn spawn_sync(services: &Services, runtime: &tokio::runtime::Handle) {
 mod tests {
     use super::{instance_name, log_filter};
     use std::path::Path;
+
+    // #249: where the proxy password comes from at startup.
+    #[test]
+    fn proxy_password_source_follows_the_settings() {
+        use super::{ProxyPassword, proxy_password_source};
+        use seiton_store::settings::ProxySettings;
+        let proxy = |username: &str, password: &str| ProxySettings {
+            username: username.into(),
+            password: password.into(),
+            ..Default::default()
+        };
+        // An older settings.json still carries it: move it, whatever else is set.
+        assert_eq!(
+            proxy_password_source(&proxy("me", "hunter2")),
+            ProxyPassword::Migrate
+        );
+        assert_eq!(
+            proxy_password_source(&proxy("", "hunter2")),
+            ProxyPassword::Migrate
+        );
+        assert_eq!(proxy_password_source(&proxy("me", "")), ProxyPassword::Load);
+        // No username: the keyring is not asked at startup.
+        assert_eq!(proxy_password_source(&proxy("", "")), ProxyPassword::Unused);
+    }
 
     #[test]
     fn instance_name_is_per_data_dir() {

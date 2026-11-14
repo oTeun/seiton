@@ -224,6 +224,9 @@ pub struct LibraryIndex {
     episodes: HashMap<AnimeId, Vec<u32>>,
     /// Every stored row, ignored and shelved ones included (Library page).
     rows: Vec<LocalFileRow>,
+    /// Position in `rows` by normalized path, so `row()` does not scan and normalize every
+    /// stored row on each lookup (#257: the Files view asks once per visible row).
+    row_at: HashMap<String, usize>,
     /// Folders identified as an anime (LIBR-10).
     dirs: Vec<LocalDirRow>,
     /// When each main episode's newest file was last modified (Unix seconds): what "New"
@@ -322,6 +325,12 @@ impl LibraryIndex {
                 _ => idx.unmatched.push(PathBuf::from(&r.path)),
             }
         }
+        for (i, r) in rows.iter().enumerate() {
+            // The first row wins when two paths normalize alike, as the linear search did.
+            idx.row_at
+                .entry(seiton_matching::normalize_path(&r.path))
+                .or_insert(i);
+        }
         idx.rows = rows;
         idx.dirs = dirs;
         idx.finish();
@@ -358,9 +367,7 @@ impl LibraryIndex {
     /// The stored row of `path`, if indexed.
     pub fn row(&self, path: &Path) -> Option<&LocalFileRow> {
         let key = seiton_matching::normalize_path(&path.to_string_lossy());
-        self.rows
-            .iter()
-            .find(|r| seiton_matching::normalize_path(&r.path) == key)
+        self.row_at.get(&key).map(|&i| &self.rows[i])
     }
 
     pub fn dirs(&self) -> &[LocalDirRow] {
@@ -583,6 +590,37 @@ mod tests {
         // Largest first; equal sizes (or unknown ones) keep path order.
         assert_eq!(path(1), "A/[SubsPlease] Show - 01.mkv");
         assert_eq!(path(2), "A/[Erai-raws] Show - 02.mkv");
+    }
+
+    // #257: `row()` finds a stored row by path, whatever the case or separator, without
+    // scanning the rows.
+    #[test]
+    fn row_lookup_ignores_case_and_separators() {
+        let row = |path: &str, size: u64| LocalFileRow {
+            path: path.into(),
+            size,
+            ..Default::default()
+        };
+        let idx = LibraryIndex::from_rows(
+            vec![
+                row("E:/Anime/Show/Show - 01.mkv", 1),
+                row("E:/Anime/Show/Show - 02.mkv", 2),
+                // Normalizes like the first row: the first one stays the answer.
+                row("e:\\anime\\show\\show - 01.MKV", 3),
+                // Ignored and shelved rows are stored rows too.
+                LocalFileRow {
+                    ignored: true,
+                    ..row("E:/Anime/Show/NCOP.mkv", 4)
+                },
+            ],
+            vec![],
+        );
+        let size = |p: &str| idx.row(Path::new(p)).map(|r| r.size);
+        assert_eq!(size("E:/Anime/Show/Show - 01.mkv"), Some(1));
+        assert_eq!(size("e:\\ANIME\\Show\\Show - 02.mkv"), Some(2));
+        assert_eq!(size("E:/Anime/Show/NCOP.mkv"), Some(4));
+        assert_eq!(size("E:/Anime/Show/Show - 03.mkv"), None);
+        assert_eq!(idx.rows().len(), 4);
     }
 
     #[test]

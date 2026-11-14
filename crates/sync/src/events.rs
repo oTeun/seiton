@@ -71,6 +71,21 @@ pub enum SyncError {
     NotLoggedIn,
     #[error("the access token has expired; please re-authorize your account")]
     TokenExpired,
+    /// #243: edits made for another AniList account are still queued. Logging in would send
+    /// them with this account's token; the user decides (log in as `previous` to send them, or
+    /// discard them).
+    #[error(
+        "{queued} change(s) made as {previous} are still waiting to sync; log in as {previous} \
+         to send them, or discard them"
+    )]
+    AccountSwitch {
+        previous: String,
+        next: String,
+        queued: usize,
+    },
+    /// The request cannot run right now (a login or an update is in progress); try again.
+    #[error("{0}")]
+    Busy(&'static str),
 }
 
 impl SyncError {

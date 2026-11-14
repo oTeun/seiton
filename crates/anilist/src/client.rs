@@ -205,6 +205,20 @@ impl Client {
 
     /// POST a GraphQL document and return `data`. Rate limited; 429s are retried with backoff.
     pub async fn execute(&self, query: &str, variables: Value) -> Result<Value> {
+        // The token is read once, before the request waits for the rate limiter or backs off
+        // after a 429: a request made for one account must not go out with the token of an
+        // account that logs in while it waits (#243).
+        let token = self.bearer();
+        self.execute_as(query, variables, token).await
+    }
+
+    /// [`Client::execute`] with an explicit bearer token (or none) instead of the client's.
+    pub(crate) async fn execute_as(
+        &self,
+        query: &str,
+        variables: Value,
+        token: Option<String>,
+    ) -> Result<Value> {
         let body = json!({ "query": query, "variables": variables });
         let mut attempt = 0u32;
         loop {
@@ -216,7 +230,7 @@ impl Client {
                 .header(CONTENT_TYPE, "application/json")
                 .header(ACCEPT, "application/json")
                 .json(&body);
-            if let Some(t) = self.bearer() {
+            if let Some(t) = &token {
                 req = req.header(AUTHORIZATION, format!("Bearer {t}"));
             }
             let resp = req.send().await.map_err(from_reqwest)?;

@@ -890,6 +890,24 @@ impl Shell {
                     .into(),
                 "Clear history".into(),
             ),
+            Confirm::SwitchAccount {
+                previous,
+                next,
+                queued,
+            } => (
+                format!("Log in as {next}?").into(),
+                format!(
+                    "{queued} {} made as {previous} {} not synced yet. Logging in as {next} \
+                     discards {} and loads {next}'s list. To keep {}, cancel, log in as \
+                     {previous} and sync first.",
+                    if *queued == 1 { "change" } else { "changes" },
+                    if *queued == 1 { "is" } else { "are" },
+                    if *queued == 1 { "it" } else { "them" },
+                    if *queued == 1 { "it" } else { "them" },
+                )
+                .into(),
+                "Discard and log in".into(),
+            ),
             Confirm::ResetSettings { page, tab } => (
                 format!("Reset {} to defaults?", settings::reset_title(*page, *tab)).into(),
                 "The settings on this page go back to their defaults. Library folders, rules, \
@@ -909,6 +927,7 @@ impl Shell {
                 .id("confirm-card")
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.confirm = None;
+                    this.pages.settings.switch_token = None;
                     cx.notify();
                 }))
                 .child(dialog_title(&theme, title))
@@ -922,6 +941,7 @@ impl Shell {
                         .child(btn_ghost(&theme, "Cancel").id("confirm-cancel").on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.confirm = None;
+                                this.pages.settings.switch_token = None;
                                 cx.notify();
                             }),
                         ))
@@ -953,6 +973,11 @@ impl Shell {
     fn run_confirm(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match confirm {
             Confirm::ResetSettings { page, tab } => self.reset_settings_page(page, tab, window, cx),
+            Confirm::SwitchAccount { .. } => {
+                if let Some(token) = self.pages.settings.switch_token.take() {
+                    self.save_token_and_login(token, seiton_sync::QueuedEdits::Discard, cx);
+                }
+            }
             Confirm::Remove { ids } => {
                 self.state.update(cx, |s, cx| s.remove_many(&ids, cx));
             }

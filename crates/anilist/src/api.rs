@@ -29,6 +29,15 @@ impl Client {
         parse_viewer(&data)
     }
 
+    /// The account `token` belongs to, without making it the client's token (#243): a login
+    /// checks whose token it is before any other request can be sent with it.
+    pub async fn viewer_as(&self, token: &str) -> Result<Viewer> {
+        let data = self
+            .execute_as(queries::VIEWER, json!({}), Some(token.to_owned()))
+            .await?;
+        parse_viewer(&data)
+    }
+
     /// Download the complete anime list (all statuses, chunked, custom lists skipped).
     pub async fn fetch_list(&self, user: &UserRef) -> Result<Vec<ListItem>> {
         let mut out: Vec<ListItem> = Vec::new();

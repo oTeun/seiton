@@ -13,7 +13,7 @@ use seiton_anilist::{
     authorize_url, exchange_code, parse_pasted_token,
 };
 use seiton_store::QueueAction;
-use seiton_sync::AuthState;
+use seiton_sync::{AuthState, QueuedEdits, SyncError};
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::icons::{Icon, icon};
@@ -22,7 +22,7 @@ use seiton_ui::typography::ui_size;
 
 use super::kit::Section;
 use crate::pages::history::describe_patch;
-use crate::shell::Shell;
+use crate::shell::{Confirm, Shell};
 use crate::state::AppState;
 
 /// SET-ACC-01: AniList's sign-up page.
@@ -136,15 +136,24 @@ impl SyncSummary {
 }
 
 impl Shell {
-    fn save_token_and_login(&mut self, token: AccessToken, cx: &mut Context<Self>) {
+    /// Log in with `token`. `queued` says what happens to edits still queued for another
+    /// account (#243): `Ask` opens `Confirm::SwitchAccount` instead of logging in.
+    pub(crate) fn save_token_and_login(
+        &mut self,
+        token: AccessToken,
+        queued: QueuedEdits,
+        cx: &mut Context<Self>,
+    ) {
         let sync = self.state.read(cx).services.sync.clone();
         self.pages.settings.login_busy = true;
         self.pages.settings.login_error = None;
+        self.pages.settings.switch_token = None;
         let stored = seiton_platform::secrets::StoredToken {
             token: token.token.clone(),
             expires_at: token.expires_at,
         };
-        let task = gpui_tokio::Tokio::spawn(cx, async move { sync.login(token).await });
+        let retry = token.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, async move { sync.login(token, queued).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -158,8 +167,23 @@ impl Shell {
                         this.state.update(cx, |s, cx| {
                             s.viewer = Some(v.clone());
                             s.auth = AuthState::LoggedIn;
+                            // Discarded queue items may have restored entries (#243).
+                            s.reload_list();
                             s.flash(format!("Logged in as {}", v.name), false);
                             cx.notify();
+                        });
+                    }
+                    // #243: the queue holds another account's edits: let the user decide.
+                    Ok(Err(SyncError::AccountSwitch {
+                        previous,
+                        next,
+                        queued,
+                    })) => {
+                        this.pages.settings.switch_token = Some(retry);
+                        this.confirm = Some(Confirm::SwitchAccount {
+                            previous,
+                            next,
+                            queued,
                         });
                     }
                     Ok(Err(e)) => this.pages.settings.login_error = Some(e.to_string()),
@@ -220,7 +244,7 @@ impl Shell {
             };
             let result = wait.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(token)) => this.save_token_and_login(token, cx),
+                Ok(Ok(token)) => this.save_token_and_login(token, QueuedEdits::Ask, cx),
                 Ok(Err(e)) => {
                     this.pages.settings.login_busy = false;
                     this.pages.settings.login_error = Some(e.to_string());
@@ -241,7 +265,7 @@ impl Shell {
                     .settings
                     .token
                     .update(cx, |i, cx| i.set_value("", window, cx));
-                self.save_token_and_login(token, cx);
+                self.save_token_and_login(token, QueuedEdits::Ask, cx);
             }
             Err(e) => {
                 self.pages.settings.login_error = Some(e.to_string());

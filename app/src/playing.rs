@@ -14,7 +14,7 @@ use seiton_matching::{
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
     AheadPolicy, Decision, NowPlayingSession, Output, Phase, PlayerEvent, PlayingEpisode,
-    SessionConfig, decide,
+    SessionConfig, WatchConfig, decide,
 };
 use seiton_store::settings::EpisodeAhead;
 
@@ -626,21 +626,21 @@ impl AppState {
     }
 }
 
-/// Spawn the mpv watcher and feed its events into the state.
+/// The mpv watcher's settings: IPC name (SET-MPV-01) and poll interval (SET-REC-01).
+pub fn watch_config(settings: &seiton_store::Settings) -> WatchConfig {
+    WatchConfig {
+        name: settings.mpv.ipc_name.clone(),
+        poll: Duration::from_secs(u64::from(settings.recognition.poll_interval())),
+    }
+}
+
+/// Spawn the mpv watcher and feed its events into the state. The watcher follows later
+/// settings changes through `AppState::player_watch` (#239).
 pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
-    let (name, poll) = {
-        let s = state.read(cx);
-        (
-            s.settings.mpv.ipc_name.clone(),
-            s.settings.recognition.poll_interval(),
-        )
-    };
+    let (config, config_rx) = tokio::sync::watch::channel(watch_config(&state.read(cx).settings));
+    state.update(cx, |s, _| s.player_watch = Some(config));
     let (tx, rx) = async_channel::unbounded();
-    gpui_tokio::Tokio::handle(cx).spawn(seiton_player::mpv::watch(
-        name,
-        Duration::from_secs(u64::from(poll)),
-        tx,
-    ));
+    gpui_tokio::Tokio::handle(cx).spawn(seiton_player::mpv::watch(config_rx, tx));
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = rx.recv().await {
@@ -672,6 +672,16 @@ mod tests {
             outside_library: false,
         };
         now.session.start(ep, decision);
+    }
+
+    #[test]
+    fn watch_config_follows_the_settings() {
+        let mut s = seiton_store::Settings::default();
+        s.mpv.ipc_name = "my-mpv".into();
+        s.recognition.poll_interval_secs = 500;
+        let c = watch_config(&s);
+        assert_eq!(c.name, "my-mpv");
+        assert_eq!(c.poll, Duration::from_secs(60), "clamped to 1-60 s");
     }
 
     #[test]

@@ -10,8 +10,8 @@ seiton-core.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 async-channel = "2"
-tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros", "sync"] }
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros", "process"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros", "process", "sync"] }

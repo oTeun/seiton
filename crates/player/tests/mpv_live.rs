@@ -21,11 +21,11 @@ async fn follows_a_real_mpv() {
         .spawn()
         .expect("mpv on PATH");
     let (tx, rx) = async_channel::unbounded();
-    let watcher = tokio::spawn(seiton_player::mpv::watch(
+    let (_config, config_rx) = tokio::sync::watch::channel(seiton_player::WatchConfig {
         name,
-        Duration::from_millis(200),
-        tx,
-    ));
+        poll: Duration::from_millis(200),
+    });
+    let watcher = tokio::spawn(seiton_player::mpv::watch(config_rx, tx));
 
     let mut seen = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);

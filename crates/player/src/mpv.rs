@@ -206,22 +206,46 @@ async fn connect_and_serve(
     serve(sock, events).await
 }
 
-/// Connect to mpv at `ipc_path(name)` whenever it is running and forward its events; retries
-/// every `poll` while no mpv is listening (DET-01). Runs until the receiver is dropped.
-pub async fn watch(name: String, poll: Duration, events: async_channel::Sender<PlayerEvent>) {
-    let path = ipc_path(&name);
+/// Where and how often [`watch`] looks for mpv: the IPC name (SET-MPV-01) and the poll
+/// interval (SET-REC-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchConfig {
+    pub name: String,
+    pub poll: Duration,
+}
+
+/// Connect to mpv at `ipc_path(config.name)` whenever it is running and forward its events;
+/// retries every `config.poll` while no mpv is listening (DET-01). Runs until the receiver of
+/// `events` is dropped.
+///
+/// The config is re-read before every connection attempt, and a change ends the wait at once,
+/// so editing the IPC name or poll interval applies without a restart (#239). A connection that
+/// is already open stays on the mpv it found until that mpv closes.
+pub async fn watch(
+    mut config: tokio::sync::watch::Receiver<WatchConfig>,
+    events: async_channel::Sender<PlayerEvent>,
+) {
     loop {
         if events.is_closed() {
             return;
         }
-        match connect_and_serve(&path, &events).await {
+        let WatchConfig { name, poll } = config.borrow_and_update().clone();
+        match connect_and_serve(&ipc_path(&name), &events).await {
             Ok(()) => {
                 let _ = events.send(PlayerEvent::Disconnected).await;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::debug!("mpv ipc: {e}"),
         }
-        tokio::time::sleep(poll).await;
+        tokio::select! {
+            () = tokio::time::sleep(poll) => {}
+            changed = config.changed() => {
+                // The sender is gone: the config can no longer change, keep polling.
+                if changed.is_err() {
+                    tokio::time::sleep(poll).await;
+                }
+            }
+        }
     }
 }
 
@@ -231,6 +255,44 @@ mod tests {
 
     fn change(name: &str, data: Value) -> String {
         json!({"event": "property-change", "id": 1, "name": name, "data": data}).to_string()
+    }
+
+    /// #239: a new IPC name is picked up at once, not after the (long) poll interval.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn follows_a_changed_ipc_name_without_waiting_for_the_poll() {
+        let id = std::process::id();
+        let old = format!("seiton-test-old-{id}");
+        let new = format!("seiton-test-new-{id}");
+        let new_path = ipc_path(&new);
+        let _ = std::fs::remove_file(&new_path);
+        let (cfg, cfg_rx) = tokio::sync::watch::channel(WatchConfig {
+            name: old,
+            poll: Duration::from_secs(600),
+        });
+        let (tx, rx) = async_channel::unbounded();
+        let watcher = tokio::spawn(watch(cfg_rx, tx));
+        // Let the watcher miss the old name and start its long wait.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let listener = tokio::net::UnixListener::bind(&new_path).expect("bind test socket");
+        cfg.send_replace(WatchConfig {
+            name: new,
+            poll: Duration::from_secs(600),
+        });
+        let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        watcher.abort();
+        let _ = std::fs::remove_file(&new_path);
+
+        assert!(
+            matches!(accepted, Ok(Ok(_))),
+            "no connection to the new name"
+        );
+        assert_eq!(
+            event.ok().and_then(Result::ok),
+            Some(PlayerEvent::Connected)
+        );
     }
 
     #[test]

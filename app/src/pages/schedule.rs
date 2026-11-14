@@ -153,6 +153,21 @@ fn week_bounds(now: i64, offset: i32) -> [i64; 8] {
     std::array::from_fn(|i| local_midnight(first + Duration::days(i as i64)))
 }
 
+/// AIR-02: whether the All airing week starting at `start` should be fetched now. Not while a
+/// fetch runs, not when it is already loaded, and not after it failed: render calls this, so a
+/// failed week would otherwise be requested again on every frame (#250).
+fn all_airing_due(start: i64, loaded: Option<i64>, failed: Option<i64>, busy: bool) -> bool {
+    !busy && loaded != Some(start) && failed != Some(start)
+}
+
+/// Why the All airing week starting at `start` could not load, when that is the week that
+/// failed. Another week's failure says nothing about this one.
+fn all_airing_error(start: i64, failed: Option<&(i64, Option<String>)>) -> Option<String> {
+    failed
+        .filter(|(week, _)| *week == start)
+        .and_then(|(_, why)| why.clone())
+}
+
 /// Weeks from the current week to the week holding `date`.
 fn week_offset(now: i64, date: FuzzyDate) -> Option<i32> {
     let picked =
@@ -296,6 +311,8 @@ impl Shell {
             s.reload_airing();
             cx.notify();
         });
+        // Opening the page tries a failed All airing week once more (#250).
+        self.pages.search.all_airing_failed = None;
         self.refresh_schedule(false, cx);
     }
 
@@ -317,18 +334,29 @@ impl Shell {
         .detach();
     }
 
+    /// Forget the loaded All airing week and a failure, so the shown week is fetched again.
+    pub(crate) fn reload_all_airing(&mut self) {
+        self.pages.search.all_airing_week = None;
+        self.pages.search.all_airing_failed = None;
+    }
+
     /// AIR-02: fetch every airing anime of the shown week.
     fn load_all_airing(&mut self, cx: &mut Context<Self>) {
         let offset = self.pages.search.schedule_week;
         let now = crate::state::AppState::now();
         let bounds = week_bounds(now, offset);
         let start = bounds[0];
-        if self.pages.search.all_airing_week == Some(start) || self.pages.search.all_airing_busy {
+        let st = &self.pages.search;
+        if !all_airing_due(
+            start,
+            st.all_airing_week,
+            st.all_airing_failed.as_ref().map(|f| f.0),
+            st.all_airing_busy,
+        ) {
             return;
         }
         let sync = self.state.read(cx).services.sync.clone();
         self.pages.search.all_airing_busy = true;
-        self.pages.search.schedule_error = None;
         let task =
             gpui_tokio::Tokio::spawn(
                 cx,
@@ -343,10 +371,13 @@ impl Shell {
                     Ok(Ok(entries)) => {
                         st.all_airing = entries;
                         st.all_airing_week = Some(start);
+                        st.all_airing_failed = None;
                     }
+                    // Remember the failed week so the next render does not ask again (#250).
                     // Offline is a normal state: the page falls back to the list.
-                    Ok(Err(e)) if !e.is_offline() => st.schedule_error = Some(e.to_string()),
-                    _ => {}
+                    Ok(Err(e)) if e.is_offline() => st.all_airing_failed = Some((start, None)),
+                    Ok(Err(e)) => st.all_airing_failed = Some((start, Some(e.to_string()))),
+                    Err(e) => st.all_airing_failed = Some((start, Some(e.to_string()))),
                 }
                 cx.notify();
             });
@@ -437,10 +468,17 @@ impl Shell {
         let show_all = self.pages.search.show_all_airing;
         // AIR-02 needs AniList; offline the page shows the saved schedule of the list.
         let all = show_all && !offline;
+        if offline {
+            // Back online, the shown week loads once more (#250).
+            self.pages.search.all_airing_failed = None;
+        }
         if all {
             self.load_all_airing(cx);
         }
-        let loading = all && self.pages.search.all_airing_week != Some(start);
+        let failed = self.pages.search.all_airing_failed.as_ref();
+        let loading = all
+            && self.pages.search.all_airing_week != Some(start)
+            && failed.map(|f| f.0) != Some(start);
         let slots = if loading {
             Vec::new()
         } else {
@@ -484,7 +522,12 @@ impl Shell {
             );
         }
         // A failed update never reads as an empty week: the saved schedule stays (C4).
-        let error = self.pages.search.schedule_error.clone();
+        // All airing reports its own failure, kept with the week it belongs to (#250).
+        let error = if all {
+            all_airing_error(start, self.pages.search.all_airing_failed.as_ref())
+        } else {
+            self.pages.search.schedule_error.clone()
+        };
         if let Some(e) = &error {
             let what = if all { "airing anime" } else { "the schedule" };
             let detail = match self.state.read(cx).airing_fetched_at {
@@ -506,7 +549,7 @@ impl Shell {
                         .id("schedule-retry")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if all {
-                                this.pages.search.all_airing_week = None;
+                                this.reload_all_airing();
                                 this.load_all_airing(cx);
                             } else {
                                 this.refresh_schedule(true, cx);
@@ -756,7 +799,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_schedule(true, cx);
                         // All airing reloads the shown week as well.
-                        this.pages.search.all_airing_week = None;
+                        this.reload_all_airing();
                         cx.notify();
                     }))
             })
@@ -766,6 +809,8 @@ impl Shell {
     /// so an open menu would hang over a control that no longer applies.
     fn show_all_airing(&mut self, cx: &mut Context<Self>) {
         self.pages.search.show_all_airing = true;
+        // Switching to All airing tries a failed week once more (#250).
+        self.pages.search.all_airing_failed = None;
         if self.select_open == Some(STATUS_MENU) {
             self.select_open = None;
         }
@@ -1202,13 +1247,39 @@ fn airing_between(
 #[cfg(test)]
 mod tests {
     use super::{
-        COLUMN_GAP, CardFit, STATUSES, airing_between, behind, card_fit, local_date,
-        local_midnight, relative_airing, status_shown, week_bounds, week_layout, week_name,
-        week_offset,
+        COLUMN_GAP, CardFit, STATUSES, airing_between, all_airing_due, all_airing_error, behind,
+        card_fit, local_date, local_midnight, relative_airing, status_shown, week_bounds,
+        week_layout, week_name, week_offset,
     };
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
     use seiton_core::ListStatus;
+
+    #[test]
+    fn all_airing_skips_a_failed_week() {
+        // Nothing loaded yet: fetch.
+        assert!(all_airing_due(100, None, None, false));
+        // A fetch is running or the week is loaded: wait.
+        assert!(!all_airing_due(100, None, None, true));
+        assert!(!all_airing_due(100, Some(100), None, false));
+        // The week failed: no retry from render until something clears it (#250).
+        assert!(!all_airing_due(100, None, Some(100), false));
+        // Another week is still due, whatever happened to the failed one.
+        assert!(all_airing_due(200, Some(100), Some(100), false));
+    }
+
+    #[test]
+    fn all_airing_error_belongs_to_its_week() {
+        let failed = (100, Some("HTTP 500".to_string()));
+        assert_eq!(
+            all_airing_error(100, Some(&failed)).as_deref(),
+            Some("HTTP 500")
+        );
+        // Another week shows no notice for it, and offline is not an error.
+        assert_eq!(all_airing_error(200, Some(&failed)), None);
+        assert_eq!(all_airing_error(100, Some(&(100, None))), None);
+        assert_eq!(all_airing_error(100, None), None);
+    }
 
     #[test]
     fn airing_slice_is_half_open() {

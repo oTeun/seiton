@@ -505,7 +505,12 @@ impl Shell {
     /// F5 (NAV-07): refresh what the page shows.
     pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
         match self.state.read(cx).page() {
-            Page::Schedule => self.refresh_schedule(true, cx),
+            Page::Schedule => {
+                self.refresh_schedule(true, cx);
+                // All airing reloads the shown week as well, also after it failed (#250).
+                self.reload_all_airing();
+                cx.notify();
+            }
             Page::Search => self.search_filters_changed(cx),
             Page::Seasons => self.load_season(true, cx),
             Page::Statistics => self.load_stats(cx),

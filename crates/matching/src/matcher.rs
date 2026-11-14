@@ -60,6 +60,10 @@ const MIN_TITLE_SCORE: f64 = 2.0;
 pub struct MediaContainer {
     media: Vec<MatchMedia>,
     titles: Vec<Vec<NormalizedTitle>>,
+    /// Season and part of each media (`media_season`, `media_part`), worked out once here:
+    /// they depend on the media alone, and the matcher asks for every candidate of every
+    /// file (#259).
+    season_part: Vec<SeasonPart>,
     by_id: HashMap<AnimeId, usize>,
     /// token -> indices of media having it in a title (insertion order).
     token_index: HashMap<String, Vec<usize>>,
@@ -122,6 +126,7 @@ impl MediaContainer {
                 }
             }
             c.by_id.insert(m.id, idx);
+            c.season_part.push(SeasonPart::of(&m, &titles));
             c.titles.push(titles);
             c.media.push(m);
         }
@@ -339,8 +344,13 @@ impl<'a> Matcher<'a> {
             if title_score < MIN_TITLE_SCORE {
                 continue;
             }
-            let (m_season, m_season_explicit, m_season_conf) = media_season(media, titles);
-            let (m_part, m_part_explicit) = media_part(titles);
+            let SeasonPart {
+                season: m_season,
+                season_explicit: m_season_explicit,
+                season_conf: m_season_conf,
+                part: m_part,
+                part_explicit: m_part_explicit,
+            } = self.container.season_part[idx];
             let season_part = season_part_score(
                 file_season,
                 file_part,
@@ -434,6 +444,30 @@ fn format_score(hint: FormatHint, format: Option<MediaFormat>) -> f64 {
         FormatHint::Movie if f == Movie => SCORE_FORMAT_MATCH,
         FormatHint::Movie if tv => SCORE_FORMAT_MISMATCH,
         _ => 0.0,
+    }
+}
+
+/// What a media's titles say about its season and part, as `season_part_score` takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SeasonPart {
+    season: i32,
+    season_explicit: bool,
+    season_conf: f64,
+    part: i32,
+    part_explicit: bool,
+}
+
+impl SeasonPart {
+    fn of(media: &MatchMedia, titles: &[NormalizedTitle]) -> Self {
+        let (season, season_explicit, season_conf) = media_season(media, titles);
+        let (part, part_explicit) = media_part(titles);
+        SeasonPart {
+            season,
+            season_explicit,
+            season_conf,
+            part,
+            part_explicit,
+        }
     }
 }
 
@@ -774,6 +808,45 @@ mod tests {
         second_t.is_main = true;
         let (s, explicit, _) = media_season(&second, &[second_t]);
         assert_eq!((s, explicit), (2, true));
+    }
+
+    // #259: the container holds each media's season and part, equal to what the matcher
+    // used to work out per candidate, also for a duplicate id (dropped) and synonyms.
+    #[test]
+    fn container_precomputes_season_and_part() {
+        let c = MediaContainer::new([
+            media(1, "Show"),
+            MatchMedia {
+                synonyms: vec!["Show 2".into(), "Show Second Season".into()],
+                ..media(2, "Show 2nd Season")
+            },
+            media(1, "Show Season 5"),
+            media(3, "Show Season 3 Part 2"),
+            MatchMedia {
+                synonyms: vec!["Other S2".into(), "Other Story".into()],
+                ..media(4, "Other")
+            },
+        ]);
+        assert_eq!(c.season_part.len(), c.media.len());
+        for (i, m) in c.media.iter().enumerate() {
+            assert_eq!(
+                c.season_part[i],
+                SeasonPart::of(m, &c.titles[i]),
+                "{}",
+                m.romaji
+            );
+        }
+        let at = |id: u32| c.season_part[c.by_id[&AnimeId(id)]];
+        assert_eq!((at(1).season, at(1).part), (-1, -1));
+        assert_eq!((at(2).season, at(2).season_explicit), (2, true));
+        assert_eq!(
+            (at(3).season, at(3).part, at(3).part_explicit),
+            (3, 2, true)
+        );
+        // Named by a synonym only: not explicit, weighted by the share of synonyms.
+        let other = at(4);
+        assert_eq!((other.season, other.season_explicit), (2, false));
+        assert!(other.season_conf > 0.0 && other.season_conf <= 1.0);
     }
 
     #[test]

@@ -39,6 +39,14 @@ pub struct ShortcutsState {
     pub notice: Option<String>,
 }
 
+impl ShortcutsState {
+    /// Stop recording and drop the refusal message, keeping the old binding.
+    pub fn stop(&mut self) {
+        self.recording = None;
+        self.notice = None;
+    }
+}
+
 impl Shell {
     fn save_shortcuts(
         &mut self,
@@ -75,8 +83,7 @@ impl Shell {
         ) {
             RecordOutcome::Ignored => {}
             RecordOutcome::Cancelled => {
-                self.pages.shortcuts.recording = None;
-                self.pages.shortcuts.notice = None;
+                self.pages.shortcuts.stop();
                 cx.notify();
             }
             RecordOutcome::Set(keys) => {
@@ -91,8 +98,7 @@ impl Shell {
                     cx.notify();
                 } else {
                     let defaults = km.defaults();
-                    self.pages.shortcuts.recording = None;
-                    self.pages.shortcuts.notice = None;
+                    self.pages.shortcuts.stop();
                     self.save_shortcuts(cx, |o| {
                         keymap::set_override(o, &defaults, &action, vec![keys])
                     });
@@ -315,7 +321,7 @@ impl Shell {
                     btn_ghost(theme, "Restore defaults")
                         .id("sc-reset-all")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.shortcuts.recording = None;
+                            this.pages.shortcuts.stop();
                             this.save_shortcuts(cx, |o| o.clear());
                         })),
                 ),
@@ -330,5 +336,21 @@ impl Shell {
         );
         sections.push(fixed);
         sections
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShortcutsState;
+
+    #[test]
+    fn stop_clears_recording_and_notice() {
+        let mut st = ShortcutsState {
+            recording: Some("seiton::Search".into()),
+            notice: Some("already used".into()),
+        };
+        st.stop();
+        assert!(st.recording.is_none());
+        assert!(st.notice.is_none());
     }
 }

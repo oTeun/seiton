@@ -257,6 +257,9 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> Stateful<Div> {
 impl Shell {
     /// Open Settings at `page` (Torrents' Settings button, the first-run "Set up account").
     pub(crate) fn open_settings_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        // About dialog > More... gets here while already on Settings, where neither the page
+        // change nor `show_settings_page` runs: stop a shortcut recording here too (#240).
+        self.close_settings_overlays(cx);
         // Not on the settings yet (or about to reload them): no text is pending.
         if self.pages.settings.page != page {
             self.pages.settings.page = page;
@@ -273,6 +276,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.clear_settings_search(window, cx);
+        self.close_settings_overlays(cx);
         if self.pages.settings.page != page {
             self.commit_settings_fields(window, cx);
             self.pages.settings.page = page;
@@ -280,6 +284,17 @@ impl Shell {
             self.scroll.set_offset(point(px(0.0), px(0.0)));
         }
         cx.notify();
+    }
+
+    /// Stop shortcut recording (UI-21) and close the colour (UI-17) and font (UI-18) pickers.
+    /// They belong to the settings page they opened on: left running, recording would bind
+    /// the next key pressed anywhere in the app (#240).
+    pub(crate) fn close_settings_overlays(&mut self, cx: &mut Context<Self>) {
+        self.pages.shortcuts.stop();
+        self.pages.fonts.open = false;
+        if self.pages.colors.is_open() {
+            self.close_color_picker(cx);
+        }
     }
 
     fn clear_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

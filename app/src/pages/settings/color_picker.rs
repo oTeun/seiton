@@ -240,6 +240,12 @@ pub struct ColorPicker {
     drag: Option<Channel>,
 }
 
+impl ColorPicker {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 const SLIDER_W: f32 = 248.0;
 const THUMB: f32 = 18.0;
 const TRACK_H: f32 = 10.0;
@@ -352,7 +358,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn close_color_picker(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_color_picker(&mut self, cx: &mut Context<Self>) {
         let picker = &mut self.pages.colors;
         picker.open = None;
         if picker.drag.take().is_some() {

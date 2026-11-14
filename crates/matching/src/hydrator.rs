@@ -324,6 +324,15 @@ mod tests {
         // The range stays for the progress update.
         assert_eq!(f.parsed.episode_range, ["01", "02"]);
         assert!(!needs_episode_data(&f, c.get(AnimeId(1)).unwrap()));
+
+        // One file holding the whole season is the season's last episode (DET-05).
+        let mut f = file("E:/Anime/Show/Show - 01-12.mkv", 1);
+        assert_eq!(hydrate(&c, &mut f), Hydration::Main);
+        assert_eq!(f.metadata.episode, 12);
+
+        // A range past the episode count, with no mapping data, is not a main episode.
+        let mut f = file("E:/Anime/Show/Show - 11-13.mkv", 1);
+        assert_ne!(hydrate(&c, &mut f), Hydration::Main);
     }
 
     #[test]

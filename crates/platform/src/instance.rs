@@ -114,4 +114,35 @@ mod tests {
             .expect("show request")
             .unwrap();
     }
+
+    /// #248: `main` claims with `block_on` before gpui exists. The primary's listener must
+    /// keep answering on the runtime's workers after that `block_on` has returned.
+    #[test]
+    fn claim_from_sync_main_keeps_listening() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let name = format!("seiton-instance-sync-test-{}", std::process::id());
+        let Claim::Primary(rx) = rt.block_on(claim(&name)).unwrap() else {
+            panic!("first claim must be primary");
+        };
+        // A later launch, from its own runtime as a separate process would.
+        let other = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(matches!(
+            other.block_on(claim(&name)).unwrap(),
+            Claim::Secondary
+        ));
+        let got = std::thread::spawn(move || rx.recv_blocking());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !got.is_finished() {
+            assert!(std::time::Instant::now() < deadline, "no show request");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        got.join().unwrap().unwrap();
+    }
 }

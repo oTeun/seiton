@@ -24,7 +24,7 @@ seiton-torrent.workspace = true
 raw-window-handle = "0.6"
 async-channel = "2"
 chrono.workspace = true
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 tracing-appender = "0.2"

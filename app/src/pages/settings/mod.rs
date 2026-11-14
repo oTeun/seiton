@@ -257,6 +257,9 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> Stateful<Div> {
 impl Shell {
     /// Open Settings at `page` (Torrents' Settings button, the first-run "Set up account").
     pub(crate) fn open_settings_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        // About dialog > More... gets here while already on Settings, where neither the page
+        // change nor `show_settings_page` runs: stop a shortcut recording here too (#240).
+        self.close_settings_overlays(cx);
         // Not on the settings yet (or about to reload them): no text is pending.
         if self.pages.settings.page != page {
             self.pages.settings.page = page;

@@ -5,7 +5,7 @@ use crate::error::{Result, StoreError};
 use crate::migrations;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const READERS: usize = 3;
@@ -14,6 +14,8 @@ struct Inner {
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
+    /// See [`Store::metadata_version`].
+    metadata_version: AtomicU64,
 }
 
 /// Cheap to clone; all clones share the same connections.
@@ -107,6 +109,7 @@ impl Store {
                 writer: Mutex::new(writer),
                 readers,
                 next_reader: AtomicUsize::new(0),
+                metadata_version: AtomicU64::new(0),
             }),
         };
         // A crash mid-request must not leave items stuck in flight.
@@ -115,6 +118,17 @@ impl Store {
     }
 
     /// Run a read-only closure on a read connection.
+    /// Counts the writes to the anime and episode-mapping caches since the store was opened
+    /// (#251). Data derived from every cached anime (recognition) is rebuilt when this moves,
+    /// not on every list edit. Not persisted; clones share it.
+    pub fn metadata_version(&self) -> u64 {
+        self.inner.metadata_version.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_metadata_version(&self) {
+        self.inner.metadata_version.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let readers = &self.inner.readers;
         if readers.is_empty() {

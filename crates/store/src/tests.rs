@@ -1189,3 +1189,39 @@ fn episode_positions_round_trip_and_clear() {
     s.positions_clear().unwrap();
     assert!(s.positions_all().unwrap().is_empty());
 }
+
+/// #251: the counter moves with every write to the anime and mapping caches, and with
+/// nothing else, so list edits do not make the app re-read all cached metadata.
+#[test]
+fn metadata_version_counts_cache_writes() {
+    let s = Store::open_in_memory().unwrap();
+    let other = s.clone();
+    let v0 = s.metadata_version();
+    let id = AnimeId(1);
+    s.upsert_anime(&Anime::new(id), 10).unwrap();
+    let v1 = other.metadata_version();
+    assert!(v1 > v0, "clones share the counter");
+
+    // A list edit and the per-anime settings leave it alone.
+    s.apply_edit(id, &ListEntry::new(id), 11).unwrap();
+    s.set_anime_user(
+        id,
+        &AnimeUserSettings {
+            folder: "D:/A".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(s.metadata_version(), v1);
+
+    s.mapping_put(id, &serde_json::json!({"a": 1}), 12).unwrap();
+    let v2 = s.metadata_version();
+    assert!(v2 > v1);
+    s.clear_cache(CacheKind::Search).unwrap();
+    assert_eq!(s.metadata_version(), v2);
+    s.clear_cache(CacheKind::Mapping).unwrap();
+    let v3 = s.metadata_version();
+    assert!(v3 > v2);
+    s.invalidate_anime(AnimeId(2)).unwrap();
+    assert!(s.metadata_version() > v3);
+}

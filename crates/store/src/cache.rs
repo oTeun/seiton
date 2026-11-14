@@ -104,6 +104,9 @@ impl Store {
     /// Clear one cache kind. Returns the image files the caller should delete for `Images`
     /// (empty otherwise). Metadata for anime with a queued edit is kept.
     pub fn clear_cache(&self, kind: CacheKind) -> Result<Vec<PathBuf>> {
+        if matches!(kind, CacheKind::Metadata | CacheKind::Mapping) {
+            self.bump_metadata_version();
+        }
         self.write(|tx| {
             let mut files = Vec::new();
             match kind {

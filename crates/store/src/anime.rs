@@ -53,6 +53,8 @@ impl Store {
                 popularity, is_adult, data, fetched_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
         );
+        // Bumped whether or not the write succeeds: one rebuild too many is harmless (#251).
+        self.bump_metadata_version();
         self.write(|tx| {
             let mut st = tx.prepare_cached(&sql)?;
             for a in animes {

@@ -52,7 +52,8 @@ impl EpisodeMapping {
             i64::from(f.episode_number),
             i64::from(f.absolute_episode_number),
         );
-        (ep > 1 && abs - ep > 1).then(|| (ep, ep + main_count - 1))
+        // An unknown absolute number (0) never makes a part range (#245).
+        (ep > 1 && abs > 0 && abs - ep > 1).then(|| (ep, ep + main_count - 1))
     }
 }
 
@@ -219,7 +220,9 @@ impl MediaTreeAnalysis {
             {
                 return Some(((abs - (b.min_part_abs - 1)) as i32, b.id));
             }
-            if (b.min_abs..=b.max_abs).contains(&abs) {
+            // 0 = unknown absolute numbering: no range, leave it to the air-date fallback
+            // (#245; `EpisodeMapping::offset` treats 0 the same way).
+            if b.min_abs > 0 && (b.min_abs..=b.max_abs).contains(&abs) {
                 return Some(((abs - (b.min_abs - 1)) as i32, b.id));
             }
         }
@@ -361,6 +364,26 @@ mod tests {
         .unwrap();
         assert_eq!(a.relative_episode(14), Some((4, AnimeId(2))));
         assert_eq!(a.relative_episode(40), None);
+    }
+
+    #[test]
+    fn unknown_absolute_is_not_a_range() {
+        // #245: abs 0 must not make S2 cover 0..=11, so file 11 is S2 episode 1, not 12.
+        let nodes = [node(1, 10), node(2, 12)];
+        let a = MediaTreeAnalysis::new(&nodes, |id| match id.0 {
+            1 => Some(mapping(1, 0, 10, "2010-01-01")),
+            2 => Some(mapping(1, 0, 12, "2012-01-01")),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(a.relative_episode(11), Some((1, AnimeId(2))));
+        assert_eq!(a.relative_episode(10), Some((10, AnimeId(1))));
+        assert_eq!(a.relative_episode(0), None);
+        // A part continuing a season with unknown absolute numbering gets no part range.
+        let a = MediaTreeAnalysis::new(&[node(3, 11)], |_| Some(mapping(12, 0, 11, "2023-01-05")))
+            .unwrap();
+        assert_eq!(a.relative_episode(12), None);
+        assert_eq!(a.relative_episode(5), Some((5, AnimeId(3))));
     }
 
     #[test]

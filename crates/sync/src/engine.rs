@@ -216,6 +216,19 @@ impl SyncService {
             Some(t) if t.is_expired(now) => AuthState::Expired(SyncError::TokenExpired.to_string()),
             Some(t) => {
                 self.inner.api.set_token(Some(t.token));
+                // #243: a public list was read while this session could not be used (a 401
+                // marked it expired). Its entry ids are not this account's: forget them and
+                // pull before pushing, as a login would.
+                let store = &self.inner.store;
+                if store.kv_get(LIST_PUBLIC_KEY).ok().flatten().is_some()
+                    && store.clear_remote_ids().is_ok()
+                    && store.kv_delete(LIST_PUBLIC_KEY).is_ok()
+                {
+                    let mut s = self.state();
+                    s.pull_first = true;
+                    s.pull_at = Some(now);
+                    s.account_epoch += 1;
+                }
                 AuthState::LoggedIn
             }
         };
@@ -305,7 +318,9 @@ impl SyncService {
         let same = owner.as_ref().is_some_and(|o| o.id == v.id);
         let public = store.kv_get(LIST_PUBLIC_KEY)?.is_some();
         if same && !public {
-            // Same account: refresh the stored name.
+            // Same account: refresh the stored name. A list still downloading was asked for
+            // while logged out (a public list): its result is dropped, like after a switch.
+            self.state().account_epoch += 1;
             return self.set_list_owner(v);
         }
         // The login holds back new pushes, but one may still be on its way. Its answer would

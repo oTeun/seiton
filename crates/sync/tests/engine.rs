@@ -1022,6 +1022,41 @@ async fn a_public_pull_keeps_the_queue_owner() {
     assert_eq!(h.store.queue_len().unwrap(), 0);
 }
 
+/// #243: a restored session does not trust the entry ids of a public list read before it.
+#[tokio::test(start_paused = true)]
+async fn a_restored_session_pulls_first_after_a_public_list() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 3));
+    });
+    // Locally: an entry with the public list's entry id, edited before the restart.
+    h.edit(1, |e| {
+        e.remote_id = Some(EntryId(99));
+        e.progress = 5;
+    });
+    h.store.kv_set(seiton_sync::LIST_PUBLIC_KEY, "1").unwrap();
+    h.svc.restore_session(Some(token("good")));
+    h.start();
+    advance(15).await;
+    let calls: Vec<String> = h
+        .api
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("save") || c.starts_with("list"))
+        .collect();
+    assert_eq!(calls, [format!("list:Id({VIEWER_ID})").as_str(), "save:1"]);
+    assert_eq!(h.api.with(|s| s.list[&AnimeId(1)].progress), 5);
+    assert!(
+        h.store
+            .kv_get(seiton_sync::LIST_PUBLIC_KEY)
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// #243: a refused switch while logged in leaves the running session alone: the token in use
 /// stays the first account's and its queue is still sent.
 #[tokio::test(start_paused = true)]

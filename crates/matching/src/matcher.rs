@@ -15,6 +15,7 @@ use crate::normalize::{
 use crate::text::is_mostly_latin;
 use seiton_core::{AnimeId, MediaFormat};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 // Title scores (highest priority).
 const SCORE_TITLE_EXACT: f64 = 15.0;
@@ -60,10 +61,11 @@ const MIN_TITLE_SCORE: f64 = 2.0;
 pub struct MediaContainer {
     media: Vec<MatchMedia>,
     titles: Vec<Vec<NormalizedTitle>>,
-    /// Season and part of each media (`media_season`, `media_part`), worked out once here:
-    /// they depend on the media alone, and the matcher asks for every candidate of every
-    /// file (#259).
-    season_part: Vec<SeasonPart>,
+    /// Season and part of each media (`media_season`, `media_part`), worked out at most once
+    /// per container: they depend on the media alone, and the matcher asks for every candidate
+    /// of every file (#259). Filled on first use, so a container rebuilt to match a single file
+    /// (Now Playing) only pays for the candidates that file reaches.
+    season_part: Vec<OnceLock<SeasonPart>>,
     by_id: HashMap<AnimeId, usize>,
     /// token -> indices of media having it in a title (insertion order).
     token_index: HashMap<String, Vec<usize>>,
@@ -126,11 +128,16 @@ impl MediaContainer {
                 }
             }
             c.by_id.insert(m.id, idx);
-            c.season_part.push(SeasonPart::of(&m, &titles));
+            c.season_part.push(OnceLock::new());
             c.titles.push(titles);
             c.media.push(m);
         }
         c
+    }
+
+    /// Season and part of the media at `idx`, worked out on first use.
+    fn season_part(&self, idx: usize) -> SeasonPart {
+        *self.season_part[idx].get_or_init(|| SeasonPart::of(&self.media[idx], &self.titles[idx]))
     }
 
     pub fn media(&self) -> &[MatchMedia] {
@@ -350,7 +357,7 @@ impl<'a> Matcher<'a> {
                 season_conf: m_season_conf,
                 part: m_part,
                 part_explicit: m_part_explicit,
-            } = self.container.season_part[idx];
+            } = self.container.season_part(idx);
             let season_part = season_part_score(
                 file_season,
                 file_part,
@@ -810,7 +817,7 @@ mod tests {
         assert_eq!((s, explicit), (2, true));
     }
 
-    // #259: the container holds each media's season and part, equal to what the matcher
+    // #259: the container keeps each media's season and part, equal to what the matcher
     // used to work out per candidate, also for a duplicate id (dropped) and synonyms.
     #[test]
     fn container_precomputes_season_and_part() {
@@ -828,15 +835,18 @@ mod tests {
             },
         ]);
         assert_eq!(c.season_part.len(), c.media.len());
+        // Nothing is worked out until the matcher asks.
+        assert!(c.season_part.iter().all(|s| s.get().is_none()));
         for (i, m) in c.media.iter().enumerate() {
             assert_eq!(
-                c.season_part[i],
+                c.season_part(i),
                 SeasonPart::of(m, &c.titles[i]),
                 "{}",
                 m.romaji
             );
+            assert_eq!(c.season_part[i].get(), Some(&c.season_part(i)));
         }
-        let at = |id: u32| c.season_part[c.by_id[&AnimeId(id)]];
+        let at = |id: u32| c.season_part(c.by_id[&AnimeId(id)]);
         assert_eq!((at(1).season, at(1).part), (-1, -1));
         assert_eq!((at(2).season, at(2).season_explicit), (2, true));
         assert_eq!(
@@ -847,6 +857,19 @@ mod tests {
         let other = at(4);
         assert_eq!((other.season, other.season_explicit), (2, false));
         assert!(other.season_conf > 0.0 && other.season_conf <= 1.0);
+    }
+
+    // #259: matching a file only works out the season of the candidates it reaches.
+    #[test]
+    fn season_and_part_are_worked_out_for_reached_candidates_only() {
+        let c = MediaContainer::new([
+            media(1, "Sousou no Frieren"),
+            media(2, "Completely Unrelated Season 2"),
+        ]);
+        let f = LocalFile::new("E:/A/Sousou no Frieren - 01.mkv", &["E:/A"]);
+        assert_eq!(Matcher::new(&c).match_file(&f).media_id, Some(AnimeId(1)));
+        assert!(c.season_part[0].get().is_some());
+        assert!(c.season_part[1].get().is_none());
     }
 
     #[test]

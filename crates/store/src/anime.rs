@@ -53,7 +53,7 @@ impl Store {
                 popularity, is_adult, data, fetched_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
         );
-        self.write(|tx| {
+        self.write_metadata(|tx| {
             let mut st = tx.prepare_cached(&sql)?;
             for a in animes {
                 let mut a = a.clone();

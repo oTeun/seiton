@@ -238,6 +238,9 @@ pub struct AppState {
     /// Now playing (M4).
     pub now: crate::playing::NowPlaying,
     pub recognition_cache: Option<Arc<crate::playing::Recognition>>,
+    /// The last recognition data built, kept when `recognition_cache` is dropped: most of it
+    /// is still good after a list edit (#251, `Recognition::refreshed`).
+    pub recognition_last: Option<Arc<crate::playing::Recognition>>,
     pub library: Option<Arc<seiton_library::LibraryIndex>>,
     pub library_busy: bool,
     /// A scan was requested while one was running; run again when it finishes.
@@ -299,6 +302,7 @@ impl AppState {
             data_version: 0,
             now: crate::playing::NowPlaying::default(),
             recognition_cache: None,
+            recognition_last: None,
             library: None,
             library_busy: false,
             library_rescan: false,

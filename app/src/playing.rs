@@ -101,6 +101,37 @@ impl NowPlaying {
 pub struct Recognition {
     pub container: Arc<MediaContainer>,
     pub data: Arc<StoreEpisodeData>,
+    /// `Store::metadata_version` when `data` was read.
+    version: u64,
+}
+
+impl Recognition {
+    /// The recognition data for `version` of the cached metadata (#251). Most list edits change
+    /// neither the cached anime and mappings nor the candidates (progress, score, notes), so
+    /// `last` is handed back as it is; `load` (every cached anime and its mapping) runs only
+    /// when the metadata moved, and the container is rebuilt only for other candidates.
+    fn refreshed(
+        last: Option<Arc<Recognition>>,
+        version: u64,
+        load: impl FnOnce() -> StoreEpisodeData,
+        candidates: impl FnOnce(&StoreEpisodeData) -> Vec<MatchMedia>,
+    ) -> Arc<Recognition> {
+        let last = last.filter(|l| l.version == version);
+        let data = match &last {
+            Some(l) => l.data.clone(),
+            None => Arc::new(load()),
+        };
+        let media = candidates(&data);
+        // The candidate ids are unique, so the container holds exactly `media`.
+        match last {
+            Some(l) if l.container.media() == media.as_slice() => l,
+            _ => Arc::new(Recognition {
+                container: Arc::new(MediaContainer::new(media)),
+                data,
+                version,
+            }),
+        }
+    }
 }
 
 impl AppState {
@@ -120,28 +151,27 @@ impl AppState {
             return r.clone();
         }
         let store = &self.services.store;
-        let data = StoreEpisodeData::load(store);
-        let listed: Vec<_> = self.rows.iter().map(|r| r.anime.clone()).collect();
-        let mut ids = candidate_ids(listed.iter());
-        // NP-12: anime chosen for unrecognized media that are not on the list.
-        for id in &self.lib.extra_candidates {
-            if !ids.contains(id) {
-                ids.push(*id);
-            }
-        }
-        let media: Vec<MatchMedia> = ids
-            .into_iter()
-            .filter_map(|id| {
-                data.anime(id)
-                    .cloned()
-                    .or_else(|| listed.iter().find(|a| a.id == id).cloned())
-            })
-            .map(|a| MatchMedia::from_anime(&a, self.user.get(&a.id)))
-            .collect();
-        let r = Arc::new(Recognition {
-            container: Arc::new(MediaContainer::new(media)),
-            data: Arc::new(data),
-        });
+        // Read before the data: a write in between then only costs one more rebuild.
+        let version = store.metadata_version();
+        let r = Recognition::refreshed(
+            self.recognition_last.take(),
+            version,
+            || StoreEpisodeData::load(store),
+            |data| {
+                let mut ids = candidate_ids(self.rows.iter().map(|r| &r.anime));
+                // NP-12: anime chosen for unrecognized media that are not on the list.
+                for id in &self.lib.extra_candidates {
+                    if !ids.contains(id) {
+                        ids.push(*id);
+                    }
+                }
+                ids.into_iter()
+                    .filter_map(|id| data.anime(id).or_else(|| self.row(id).map(|r| &r.anime)))
+                    .map(|a| MatchMedia::from_anime(a, self.user.get(&a.id)))
+                    .collect()
+            },
+        );
+        self.recognition_last = Some(r.clone());
         self.recognition_cache = Some(r.clone());
         r
     }
@@ -656,6 +686,60 @@ pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
 mod tests {
     use super::*;
     use seiton_player::ConfirmReason;
+
+    /// #251: a list edit that changes neither the cached metadata nor the candidates keeps
+    /// the recognition data; only what changed is rebuilt.
+    #[test]
+    fn recognition_is_rebuilt_only_for_what_changed() {
+        let store = seiton_store::Store::open_in_memory().unwrap();
+        let anime = |id: u32, title: &str| {
+            let mut a = seiton_core::Anime::new(AnimeId(id));
+            a.titles.romaji = title.into();
+            a
+        };
+        store.upsert_anime(&anime(1, "Show"), 10).unwrap();
+        let loads = std::cell::Cell::new(0);
+        let build = |last, ids: &[u32]| {
+            Recognition::refreshed(
+                last,
+                store.metadata_version(),
+                || {
+                    loads.set(loads.get() + 1);
+                    StoreEpisodeData::load(&store)
+                },
+                |data| {
+                    ids.iter()
+                        .filter_map(|id| data.anime(AnimeId(*id)))
+                        .map(|a| MatchMedia::from_anime(a, None))
+                        .collect()
+                },
+            )
+        };
+        let first = build(None, &[1]);
+        assert_eq!(loads.get(), 1);
+
+        // A progress edit: nothing recognition reads has changed.
+        let same = build(Some(first.clone()), &[1]);
+        assert!(Arc::ptr_eq(&first, &same));
+        assert_eq!(loads.get(), 1);
+
+        // Other candidates (an anime left the list): a new container over the same data.
+        let fewer = build(Some(same), &[]);
+        assert!(!Arc::ptr_eq(&first, &fewer));
+        assert!(Arc::ptr_eq(&first.data, &fewer.data));
+        assert_eq!(loads.get(), 1);
+
+        // The cache was written (refreshed metadata, a new mapping): read it again.
+        store.upsert_anime(&anime(2, "Other"), 11).unwrap();
+        let reloaded = build(Some(fewer), &[1, 2]);
+        assert_eq!(loads.get(), 2);
+        assert!(reloaded.data.anime(AnimeId(2)).is_some());
+        store
+            .clear_cache(seiton_store::cache::CacheKind::Mapping)
+            .unwrap();
+        build(Some(reloaded), &[1, 2]);
+        assert_eq!(loads.get(), 3);
+    }
 
     fn playing_episode_2(now: &mut NowPlaying, decision: Decision) {
         now.media = Some((Some("E:/Anime/Show - 02.mkv".into()), None));

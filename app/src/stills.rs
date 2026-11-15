@@ -175,8 +175,7 @@ impl AppState {
             return;
         }
         let Some(file) = self
-            .library
-            .as_ref()
+            .library()
             .and_then(|l| l.find_episode(id, n))
             .map(PathBuf::from)
         else {

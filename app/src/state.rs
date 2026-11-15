@@ -194,7 +194,8 @@ pub struct AppState {
     pub services: Services,
     pub settings: Settings,
     pub session: Session,
-    /// Every list entry not pending removal, sorted by title. Replaced only by `apply_list`.
+    /// Every list entry not pending removal, sorted by title. Replaced only by `apply_list`;
+    /// a change to it or to `user` must call `list_changed` (#246).
     pub rows: Vec<Arc<Row>>,
     /// Index into `rows` by anime id, for [`Self::row`].
     row_index: HashMap<AnimeId, usize>,
@@ -248,7 +249,12 @@ pub struct AppState {
     /// The last recognition data built, kept when `recognition_cache` is dropped: most of it
     /// is still good after a list edit (#251, `Recognition::refreshed`).
     pub recognition_last: Option<Arc<crate::playing::Recognition>>,
-    pub library: Option<Arc<seiton_library::LibraryIndex>>,
+    /// The library index. Replaced only through [`Self::set_library`], which bumps
+    /// `list_version` (#246).
+    library: Option<Arc<seiton_library::LibraryIndex>>,
+    /// Bumped whenever `rows`, `user` or `library` change: the collection pages filter, sort
+    /// and group by them, and build their items again only when this moves (#246).
+    list_version: u64,
     pub library_busy: bool,
     /// A scan was requested while one was running; run again when it finishes.
     pub(crate) library_rescan: bool,
@@ -311,6 +317,7 @@ impl AppState {
             recognition_cache: None,
             recognition_last: None,
             library: None,
+            list_version: 0,
             library_busy: false,
             library_rescan: false,
             banner: Default::default(),
@@ -415,6 +422,29 @@ impl AppState {
         self.rows = rows;
         self.list_counts = counts;
         self.recognition_cache = None;
+        self.list_changed();
+    }
+
+    /// `rows`, `user` or `library` changed. Every change to them ends here, so the collection
+    /// pages build their items again (#246).
+    fn list_changed(&mut self) {
+        self.list_version = self.list_version.wrapping_add(1);
+    }
+
+    /// Changes each time `rows`, `user` or `library` change (#246).
+    pub fn list_version(&self) -> u64 {
+        self.list_version
+    }
+
+    /// The library index (LIBR-02), when there is one.
+    pub fn library(&self) -> Option<&Arc<seiton_library::LibraryIndex>> {
+        self.library.as_ref()
+    }
+
+    /// Replace the library index (a scan, a file action, the last folder removed).
+    pub fn set_library(&mut self, index: Option<Arc<seiton_library::LibraryIndex>>) {
+        self.library = index;
+        self.list_changed();
     }
 
     pub fn rows_in(&self, group: ListGroup) -> impl Iterator<Item = &Arc<Row>> {

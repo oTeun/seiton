@@ -76,7 +76,12 @@ everything. No crate below `app` depends on gpui.
   Pages render from memory only, because a hover redraws the whole page: data from the store
   (queue, history, airing schedule, off-list anime) is read into `AppState` or `PageState` when
   a page opens or an event says it changed, never in a render function (#125). Off-list anime go
-  through `Shell::want_anime`, which reads missing ones off the UI thread.
+  through `Shell::want_anime`, which reads missing ones off the UI thread. `AppState` notifies
+  for small things too (a toast, navigation, the playback clock), so what is built from it
+  is kept until its own inputs change, never dropped on every notify (#246): the collection
+  pages' filtered and sorted items are keyed by `AppState::list_version` (list rows,
+  per-anime settings, library index) and the settings they read, other cached data by
+  `data_version`, recognition data by `Store::metadata_version`.
 - **Page entities** (#126): a page with its own timers or polls is an `Entity` that the `Shell`
   draws with `.cached(...)`, so its redraws (countdown, transfers poll, hover) re-render only
   that page. It holds its UI state and talks back through `PageEvent`s that the `Shell`

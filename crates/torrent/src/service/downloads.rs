@@ -56,6 +56,7 @@ impl TorrentService {
             && d.state.is_active()
         {
             d.state = DownloadState::Cancelled;
+            self.state().files_deadline.remove(&id);
             self.report(self.inner.db.update_download(&d, self.now()));
             self.emit(TorrentEvent::DownloadsChanged);
         }
@@ -133,6 +134,10 @@ impl TorrentService {
                     {
                         self.state().files_deadline.remove(&job.id);
                         continue;
+                    }
+                    if first {
+                        // A wait left from before a cancel and a retry does not count.
+                        self.state().files_deadline.remove(&job.id);
                     }
                     job.state = DownloadState::AwaitingFiles;
                     job.last_error = None;
@@ -350,7 +355,7 @@ impl TorrentService {
         let unreachable = match client.test().await {
             Ok(_) => {
                 let mut st = self.state();
-                if st.client_started.take_if(|(k, _)| *k == kind).is_some() {
+                if st.client_started.remove(&kind).is_some() {
                     st.client_offline_notified = false;
                 }
                 return Ok(true);
@@ -369,16 +374,12 @@ impl TorrentService {
                 ClientKind::Transmission => st.settings.clients.transmission.path.clone(),
                 ClientKind::External => String::new(),
             };
-            let started = st
-                .client_started
-                .filter(|(k, _)| *k == kind)
-                .map(|(_, at)| at);
-            (path, started)
+            (path, st.client_started.get(&kind).copied())
         };
         let offline = |this: &Self| {
             let first = {
                 let mut st = this.state();
-                st.client_started = None;
+                st.client_started.remove(&kind);
                 !std::mem::replace(&mut st.client_offline_notified, true)
             };
             if first {
@@ -397,7 +398,7 @@ impl TorrentService {
             Some(_) => Err(offline(self)),
             None => {
                 let _ = self.inner.launcher.spawn(path.trim(), &[], false);
-                self.state().client_started = Some((kind, now));
+                self.state().client_started.insert(kind, now);
                 Ok(false)
             }
         }

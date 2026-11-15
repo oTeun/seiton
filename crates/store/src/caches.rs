@@ -230,8 +230,7 @@ impl Store {
     }
 
     pub fn mapping_put(&self, id: AnimeId, data: &serde_json::Value, now: i64) -> Result<()> {
-        self.bump_metadata_version();
-        self.write(|tx| {
+        self.write_metadata(|tx| {
             tx.execute(
                 "INSERT OR REPLACE INTO mapping(anime_id, data, fetched_at) VALUES (?1,?2,?3)",
                 params![id.0, serde_json::to_string(data)?, now],

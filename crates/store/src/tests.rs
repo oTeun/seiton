@@ -1225,3 +1225,19 @@ fn metadata_version_counts_cache_writes() {
     s.invalidate_anime(AnimeId(2)).unwrap();
     assert!(s.metadata_version() > v3);
 }
+
+/// #251: the counter moves only once the cache write is over. Moved before it, a reader could
+/// take the new value with the old rows and keep those until the next cache write.
+#[test]
+fn metadata_version_moves_after_the_write() {
+    let s = Store::open_in_memory().unwrap();
+    let v0 = s.metadata_version();
+    let during = s
+        .write_metadata(|tx| {
+            tx.execute("DELETE FROM mapping", [])?;
+            Ok(s.metadata_version())
+        })
+        .unwrap();
+    assert_eq!(during, v0);
+    assert!(s.metadata_version() > v0);
+}

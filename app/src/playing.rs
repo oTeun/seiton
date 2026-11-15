@@ -101,8 +101,6 @@ impl NowPlaying {
 pub struct Recognition {
     pub container: Arc<MediaContainer>,
     pub data: Arc<StoreEpisodeData>,
-    /// The candidates `container` was built from.
-    media: Vec<MatchMedia>,
     /// `Store::metadata_version` when `data` was read.
     version: u64,
 }
@@ -124,12 +122,12 @@ impl Recognition {
             None => Arc::new(load()),
         };
         let media = candidates(&data);
+        // The candidate ids are unique, so the container holds exactly `media`.
         match last {
-            Some(l) if l.media == media => l,
+            Some(l) if l.container.media() == media.as_slice() => l,
             _ => Arc::new(Recognition {
-                container: Arc::new(MediaContainer::new(media.clone())),
+                container: Arc::new(MediaContainer::new(media)),
                 data,
-                media,
                 version,
             }),
         }

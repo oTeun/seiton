@@ -208,8 +208,7 @@ impl Store {
     /// Server said the anime does not exist (404): drop its cache and entry unless queued
     /// (SYNC-06). Returns whether anything was removed.
     pub fn invalidate_anime(&self, id: AnimeId) -> Result<bool> {
-        self.bump_metadata_version();
-        self.write(|tx| {
+        self.write_metadata(|tx| {
             if queue::get_by_anime(tx, id)?.is_some() {
                 return Ok(false);
             }

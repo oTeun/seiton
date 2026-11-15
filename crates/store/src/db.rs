@@ -117,18 +117,32 @@ impl Store {
         Ok(store)
     }
 
-    /// Run a read-only closure on a read connection.
     /// Counts the writes to the anime and episode-mapping caches since the store was opened
     /// (#251). Data derived from every cached anime (recognition) is rebuilt when this moves,
-    /// not on every list edit. Not persisted; clones share it.
+    /// not on every list edit. Not persisted; clones share it. Read it before the data: it
+    /// moves only once a write is over, so a reader that sees the new value sees the new rows.
     pub fn metadata_version(&self) -> u64 {
-        self.inner.metadata_version.load(Ordering::Relaxed)
+        self.inner.metadata_version.load(Ordering::Acquire)
+    }
+
+    /// [`Store::write`] to the anime or mapping cache, moving [`Store::metadata_version`] once
+    /// the transaction is over. Not before it: a reader could take the new version with the
+    /// old rows (the write not committed yet) and keep them until the next cache write (#251).
+    /// Moved on failure too; one rebuild too many is harmless.
+    pub(crate) fn write_metadata<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let out = self.write(f);
+        self.bump_metadata_version();
+        out
     }
 
     pub(crate) fn bump_metadata_version(&self) {
-        self.inner.metadata_version.fetch_add(1, Ordering::Relaxed);
+        self.inner.metadata_version.fetch_add(1, Ordering::Release);
     }
 
+    /// Run a read-only closure on a read connection.
     pub fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let readers = &self.inner.readers;
         if readers.is_empty() {

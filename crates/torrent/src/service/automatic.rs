@@ -192,11 +192,12 @@ impl TorrentService {
             now,
         );
         summary.downloaded = downloaded;
+        summary.held = self.queue_held();
         summary
             .waiting
             .retain(|(t, _)| !summary.downloaded.contains(t));
         if s.automatic.notify
-            && let Some(n) = notify::automatic_downloads(&summary.downloaded)
+            && let Some(n) = notify::automatic_downloads(&summary.downloaded, summary.held)
         {
             self.emit(TorrentEvent::Notify(n));
         }
@@ -302,13 +303,15 @@ impl TorrentService {
             return;
         }
         let titles: Vec<String> = done.iter().map(|it| episode_title(it, &lookup)).collect();
+        let held = self.queue_held();
         if let Some(mut summary) = self.last_check() {
             summary.waiting.retain(|(t, _)| !titles.contains(t));
             summary.downloaded.extend(titles.iter().cloned());
+            summary.held |= held;
             self.save_summary(summary);
         }
         if self.settings_snapshot().automatic.notify
-            && let Some(n) = notify::automatic_downloads(&titles)
+            && let Some(n) = notify::automatic_downloads(&titles, held)
         {
             self.emit(TorrentEvent::Notify(n));
         }

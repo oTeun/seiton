@@ -230,7 +230,7 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
         store.clone(),
         feeds,
         Arc::new(seiton_torrent::ReqwestHttp::local()?),
-        Arc::new(seiton_torrent::SystemLauncher),
+        Arc::new(crate::torrents::AppLauncher),
         Arc::new(seiton_torrent::SystemClock),
         crate::torrents::service_config(dirs.root(), settings.app.title_language, &username),
     )

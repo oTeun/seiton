@@ -65,17 +65,18 @@ pub fn new_torrents(items: &[&ExaminedItem], lookup: &dyn AnimeLookup) -> Option
     })
 }
 
-/// 18.3 (#165): episodes that automatic downloads sent to the client. Clicking opens the
-/// Torrents page.
-pub fn automatic_downloads(titles: &[String]) -> Option<Notification> {
+/// 18.3 (#165): episodes that automatic downloads sent to the client, or put in the queue on
+/// hold when it starts on a button (`held`, #285). Clicking opens the Torrents page.
+pub fn automatic_downloads(titles: &[String], held: bool) -> Option<Notification> {
     let n = titles.len();
     if n == 0 {
         return None;
     }
-    let title = if n == 1 {
-        "New episode downloading".to_string()
-    } else {
-        format!("{n} new episodes downloading")
+    let title = match (n, held) {
+        (1, false) => "New episode downloading".to_string(),
+        (n, false) => format!("{n} new episodes downloading"),
+        (1, true) => "New episode added to the queue".to_string(),
+        (n, true) => format!("{n} new episodes added to the queue"),
     };
     Some(Notification {
         kind: NotificationKind::NewTorrents,
@@ -92,16 +93,22 @@ pub fn download_error(message: &str) -> Notification {
     }
 }
 
-pub fn client_offline(client: &str) -> Notification {
+/// Downloads wait for a closed API client (#285, 18.3). Once per wait; the app adds a
+/// "Start {client}" button when an executable is known.
+pub fn client_offline(client: &str, jobs: usize) -> Notification {
     Notification {
         kind: NotificationKind::ClientOffline,
-        title: "Seiton".into(),
+        title: if jobs == 1 {
+            format!("1 download is waiting for {client}")
+        } else {
+            format!("{jobs} downloads are waiting for {client}")
+        },
         body: if client == "qBittorrent" {
-            "Cannot reach qBittorrent; downloads are queued. Start it and turn on its Web UI \
-             (Tools > Options > Web UI)."
+            "They go on by themselves when qBittorrent runs with its Web UI on (Tools > Options \
+             > Web UI)."
                 .into()
         } else {
-            format!("Cannot reach {client}; downloads are queued.")
+            format!("They go on by themselves when {client} runs.")
         },
     }
 }
@@ -111,14 +118,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn waiting_for_the_client_says_how_many() {
+        let one = client_offline("qBittorrent", 1);
+        assert_eq!(one.kind, NotificationKind::ClientOffline);
+        assert_eq!(one.title, "1 download is waiting for qBittorrent");
+        assert!(one.body.contains("Web UI"));
+        let three = client_offline("Transmission", 3);
+        assert_eq!(three.title, "3 downloads are waiting for Transmission");
+        assert_eq!(
+            three.body,
+            "They go on by themselves when Transmission runs."
+        );
+    }
+
+    #[test]
     fn automatic_download_texts() {
-        assert_eq!(automatic_downloads(&[]), None);
-        let one = automatic_downloads(&["Dandadan · 19".into()]).unwrap();
+        assert_eq!(automatic_downloads(&[], false), None);
+        let one = automatic_downloads(&["Dandadan · 19".into()], false).unwrap();
         assert_eq!(one.title, "New episode downloading");
         assert_eq!(one.body, "Dandadan · 19");
         assert_eq!(one.kind, NotificationKind::NewTorrents);
-        let two = automatic_downloads(&["A · 1".into(), "B · 2".into()]).unwrap();
+        let two = automatic_downloads(&["A · 1".into(), "B · 2".into()], false).unwrap();
         assert_eq!(two.title, "2 new episodes downloading");
         assert_eq!(two.body, "A · 1\nB · 2");
+        // #285: a queue that starts on a button does not download yet.
+        let held = automatic_downloads(&["A · 1".into(), "B · 2".into()], true).unwrap();
+        assert_eq!(held.title, "2 new episodes added to the queue");
+        let one = automatic_downloads(&["A · 1".into()], true).unwrap();
+        assert_eq!(one.title, "New episode added to the queue");
     }
 }

@@ -307,7 +307,7 @@ pub struct DownloadRequest {          // one unit of work for DownloadService
     pub state: DownloadState, pub attempts: u32, pub last_error: Option<String>, pub next_attempt_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>, pub torrent_file: Option<PathBuf>,
 }
-pub enum DownloadState { Queued, Fetching, Adding, AwaitingFiles, HandedOff, Failed, Cancelled }
+pub enum DownloadState { Queued, Held, Fetching, Adding, AwaitingFiles, HandedOff, Failed, Cancelled }  // Held: on hold until Start (#285, 14.7)
 
 // The auto-downloader's rule, profile and item types were removed in #165 (13); its rows are read
 // once as prefs::LegacyRule / LegacyProfile for the migration (13.2).
@@ -459,6 +459,8 @@ Defaults are normative. Taiga key in parentheses. Passwords are never in this fi
   },
   "download": {
     "client": "external",           // "external" | "qbittorrent" | "transmission"   (P1 adds the last two)
+    "queue_start": "immediately",   // #285 "Start downloads": "immediately" (Right away) | "manual" (When I press Start: new downloads are held, 14.7)
+    "start_client": true,           // #285 "Start {client} when a download needs it" (15.1)
     "sort_by": "episode_number",    // (downloadsortby) "episode_number" | "release_date"
     "sort_order": "ascending",      // (downloadsortorder) "ascending" | "descending"
     "use_anime_folder": true,       // (autosetfolder)
@@ -1163,7 +1165,7 @@ Every successful check stores a `CheckSummary` (kv `torrent.last_check`): time, 
 
 Every place shows times as clock times ("14:05", "Mon 14:05", "Oct 21 14:05"), never a ticking countdown, so nothing redraws on a timer (D-49).
 
-- **Torrents header, status card** (above the source/Check now row): the **Automatic downloads** switch (turning it on here or with the setup card's **Turn on** also runs Check now, so what the Feed said would download does) with one line on what it means ("On: episodes your filters select download on their own." / "Off: episodes your filters select are only checked in the feed."); on the right the last check ("Last check 14:00 · 2 downloading · 1 waiting · 48 skipped", or "nothing new", "Checking now...", "Not checked yet"), then one line, first that applies: offline "Waiting for a connection"; on with background checks off "Background checks are off: only Check now downloads" (opens Settings > Torrents > Automatic downloads); on with the API client unreachable "{client} is not reachable: downloads wait for it"; else "Next check {time}". **Details** opens the stored summary item by item (Downloading, Waiting for a better release with times, Skipped by reason with counts, group searches run) with a link to the settings.
+- **Torrents header, status card** (above the source/Check now row): the **Automatic downloads** switch (turning it on here or with the setup card's **Turn on** also runs Check now, so what the Feed said would download does) with one line on what it means ("On: episodes your filters select download on their own." / "Off: episodes your filters select are only checked in the feed."); on the right the last check ("Last check 14:00 · 2 downloading · 1 waiting · 48 skipped", or "nothing new", "Checking now...", "Not checked yet"), then one line, first that applies: offline "Waiting for a connection"; on with background checks off "Background checks are off: only Check now downloads" (opens Settings > Torrents > Automatic downloads); on while Seiton starts the client "Starting {client}..."; on with the API client unreachable "{client} is not reachable: downloads wait for it" with **Start {client}** (or **Set up {client}**, 15.1, #285); else "Next check {time}". With the queue set to start on a button (14.7) "2 downloading" reads "2 added to the queue". **Details** opens the stored summary item by item (Downloading or Added to the queue, Waiting for a better release with times, Skipped by reason with counts, group searches run) with a link to the settings.
 - **Feed setup card** ("Download new episodes automatically"), at the top of the Feed while automatic downloads are off and the card was not closed: what happens by default, the client state, "N torrents in the feed right now would download" (the verdicts computed as if on), and **Turn on**, **Review filters** (Settings > Torrents > Automatic downloads), **Not now** (session `automatic_intro_dismissed`; turning the switch either way also closes it).
 - **Feed verdict column** "Status" (168 px, before the row actions; `automatic::verdicts`, recomputed in the app when the feed, downloads, waiting releases, filters or settings change): **Will download** (on) / **Selected** (off), **Waiting until {time}** (the stored release of an episode), a held reason in muted text (8.11.1, without the client check: the UI does not ask the client), or the skip reason (`reason_label`) in faint text. Selected releases of an episode that is already waiting read "Another release picked".
 - **Feed quick views** next to the search field: **All**, **Will download (N)** / **Selected (N)**, **Skipped (N)** (everything that does not download); kept in the session (`feed_view`). Empty views say why ("Nothing to download: no new episode in this feed passes your filters. Skipped shows why.").
@@ -1374,6 +1376,8 @@ Group **Automation**:
 
 ### 11.2 Downloads (`IDD_SETTINGS_TORRENTS_DOWNLOADS`)
 
+**Start downloads** (#285): select `Right away` (default, `queue_start = immediately`) | `When I press Start` (`manual`): every new download, automatic ones included, is stored on hold and waits in Torrents > Downloads (14.7). Switching back to `Right away` does not start what is already on hold.
+
 Group **Download queue** (two selects side by side): sort by `Sort by episode number` (default) | `Sort by release date`; order `In ascending order` (default) | `In descending order`.
 
 Group **Download location**:
@@ -1395,7 +1399,7 @@ List (checkbox per row = `enabled`, funnel icon by action: cross/tick/plus): col
 
 ### 11.4 Clients tab (P1)
 
-(The Auto-downloader tab was removed in #165, section 13.) *Clients tab*: qBittorrent group: Host (default `127.0.0.1`), Port (default `8080`), Username, Password (masked, keyring), Executable path (optional; when set Seiton starts qBittorrent if not running, 15.1), Category, Tags, "Add paused", "Automatic Torrent Management" (default off, see 15.1), "Sequential download" (off); Transmission group: Host, Port (`9091`), Username, Password, "Use HTTPS", Executable path (optional); each with **Test connection** (calls `app/version` or `session-get`, reports version or the error) and a status dot.
+(The Auto-downloader tab was removed in #165, section 13.) *Clients tab*: first the switch "Start {client} when a download needs it" (`download.start_client`, default on, #285; off: downloads wait until the client runs or Start is pressed). qBittorrent group: Host (default `127.0.0.1`), Port (default `8080`), Username, Password (masked, keyring), Executable path (optional; empty uses the executable Seiton finds itself, which the caption shows as "Found: {path}", 15.1), Category, Tags, "Add paused", "Automatic Torrent Management" (default off, see 15.1), "Sequential download" (off); Transmission group: Host, Port (`9091`), Username, Password, "Use HTTPS", Executable path (optional); each with **Test connection** (calls `app/version` or `session-get`, reports version or the error) and a status dot.
 
 ### 11.5 Advanced list additions (SET-ADV-02, `T1:ui/dlg/dlg_settings_advanced.cpp`)
 
@@ -1629,7 +1633,9 @@ One `DownloadService` serves manual downloads (Torrents page, search drawer, con
 1. `media_id` ascending (unidentified = 0 sorts first; Taiga compared `anime_id`),
 2. then by `settings.download.sort_by`: `episode_number` -> first parsed episode number, or `release_date` -> parsed `pub_date`; direction `settings.download.sort_order` (`ascending` default = oldest/lowest first, so episodes are queued in watch order). Unknown `sort_by` = keep feed order (stable sort; Taiga's `std::sort` returned false = unspecified order, D-35).
 
-Deduplicate: an item whose `ItemKey`/hash already has an active (`Queued|Fetching|Adding|AwaitingFiles`) row is not enqueued twice. Each row stores the resolved `destination` (14.3) and `client` so a later change of settings does not retarget queued items.
+Every download enters the queue in one place (`TorrentService::enqueue`, #285), whoever asked: Download in the Feed and the Find torrents drawer, Download now on a waiting release, and automatic downloads. It stores the row as `Queued`, or as `Held` when `download.queue_start == manual` (14.7).
+
+Deduplicate: an item whose `ItemKey`/hash already has an active (`Queued|Held|Fetching|Adding|AwaitingFiles`) row is not enqueued twice; held rows also count as "already downloading" for the automatic planner (8.11). Each row stores the resolved `destination` (14.3) and `client` so a later change of settings does not retarget queued items.
 
 Processing is strictly one job at a time in FIFO order (`Fetching` = downloading the `.torrent` over HTTP, `Adding` = handing to the client). On terminal success or permanent failure the next job starts automatically (Taiga stalled the queue after an error because `HandleFeedDownloadError` did not resume, D-36). The UI shows status text per 9.6.
 
@@ -1701,13 +1707,51 @@ Fields: **Destination** (directory selector prefilled with `download_path` for t
 
 ### 14.7 Persistence, retries and queue UI
 
-`torrent_download.state` machine: `Queued -> Fetching -> Adding -> HandedOff`; failures: transient (transport error, client unreachable, HTTP 5xx/429, DDoS challenge) -> back to `Queued` with `attempts += 1` and `next_attempt_at = now + [30 s, 2 min, 10 min, 1 h][min(attempts-1, 3)]`; after 8 transient attempts -> `Failed`. Permanent failures (404, invalid torrent, client rejected the torrent, destination invalid) -> `Failed` immediately with `last_error`. On app start: rows in `Fetching`/`Adding` reset to `Queued`; the service resumes when connectivity allows (19).
+There is one queue (#285); `download.queue_start` says how it starts:
 
-A job never holds the service loop while it waits (#256). With a file selection (14.8) it goes `Adding -> AwaitingFiles` once the torrent is in the client and is looked at once per pass (`next_attempt_at = now + 1 s`) until the file list is there or the two minutes are over; the row survives a restart, where the two minutes start again. While a client that Seiton started (15.1) does not answer yet, the job goes back to `Queued` with `next_attempt_at = now + 1 s` and without counting an attempt; after 30 s the client counts as unreachable (transient failure).
+```mermaid
+flowchart TD
+    D[Download<br/>Find torrents, Feed] --> M{Queue starts...}
+    AU[Automatic downloads<br/>after a feed check] --> M
+    M -- right away --> Q[Queued]
+    M -- when I press Start --> H[On hold<br/>stays until you start it]
+    H -- Start / Start all --> Q
+    Q --> R{Is qBittorrent running?}
+    R -- yes --> S[Sent to qBittorrent]
+    R -- no --> T{Start it automatically?<br/>setting on and executable known}
+    T -- yes --> ST[Starting qBittorrent]
+    T -- no --> W[Waiting for qBittorrent<br/>button: Start qBittorrent]
+    ST -- answers --> S
+    W -- answers, or Start pressed --> S
+    S --> DONE[Done]
+    S -. real errors only .-> F[Failed, Retry]
+```
+
+`torrent_download.state` machine: `[Held ->] Queued -> Fetching -> Adding [-> AwaitingFiles] -> HandedOff`.
+
+- **Held** (`"held"`, #285): stored instead of `Queued` when `queue_start == manual` (14.1). The queue never picks it up; it counts as active for duplicates (14.1) and the automatic planner, and stays as it is at app start. **Start** (`start_download`) and **Start all** (`start_held_downloads`) make it `Queued`; **Hold** (`hold_download`) takes back a job that is exactly `Queued`, never one on its way to the client. Changing `queue_start` changes no stored row.
+- **Real failures**: transient (transport error, HTTP 5xx/429, DDoS challenge, a client that answers with an error) -> back to `Queued` with `attempts += 1` and `next_attempt_at = now + [30 s, 2 min, 10 min, 1 h][min(attempts-1, 3)]`; after 8 transient attempts -> `Failed`. Permanent failures (404, invalid torrent, client rejected the torrent or the login, destination invalid) -> `Failed` immediately with `last_error`.
+- **Client not running** (#285): an API client that cannot be reached (connection refused, no answer) is a normal state like being offline, not a failure. Before a job is fetched the service asks the client once (`test()`, one check per pass, not one per job). Unreachable: the job stays `Queued`, `attempts` is unchanged, `last_error` is cleared, and every waiting job of that client gets `next_attempt_at = now + 30 s` (the slow timer; rows retrying after a real error keep their later time). With `start_client` on and an executable known (15.1) Seiton starts the client once and asks again every second for 30 s ("Starting"); then the jobs wait as above, and Seiton starts the client by itself at most once per 10 minutes (a client running with its Web UI off is not started again and again). The waiting jobs go on at once when the client answers, when the user presses **Start {client}** (`start_client`, whatever the setting says), or when the app's own client probe (Torrents header dot, Settings > Clients > Test) succeeds (`client_reachable`). The service tells the app with `ClientWaitChanged`; `client_wait()` gives the client, whether it is starting, the number of waiting jobs and whether an executable is known.
+- **File list waits** (14.8): a job in `AwaitingFiles` is looked at once per pass (`next_attempt_at = now + 1 s`, #256) until the file list is there or two minutes are over. While its client is closed or starting, the two minutes do not run; they start again when the client answers, and after a restart.
+- On app start rows in `Fetching`/`Adding` reset to `Queued`; the service resumes when connectivity allows (19). A job never holds the service loop while it waits (#256).
 
 (`retry_queued` belonged to the auto-downloader and went with it in #165.)
 
-Queue UI (P1): a "Downloads" popover from the Torrents toolbar listing queued/failed jobs with state, attempts, error text and actions **Retry now**, **Cancel/Remove**, **Open folder**. Badge on the toolbar button with the count of jobs not HandedOff.
+Queue UI: Torrents > Downloads, and the "Downloads" popover from the Torrents header. A banner on top while jobs wait for the client: "qBittorrent is not running · 3 downloads wait" with **Start qBittorrent** (or **Set up qBittorrent** -> Settings > Torrents > Clients when no executable is known), "Starting qBittorrent..." while it starts. Sections: Waiting for a better release (8.11.2), **On hold (n)** with **Start all**, Sending to {client}, client transfers (15.4), Finished. Rows:
+
+| Row shows | Meaning | Actions |
+|---|---|---|
+| On hold | In the queue, not started | Start, Remove |
+| Queued | Next in line (with "retry in" after a real error) | Hold, Cancel (Retry now after a real error) |
+| Waiting for network | Offline (19) | Hold, Cancel |
+| Starting qBittorrent | Seiton opened the client and waits for it to answer | Cancel |
+| Waiting for qBittorrent | The client is closed; not a failure, no attempt counted, no countdown | Start qBittorrent, Cancel |
+| Fetching / Adding | On its way to the client | Cancel |
+| Selecting files | In the client, picking the wanted episodes (#256) | Cancel |
+| Done | The client has it | Remove, Open folder |
+| Failed | A real error (bad torrent, wrong password, folder not writable) | Retry now, Remove |
+
+The header button reads "{client} · {n} on hold" while downloads are on hold (else the client status word) and its popover has the banner and **Start all**. In manual mode the Download actions flash "Added 2 torrents to the queue. Start them in Torrents > Downloads."
 
 ### 14.8 Batch file selection (`SEA:torrent_clients/torrent_client/smart_select.go`, `torrents/analyzer`)
 
@@ -1757,7 +1801,7 @@ pub struct AddRequest { magnet: Option<String>, torrent_file: Option<Vec<u8>>, f
 - **Pause/resume**: `POST /torrents/pause` (hashes joined by `|`) and if that fails `POST /torrents/stop` (v5); `POST /torrents/resume` else `/torrents/start`.
 - **Delete**: `POST /torrents/delete` (`hashes`, `deleteFiles=true|false`). **Recheck**: `POST /torrents/recheck`; **Reannounce**: `/torrents/reannounce`; **Add trackers**: `/torrents/addTrackers` (`hash`, `urls` newline-joined).
 - **State mapping** (`fromQbitTorrentStatus`): seeding = `queuedUP, stalledUP, forcedUP, checkingUP, uploading`; paused = `pausedDL, stoppedDL`; downloading = `downloading, checkingDL, stalledDL, queuedDL, metaDL, allocating, forcedDL`; stopped = `pausedUP, stoppedUP`; else other.
-- **Start**: if `path` is empty the client is assumed running (no start attempt, `ensure_running` = `Ok`). Else `test()`; on failure, if the `qbittorrent` process is not running (exact process name `qbittorrent.exe` on Windows, `qbittorrent` elsewhere) spawn the executable at `path` (defaults if path is a directory: none; no hard-coded default path, D-3), then poll `test()` every 1 s for 30 s; success -> `Ok`, else error "could not contact torrent client, verify your settings or make sure it's running".
+- **Start** (#285, revises TOR-13): the executable is `path`, else the one Seiton finds (`seiton_platform::torrent_client::find`, injected into the service through `Launcher::find_client`): Windows the `App Paths\qbittorrent.exe` registry entry (HKCU, then HKLM), then `qBittorrent\qbittorrent.exe` under the Program Files folders; everywhere `qbittorrent` on `PATH`. When a download finds the Web API unreachable and `download.start_client` is on, Seiton spawns it (no arguments) and asks `test()` once per second for up to 30 s without counting an attempt; then the downloads wait for it (14.7) and Seiton starts it by itself again at most every 10 minutes. **Start qBittorrent** (Torrents > Downloads, the Downloads popover, the automatic downloads card, the waiting notification) spawns it whatever the setting says; with no executable known it says "Seiton could not find qBittorrent. Choose its executable in Settings > Torrents > Clients." and the buttons read **Set up qBittorrent** (opens that tab).
 - **Errors** surfaced: `invalid status {status}`; connection refused -> "Could not connect to qBittorrent at {host}:{port}. Is the Web UI enabled?".
 
 ### 15.2 Transmission (RPC; `SEA:torrent_clients/transmission/*`)
@@ -1775,7 +1819,7 @@ pub struct AddRequest { magnet: Option<String>, torrent_file: Option<Vec<u8>>, f
   - Remove: `torrent-remove` `{ids:[..], "delete-local-data": bool}`.
 - **Status mapping** (`fromTransmissionTorrentStatus`): status codes 0 stopped, 1 check-wait, 2 checking, 3 download-wait, 4 downloading, 5 seed-wait, 6 seeding. seeding = 5 or 6; stopped-and-finished = `stopped`; stopped-and-not-finished = `paused`; downloading = 3 or 4; else other.
 - **Transmission 4.1+ note (U-4)**: newer daemons also accept JSON-RPC 2.0 (`"jsonrpc":"2.0"`, snake_case methods `torrent_add`, params `download_dir`). The classic camelCase/kebab-case API used above is retained by Transmission for backward compatibility; implement the classic protocol first and gate a JSON-RPC 2.0 variant behind `rpc-version-semver >= 6.0.0` detected via `session-get`. Not verifiable offline.
-- **Start**: like qBittorrent with process names `transmission-qt(.exe)`; empty path = assume running; wait up to 30 s polling `session-get`. (`transmission-remote` CLI use from Taiga is only relevant to External mode.)
+- **Start**: like qBittorrent (15.1, #285), asking `session-get`; the lookup finds `transmission-qt.exe` (App Paths, `Transmission` under Program Files) on Windows and `transmission-qt` or `transmission-gtk` on `PATH`. (`transmission-remote` CLI use from Taiga is only relevant to External mode.)
 
 ### 15.3 External application (`T1:track/feed_aggregator.cpp:HandleFeedDownloadOpen`)
 
@@ -1865,11 +1909,11 @@ Removed with the auto-downloader in #165 (13); automatic downloads notify as in 
 
 ### 18.3 Other
 
-Torrent download failures: status bar text (9.6) and, when the app is in the background, an OS notification "Torrent download error: {message}" (P2). Client offline: one toast per session "Cannot reach {client}; downloads are queued." All OS notifications go through `seiton-platform` (`notify-rust` / WinRT).
+Torrent download failures: status bar text (9.6) and, when the app is in the background, an OS notification "Torrent download error: {message}" (P2). Client not running (#285, 14.7): once per wait (again only after the client answered), when Seiton is not starting it itself, "{n} downloads are waiting for {client}" ("1 download is waiting for ...") with the body "They go on by themselves when qBittorrent runs with its Web UI on (Tools > Options > Web UI)." (Transmission: "... when Transmission runs."); kind `ClientOffline`, with a **Start {client}** action (`torrents:start-client`) when an executable is known. All OS notifications go through `seiton-platform` (`notify-rust` / WinRT).
 
 ### 18.4 Automatic downloads (#165)
 
-When a check (or a waiting release coming due, 8.11.2) downloads episodes and `automatic.notify` is on: title "New episode downloading" (one) or "{n} new episodes downloading"; body the episodes as "Title · 19", one per line, limited to 255 characters. Kind `NewTorrents`: clicking opens the Torrents page. Waiting releases produce no toast until they download.
+When a check (or a waiting release coming due, 8.11.2) downloads episodes and `automatic.notify` is on: title "New episode downloading" (one) or "{n} new episodes downloading" (with `queue_start == manual`, #285: "New episode added to the queue" / "{n} new episodes added to the queue", and the check summary says "added to the queue"); body the episodes as "Title · 19", one per line, limited to 255 characters. Kind `NewTorrents`: clicking opens the Torrents page. Waiting releases produce no toast until they download.
 
 ---
 
@@ -2250,7 +2294,7 @@ Rows pointing at 13.2-13.12 and 22.4 refer to the auto-downloader sections remov
 
 ### 23.3 Recon/FEATURES cross-reference
 
-TOR-01 -> 5, 6; TOR-02 -> 7; TOR-03 -> 8; TOR-04 -> 8.10, 10; TOR-05 -> 9; TOR-06 -> 6.5, 11.1, 17, 18; TOR-07 -> 14, 16; TOR-08 -> 15; TOR-09 -> 6.3, 12; TOR-10 -> 8.10, 11.7; TOR-11 -> 5.1, 24; TOR-12 -> 24 (partially reversed for rules); TOR-13 -> 24; TOR-14 -> 13; TOR-15 -> 20; SET-TOR-01/02/03 -> 11.1/11.2/11.3; SET-ADV-02 -> 11.5; MEDIA-13 -> 6.3, 11.7; DATA-07 -> 11.6; SHELL-04 -> 18.
+TOR-01 -> 5, 6; TOR-02 -> 7; TOR-03 -> 8; TOR-04 -> 8.10, 10; TOR-05 -> 9; TOR-06 -> 6.5, 11.1, 17, 18; TOR-07 -> 14, 16; TOR-08 -> 15; TOR-09 -> 6.3, 12; TOR-10 -> 8.10, 11.7; TOR-11 -> 5.1, 24; TOR-12 -> 24 (partially reversed for rules); TOR-13 -> 15.1, 24; TOR-14 -> 13; TOR-15 -> 20; SET-TOR-01/02/03 -> 11.1/11.2/11.3; SET-ADV-02 -> 11.5; MEDIA-13 -> 6.3, 11.7; DATA-07 -> 11.6; SHELL-04 -> 18.
 
 ---
 
@@ -2261,7 +2305,7 @@ TOR-01 -> 5, 6; TOR-02 -> 7; TOR-03 -> 8; TOR-04 -> 8.10, 10; TOR-05 -> 9; TOR-0
 | nyaa.net, Pantsu (`nyaa.pantsu`, `nyaa.pt`), minglong, ShanaProject, acgnx feeds and their extractors/presets | `T1:feed_source.cpp`, `dlg_settings_page.cpp:325-336` | Defunct or unreachable (TOR-11); product decision. |
 | AnimeBytes title pre-processing regex and source | `T1:feed_aggregator.cpp` | AnimeBytes is a private tracker needing auth; hack existed only for Anitomy. |
 | Anitomy-based parsing/recognition (`Meow.Parse/Identify`, trigram/Jaro-Winkler scoring, `SearchEpisodeRedirection`, `anime-relations.txt`) | `T1:track/recognition*.cpp` | Replaced by the habari + matcher + hydrator + mapping port (product decision, MATCH-20). |
-| Windows registry lookup of the default `.torrent` application (`GetDefaultAppPath`) and the hard-coded `C:\Program Files\qBittorrent\qbittorrent.exe` default | `T1:taiga/settings_keys.cpp`, `base/file.cpp` | Windows-only, unreliable; replaced by OS handler (`open`) plus explicit custom path (TOR-13). |
+| Windows registry lookup of the default `.torrent` application (`GetDefaultAppPath`) and the hard-coded `C:\Program Files\qBittorrent\qbittorrent.exe` default | `T1:taiga/settings_keys.cpp`, `base/file.cpp` | Windows-only, unreliable; replaced by OS handler (`open`) plus explicit custom path (TOR-13). The API clients' own executables are looked up since #285 (15.1). |
 | Win32 ListView/rebar/toolbar/TaskDialog/balloon implementation details | `T1:ui/*` | Replaced by GPUI components with the same behaviour (sections 9-11). |
 | Taiga debug-mode row colouring and description rewriting | `T1:feed_filter.cpp`, `dlg_torrent.cpp` | Replaced by non-destructive trace (8.9). |
 | Drag an anime from the list onto the sidebar Torrents item / search box | `T1:dlg_anime_list.cpp` | NAV-13 skipped; context menu and buttons cover it. |

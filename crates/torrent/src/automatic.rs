@@ -538,6 +538,9 @@ pub struct CheckSummary {
     pub searches: usize,
     /// "Title · 19", in feed order.
     pub downloaded: Vec<String>,
+    /// The queue starts on a button (#285): `downloaded` went to the queue on hold.
+    #[serde(default)]
+    pub held: bool,
     /// "Title · 19" and when it downloads.
     pub waiting: Vec<(String, i64)>,
     /// Reason label and count, most first.

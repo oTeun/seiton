@@ -283,6 +283,11 @@ pub trait Launcher: Send + Sync {
     fn open(&self, target: &str) -> std::io::Result<()>;
     /// Spawn a program with an argv array (never a shell string).
     fn spawn(&self, program: &str, args: &[String], hidden: bool) -> std::io::Result<()>;
+    /// The installed executable of an API client, found without a configured path (#285).
+    /// The lookup is OS-specific, so the app supplies it (`seiton-platform`); none by default.
+    fn find_client(&self, _kind: crate::settings::ClientKind) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// The real launcher.
@@ -390,6 +395,8 @@ pub(crate) mod fake {
     #[derive(Default)]
     pub struct FakeLauncher {
         pub calls: Mutex<Vec<(String, Vec<String>, bool)>>,
+        /// What [`Launcher::find_client`] reports for every API client.
+        pub found: Mutex<Option<std::path::PathBuf>>,
     }
 
     impl Launcher for FakeLauncher {
@@ -406,6 +413,9 @@ pub(crate) mod fake {
                 .unwrap()
                 .push((program.into(), args.to_vec(), hidden));
             Ok(())
+        }
+        fn find_client(&self, _kind: crate::settings::ClientKind) -> Option<std::path::PathBuf> {
+            self.found.lock().unwrap().clone()
         }
     }
 }

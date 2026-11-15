@@ -1,7 +1,7 @@
 //! Download queue (14): commands and job processing.
 
 use super::feed::archive_entry;
-use super::{TorrentEvent, TorrentService};
+use super::{ClientDown, ClientWait, TorrentEvent, TorrentService};
 use crate::clients::{AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile};
 use crate::download::{
     DownloadOrigin, DownloadRequest, DownloadState, FileSelection, JobError,
@@ -13,14 +13,19 @@ use crate::model::{AnimeLookup, MediaId, TorrentItem};
 use crate::net::HttpRequest;
 use crate::notify;
 use crate::search::ProviderTorrent;
-use crate::settings::ClientKind;
+use crate::settings::{ClientKind, QueueStart};
 use crate::util::url_host;
 use std::path::PathBuf;
 use std::time::Duration;
 
 /// How long a started client gets to answer (15.1), and a torrent to list its files (14.8).
-const CLIENT_START_SECS: i64 = 30;
+pub(super) const CLIENT_START_SECS: i64 = 30;
 const FILES_TIMEOUT_SECS: i64 = 120;
+/// How often downloads waiting for a closed client ask it again (#285).
+pub(super) const CLIENT_WAIT_SECS: i64 = 30;
+/// Seiton starts a client by itself at most this often (#285): one that runs with its Web UI
+/// off would otherwise be started again at every check.
+pub(super) const CLIENT_RESTART_SECS: i64 = 600;
 
 /// What one pass over a job came to (#256). The waiting steps hand the service loop back, so a
 /// check, a search or a re-examine never sits behind a client start or a metadata fetch.
@@ -31,6 +36,9 @@ pub(super) enum JobStep {
     AwaitFiles,
     /// The client executable was started and does not answer yet: try again next pass.
     ClientStarting,
+    /// The client does not answer and is not being started (#285): wait for it. A normal
+    /// state like being offline, not a failed attempt.
+    ClientWaiting,
 }
 
 impl TorrentService {
@@ -67,6 +75,41 @@ impl TorrentService {
         self.emit(TorrentEvent::DownloadsChanged);
     }
 
+    /// "Start" on a held download (#285): it joins the queue.
+    pub fn start_download(&self, id: i64) {
+        if let Some(mut d) = self.inner.db.download(id).ok().flatten()
+            && d.state == DownloadState::Held
+        {
+            d.state = DownloadState::Queued;
+            d.next_attempt_at = None;
+            self.report(self.inner.db.update_download(&d, self.now()));
+            self.emit(TorrentEvent::DownloadsChanged);
+            self.wake();
+        }
+    }
+
+    /// "Start all" on Torrents > Downloads (#285): every held download joins the queue.
+    pub fn start_held_downloads(&self) {
+        let started = self.report(self.inner.db.start_held_downloads(self.now()));
+        if started.unwrap_or(0) > 0 {
+            self.emit(TorrentEvent::DownloadsChanged);
+            self.wake();
+        }
+    }
+
+    /// "Hold" on a queued download (#285): it stays until started again. Only a job that is
+    /// exactly `Queued`; one already on its way to the client is not taken back.
+    pub fn hold_download(&self, id: i64) {
+        if let Some(mut d) = self.inner.db.download(id).ok().flatten()
+            && d.state == DownloadState::Queued
+        {
+            d.state = DownloadState::Held;
+            d.next_attempt_at = None;
+            self.report(self.inner.db.update_download(&d, self.now()));
+            self.emit(TorrentEvent::DownloadsChanged);
+        }
+    }
+
     /// Enqueue search results (drawer "Download N torrents").
     pub fn download_results(
         &self,
@@ -90,10 +133,27 @@ impl TorrentService {
             req.file_selection = selection.clone();
             req.add_to_list = add_to_list && media_id.is_some();
             req.client = s.download.client;
-            self.report(self.inner.db.enqueue_download(&req, now));
+            self.enqueue(req, now);
         }
         self.emit(TorrentEvent::DownloadsChanged);
         self.wake();
+    }
+
+    /// The queue starts only when the user presses Start (#285): new downloads are held.
+    pub fn queue_held(&self) -> bool {
+        self.state().settings.download.queue_start == QueueStart::Manual
+    }
+
+    /// Every download enters the queue here (14.1, #285), whoever asked for it: queued, or on
+    /// hold when the queue starts on a button. `None`: an active duplicate.
+    pub(super) fn enqueue(&self, mut req: DownloadRequest, now: i64) -> Option<i64> {
+        req.state = if self.queue_held() {
+            DownloadState::Held
+        } else {
+            DownloadState::Queued
+        };
+        self.report(self.inner.db.enqueue_download(&req, now))
+            .flatten()
     }
 
     // ---- download queue (14) ------------------------------------------------------------------
@@ -107,13 +167,23 @@ impl TorrentService {
             let Some(mut job) = self.inner.db.next_download(now).ok().flatten() else {
                 return;
             };
+            // Whether the list was told the job is on its way.
+            let mut fetching = false;
             let result = if job.state == DownloadState::AwaitingFiles {
                 self.poll_files(&job).await
             } else {
-                job.state = DownloadState::Fetching;
-                self.report(self.inner.db.update_download(&job, now));
-                self.emit(TorrentEvent::DownloadsChanged);
-                self.run_job(&mut job).await
+                // The client first (#285): while it is closed nothing is fetched or counted.
+                match self.client_ready(job.client).await {
+                    Ok(None) => {
+                        job.state = DownloadState::Fetching;
+                        self.report(self.inner.db.update_download(&job, now));
+                        self.emit(TorrentEvent::DownloadsChanged);
+                        fetching = true;
+                        self.run_job(&mut job).await
+                    }
+                    Ok(Some(step)) => Ok(step),
+                    Err(e) => Err(e),
+                }
             };
             let now = self.now();
             if !matches!(result, Ok(JobStep::AwaitFiles)) {
@@ -149,11 +219,39 @@ impl TorrentService {
                         continue;
                     }
                 }
-                Ok(JobStep::ClientStarting) => {
-                    // Not a failed attempt: the job keeps its count and its place.
-                    job.state = DownloadState::Queued;
-                    job.next_attempt_at = Some(now + 1);
+                Ok(step @ (JobStep::ClientStarting | JobStep::ClientWaiting)) => {
+                    // Cancelled or removed while the client was asked: leave it.
+                    if self
+                        .inner
+                        .db
+                        .download(job.id)
+                        .ok()
+                        .flatten()
+                        .is_none_or(|d| d.state == DownloadState::Cancelled)
+                    {
+                        continue;
+                    }
+                    // Not a failed attempt (#285): the job keeps its count and its place, and
+                    // every other job for this client waits with it, so the client is asked
+                    // once per pass. A started client is asked each second, a closed one on
+                    // the slow timer (or at once when the app's probe or "Start" says so).
+                    let delay = match step {
+                        JobStep::ClientStarting => 1,
+                        _ => CLIENT_WAIT_SECS,
+                    };
+                    let quiet = !fetching && job.last_error.is_none();
+                    if job.state != DownloadState::AwaitingFiles {
+                        job.state = DownloadState::Queued;
+                    }
+                    job.last_error = None;
+                    job.next_attempt_at = Some(now + delay);
                     self.report(self.inner.db.update_download(&job, now));
+                    self.report(self.inner.db.defer_client_jobs(job.client, now + delay));
+                    self.restart_file_waits(job.client);
+                    if quiet {
+                        // The rows follow `client_wait()`; nothing else has changed.
+                        continue;
+                    }
                 }
                 Ok(JobStep::Done(message)) => {
                     job.state = DownloadState::HandedOff;
@@ -309,12 +407,10 @@ impl TorrentService {
                 ))
             }
             kind => {
+                // `client_ready` found it answering just before.
                 let client = self
                     .client_for(kind)
                     .ok_or_else(|| JobError::Permanent("no client".into()))?;
-                if !self.ensure_running(kind, client.as_ref()).await? {
-                    return Ok(JobStep::ClientStarting);
-                }
                 let mut add = AddRequest {
                     magnet: job
                         .magnet
@@ -331,7 +427,14 @@ impl TorrentService {
                     job.info_hash = Some(meta);
                 }
                 job.state = DownloadState::Adding;
-                let outcome = client.add(add).await.map_err(client_job_error)?;
+                let outcome = match client.add(add).await {
+                    Ok(o) => o,
+                    // Closed in the meantime: wait for it like any other job (#285).
+                    Err(ClientError::Unreachable(_)) => {
+                        return Ok(self.client_unreachable(kind, client.name()));
+                    }
+                    Err(e) => return Err(client_job_error(e)),
+                };
                 if job.file_selection.is_some()
                     && outcome == AddOutcome::Added
                     && job_hash(job).is_some()
@@ -343,70 +446,226 @@ impl TorrentService {
         }
     }
 
-    /// Start the client executable when configured and unreachable (15.1 "Start"). `false`: it
-    /// was started and does not answer yet. The caller comes back on a later pass instead of
-    /// waiting here (#256); after [`CLIENT_START_SECS`] the client counts as offline.
-    pub(super) async fn ensure_running(
-        &self,
-        kind: ClientKind,
-        client: &dyn ClientBackend,
-    ) -> Result<bool, JobError> {
-        // The client's own "could not connect" text says how to fix it (#35).
-        let unreachable = match client.test().await {
+    // ---- the client (15.1, #285) ----------------------------------------------------------------
+
+    /// Whether the job's API client answers before the job uses it (15.1, #285). `None`: go on.
+    /// `Some(step)`: it is being started or is closed, and the job waits without counting an
+    /// attempt. Only "cannot connect" counts as closed; a wrong password or a broken answer is
+    /// a real error.
+    async fn client_ready(&self, kind: ClientKind) -> Result<Option<JobStep>, JobError> {
+        if kind == ClientKind::External {
+            return Ok(None);
+        }
+        let client = self
+            .client_for(kind)
+            .ok_or_else(|| JobError::Permanent("no client".into()))?;
+        match client.test().await {
             Ok(_) => {
-                let mut st = self.state();
-                if st.client_started.remove(&kind).is_some() {
-                    st.client_offline_notified = false;
-                }
-                return Ok(true);
+                self.client_answered(kind);
+                Ok(None)
             }
             Err(ClientError::Auth) => {
-                return Err(JobError::Permanent("invalid username or password".into()));
+                Err(JobError::Permanent("invalid username or password".into()))
             }
-            Err(ClientError::Unreachable(m)) => Some(m),
-            Err(_) => None,
-        };
-        let now = self.now();
-        let (path, started) = {
-            let st = self.state();
-            let path = match kind {
-                ClientKind::QBittorrent => st.settings.clients.qbittorrent.path.clone(),
-                ClientKind::Transmission => st.settings.clients.transmission.path.clone(),
-                ClientKind::External => String::new(),
-            };
-            (path, st.client_started.get(&kind).copied())
-        };
-        let offline = |this: &Self| {
-            let first = {
-                let mut st = this.state();
-                st.client_started.remove(&kind);
-                !std::mem::replace(&mut st.client_offline_notified, true)
-            };
-            if first {
-                this.emit(TorrentEvent::Notify(notify::client_offline(client.name())));
+            Err(ClientError::Unreachable(_)) => {
+                Ok(Some(self.client_unreachable(kind, client.name())))
             }
-            JobError::Transient(unreachable.clone().unwrap_or_else(|| {
-                "could not contact torrent client, verify your settings or make sure it's running"
-                    .into()
-            }))
-        };
-        if path.trim().is_empty() {
-            return Err(offline(self));
+            Err(e) => Err(JobError::Transient(e.to_string())),
         }
-        match started {
-            Some(at) if now - at < CLIENT_START_SECS => Ok(false),
-            Some(_) => Err(offline(self)),
-            None => {
-                let _ = self.inner.launcher.spawn(path.trim(), &[], false);
-                self.state().client_started.insert(kind, now);
-                Ok(false)
+    }
+
+    /// The client answered: whatever waited for it goes on (#285).
+    pub(super) fn client_answered(&self, kind: ClientKind) {
+        // Its wait, start time and notification go; another client's wait stays.
+        let was_down = self.state().client_down.remove(&kind).is_some();
+        if was_down {
+            self.emit(TorrentEvent::ClientWaitChanged);
+        }
+    }
+
+    /// The client did not answer (15.1 "Start", #285). Start it when the setting allows, an
+    /// executable is known and Seiton did not start it lately; a started one gets
+    /// [`CLIENT_START_SECS`] to answer. Otherwise the downloads wait for it: one notification
+    /// per wait, and no attempt is ever counted.
+    pub(super) fn client_unreachable(&self, kind: ClientKind, name: &str) -> JobStep {
+        let now = self.now();
+        let (auto, before) = {
+            let st = self.state();
+            (
+                st.settings.download.start_client,
+                st.client_down.get(&kind).copied(),
+            )
+        };
+        let exe = self.client_executable(kind);
+        let mut down = ClientDown {
+            started_at: before.and_then(|d| d.started_at),
+            starting: false,
+            can_start: exe.is_some(),
+            notified: before.is_some_and(|d| d.notified),
+        };
+        if down
+            .started_at
+            .is_some_and(|at| now - at < CLIENT_START_SECS)
+        {
+            down.starting = true;
+        } else if auto
+            && let Some(exe) = exe
+            && down
+                .started_at
+                .is_none_or(|at| now - at >= CLIENT_RESTART_SECS)
+        {
+            // Started at most once per CLIENT_RESTART_SECS, whether it worked or not.
+            down.started_at = Some(now);
+            match self.inner.launcher.spawn(&exe, &[], false) {
+                Ok(()) => down.starting = true,
+                Err(e) => tracing::warn!("could not start {name} ({exe}): {e}"),
             }
+        }
+        let first = !down.starting && !down.notified;
+        down.notified |= first;
+        let visible = |d: Option<ClientDown>| d.map(|d| (d.starting, d.can_start));
+        let changed = {
+            let mut st = self.state();
+            let before = st.client_down.insert(kind, down);
+            visible(before) != visible(Some(down))
+        };
+        if first {
+            let jobs = self.inner.db.client_job_count(kind).unwrap_or(0).max(1);
+            self.emit(TorrentEvent::Notify(notify::client_offline(name, jobs)));
+        }
+        if changed {
+            self.emit(TorrentEvent::ClientWaitChanged);
+        }
+        if down.starting {
+            JobStep::ClientStarting
+        } else {
+            JobStep::ClientWaiting
+        }
+    }
+
+    /// The executable to start `kind` with: the path from Settings > Torrents > Clients, else
+    /// the one found on this computer (#285, TOR-13).
+    fn client_executable(&self, kind: ClientKind) -> Option<String> {
+        let configured = {
+            let st = self.state();
+            match kind {
+                ClientKind::QBittorrent => st.settings.clients.qbittorrent.path.trim().to_string(),
+                ClientKind::Transmission => {
+                    st.settings.clients.transmission.path.trim().to_string()
+                }
+                ClientKind::External => return None,
+            }
+        };
+        if !configured.is_empty() {
+            return Some(configured);
+        }
+        self.found_client(kind)
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
+    /// The client's executable found on this computer, whatever is configured (#285): the
+    /// Clients tab shows it when no path is typed.
+    pub fn found_client(&self, kind: ClientKind) -> Option<PathBuf> {
+        if kind == ClientKind::External {
+            return None;
+        }
+        self.inner.launcher.find_client(kind)
+    }
+
+    /// Settings changed while downloads wait: a path typed now makes "Start" possible.
+    pub(super) fn refresh_can_start(&self) {
+        let kinds: Vec<ClientKind> = self.state().client_down.keys().copied().collect();
+        let mut changed = false;
+        for kind in kinds {
+            let can = self.client_executable(kind).is_some();
+            if let Some(d) = self.state().client_down.get_mut(&kind)
+                && d.can_start != can
+            {
+                d.can_start = can;
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit(TorrentEvent::ClientWaitChanged);
+        }
+    }
+
+    /// Downloads waiting for a closed client, or for one being started (#285). `None` when
+    /// nothing waits. When two clients are closed (the client was switched while jobs
+    /// waited), the selected one is shown first.
+    pub fn client_wait(&self) -> Option<ClientWait> {
+        let (selected, mut down) = {
+            let st = self.state();
+            let down: Vec<(ClientKind, ClientDown)> =
+                st.client_down.iter().map(|(k, d)| (*k, *d)).collect();
+            (st.settings.download.client, down)
+        };
+        down.sort_by_key(|(k, _)| (*k != selected, k.as_str()));
+        down.into_iter().find_map(|(kind, d)| {
+            let jobs = self.inner.db.client_job_count(kind).unwrap_or(0);
+            (jobs > 0).then_some(ClientWait {
+                client: kind,
+                starting: d.starting,
+                jobs,
+                can_start: d.can_start,
+            })
+        })
+    }
+
+    /// "Start qBittorrent" (#285): start the client now, whatever the setting says, and let
+    /// the downloads waiting for it try again at once. The error is for the user.
+    pub fn start_client(&self, kind: ClientKind) -> Result<(), String> {
+        let Some(exe) = self.client_executable(kind) else {
+            return Err(format!(
+                "Seiton could not find {}. Choose its executable in Settings > Torrents > \
+                 Clients.",
+                kind.label()
+            ));
+        };
+        self.inner
+            .launcher
+            .spawn(&exe, &[], false)
+            .map_err(|e| format!("Could not start {}: {e}", kind.label()))?;
+        let now = self.now();
+        let mut st = self.state();
+        let d = st.client_down.entry(kind).or_default();
+        d.started_at = Some(now);
+        d.starting = true;
+        d.can_start = true;
+        drop(st);
+        self.report(self.inner.db.wake_client_jobs(kind, now));
+        self.emit(TorrentEvent::ClientWaitChanged);
+        self.wake();
+        Ok(())
+    }
+
+    /// The app's own probe reached the client (#285): the downloads waiting for it go on now
+    /// instead of at the next slow check.
+    pub fn client_reachable(&self, kind: ClientKind) {
+        let woken = self.report(self.inner.db.wake_client_jobs(kind, self.now()));
+        if woken.unwrap_or(0) > 0 {
+            self.wake();
+        }
+    }
+
+    /// The file-list waits of `kind`'s jobs start over once the client is back (#285): a
+    /// closed client must not use up their two minutes.
+    fn restart_file_waits(&self, kind: ClientKind) {
+        let waiting: Vec<i64> = self
+            .downloads()
+            .into_iter()
+            .filter(|d| d.client == kind && d.state == DownloadState::AwaitingFiles)
+            .map(|d| d.id)
+            .collect();
+        let mut st = self.state();
+        for id in waiting {
+            st.files_deadline.remove(&id);
         }
     }
 
     /// One look at the file list of a job in `AwaitingFiles` (14.8, #256): apply the selection
-    /// when the client has the files, give up after [`FILES_TIMEOUT_SECS`]. Failures remove the
-    /// torrent (D-40: keep data).
+    /// when the client has the files, give up after [`FILES_TIMEOUT_SECS`] of the client
+    /// answering without them. Failures remove the torrent (D-40: keep data).
     pub(super) async fn poll_files(&self, job: &DownloadRequest) -> Result<JobStep, JobError> {
         let fail = |e: &str| JobError::Permanent(e.into());
         let client = self
@@ -415,13 +674,23 @@ impl TorrentService {
         let (Some(hash), Some(sel)) = (job_hash(job), &job.file_selection) else {
             return Ok(JobStep::Done(ADDED.into()));
         };
+        // A closed client is waited for, not counted as "no files yet" (#285).
+        let files = match client.files(hash.clone()).await {
+            Ok(files) => {
+                self.client_answered(job.client);
+                files
+            }
+            Err(ClientError::Unreachable(_)) => {
+                return Ok(self.client_unreachable(job.client, client.name()));
+            }
+            Err(_) => Vec::new(),
+        };
         let now = self.now();
         let deadline = *self
             .state()
             .files_deadline
             .entry(job.id)
             .or_insert(now + FILES_TIMEOUT_SECS);
-        let files = client.files(hash.clone()).await.unwrap_or_default();
         if files.is_empty() {
             if now < deadline {
                 return Ok(JobStep::AwaitFiles);

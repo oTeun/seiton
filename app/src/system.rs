@@ -160,6 +160,24 @@ fn route_click(state: &Entity<AppState>, action: Option<&str>, cx: &mut App) {
                 });
             }
         }
+        // #285: "Start qBittorrent" on the "downloads are waiting" notification.
+        Some(("torrents", "start-client")) => {
+            let failed = state.update(cx, |s, cx| {
+                let kind = s
+                    .torrent
+                    .client_wait
+                    .as_ref()
+                    .map_or(s.torrent.settings.download.client, |w| w.client);
+                let started = s.start_torrent_client(kind);
+                cx.notify();
+                !started
+            });
+            // The error says what to do; show it with the Torrents page.
+            if failed {
+                crate::desktop::show_main_window(cx);
+                state.update(cx, |s, cx| s.navigate(Page::Torrents, cx));
+            }
+        }
         Some(("torrents", _)) => {
             crate::desktop::show_main_window(cx);
             state.update(cx, |s, cx| s.navigate(Page::Torrents, cx));

@@ -3,6 +3,7 @@
 //! notifications, mirrors library availability and stores client passwords in the OS
 //! keyring.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -98,9 +99,23 @@ pub struct ArchiveRow {
     pub entry: ArchiveEntry,
     /// For the filter field.
     pub title_lower: String,
-    /// Local "YYYY-MM-DD" and "HH:MM" of `entry.created_at`.
-    pub day: String,
-    pub time: String,
+    /// Local "YYYY-MM-DD" and "HH:MM" of `entry.created_at`, at UTC offset `offset`.
+    day: String,
+    time: String,
+    offset: i32,
+}
+
+impl ArchiveRow {
+    /// Local day and time of the entry at `offset`, the current UTC offset: the cached pair
+    /// while the offset is the one it was worked out at, else worked out again, so a daylight
+    /// saving change or a new time zone does not leave old times on screen.
+    pub fn day_time(&self, offset: i32) -> (Cow<'_, str>, Cow<'_, str>) {
+        if offset == self.offset {
+            return (Cow::Borrowed(&self.day), Cow::Borrowed(&self.time));
+        }
+        let (day, time) = local_day_time(self.entry.created_at, offset);
+        (Cow::Owned(day), Cow::Owned(time))
+    }
 }
 
 /// The archive as the Archive tab shows it.
@@ -115,14 +130,23 @@ pub fn archive_rows(entries: Vec<ArchiveEntry>) -> Arc<Vec<ArchiveRow>> {
 }
 
 fn archive_row(entry: ArchiveEntry, offset: i32) -> ArchiveRow {
-    // `format_local` is "YYYY-MM-DD HH:MM".
-    let stamp = seiton_torrent::util::format_local(entry.created_at, offset);
-    let (day, time) = stamp.split_once(' ').unwrap_or((stamp.as_str(), ""));
+    let (day, time) = local_day_time(entry.created_at, offset);
     ArchiveRow {
         title_lower: entry.title.to_lowercase(),
-        day: day.to_string(),
-        time: time.to_string(),
+        day,
+        time,
+        offset,
         entry,
+    }
+}
+
+/// "YYYY-MM-DD" and "HH:MM" of `at` at UTC offset `offset`.
+fn local_day_time(at: i64, offset: i32) -> (String, String) {
+    // `format_local` is "YYYY-MM-DD HH:MM".
+    let stamp = seiton_torrent::util::format_local(at, offset);
+    match stamp.split_once(' ') {
+        Some((day, time)) => (day.to_string(), time.to_string()),
+        None => (stamp, String::new()),
     }
 }
 
@@ -633,11 +657,16 @@ mod tests {
         };
         let row = archive_row(entry, 3600);
         assert_eq!(row.title_lower, "[group] sousou no frieren - 12");
-        assert_eq!(
-            (row.day.as_str(), row.time.as_str()),
-            ("2024-03-29", "17:35")
-        );
+        let (day, time) = row.day_time(3600);
+        assert!(matches!(
+            (&day, &time),
+            (Cow::Borrowed(_), Cow::Borrowed(_))
+        ));
+        assert_eq!((day.as_ref(), time.as_ref()), ("2024-03-29", "17:35"));
         assert_eq!(row.entry.id, 1);
+        // A new UTC offset (daylight saving, another time zone) is not served the cached time.
+        let (day, time) = row.day_time(9 * 3600);
+        assert_eq!((day.as_ref(), time.as_ref()), ("2024-03-30", "01:35"));
     }
 
     #[test]

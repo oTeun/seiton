@@ -1363,20 +1363,22 @@ impl TorrentsPage {
     /// Where the feed on screen came from and how fresh it is.
     fn feed_status(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let now = AppState::now();
-        let (feed, checking, sources, offline) = {
+        // Only the feed's source name is copied out, not every source (#253).
+        let (feed, checking, source_name, offline) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
+            let source_name = t
+                .sources
+                .iter()
+                .find(|s| s.id == t.feed.source_id)
+                .map_or_else(|| t.feed.source_id.clone(), |s| s.name.clone());
             (
                 t.feed.clone(),
                 t.checking,
-                t.sources.clone(),
+                source_name,
                 s.connectivity == seiton_sync::Connectivity::Offline,
             )
         };
-        let source_name = sources
-            .iter()
-            .find(|s| s.id == feed.source_id)
-            .map_or_else(|| feed.source_id.clone(), |s| s.name.clone());
         // Offline is a normal state: one grey line, never a warning chip. Times are clock
         // times, so the header does not redraw every second (8.11.4).
         if offline {
@@ -1414,11 +1416,14 @@ impl TorrentsPage {
         const KEY: &str = "tor-check-pop";
         let svc = self.tor_svc(cx);
         let now = AppState::now();
-        let (settings, last, checking, offline, client_status, waiting) = {
+        // Only the three settings the card shows are copied, not all of them (#253).
+        let (on, client, auto_check, last, checking, offline, client_status, waiting) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
             (
-                t.settings.clone(),
+                t.settings.automatic.enabled,
+                t.settings.download.client,
+                t.settings.discovery.auto_check,
                 t.last_check.clone(),
                 t.checking,
                 s.connectivity == seiton_sync::Connectivity::Offline,
@@ -1426,7 +1431,6 @@ impl TorrentsPage {
                 t.waiting.len(),
             )
         };
-        let on = settings.automatic.enabled;
         let switch = seiton_ui::toggle::toggle_switch(theme, "tor-auto", on)
             .id("tor-auto-sw")
             .tooltip(text_tooltip(if on {
@@ -1476,12 +1480,11 @@ impl TorrentsPage {
         }
 
         // What happens next, or what stops it: one line, most important first.
-        let client = settings.download.client;
         let client_down = client != seiton_torrent::ClientKind::External
             && matches!(client_status, Some((false, _, _)));
         let next: Option<AnyElement> = if offline {
             Some(caption(theme, "Waiting for a connection").into_any_element())
-        } else if on && !settings.discovery.auto_check {
+        } else if on && !auto_check {
             Some(
                 div()
                     .id("tor-auto-bg-off")
@@ -3505,7 +3508,8 @@ impl TorrentsPage {
             let e = &row.entry;
             let id = e.id;
             // Rows are grouped by the day.
-            let (day, time) = (row.day.as_str(), row.time.as_str());
+            let (day, time) = row.day_time(offset);
+            let day = day.as_ref();
             if day != last_day {
                 last_day = day.to_string();
                 let label = if today.starts_with(day) {

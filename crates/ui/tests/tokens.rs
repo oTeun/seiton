@@ -11,16 +11,16 @@ use seiton_ui::theme::layout;
 
 /// Raw `px(..)` spacing literals equal to a spacing token. Lower it when you move call sites
 /// onto the tokens; never raise it.
-const RAW_SPACING_BASELINE: usize = 399;
+const RAW_SPACING_BASELINE: usize = 402;
 
 /// Raw `px(..)` spacing literals that are not on the spacing scale (6, 10, 14, ...; zero is
 /// not spacing and is left out). UX.md 4.1 sends these to the nearest step. Never raise it:
 /// without this count, changing `px(8.0)` to `px(7.0)` would look like progress.
-const OFF_SCALE_SPACING_BASELINE: usize = 385;
+const OFF_SCALE_SPACING_BASELINE: usize = 390;
 
 /// `wash(..)`, `ink(..)` and `hairline(..)` calls with a literal alpha. Never raise it: use
-/// one of the named alphas of `seiton_ui::theme` for a new surface.
-const RAW_ALPHA_BASELINE: usize = 172;
+/// a `theme::wash_level` strength, or name the alpha in `seiton_ui::theme`.
+const RAW_ALPHA_BASELINE: usize = 163;
 
 const SPACING_METHODS: &[&str] = &[
     "gap", "gap_x", "gap_y", "p", "px", "py", "pt", "pb", "pl", "pr", "m", "mx", "my", "mt", "mb",
@@ -52,7 +52,31 @@ fn leading_number(s: &str) -> Option<f32> {
     s[..end].parse().ok()
 }
 
-/// Raw spacing literals in `text`: (equal to a spacing token, off the scale).
+/// The part of a source file the ratchets count: its code without `//` comments, up to its
+/// `#[cfg(test)]` module (theme tests call `ink(0.06)` on purpose). `lines` also drops the
+/// `\r` of Windows line endings.
+fn code(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let line = line.trim_start();
+        if line == "#[cfg(test)]"
+            && lines
+                .peek()
+                .is_some_and(|next| next.trim_start().starts_with("mod "))
+        {
+            break;
+        }
+        if !line.starts_with("//") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Raw spacing literals in `text`: (equal to a spacing token, off the scale). A negative
+/// margin counts by its size, so `.mt(px(-7.0))` is off the scale too.
 fn raw_spacing(text: &str) -> (usize, usize) {
     let tokens = [
         layout::SPACE_2XS,
@@ -68,7 +92,8 @@ fn raw_spacing(text: &str) -> (usize, usize) {
     for m in SPACING_METHODS {
         let pat = format!(".{m}(px(");
         for (at, _) in text.match_indices(&pat) {
-            match leading_number(&text[at + pat.len()..]) {
+            let arg = &text[at + pat.len()..];
+            match leading_number(arg.strip_prefix('-').unwrap_or(arg)) {
                 Some(n) if tokens.contains(&n) => on += 1,
                 Some(n) if n != 0.0 => off += 1,
                 _ => {}
@@ -114,7 +139,7 @@ fn ratchet(what: &str, count: usize, baseline: usize, name: &str, instead: &str)
 fn raw_spacing_only_shrinks() {
     let (on, off) = sources()
         .iter()
-        .map(|p| raw_spacing(&std::fs::read_to_string(p).unwrap()))
+        .map(|p| raw_spacing(&code(&std::fs::read_to_string(p).unwrap())))
         .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
     ratchet(
         "raw px spacing literals match a layout::SPACE_* token",
@@ -136,14 +161,14 @@ fn raw_spacing_only_shrinks() {
 fn raw_alphas_only_shrink() {
     let count: usize = sources()
         .iter()
-        .map(|p| raw_alphas(&std::fs::read_to_string(p).unwrap()))
+        .map(|p| raw_alphas(&code(&std::fs::read_to_string(p).unwrap())))
         .sum();
     ratchet(
         "wash/ink/hairline calls take a literal alpha",
         count,
         RAW_ALPHA_BASELINE,
         "RAW_ALPHA_BASELINE",
-        "use a named alpha of seiton_ui::theme instead",
+        "use a seiton_ui::theme::wash_level strength, or name the alpha in seiton_ui::theme",
     );
 }
 
@@ -180,6 +205,27 @@ fn spacing_scan_splits_token_and_off_scale_values() {
     // Moving off the scale does not look like progress (#262).
     assert_eq!(raw_spacing("div().gap(px(8.0))"), (1, 0));
     assert_eq!(raw_spacing("div().gap(px(7.0))"), (0, 1));
+    // Negative margins count by their size; named ones stay out.
+    assert_eq!(
+        raw_spacing("div().mt(px(-4.0)).ml(px(-9.0)).mb(px(-ROW_OVERLAP))"),
+        (1, 1)
+    );
+}
+
+#[test]
+fn scans_skip_comments_and_the_test_module() {
+    let src = "//! Alphas like `ink(0.06)`\r\n\
+               div().bg(wash(0.05))\r\n\
+               \x20   /// rests on `wash(0.0)`, `.p(px(8.0))`\r\n\
+               \x20   .p(px(8.0))\r\n\
+               #[cfg(test)]\r\n\
+               mod tests {\r\n\
+               \x20   fn t() { ink(0.06); div().p(px(7.0)); }\r\n\
+               }\r\n";
+    let kept = code(src);
+    assert!(!kept.contains('\r'));
+    assert_eq!(raw_alphas(&kept), 1);
+    assert_eq!(raw_spacing(&kept), (1, 0));
 }
 
 #[test]

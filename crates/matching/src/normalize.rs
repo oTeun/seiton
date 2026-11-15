@@ -6,7 +6,6 @@
 use crate::comparison::{extract_season_number, ordinal_word_to_num};
 use crate::text::{atoi, go_lower, go_regex};
 use regex::Regex;
-use std::collections::HashSet;
 use std::sync::LazyLock;
 
 macro_rules! re {
@@ -357,10 +356,10 @@ fn is_year_token(t: &str) -> bool {
 
 /// Share of `a`'s tokens found in `b`, with noise words weighted 0.3 and years 0.5.
 ///
-/// This and the two functions below take the other side as a set built once per title: the
-/// matcher compares each title against many (#260). Tokens are those of a
-/// [`NormalizedTitle`], so already lowercase.
-pub fn weighted_token_match_ratio(a: &[String], b: &HashSet<String>) -> f64 {
+/// This and the two functions below take tokens prepared once per title (#260) and allocate
+/// nothing: titles have a handful of tokens, so a scan beats building a set per pair. Tokens
+/// are those of a [`NormalizedTitle`], so already lowercase.
+pub fn weighted_token_match_ratio(a: &[String], b: &[String]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -382,7 +381,7 @@ pub fn weighted_token_match_ratio(a: &[String], b: &HashSet<String>) -> f64 {
 }
 
 /// Every token of `subset` appears in `superset`.
-pub fn contains_all_tokens(subset: &[String], superset: &HashSet<String>) -> bool {
+pub fn contains_all_tokens(subset: &[String], superset: &[String]) -> bool {
     if subset.is_empty() {
         return true;
     }
@@ -393,7 +392,7 @@ pub fn contains_all_tokens(subset: &[String], superset: &HashSet<String>) -> boo
 }
 
 /// Some token of `a` that is neither a noise word nor a year appears in `b`.
-pub fn has_strong_match(a: &[String], b: &HashSet<String>) -> bool {
+pub fn has_strong_match(a: &[String], b: &[String]) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }

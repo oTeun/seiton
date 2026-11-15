@@ -243,7 +243,15 @@ pub struct ProxySettings {
     pub host: String,
     pub port: u16,
     pub username: String,
+    /// Kept in the OS keyring, never in settings.json (#249). The app fills it in from the
+    /// keyring after loading.
+    #[serde(skip)]
     pub password: String,
+    /// A password that a version before #249 wrote to settings.json. The app moves it to the
+    /// keyring at startup and then clears it; while that fails (no keyring) it is written
+    /// back, so the password is not lost.
+    #[serde(rename = "password", skip_serializing_if = "String::is_empty")]
+    pub legacy_password: String,
 }
 
 impl ProxySettings {

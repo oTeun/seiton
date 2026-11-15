@@ -112,10 +112,16 @@ fn main() {
         }
     };
     startup_mark("instance claimed");
-    let settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
+    let mut settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
         tracing::warn!("settings.json unreadable, using defaults: {e}");
         seiton_store::Settings::default()
     });
+    // #249: the proxy password lives in the keyring; one left in settings.json moves there.
+    if services::restore_proxy_password(&mut settings.proxy)
+        && let Err(e) = settings.save(&dirs.settings_path())
+    {
+        tracing::warn!("could not rewrite settings.json without the proxy password: {e}");
+    }
     let mut session = seiton_store::Session::load(&dirs.session_path()).unwrap_or_default();
     // #191: a crash log newer than the last one announced means the last run crashed.
     let crashed = crash::unseen(dirs.root(), session.crash_seen);

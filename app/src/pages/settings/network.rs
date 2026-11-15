@@ -143,7 +143,7 @@ impl MoreForm {
             cx,
             &f.proxy_pass,
             validate::raw,
-            |this, v, _, cx| this.update_proxy(cx, |p| p.password = v),
+            |this, v, _, cx| this.store_proxy_password(v, cx),
         );
         f
     }
@@ -289,6 +289,28 @@ impl Shell {
             self.state.update(cx, |s, _| {
                 s.flash("Proxy saved; it applies after restarting Seiton.", false)
             });
+        }
+    }
+
+    /// The proxy password goes to the OS keyring, not to settings.json (#249). The settings
+    /// in memory keep it, for the field and for logging in again during this run.
+    fn store_proxy_password(&mut self, password: String, cx: &mut Context<Self>) {
+        if self.state.read(cx).settings.proxy.password == password {
+            return;
+        }
+        match seiton_platform::secrets::save_secret(crate::services::PROXY_SECRET, &password) {
+            // Stored: a copy an older version left in settings.json can go.
+            Ok(()) => self.update_proxy(cx, |p| {
+                p.password = password;
+                p.legacy_password.clear();
+            }),
+            Err(e) => self.state.update(cx, |s, cx| {
+                s.flash(
+                    format!("Could not store the proxy password in the keyring: {e}"),
+                    true,
+                );
+                cx.notify();
+            }),
         }
     }
 

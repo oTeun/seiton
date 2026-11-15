@@ -877,11 +877,14 @@ async fn feed_downloads_go_to_the_library() {
 }
 
 /// A scripted qBittorrent Web UI (#256). `up`: it answers at all; `files_after`: how many file
-/// list requests come back empty first (metadata still loading).
+/// list requests come back empty first (metadata still loading); `on_request`: runs once while
+/// the next request is being answered (a click during the request).
 #[derive(Default)]
 struct FakeQbit {
     up: std::sync::atomic::AtomicBool,
     files_after: std::sync::atomic::AtomicUsize,
+    #[allow(clippy::type_complexity)]
+    on_request: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn qbit_service(
@@ -898,6 +901,10 @@ fn qbit_service(
     qbit.up.store(true, SeqCst);
     let q = qbit.clone();
     let local = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        let hook = q.on_request.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         if !q.up.load(SeqCst) {
             return None;
         }
@@ -1381,6 +1388,35 @@ async fn manual_queue_holds_downloads_until_started() {
     );
 }
 
+/// #285: "Hold" pressed while the queue asks the client for that job wins: the job is not
+/// sent, and a closed client does not put it back in the queue either.
+#[tokio::test(start_paused = true)]
+async fn hold_while_the_client_is_asked_stays_held() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit, local, _launcher) = qbit_service(dir.path());
+    let mut s = svc.settings();
+    s.download.start_client = false;
+    svc.set_settings(s);
+    let state = |id: i64| svc.inner.db.download(id).unwrap().unwrap().state;
+    for up in [true, false] {
+        qbit.up.store(up, SeqCst);
+        queue_plain_magnet(&svc, if up { 1 } else { 2 });
+        let id = svc.downloads().last().unwrap().id;
+        let hold = svc.clone();
+        *qbit.on_request.lock().unwrap() = Some(Box::new(move || hold.hold_download(id)));
+        svc.process_downloads().await;
+        assert_eq!(state(id), DownloadState::Held, "client up: {up}");
+    }
+    assert!(
+        !local
+            .requests()
+            .iter()
+            .any(|r| r.url.contains("/torrents/add")),
+        "nothing was sent"
+    );
+}
+
 /// #285: with the queue starting on a button, automatic downloads are held too, and the
 /// notification and the check summary say they were added to the queue.
 #[tokio::test(start_paused = true)]
@@ -1535,5 +1571,9 @@ async fn two_starting_clients_keep_their_own_wait() {
 
     // One client answering ends its own wait only.
     svc.client_answered(ClientKind::QBittorrent);
-    assert!(svc.state().client_down.contains_key(&ClientKind::Transmission));
+    assert!(
+        svc.state()
+            .client_down
+            .contains_key(&ClientKind::Transmission)
+    );
 }

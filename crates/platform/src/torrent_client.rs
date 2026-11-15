@@ -56,8 +56,9 @@ pub fn find(client: TorrentClient) -> Option<PathBuf> {
         Vec::new()
     };
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = dirs.into_iter().chain(std::env::split_paths(&path));
-    search(dirs, names, Path::is_file)
+    // A relative `PATH` entry would depend on the working directory: never start that.
+    let on_path = std::env::split_paths(&path).filter(|d| d.is_absolute());
+    search(dirs.into_iter().chain(on_path), names, Path::is_file)
 }
 
 /// `<Program Files>\<client>` and the x86 one (Windows installers), skipping unset values.
@@ -90,20 +91,49 @@ pub fn search(
         .find(|p| is_file(p))
 }
 
-/// The path in an App Paths default value: trimmed, without surrounding quotes or NULs.
+/// The path in an App Paths default value: trimmed, without NULs, and for a quoted path only
+/// what is inside the quotes (some installers write `"C:\...\app.exe" --arguments`).
 pub fn registry_path(raw: &str) -> Option<PathBuf> {
     let s = raw.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-    let s = s.strip_prefix('"').unwrap_or(s);
-    let s = s.strip_suffix('"').unwrap_or(s).trim();
+    let s = match s.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default(),
+        None => s,
+    }
+    .trim();
     (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// `%NAME%` replaced by the environment variable `var` returns, as Windows expands a
+/// `REG_EXPAND_SZ` value (`%ProgramFiles%\qBittorrent\qbittorrent.exe`). Unknown names and a
+/// lone `%` stay as written.
+pub fn expand_env(s: &str, var: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        match Some(name).filter(|n| !n.is_empty()).and_then(&var) {
+            Some(value) => out.push_str(&value),
+            None => out.push_str(&rest[start..start + end + 2]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(windows)]
 mod imp {
     use std::path::PathBuf;
+    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_SZ, RegCloseKey,
-        RegOpenKeyExW, RegQueryValueExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_EXPAND_SZ, REG_SZ,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -130,27 +160,44 @@ mod imp {
             return None;
         }
         let mut buf = vec![0u16; 1024];
-        let mut len = (buf.len() * 2) as u32;
+        let mut len = 0u32;
         let mut kind = 0u32;
-        // SAFETY: `hkey` is open; a null name reads the default value into `buf`, whose size
-        // in bytes is `len`. The key is closed right after.
-        let rc = unsafe {
-            let rc = RegQueryValueExW(
-                hkey,
-                std::ptr::null(),
-                std::ptr::null(),
-                &mut kind,
-                buf.as_mut_ptr().cast(),
-                &mut len,
-            );
-            RegCloseKey(hkey);
-            rc
-        };
-        if rc != 0 || kind != REG_SZ {
+        let mut rc = ERROR_MORE_DATA;
+        // A longer value says its size: ask once more with room for it.
+        for _ in 0..2 {
+            if rc != ERROR_MORE_DATA {
+                break;
+            }
+            if (len as usize) > buf.len() * 2 {
+                buf = vec![0u16; (len as usize).div_ceil(2)];
+            }
+            len = (buf.len() * 2) as u32;
+            // SAFETY: `hkey` is open; a null name reads the default value into `buf`, whose
+            // size in bytes is `len`.
+            rc = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut kind,
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+        }
+        // SAFETY: opened above, closed once on every path.
+        unsafe { RegCloseKey(hkey) };
+        if rc != 0 || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
             return None;
         }
+        // The value need not end in a NUL: stop at the first one or at its size.
         let n = (len as usize / 2).min(buf.len());
-        super::registry_path(&String::from_utf16_lossy(&buf[..n]))
+        let n = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
+        let mut value = String::from_utf16_lossy(&buf[..n]);
+        if kind == REG_EXPAND_SZ {
+            value = super::expand_env(&value, |name| std::env::var(name).ok());
+        }
+        super::registry_path(&value)
     }
 }
 
@@ -206,5 +253,26 @@ mod tests {
         assert_eq!(registry_path(&format!(" {p}\0\0")), Some(PathBuf::from(p)));
         assert_eq!(registry_path("\0"), None);
         assert_eq!(registry_path("\"\""), None);
+        // A quoted path with arguments after it: only the path.
+        assert_eq!(
+            registry_path(&format!("\"{p}\" --profile=x\0")),
+            Some(PathBuf::from(p))
+        );
+    }
+
+    #[test]
+    fn expandable_registry_values_use_the_environment() {
+        let var = |n: &str| (n == "ProgramFiles").then(|| "C:\\Program Files".to_string());
+        assert_eq!(
+            expand_env("%ProgramFiles%\\qBittorrent\\qbittorrent.exe", var),
+            "C:\\Program Files\\qBittorrent\\qbittorrent.exe"
+        );
+        // Unknown names, an empty name and a lone % stay as written.
+        assert_eq!(expand_env("%Nope%\\a%b", var), "%Nope%\\a%b");
+        assert_eq!(
+            expand_env("100%% %ProgramFiles%", var),
+            "100%% C:\\Program Files"
+        );
+        assert_eq!(expand_env("plain", var), "plain");
     }
 }

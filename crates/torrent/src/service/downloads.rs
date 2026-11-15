@@ -173,7 +173,19 @@ impl TorrentService {
                 self.poll_files(&job).await
             } else {
                 // The client first (#285): while it is closed nothing is fetched or counted.
-                match self.client_ready(job.client).await {
+                let ready = self.client_ready(job.client).await;
+                // Held, cancelled or removed while the client was asked: leave it as it is.
+                if self
+                    .inner
+                    .db
+                    .download(job.id)
+                    .ok()
+                    .flatten()
+                    .is_none_or(|d| d.state != DownloadState::Queued)
+                {
+                    continue;
+                }
+                match ready {
                     Ok(None) => {
                         job.state = DownloadState::Fetching;
                         self.report(self.inner.db.update_download(&job, now));
@@ -549,10 +561,8 @@ impl TorrentService {
         let configured = {
             let st = self.state();
             match kind {
-                ClientKind::QBittorrent => st.settings.clients.qbittorrent.path.trim().to_string(),
-                ClientKind::Transmission => {
-                    st.settings.clients.transmission.path.trim().to_string()
-                }
+                ClientKind::QBittorrent => executable_path(&st.settings.clients.qbittorrent.path),
+                ClientKind::Transmission => executable_path(&st.settings.clients.transmission.path),
                 ClientKind::External => return None,
             }
         };
@@ -830,5 +840,31 @@ fn client_job_error(e: ClientError) -> JobError {
         ClientError::Unreachable(m) | ClientError::Other(m) => JobError::Transient(m),
         ClientError::Auth => JobError::Permanent("invalid username or password".into()),
         ClientError::Rejected(m) => JobError::Permanent(m),
+    }
+}
+
+/// The executable path typed in Settings > Torrents > Clients, as one program path: trimmed
+/// and without the quotes Windows' "Copy as path" puts around it (#285). It is spawned as is,
+/// never through a shell.
+fn executable_path(typed: &str) -> String {
+    let s = typed.trim();
+    s.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(s)
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::executable_path;
+
+    #[test]
+    fn typed_executable_paths_lose_quotes() {
+        let p = r"C:\Program Files\qBittorrent\qbittorrent.exe";
+        assert_eq!(executable_path(&format!(" \"{p}\" ")), p);
+        assert_eq!(executable_path(p), p);
+        assert_eq!(executable_path("  "), "");
+        assert_eq!(executable_path("\"\""), "");
     }
 }

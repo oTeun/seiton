@@ -48,6 +48,12 @@ impl TorrentService {
     }
 
     pub(super) fn examine_data(&self, data: &FeedData) -> ExaminedFeed {
+        self.examine_with_lookup(data).0
+    }
+
+    /// [`Self::examine_data`], with the anime views it was examined against. A feed check hands
+    /// them on to the automatic downloads, so the store is read once per check (#255).
+    pub(super) fn examine_with_lookup(&self, data: &FeedData) -> (ExaminedFeed, SnapshotLookup) {
         let snap = self.store_snapshot();
         let (lang, library, user, s) = {
             let st = self.state();
@@ -75,7 +81,7 @@ impl TorrentService {
         self.note_released_episodes(&items, &lookup);
         let marks = self.state().marks.clone();
         apply_marks(&mut items, &marks);
-        ExaminedFeed {
+        let feed = ExaminedFeed {
             source_id: data.source_id.clone(),
             query: data.query.clone(),
             channel_title: data.channel_title.clone(),
@@ -83,7 +89,8 @@ impl TorrentService {
             from_cache: data.from_cache,
             error: data.error.clone(),
             items,
-        }
+        };
+        (feed, lookup)
     }
 
     pub(super) fn show(&self, feed: ExaminedFeed) {
@@ -248,14 +255,14 @@ impl TorrentService {
                 let (found, searches) = self.group_search_items(&source, &data.items).await;
                 data.items.extend(found);
                 self.state().latest = Some(data.clone());
-                let feed = self.examine_data(&data);
+                let (feed, lookup) = self.examine_with_lookup(&data);
                 let success = feed.marked().next().is_some();
                 let message = if success {
                     "There are new torrents available!"
                 } else {
                     "No new torrents found."
                 };
-                self.after_check(&feed, manual, searches).await;
+                self.after_check(&feed, &lookup, manual, searches).await;
                 if showing_search {
                     self.emit(TorrentEvent::NewResultsAvailable);
                 } else {

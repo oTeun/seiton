@@ -4,7 +4,9 @@ use super::{TorrentEvent, TorrentService};
 use crate::download::{DownloadOrigin, DownloadRequest, download_path, sort_for_download};
 use crate::examine::{ExamineContext, apply_marks, refilter};
 use crate::filter::{self, Filter};
-use crate::model::{AnimeLookup, AnimeView, ArchiveSet, ExaminedFeed, MediaId, TorrentItem};
+use crate::model::{
+    AnimeLookup, AnimeView, ArchiveSet, ExaminedFeed, MediaId, SnapshotLookup, TorrentItem,
+};
 use crate::repo::ArchiveEntry;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -181,8 +183,17 @@ impl TorrentService {
         items: &[&crate::model::ExaminedItem],
         origin: DownloadOrigin,
     ) {
+        self.enqueue_examined_with(items, origin, &self.anime_lookup());
+    }
+
+    /// [`Self::enqueue_examined`] against anime views the caller already has (#255).
+    pub(super) fn enqueue_examined_with(
+        &self,
+        items: &[&crate::model::ExaminedItem],
+        origin: DownloadOrigin,
+        lookup: &SnapshotLookup,
+    ) {
         let s = self.settings_snapshot();
-        let lookup = self.anime_lookup();
         let now = self.now();
         let mut n = 0;
         for it in items {

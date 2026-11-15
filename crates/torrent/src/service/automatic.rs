@@ -9,7 +9,7 @@ use crate::automatic::{
 };
 use crate::download::{DownloadOrigin, DownloadState, sort_for_download};
 use crate::filter::EvalCtx;
-use crate::model::{ExaminedFeed, ExaminedItem, FeedSource, MediaId, TorrentItem};
+use crate::model::{ExaminedFeed, ExaminedItem, FeedSource, MediaId, SnapshotLookup, TorrentItem};
 use crate::notify;
 use crate::search::search_url;
 use std::collections::HashSet;
@@ -127,17 +127,23 @@ impl TorrentService {
 
     /// After every successful latest check (8.11.1): with automatic downloads on, download what
     /// the filters selected; with them off, notify on automatic checks as before (18.1). Writes
-    /// only after the last await, so a preempted check leaves nothing half-done (2.3).
-    pub(super) async fn after_check(&self, feed: &ExaminedFeed, manual: bool, searches: usize) {
+    /// only after the last await, so a preempted check leaves nothing half-done (2.3). `lookup`
+    /// is the one the feed was examined against (#255).
+    pub(super) async fn after_check(
+        &self,
+        feed: &ExaminedFeed,
+        lookup: &SnapshotLookup,
+        manual: bool,
+        searches: usize,
+    ) {
         let s = self.settings_snapshot();
-        let lookup = self.anime_lookup();
         let filters = self.filters();
         let now = self.now();
         if !s.automatic.enabled {
             if !manual && s.automatic.notify {
-                self.notify_new(feed, &lookup);
+                self.notify_new(feed, lookup);
             }
-            let summary = summarize(&feed.items, None, &[], &filters, &lookup, searches, now);
+            let summary = summarize(&feed.items, None, &[], &filters, lookup, searches, now);
             self.save_summary(summary);
             return;
         }
@@ -150,7 +156,7 @@ impl TorrentService {
         let downloading = self.active_download_ranges();
         let user = self.state().config.username.clone();
         let ctx = EvalCtx {
-            lookup: &lookup,
+            lookup,
             user: &user,
         };
         let rank = |it: &ExaminedItem| Rank::of(&filters, it, &ctx);
@@ -164,7 +170,7 @@ impl TorrentService {
             .collect();
         let p = plan(&PlanInput {
             feed: &feed.items,
-            lookup: &lookup,
+            lookup,
             rank: &rank,
             downloading: &downloading,
             client_hashes: &client_hashes,
@@ -172,16 +178,16 @@ impl TorrentService {
             wait_minutes: s.automatic.wait_minutes,
             now,
         });
-        let mut downloaded = self.execute_plan(&p);
-        let due_items = self.execute_due(&client_hashes, &downloading, now);
-        downloaded.extend(due_items.iter().map(|it| episode_title(it, &lookup)));
+        let mut downloaded = self.execute_plan(&p, lookup);
+        let due_items = self.execute_due(lookup, &client_hashes, &downloading, now);
+        downloaded.extend(due_items.iter().map(|it| episode_title(it, lookup)));
         let waiting = self.waiting();
         let mut summary = summarize(
             &feed.items,
             Some(&p),
             &waiting,
             &filters,
-            &lookup,
+            lookup,
             searches,
             now,
         );
@@ -198,7 +204,7 @@ impl TorrentService {
     }
 
     /// 18.1 "New torrents available" for selected items not notified before (D-14).
-    fn notify_new(&self, feed: &ExaminedFeed, lookup: &crate::model::SnapshotLookup) {
+    fn notify_new(&self, feed: &ExaminedFeed, lookup: &SnapshotLookup) {
         let keys: Vec<String> = feed.marked().map(|i| i.item.key.clone()).collect();
         if keys.is_empty() {
             return;
@@ -219,8 +225,7 @@ impl TorrentService {
 
     /// Store the waiting releases and enqueue the downloads (queue order 14.1). Returns the
     /// downloaded episodes as "Title · 19".
-    fn execute_plan(&self, p: &Plan) -> Vec<String> {
-        let lookup = self.anime_lookup();
+    fn execute_plan(&self, p: &Plan, lookup: &SnapshotLookup) -> Vec<String> {
         let mut items: Vec<&ExaminedItem> = Vec::new();
         for step in &p.steps {
             match step {
@@ -241,8 +246,8 @@ impl TorrentService {
             }
         }
         sort_for_download(&mut items, &self.settings_snapshot().download);
-        let titles = items.iter().map(|it| episode_title(it, &lookup)).collect();
-        self.enqueue_examined(&items, DownloadOrigin::FilterAuto);
+        let titles = items.iter().map(|it| episode_title(it, lookup)).collect();
+        self.enqueue_examined_with(&items, DownloadOrigin::FilterAuto, lookup);
         if !p.steps.is_empty() {
             self.emit(TorrentEvent::AutomaticChanged);
         }
@@ -252,15 +257,15 @@ impl TorrentService {
     /// Download or drop the waiting releases that are due. Returns the downloaded items.
     fn execute_due(
         &self,
+        lookup: &SnapshotLookup,
         client_hashes: &HashSet<String>,
         downloading: &[(MediaId, u32, u32)],
         now: i64,
     ) -> Vec<ExaminedItem> {
         let s = self.settings_snapshot();
-        let lookup = self.anime_lookup();
         let steps = due(
             &self.waiting(),
-            &lookup,
+            lookup,
             downloading,
             client_hashes,
             s.automatic.wait_minutes,
@@ -279,7 +284,7 @@ impl TorrentService {
             }
         }
         let refs: Vec<&ExaminedItem> = out.iter().collect();
-        self.enqueue_examined(&refs, DownloadOrigin::FilterAuto);
+        self.enqueue_examined_with(&refs, DownloadOrigin::FilterAuto, lookup);
         if !steps.is_empty() {
             self.emit(TorrentEvent::AutomaticChanged);
         }
@@ -291,11 +296,11 @@ impl TorrentService {
         let client_hashes = self.client_hashes().await;
         let downloading = self.active_download_ranges();
         let now = self.now();
-        let done = self.execute_due(&client_hashes, &downloading, now);
+        let lookup = self.anime_lookup();
+        let done = self.execute_due(&lookup, &client_hashes, &downloading, now);
         if done.is_empty() {
             return;
         }
-        let lookup = self.anime_lookup();
         let titles: Vec<String> = done.iter().map(|it| episode_title(it, &lookup)).collect();
         if let Some(mut summary) = self.last_check() {
             summary.waiting.retain(|(t, _)| !titles.contains(t));

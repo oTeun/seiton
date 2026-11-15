@@ -38,49 +38,47 @@ pub fn sync_config(settings: &Settings) -> SyncConfig {
 /// Keyring account of the proxy password (#249).
 pub const PROXY_SECRET: &str = "proxy";
 
-/// Where the proxy password comes from at startup (#249).
-#[derive(Debug, PartialEq, Eq)]
-pub enum ProxyPassword {
-    /// settings.json still has one, written by an older version: move it to the keyring.
-    Migrate,
-    /// Read it from the keyring.
-    Load,
-    /// No username, so no password is used: leave the keyring alone.
-    Unused,
-}
-
-pub fn proxy_password_source(p: &ProxySettings) -> ProxyPassword {
-    if !p.password.is_empty() {
-        ProxyPassword::Migrate
-    } else if p.username.is_empty() {
-        ProxyPassword::Unused
-    } else {
-        ProxyPassword::Load
-    }
-}
-
 /// Fill in the proxy password from the OS keyring after loading the settings, moving one
 /// that an older version left in settings.json (#249). Returns whether the settings file
 /// has to be saved again, which drops the password from it.
 pub fn restore_proxy_password(p: &mut ProxySettings) -> bool {
     use seiton_platform::secrets;
-    match proxy_password_source(p) {
-        ProxyPassword::Migrate => match secrets::save_secret(PROXY_SECRET, &p.password) {
-            Ok(()) => true,
+    restore_proxy_password_with(
+        p,
+        |pw| secrets::save_secret(PROXY_SECRET, pw),
+        || secrets::load_secret(PROXY_SECRET),
+    )
+}
+
+/// [`restore_proxy_password`] with the keyring passed in, for tests.
+fn restore_proxy_password_with<E: std::fmt::Display>(
+    p: &mut ProxySettings,
+    save: impl FnOnce(&str) -> Result<(), E>,
+    load: impl FnOnce() -> Result<Option<String>, E>,
+) -> bool {
+    if !p.legacy_password.is_empty() {
+        // settings.json still has one, written by an older version: move it to the keyring.
+        p.password = p.legacy_password.clone();
+        match save(&p.password) {
+            Ok(()) => {
+                p.legacy_password.clear();
+                true
+            }
             Err(e) => {
-                // Still used for this run. The file keeps it until the next save.
+                // Still used, and kept in the file until a later start can move it.
                 tracing::warn!("could not move the proxy password to the keyring: {e}");
                 false
             }
-        },
-        ProxyPassword::Load => {
-            match secrets::load_secret(PROXY_SECRET) {
-                Ok(pw) => p.password = pw.unwrap_or_default(),
-                Err(e) => tracing::warn!("could not read the proxy password: {e}"),
-            }
-            false
         }
-        ProxyPassword::Unused => false,
+    } else if p.username.is_empty() {
+        // No username, so no password is used: leave the keyring alone.
+        false
+    } else {
+        match load() {
+            Ok(pw) => p.password = pw.unwrap_or_default(),
+            Err(e) => tracing::warn!("could not read the proxy password: {e}"),
+        }
+        false
     }
 }
 
@@ -278,26 +276,53 @@ mod tests {
 
     // #249: where the proxy password comes from at startup.
     #[test]
-    fn proxy_password_source_follows_the_settings() {
-        use super::{ProxyPassword, proxy_password_source};
+    fn proxy_password_is_restored_from_the_keyring() {
+        use super::restore_proxy_password_with;
         use seiton_store::settings::ProxySettings;
-        let proxy = |username: &str, password: &str| ProxySettings {
+        use std::cell::RefCell;
+        let proxy = |username: &str, legacy: &str| ProxySettings {
             username: username.into(),
-            password: password.into(),
+            legacy_password: legacy.into(),
             ..Default::default()
         };
-        // An older settings.json still carries it: move it, whatever else is set.
+        let no_load = || -> Result<Option<String>, String> { panic!("keyring read") };
+        let no_save = |_: &str| -> Result<(), String> { panic!("keyring write") };
+
+        // An older settings.json still carries it: move it, then save the file without it.
+        let saved = RefCell::new(None);
+        let mut p = proxy("me", "hunter2");
+        let save = |pw: &str| -> Result<(), String> {
+            *saved.borrow_mut() = Some(pw.to_owned());
+            Ok(())
+        };
+        assert!(restore_proxy_password_with(&mut p, save, no_load));
+        assert_eq!(saved.borrow().as_deref(), Some("hunter2"));
         assert_eq!(
-            proxy_password_source(&proxy("me", "hunter2")),
-            ProxyPassword::Migrate
+            (p.password.as_str(), p.legacy_password.as_str()),
+            ("hunter2", "")
         );
-        assert_eq!(
-            proxy_password_source(&proxy("", "hunter2")),
-            ProxyPassword::Migrate
-        );
-        assert_eq!(proxy_password_source(&proxy("me", "")), ProxyPassword::Load);
+
+        // No keyring: it is used, and stays in the file so a later save does not lose it.
+        let mut p = proxy("me", "hunter2");
+        let fail = |_: &str| -> Result<(), String> { Err("no secret service".into()) };
+        assert!(!restore_proxy_password_with(&mut p, fail, no_load));
+        assert_eq!(p.password, "hunter2");
+        assert_eq!(p.legacy_password, "hunter2");
+
+        // Moved already: read from the keyring.
+        let mut p = proxy("me", "");
+        let load = || -> Result<Option<String>, String> { Ok(Some("hunter2".into())) };
+        assert!(!restore_proxy_password_with(&mut p, no_save, load));
+        assert_eq!(p.password, "hunter2");
+        // A keyring that cannot be read is not an error: no password this run.
+        let mut p = proxy("me", "");
+        let broken = || -> Result<Option<String>, String> { Err("locked".into()) };
+        assert!(!restore_proxy_password_with(&mut p, no_save, broken));
+        assert_eq!(p.password, "");
+
         // No username: the keyring is not asked at startup.
-        assert_eq!(proxy_password_source(&proxy("", "")), ProxyPassword::Unused);
+        let mut p = proxy("", "");
+        assert!(!restore_proxy_password_with(&mut p, no_save, no_load));
     }
 
     #[test]

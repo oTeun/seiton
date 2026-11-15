@@ -299,7 +299,11 @@ impl Shell {
             return;
         }
         match seiton_platform::secrets::save_secret(crate::services::PROXY_SECRET, &password) {
-            Ok(()) => self.update_proxy(cx, |p| p.password = password),
+            // Stored: a copy an older version left in settings.json can go.
+            Ok(()) => self.update_proxy(cx, |p| {
+                p.password = password;
+                p.legacy_password.clear();
+            }),
             Err(e) => self.state.update(cx, |s, cx| {
                 s.flash(
                     format!("Could not store the proxy password in the keyring: {e}"),

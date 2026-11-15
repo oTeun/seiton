@@ -599,7 +599,8 @@ fn settings_defaults_and_roundtrip() {
 }
 
 /// #249: the proxy password is a secret. It is never written to settings.json, but a file
-/// from an older version that has one is still read, so the app can move it to the keyring.
+/// from an older version that has one is still read, so the app can move it to the keyring,
+/// and kept until it has moved.
 #[test]
 fn proxy_password_is_not_written() {
     let dir = tempfile::tempdir().unwrap();
@@ -611,6 +612,7 @@ fn proxy_password_is_not_written() {
             port: 8080,
             username: "me".into(),
             password: "hunter2".into(),
+            legacy_password: String::new(),
         },
         ..Default::default()
     };
@@ -628,7 +630,27 @@ fn proxy_password_is_not_written() {
     let legacy = text.replace("\"username\"", "\"password\": \"hunter2\", \"username\"");
     assert_ne!(legacy, text);
     std::fs::write(&path, legacy).unwrap();
-    assert_eq!(Settings::load(&path).unwrap().proxy.password, "hunter2");
+    let mut loaded = Settings::load(&path).unwrap();
+    assert_eq!(loaded.proxy.legacy_password, "hunter2");
+    assert_eq!(loaded.proxy.password, "");
+    // Not moved yet (no keyring): a save keeps it.
+    loaded.proxy.password = "hunter2".into();
+    loaded.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).unwrap(), {
+        let mut back = loaded.clone();
+        back.proxy.password.clear();
+        back
+    });
+    // Moved: the next save drops it.
+    loaded.proxy.legacy_password.clear();
+    loaded.save(&path).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("password"));
+
+    // Files before #249 always had the field, mostly empty: nothing to move.
+    let empty = text.replace("\"username\"", "\"password\": \"\", \"username\"");
+    std::fs::write(&path, empty).unwrap();
+    let p = Settings::load(&path).unwrap().proxy;
+    assert_eq!((p.password.as_str(), p.legacy_password.as_str()), ("", ""));
 }
 
 #[test]

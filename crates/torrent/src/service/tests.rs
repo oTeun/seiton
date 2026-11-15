@@ -191,6 +191,12 @@ async fn automatic_downloads_selected_episodes() {
     s.download.client = ClientKind::External;
     s.automatic.enabled = true;
     svc.set_settings(s);
+    let found = dir.path().join("Anime").join("Frieren");
+    std::fs::create_dir_all(&found).unwrap();
+    svc.set_library(LibraryInfo {
+        folders: HashMap::from([(AnimeId(154587), found.clone())]),
+        ..Default::default()
+    });
     svc.startup();
     drain(&rx);
     // A manual check counts too: Check now next to the switch.
@@ -199,6 +205,8 @@ async fn automatic_downloads_selected_episodes() {
     assert_eq!(downloads.len(), 1);
     assert_eq!(downloads[0].origin, DownloadOrigin::FilterAuto);
     assert_eq!(downloads[0].episode, Some((12, 12)));
+    // The anime views the feed was examined against place the download (#255).
+    assert_eq!(downloads[0].destination.as_deref(), Some(found.as_path()));
     let summary = svc.last_check().unwrap();
     assert!(summary.automatic);
     assert_eq!(summary.downloaded, ["Sousou no Frieren · 12"]);
@@ -236,6 +244,12 @@ async fn automatic_downloads_wait_for_a_better_release() {
     s.automatic.enabled = true;
     s.automatic.wait_minutes = 30;
     svc.set_settings(s);
+    let found = dir.path().join("Anime").join("Frieren");
+    std::fs::create_dir_all(&found).unwrap();
+    svc.set_library(LibraryInfo {
+        folders: HashMap::from([(AnimeId(154587), found.clone())]),
+        ..Default::default()
+    });
     svc.startup();
     svc.check_feed(false).await;
     assert!(svc.downloads().is_empty());
@@ -252,7 +266,9 @@ async fn automatic_downloads_wait_for_a_better_release() {
     tokio::time::advance(Duration::from_secs(31 * 60)).await;
     drain(&rx);
     svc.run_due_waiting().await;
-    assert_eq!(svc.downloads().len(), 1);
+    let downloads = svc.downloads();
+    assert_eq!(downloads.len(), 1);
+    assert_eq!(downloads[0].destination.as_deref(), Some(found.as_path()));
     assert!(svc.waiting().is_empty());
     let summary = svc.last_check().unwrap();
     assert!(summary.waiting.is_empty());

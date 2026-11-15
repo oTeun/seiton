@@ -1394,11 +1394,16 @@ impl TorrentsPage {
                 )
             });
 
-        // Actions: the one link that leaves the drawer, and the primary download.
+        // Actions: the one link that leaves the drawer, and the primary download. #284: when
+        // the row does not fit it wraps button by button (buttons never shrink, see
+        // `base_button`); the spacer fills the first line and `justify_end` keeps the wrapped
+        // buttons (Download last) on the right edge. `gap` also spaces the wrapped lines.
         let actions = div()
             .mt(px(layout::SPACE_MD))
             .flex()
             .flex_row()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(px(layout::SPACE_SM))
             .child(

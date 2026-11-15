@@ -47,6 +47,9 @@ pub enum DownloadState {
     Queued,
     Fetching,
     Adding,
+    /// Added to the client; waiting for its file list to apply the file selection (14.8).
+    /// Checked again on later passes of the service loop instead of blocking it (#256).
+    AwaitingFiles,
     HandedOff,
     Failed,
     Cancelled,
@@ -58,6 +61,7 @@ impl DownloadState {
             DownloadState::Queued => "queued",
             DownloadState::Fetching => "fetching",
             DownloadState::Adding => "adding",
+            DownloadState::AwaitingFiles => "awaiting_files",
             DownloadState::HandedOff => "handed_off",
             DownloadState::Failed => "failed",
             DownloadState::Cancelled => "cancelled",
@@ -67,6 +71,7 @@ impl DownloadState {
         match s {
             "fetching" => DownloadState::Fetching,
             "adding" => DownloadState::Adding,
+            "awaiting_files" => DownloadState::AwaitingFiles,
             "handed_off" => DownloadState::HandedOff,
             "failed" => DownloadState::Failed,
             "cancelled" => DownloadState::Cancelled,
@@ -76,7 +81,10 @@ impl DownloadState {
     pub fn is_active(self) -> bool {
         matches!(
             self,
-            DownloadState::Queued | DownloadState::Fetching | DownloadState::Adding
+            DownloadState::Queued
+                | DownloadState::Fetching
+                | DownloadState::Adding
+                | DownloadState::AwaitingFiles
         )
     }
 }

@@ -129,7 +129,8 @@ impl TorrentDb {
                 Ok(())
             })?;
         }
-        // Jobs killed in flight restart from the queue (14.7).
+        // Jobs killed in flight restart from the queue (14.7). One that waits for its file list
+        // is already in the client and keeps waiting (#256).
         self.store.write(|tx| {
             tx.execute(
                 "UPDATE torrent_download SET state = 'queued' WHERE state IN ('fetching','adding')",
@@ -596,7 +597,8 @@ impl TorrentDb {
         self.store.write(|tx| {
             let dup: Option<i64> = tx
                 .query_row(
-                    "SELECT id FROM torrent_download WHERE state IN ('queued','fetching','adding')
+                    "SELECT id FROM torrent_download
+                     WHERE state IN ('queued','fetching','adding','awaiting_files')
                      AND ((info_hash IS NOT NULL AND info_hash = ?1) OR link = ?2) LIMIT 1",
                     params![d.info_hash, d.link],
                     |r| r.get(0),
@@ -633,12 +635,12 @@ impl TorrentDb {
         })
     }
 
-    /// Next job due at `now` (FIFO).
+    /// Next job due at `now` (FIFO): a queued one, or one waiting for its file list (#256).
     pub fn next_download(&self, now: i64) -> Result<Option<DownloadRequest>> {
         self.store.read(|c| {
             Ok(c.query_row(
                 &format!(
-                    "SELECT {} FROM torrent_download WHERE state = 'queued'
+                    "SELECT {} FROM torrent_download WHERE state IN ('queued','awaiting_files')
                      AND (next_attempt_at IS NULL OR next_attempt_at <= ?1) ORDER BY id LIMIT 1",
                     Self::DL_COLS
                 ),
@@ -649,11 +651,13 @@ impl TorrentDb {
         })
     }
 
-    /// Earliest `next_attempt_at` of queued jobs (`now` for jobs without one).
+    /// Earliest `next_attempt_at` of the jobs [`Self::next_download`] returns (`now` for jobs
+    /// without one).
     pub fn next_download_due(&self) -> Result<Option<i64>> {
         self.store.read(|c| {
             Ok(c.query_row(
-                "SELECT MIN(COALESCE(next_attempt_at, 0)) FROM torrent_download WHERE state = 'queued'",
+                "SELECT MIN(COALESCE(next_attempt_at, 0)) FROM torrent_download
+                 WHERE state IN ('queued','awaiting_files')",
                 [],
                 |r| r.get(0),
             )?)

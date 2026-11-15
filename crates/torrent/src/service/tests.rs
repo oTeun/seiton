@@ -875,3 +875,342 @@ async fn feed_downloads_go_to_the_library() {
         "the Find torrents drawer suggests the same"
     );
 }
+
+/// A scripted qBittorrent Web UI (#256). `up`: it answers at all; `files_after`: how many file
+/// list requests come back empty first (metadata still loading).
+#[derive(Default)]
+struct FakeQbit {
+    up: std::sync::atomic::AtomicBool,
+    files_after: std::sync::atomic::AtomicUsize,
+}
+
+fn qbit_service(
+    dir: &std::path::Path,
+) -> (
+    TorrentService,
+    async_channel::Receiver<TorrentEvent>,
+    Arc<FakeQbit>,
+    Arc<FakeHttp>,
+    Arc<FakeLauncher>,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let qbit = Arc::new(FakeQbit::default());
+    qbit.up.store(true, SeqCst);
+    let q = qbit.clone();
+    let local = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if !q.up.load(SeqCst) {
+            return None;
+        }
+        let body = if req.url.contains("/app/version") {
+            "v5.0.0"
+        } else if req.url.contains("/torrents/files") {
+            let left = q.files_after.load(SeqCst);
+            if left > 0 {
+                q.files_after.store(left - 1, SeqCst);
+                "[]"
+            } else {
+                r#"[{"index":0,"name":"A/01.mkv","size":1},{"index":1,"name":"A/02.mkv","size":1}]"#
+            }
+        } else {
+            "Ok."
+        };
+        Some(resp(200, &[], body))
+    })));
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, rx) = TorrentService::new(
+        store(),
+        http(),
+        local.clone(),
+        launcher.clone(),
+        Arc::new(TokioClock::new(1_711_800_000)),
+        ServiceConfig {
+            data_dir: dir.to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut s = svc.settings();
+    s.download.client = ClientKind::QBittorrent;
+    svc.set_settings(s);
+    drain(&rx);
+    (svc, rx, qbit, local, launcher)
+}
+
+/// One magnet download with a file selection ("deselect file 1").
+fn queue_magnet(svc: &TorrentService, dir: &std::path::Path) {
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    let t = crate::search::ProviderTorrent {
+        item: TorrentItem {
+            title: "[Group] A - 01-02".into(),
+            link: format!("magnet:?xt=urn:btih:{hash}"),
+            magnet: Some(format!("magnet:?xt=urn:btih:{hash}")),
+            info_hash: Some(hash.into()),
+            source_id: "nyaa".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    svc.download_results(
+        &[t],
+        None,
+        Some(dir.join("dl")),
+        Some(crate::download::FileSelection::Deselect(vec![1])),
+        false,
+    );
+}
+
+fn paths(local: &FakeHttp, from: usize) -> Vec<String> {
+    local.requests()[from..]
+        .iter()
+        .map(|r| {
+            let path = r.url.split("/api/v2").nth(1).unwrap_or_default();
+            path.split('?').next().unwrap_or_default().to_string()
+        })
+        .collect()
+}
+
+/// #256: a magnet whose metadata is still loading does not hold the service loop. The job
+/// waits in `AwaitingFiles` and is looked at once per pass.
+#[tokio::test(start_paused = true)]
+async fn file_selection_waits_across_passes() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx, qbit, local, _launcher) = qbit_service(dir.path());
+    qbit.files_after.store(2, SeqCst);
+    queue_magnet(&svc, dir.path());
+    drain(&rx);
+
+    let before = tokio::time::Instant::now();
+    svc.process_downloads().await;
+    assert_eq!(before.elapsed(), Duration::ZERO, "the pass does not sleep");
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::AwaitingFiles, "{:?}", d.last_error);
+    assert_eq!(d.attempts, 0);
+    assert_eq!(
+        paths(&local, 0),
+        [
+            "/auth/login",
+            "/app/version",
+            "/torrents/add",
+            "/torrents/files"
+        ]
+    );
+    // The loop comes back in a second, and anything else can run before that.
+    assert_eq!(svc.next_wake(), Some(svc.now() + 1));
+    // A second request for the same torrent is still a duplicate.
+    queue_magnet(&svc, dir.path());
+    assert_eq!(svc.downloads().len(), 1);
+    drain(&rx);
+
+    // Still no files: one more look, nothing for the list to redraw.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].state, DownloadState::AwaitingFiles);
+    assert_eq!(paths(&local, 4), ["/torrents/files"]);
+    assert!(drain(&rx).is_empty());
+
+    // The files are there: pause, deselect, resume, done.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::HandedOff, "{:?}", d.last_error);
+    assert_eq!(
+        paths(&local, 5),
+        [
+            "/torrents/files",
+            "/torrents/pause",
+            "/torrents/filePrio",
+            "/torrents/resume"
+        ]
+    );
+    let prio = &local.requests()[7];
+    assert!(
+        String::from_utf8_lossy(prio.body.as_ref().unwrap()).contains("id=1&priority=0"),
+        "{prio:?}"
+    );
+    assert!(
+        drain(&rx)
+            .iter()
+            .any(|e| matches!(e, TorrentEvent::DownloadFinished { ok: true, .. }))
+    );
+    // No download left to come back for.
+    assert_eq!(svc.inner.db.next_download_due().unwrap(), None);
+}
+
+/// #256: the wait for the file list still ends after two minutes, with the torrent removed
+/// from the client; a cancelled job is not looked at again.
+#[tokio::test(start_paused = true)]
+async fn file_selection_times_out_and_can_be_cancelled() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit, local, _launcher) = qbit_service(dir.path());
+    qbit.files_after.store(usize::MAX, SeqCst);
+    queue_magnet(&svc, dir.path());
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].state, DownloadState::AwaitingFiles);
+
+    tokio::time::advance(Duration::from_secs(119)).await;
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].state, DownloadState::AwaitingFiles);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let seen = local.requests().len();
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::Failed);
+    assert_eq!(
+        d.last_error.as_deref(),
+        Some("Unable to retrieve torrent files (timeout)")
+    );
+    assert_eq!(paths(&local, seen), ["/torrents/files", "/torrents/delete"]);
+
+    // Cancelling while it waits.
+    svc.remove_download(d.id);
+    queue_magnet(&svc, dir.path());
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::AwaitingFiles);
+    svc.cancel_download(d.id);
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let seen = local.requests().len();
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].state, DownloadState::Cancelled);
+    assert_eq!(local.requests().len(), seen);
+    // No download left to come back for.
+    assert_eq!(svc.inner.db.next_download_due().unwrap(), None);
+}
+
+/// #256: starting the client does not hold the loop for 30 s either. The job is asked again
+/// each second without counting attempts, and only fails when the client stays away.
+#[tokio::test(start_paused = true)]
+async fn client_start_is_awaited_across_passes() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx, qbit, _local, launcher) = qbit_service(dir.path());
+    let mut s = svc.settings();
+    s.clients.qbittorrent.path = "qbittorrent".into();
+    svc.set_settings(s);
+    qbit.up.store(false, SeqCst);
+    queue_magnet(&svc, dir.path());
+    drain(&rx);
+    let spawns = || launcher.calls.lock().unwrap().len();
+
+    let before = tokio::time::Instant::now();
+    svc.process_downloads().await;
+    assert_eq!(before.elapsed(), Duration::ZERO, "the pass does not sleep");
+    let d = svc.downloads().remove(0);
+    assert_eq!((d.state, d.attempts), (DownloadState::Queued, 0));
+    assert_eq!(d.last_error, None);
+    assert_eq!(spawns(), 1);
+    assert_eq!(svc.next_wake(), Some(svc.now() + 1));
+
+    // Still starting: asked again, not started again.
+    tokio::time::advance(Duration::from_secs(10)).await;
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].attempts, 0);
+    assert_eq!(spawns(), 1);
+
+    // It never comes up: one failed attempt and the offline notification.
+    tokio::time::advance(Duration::from_secs(20)).await;
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!((d.state, d.attempts), (DownloadState::Queued, 1));
+    assert!(d.last_error.is_some());
+    assert!(
+        drain(&rx)
+            .iter()
+            .any(|e| matches!(e, TorrentEvent::Notify(_)))
+    );
+
+    // The retry starts it again, and this time it answers.
+    svc.retry_download(d.id);
+    svc.process_downloads().await;
+    assert_eq!(spawns(), 2);
+    qbit.up.store(true, SeqCst);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::HandedOff, "{:?}", d.last_error);
+    assert_eq!(spawns(), 2);
+}
+
+/// #256: a job cancelled while it waited for its file list and retried later gets a new two
+/// minutes, not the deadline of the first wait.
+#[tokio::test(start_paused = true)]
+async fn retried_file_selection_waits_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit, _local, _launcher) = qbit_service(dir.path());
+    qbit.files_after.store(usize::MAX, SeqCst);
+    queue_magnet(&svc, dir.path());
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::AwaitingFiles);
+    svc.cancel_download(d.id);
+
+    tokio::time::advance(Duration::from_secs(300)).await;
+    svc.retry_download(d.id);
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::AwaitingFiles, "{:?}", d.last_error);
+}
+
+/// #256: jobs for two closed clients each start their client once and fail after 30 s; they
+/// do not start both clients again on every pass.
+#[tokio::test(start_paused = true)]
+async fn two_starting_clients_keep_their_own_wait() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx, qbit, _local, launcher) = qbit_service(dir.path());
+    let mut s = svc.settings();
+    s.clients.qbittorrent.path = "qbittorrent".into();
+    s.clients.transmission.path = "transmission".into();
+    svc.set_settings(s);
+    qbit.up.store(false, SeqCst);
+    queue_magnet(&svc, dir.path());
+    let mut s = svc.settings();
+    s.download.client = ClientKind::Transmission;
+    svc.set_settings(s);
+    let hash = "89abcdef0123456789abcdef0123456789abcdef";
+    let t = crate::search::ProviderTorrent {
+        item: TorrentItem {
+            title: "[Group] B - 01".into(),
+            link: format!("magnet:?xt=urn:btih:{hash}"),
+            magnet: Some(format!("magnet:?xt=urn:btih:{hash}")),
+            info_hash: Some(hash.into()),
+            source_id: "nyaa".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    svc.download_results(&[t], None, Some(dir.path().join("dl")), None, false);
+    drain(&rx);
+    let spawns = || launcher.calls.lock().unwrap().len();
+    let jobs = || {
+        svc.downloads()
+            .iter()
+            .map(|d| (d.client, d.state, d.attempts))
+            .collect::<Vec<_>>()
+    };
+
+    svc.process_downloads().await;
+    assert_eq!(spawns(), 2);
+    for _ in 0..29 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        svc.process_downloads().await;
+    }
+    assert_eq!(spawns(), 2, "each client is started once");
+    assert!(jobs().iter().all(|j| j.2 == 0), "{:?}", jobs());
+
+    // Both stay away: one failed attempt each.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    svc.process_downloads().await;
+    let mut j = jobs();
+    j.sort_by_key(|j| j.0 == ClientKind::Transmission);
+    assert_eq!(
+        j,
+        [
+            (ClientKind::QBittorrent, DownloadState::Queued, 1),
+            (ClientKind::Transmission, DownloadState::Queued, 1)
+        ]
+    );
+}

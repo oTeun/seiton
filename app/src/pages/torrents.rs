@@ -3015,6 +3015,10 @@ impl TorrentsPage {
             DownloadState::Queued => state_pill(theme, "Queued", None),
             DownloadState::Fetching => state_pill(theme, "Fetching", Some(theme.accent)),
             DownloadState::Adding => state_pill(theme, "Adding", Some(theme.accent)),
+            // #256: in the client, which is still fetching the file list for the selection.
+            DownloadState::AwaitingFiles => {
+                state_pill(theme, "Selecting files", Some(theme.accent))
+            }
         };
         let mut details = vec![format!(
             "{} · {}",
@@ -3024,7 +3028,8 @@ impl TorrentsPage {
         if d.attempts > 0 {
             details.push(format!("{} attempts", d.attempts));
         }
-        if let Some(at) = d.next_attempt_at.filter(|at| *at > now && !waiting) {
+        let retrying = d.state == DownloadState::Queued && !waiting;
+        if let Some(at) = d.next_attempt_at.filter(|at| *at > now && retrying) {
             details.push(format!("retry in {}", countdown(at - now)));
         }
         if let Some(dest) = d.destination.as_ref().filter(|_| !compact) {

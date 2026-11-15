@@ -2381,8 +2381,10 @@ impl TorrentsPage {
                 sort_rows(&mut group, col, desc);
             }
             let is_collapsed = collapsed[gi];
-            let group_keys: Vec<String> = group.iter().map(|r| r.key.clone()).collect();
-            let collapse_keys = group_keys.clone();
+            // One shared list per group (#252): the group checkbox, the collapse handler and
+            // every row's shift-click handler hold a reference, not a copy each.
+            let keys: Rc<[String]> = group.iter().map(|r| r.key.clone()).collect();
+            let (group_keys, collapse_keys) = (keys.clone(), keys.clone());
             let all_marked = group.iter().all(|r| r.state == ItemState::Selected);
             let group_check = checkbox(theme, all_marked)
                 .id(ElementId::from(SharedString::from(format!("tor-gc-{gi}"))))
@@ -2440,7 +2442,6 @@ impl TorrentsPage {
             if is_collapsed {
                 continue;
             }
-            let keys: Vec<String> = group.iter().map(|r| r.key.clone()).collect();
             visible.extend_from_slice(&keys);
             for r in group {
                 table =
@@ -2488,7 +2489,7 @@ impl TorrentsPage {
         &mut self,
         theme: &Theme,
         r: &FeedRow,
-        group_keys: &[String],
+        group_keys: &Rc<[String]>,
         columns: &[(Col, f32)],
         selected: Option<&str>,
         cx: &mut Context<Self>,
@@ -2512,7 +2513,7 @@ impl TorrentsPage {
             v.map(|n| SharedString::from(n.to_string()))
                 .unwrap_or_default()
         };
-        let group_keys = group_keys.to_vec();
+        let group_keys = group_keys.clone();
         let k_check = key.clone();
         let check = checkbox(theme, checked)
             .id(ElementId::from(SharedString::from(format!("tor-c-{key}"))))

@@ -5,7 +5,7 @@
 //! `scanner/media_container.go` and `scanner/matcher.go`).
 
 use crate::comparison::extract_season_number;
-use crate::dice::dice;
+use crate::dice::Bigrams;
 use crate::local_file::{FormatHint, LocalFile};
 use crate::media::MatchMedia;
 use crate::normalize::{
@@ -66,6 +66,10 @@ pub struct MediaContainer {
     /// of every file (#259). Filled on first use, so a container rebuilt to match a single file
     /// (Now Playing) only pays for the candidates that file reaches.
     season_part: Vec<OnceLock<SeasonPart>>,
+    /// What scoring needs from each title, parallel to `titles` (#260). Filled on first use
+    /// like `season_part`, so only media some file reaches as a candidate pay for (and hold)
+    /// their keys.
+    keys: Vec<OnceLock<Box<[TitleKey]>>>,
     by_id: HashMap<AnimeId, usize>,
     /// token -> indices of media having it in a title (insertion order).
     token_index: HashMap<String, Vec<usize>>,
@@ -128,7 +132,10 @@ impl MediaContainer {
                 }
             }
             c.by_id.insert(m.id, idx);
+            // Pushed together with `media` and `titles` (after the duplicate check above), so
+            // every per-media vector shares one index.
             c.season_part.push(OnceLock::new());
+            c.keys.push(OnceLock::new());
             c.titles.push(titles);
             c.media.push(m);
         }
@@ -138,6 +145,11 @@ impl MediaContainer {
     /// Season and part of the media at `idx`, worked out on first use.
     fn season_part(&self, idx: usize) -> SeasonPart {
         *self.season_part[idx].get_or_init(|| SeasonPart::of(&self.media[idx], &self.titles[idx]))
+    }
+
+    /// Scoring keys of the titles of the media at `idx`, worked out on first use.
+    fn keys(&self, idx: usize) -> &[TitleKey] {
+        self.keys[idx].get_or_init(|| self.titles[idx].iter().map(TitleKey::new).collect())
     }
 
     pub fn media(&self) -> &[MatchMedia] {
@@ -338,6 +350,8 @@ impl<'a> Matcher<'a> {
         // Deterministic tie-break: equal scores go to the media listed first in the container.
         candidates.sort_unstable();
 
+        let file_keys: Vec<TitleKey> = file_titles.iter().map(TitleKey::new).collect();
+
         // Excluded media are scored too (and dropped at the end) so the year verdict below does
         // not change when a retry excludes the media that agreed with the tag.
         let mut parts = Vec::with_capacity(candidates.len());
@@ -347,7 +361,10 @@ impl<'a> Matcher<'a> {
             if titles.is_empty() {
                 continue;
             }
-            let title_score = title_score(&file_titles, titles);
+            // Dice of each (file title, media title) pair is worked out at most once, for the
+            // title score and the base score together (#260).
+            let mut pairs = PairDice::new(&file_keys, self.container.keys(idx));
+            let title_score = title_score(&file_titles, titles, &mut pairs);
             if title_score < MIN_TITLE_SCORE {
                 continue;
             }
@@ -372,7 +389,7 @@ impl<'a> Matcher<'a> {
                 title: title_score,
                 season_part,
                 later_season: file_season > 1 && m_season == file_season,
-                base: base_title_score(&file_titles, titles),
+                base: base_title_score(&file_titles, titles, &mut pairs),
                 format: format_score(file_format, media.format),
                 excluded: exclude.contains(&media.id),
             });
@@ -520,11 +537,69 @@ fn media_part(titles: &[NormalizedTitle]) -> (i32, bool) {
     (-1, false)
 }
 
-fn title_score(file: &[NormalizedTitle], media: &[NormalizedTitle]) -> f64 {
+/// What scoring needs from a title beyond [`NormalizedTitle`], worked out once per title
+/// instead of once per compared pair (#260): a media title meets every file, a file title
+/// every candidate.
+#[derive(Clone, Debug, Default)]
+struct TitleKey {
+    /// Bigrams of `normalized`, for Dice.
+    grams: Bigrams,
+    /// How many tokens are significant (the complexity bonus).
+    significant: usize,
+    /// The tokens `compare_tokens` compares: the significant ones, or all when none is.
+    tokens: Vec<String>,
+}
+
+impl TitleKey {
+    fn new(t: &NormalizedTitle) -> Self {
+        let significant = significant_tokens(&t.tokens);
+        let count = significant.len();
+        let tokens: Vec<String> = if significant.is_empty() {
+            t.tokens.clone()
+        } else {
+            significant.into_iter().map(str::to_owned).collect()
+        };
+        TitleKey {
+            // `normalized` is lowercase already.
+            grams: Bigrams::new(&t.normalized),
+            significant: count,
+            tokens,
+        }
+    }
+}
+
+/// Dice of (file title, media title) pairs for one candidate, each worked out on first use.
+struct PairDice<'a> {
+    file: &'a [TitleKey],
+    media: &'a [TitleKey],
+    /// Row per file title; NaN = not worked out yet (Dice itself is never NaN).
+    memo: Vec<f64>,
+}
+
+impl<'a> PairDice<'a> {
+    fn new(file: &'a [TitleKey], media: &'a [TitleKey]) -> Self {
+        PairDice {
+            file,
+            media,
+            memo: vec![f64::NAN; file.len() * media.len()],
+        }
+    }
+
+    fn get(&mut self, file: usize, media: usize) -> f64 {
+        let at = file * self.media.len() + media;
+        if self.memo[at].is_nan() {
+            self.memo[at] = self.file[file].grams.dice(&self.media[media].grams);
+        }
+        self.memo[at]
+    }
+}
+
+/// `file` and `media` are the titles `pairs` was built for, in the same order.
+fn title_score(file: &[NormalizedTitle], media: &[NormalizedTitle], pairs: &mut PairDice) -> f64 {
     let mut best = 0.0;
-    for fv in file {
-        for mt in media {
-            let mut s = compare_titles(fv, mt);
+    for (i, fv) in file.iter().enumerate() {
+        for (j, mt) in media.iter().enumerate() {
+            let mut s = compare_titles(fv, mt, i, j, pairs);
             if fv.is_extra {
                 s -= 2.0;
             }
@@ -547,7 +622,15 @@ fn eq_fold(a: &str, b: &str) -> bool {
             })
 }
 
-fn compare_titles(file: &NormalizedTitle, media: &NormalizedTitle) -> f64 {
+/// `i` and `j` are the positions of `file` and `media` in `pairs`.
+fn compare_titles(
+    file: &NormalizedTitle,
+    media: &NormalizedTitle,
+    i: usize,
+    j: usize,
+    pairs: &mut PairDice,
+) -> f64 {
+    let (fk, mk) = (&pairs.file[i], &pairs.media[j]);
     let main = if media.is_main {
         SCORE_TITLE_MAIN_BONUS
     } else {
@@ -558,7 +641,7 @@ fn compare_titles(file: &NormalizedTitle, media: &NormalizedTitle) -> f64 {
         if file.original.len() < THRESHOLD_NORMAL_TITLE_LENGTH {
             s -= SCORE_TITLE_DECAY;
         } else {
-            s += complexity_bonus(significant_tokens(&file.tokens).len());
+            s += complexity_bonus(fk.significant);
         }
         return s + main;
     }
@@ -571,15 +654,15 @@ fn compare_titles(file: &NormalizedTitle, media: &NormalizedTitle) -> f64 {
         if file.normalized.len() < THRESHOLD_NORMAL_TITLE_LENGTH {
             s -= SCORE_TITLE_DECAY;
         } else {
-            s += complexity_bonus(significant_tokens(&file.tokens).len());
+            s += complexity_bonus(fk.significant);
         }
         return s + main;
     }
-    let token = compare_tokens(&file.tokens, &media.tokens);
+    let token = compare_tokens(fk, mk);
     if token >= SCORE_TITLE_TOKEN_PERFECT {
         return token + main;
     }
-    let fuzzy = dice(&file.normalized, &media.normalized);
+    let fuzzy = pairs.get(i, j);
     if fuzzy >= THRESHOLD_FUZZY_HIGH {
         return SCORE_TITLE_FUZZY_HIGH + (fuzzy - THRESHOLD_FUZZY_HIGH) * 5.0 + main;
     }
@@ -593,32 +676,21 @@ fn compare_titles(file: &NormalizedTitle, media: &NormalizedTitle) -> f64 {
     // Main-title bonus only for a decent fuzzy score or a strong token hit, so random words
     // plus the bonus cannot look like a match.
     if media.is_main {
-        let ft: Vec<&str> = file.tokens.iter().map(String::as_str).collect();
-        let mt: Vec<&str> = media.tokens.iter().map(String::as_str).collect();
-        if scaled > 2.5 || has_strong_match(&ft, &mt) {
+        // Every token counts here, not only the significant ones of the keys.
+        if scaled > 2.5 || has_strong_match(&file.tokens, &media.tokens) {
             return scaled + SCORE_TITLE_MAIN_BONUS;
         }
     }
     scaled
 }
 
-fn compare_tokens(file_tokens: &[String], media_tokens: &[String]) -> f64 {
-    if file_tokens.is_empty() || media_tokens.is_empty() {
+fn compare_tokens(file: &TitleKey, media: &TitleKey) -> f64 {
+    let (fs, ms) = (&file.tokens, &media.tokens);
+    if fs.is_empty() || ms.is_empty() {
         return 0.0;
     }
-    fn all(t: &[String]) -> Vec<&str> {
-        t.iter().map(String::as_str).collect()
-    }
-    let mut fs = significant_tokens(file_tokens);
-    let mut ms = significant_tokens(media_tokens);
-    if fs.is_empty() {
-        fs = all(file_tokens);
-    }
-    if ms.is_empty() {
-        ms = all(media_tokens);
-    }
 
-    if contains_all_tokens(&fs, &ms) && contains_all_tokens(&ms, &fs) {
+    if contains_all_tokens(fs, ms) && contains_all_tokens(ms, fs) {
         let mut s = SCORE_TITLE_TOKEN_PERFECT;
         if fs.len() == 1 && fs[0].len() < 4 {
             s -= SCORE_TITLE_DECAY;
@@ -627,14 +699,12 @@ fn compare_tokens(file_tokens: &[String], media_tokens: &[String]) -> f64 {
         }
         return s;
     }
-    if fs.len().min(ms.len()) >= 2
-        && (contains_all_tokens(&fs, &ms) || contains_all_tokens(&ms, &fs))
-    {
+    if fs.len().min(ms.len()) >= 2 && (contains_all_tokens(fs, ms) || contains_all_tokens(ms, fs)) {
         return SCORE_TITLE_TOKEN_COMPLETE;
     }
-    let ratio = weighted_token_match_ratio(&fs, &ms);
+    let ratio = weighted_token_match_ratio(fs, ms);
     // A match made only of years/noise words is no match.
-    if ratio > 0.0 && !has_strong_match(&fs, &ms) {
+    if ratio > 0.0 && !has_strong_match(fs, ms) {
         return 0.0;
     }
     if ratio >= THRESHOLD_TOKEN_HIGH {
@@ -765,14 +835,24 @@ fn year_score(file_year: i32, media: &MatchMedia, title_score: f64) -> f64 {
 }
 
 /// Seanime compares the full normalized titles here (despite the "base title" name).
-fn base_title_score(file: &[NormalizedTitle], media: &[NormalizedTitle]) -> f64 {
+fn base_title_score(
+    file: &[NormalizedTitle],
+    media: &[NormalizedTitle],
+    pairs: &mut PairDice,
+) -> f64 {
     let mut best = 0.0;
-    for fv in file.iter().filter(|t| !t.normalized.is_empty()) {
-        for mt in media.iter().filter(|t| !t.normalized.is_empty()) {
+    for (i, fv) in file.iter().enumerate() {
+        if fv.normalized.is_empty() {
+            continue;
+        }
+        for (j, mt) in media.iter().enumerate() {
+            if mt.normalized.is_empty() {
+                continue;
+            }
             if fv.normalized == mt.normalized {
                 return SCORE_TITLE_BASE_MATCH;
             }
-            let d = dice(&fv.normalized, &mt.normalized);
+            let d = pairs.get(i, j);
             if d >= THRESHOLD_BASE_TITLE_FUZZY {
                 let s = SCORE_TITLE_BASE_MATCH * d;
                 if s > best {
@@ -870,6 +950,53 @@ mod tests {
         assert_eq!(Matcher::new(&c).match_file(&f).media_id, Some(AnimeId(1)));
         assert!(c.season_part[0].get().is_some());
         assert!(c.season_part[1].get().is_none());
+        // Title keys likewise (#260).
+        assert!(c.keys[0].get().is_some());
+        assert!(c.keys[1].get().is_none());
+    }
+
+    // #260: the prepared keys sit next to the titles they were built from, and every pair
+    // remembered for a candidate is the plain Dice of the two normalized titles.
+    #[test]
+    fn pair_dice_matches_plain_dice() {
+        let c = MediaContainer::new([
+            MatchMedia {
+                english: "Frieren: Beyond Journey's End".into(),
+                native: "葬送のフリーレン".into(),
+                synonyms: vec!["Frieren".into()],
+                ..media(1, "Sousou no Frieren")
+            },
+            // Dropped as a duplicate id: must not shift the keys of the media after it.
+            media(1, "Completely Unrelated"),
+            media(2, "Re:Zero kara Hajimeru Isekai Seikatsu"),
+        ]);
+        assert_eq!(c.keys.len(), c.media.len());
+        assert_eq!(c.media[1].id, AnimeId(2));
+        assert!(c.keys.iter().all(|k| k.get().is_none()));
+        let file: Vec<NormalizedTitle> = ["Sousou no Frieren", "Frieren", "frieren 2023", ""]
+            .into_iter()
+            .map(normalize_title)
+            .collect();
+        let file_keys: Vec<TitleKey> = file.iter().map(TitleKey::new).collect();
+        for (idx, titles) in c.titles.iter().enumerate() {
+            let keys = c.keys(idx);
+            assert_eq!(titles.len(), keys.len());
+            let mut pairs = PairDice::new(&file_keys, keys);
+            for _ in 0..2 {
+                for (i, f) in file.iter().enumerate() {
+                    for (j, m) in titles.iter().enumerate() {
+                        let want = crate::dice::dice(&f.normalized, &m.normalized);
+                        assert_eq!(
+                            pairs.get(i, j),
+                            want,
+                            "{:?} vs {:?}",
+                            f.original,
+                            m.original
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -6,7 +6,6 @@
 use crate::comparison::{extract_season_number, ordinal_word_to_num};
 use crate::text::{atoi, go_lower, go_regex};
 use regex::Regex;
-use std::collections::HashSet;
 use std::sync::LazyLock;
 
 macro_rules! re {
@@ -356,14 +355,17 @@ fn is_year_token(t: &str) -> bool {
 }
 
 /// Share of `a`'s tokens found in `b`, with noise words weighted 0.3 and years 0.5.
-pub fn weighted_token_match_ratio(a: &[&str], b: &[&str]) -> f64 {
+///
+/// This and the two functions below take tokens prepared once per title (#260) and allocate
+/// nothing: titles have a handful of tokens, so a scan beats building a set per pair. Tokens
+/// are those of a [`NormalizedTitle`], so already lowercase.
+pub fn weighted_token_match_ratio(a: &[String], b: &[String]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    let set: HashSet<&str> = b.iter().copied().collect();
     let (mut total, mut matched) = (0.0, 0.0);
     for t in a {
-        let w = if is_noise_word(&go_lower(t)) {
+        let w = if is_noise_word(t) {
             0.3
         } else if is_year_token(t) {
             0.5
@@ -371,7 +373,7 @@ pub fn weighted_token_match_ratio(a: &[&str], b: &[&str]) -> f64 {
             1.0
         };
         total += w;
-        if set.contains(t) {
+        if b.contains(t) {
             matched += w;
         }
     }
@@ -379,25 +381,23 @@ pub fn weighted_token_match_ratio(a: &[&str], b: &[&str]) -> f64 {
 }
 
 /// Every token of `subset` appears in `superset`.
-pub fn contains_all_tokens(subset: &[&str], superset: &[&str]) -> bool {
+pub fn contains_all_tokens(subset: &[String], superset: &[String]) -> bool {
     if subset.is_empty() {
         return true;
     }
     if superset.is_empty() {
         return false;
     }
-    let set: HashSet<&str> = superset.iter().copied().collect();
-    subset.iter().all(|t| set.contains(t))
+    subset.iter().all(|t| superset.contains(t))
 }
 
 /// Some token of `a` that is neither a noise word nor a year appears in `b`.
-pub fn has_strong_match(a: &[&str], b: &[&str]) -> bool {
+pub fn has_strong_match(a: &[String], b: &[String]) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }
-    let set: HashSet<&str> = b.iter().copied().collect();
     a.iter()
-        .any(|t| !is_noise_word(&go_lower(t)) && !is_year_token(t) && set.contains(t))
+        .any(|t| !is_noise_word(t) && !is_year_token(t) && b.contains(t))
 }
 
 #[cfg(test)]

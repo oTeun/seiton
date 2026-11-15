@@ -1395,8 +1395,9 @@ impl TorrentsPage {
             });
 
         // Actions: the one link that leaves the drawer, and the primary download. #284: when
-        // the row does not fit it wraps button by button; the spacer fills the first line and
-        // `justify_end` keeps the wrapped buttons (Download last) on the right edge.
+        // the row does not fit it wraps button by button (buttons never shrink, see
+        // `base_button`); the spacer fills the first line and `justify_end` keeps the wrapped
+        // buttons (Download last) on the right edge. `gap` also spaces the wrapped lines.
         let actions = div()
             .mt(px(layout::SPACE_MD))
             .flex()
@@ -1407,7 +1408,6 @@ impl TorrentsPage {
             .gap(px(layout::SPACE_SM))
             .child(
                 sized(btn_ghost(&theme, "Search the feed for this anime"))
-                    .flex_none()
                     .px(px(8.0))
                     .font_weight(gpui::FontWeight::NORMAL)
                     .child(icon(Icon::ArrowRight).size(px(14.0)))
@@ -1424,7 +1424,6 @@ impl TorrentsPage {
                 let media_id = d.media_id;
                 el.child(
                     sized(btn_ghost(&theme, "Get future episodes like this"))
-                        .flex_none()
                         .id("find-prefs")
                         .tooltip(text_tooltip(
                             "Open Torrent preferences with this release's group and resolution, \
@@ -1451,7 +1450,6 @@ impl TorrentsPage {
                     },
                     n > 0,
                 ))
-                .flex_none()
                 .id("find-download")
                 .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
             );

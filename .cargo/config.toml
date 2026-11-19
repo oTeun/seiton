@@ -1,0 +1,6 @@
+# #289: link the MSVC C runtime statically. With the default (dynamic) CRT, seiton.exe
+# imports VCRUNTIME140.dll and fails to start on Windows machines without the Visual C++
+# Redistributable. The C code we build (bundled SQLite, ring) goes through `cc`, which
+# follows this flag. Note: a RUSTFLAGS env var replaces these flags entirely.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

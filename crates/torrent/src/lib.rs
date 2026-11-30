@@ -36,7 +36,11 @@
 //!   per element ([`filter::Element::operators`]) and [`filter::presets`] for the wizard.
 //! * Archive (16): `archive`, `archive_remove`, `archive_clear`.
 //! * Downloads (14): `downloads` ([`download::DownloadRequest`] rows), `retry_download`,
-//!   `cancel_download`, `remove_download`. Client transfers (15.4): `transfers`,
+//!   `cancel_download`, `remove_download`; on hold (#285, `settings.download.queue_start`
+//!   holds every new download, `queue_held`): `start_download`, `start_held_downloads`,
+//!   `hold_download`. A closed API client (#285):
+//!   `client_wait` ([`service::ClientWait`], event `ClientWaitChanged`), `start_client`,
+//!   `client_reachable`, `found_client`. Client transfers (15.4): `transfers`,
 //!   `transfer_action`.
 //! * Find-torrents drawer (12): `search_torrents(SearchRequest)` -> [`service::SearchResponse`]
 //!   ([`search::TorrentPreview`]), `download_results`, plus [`search::download_info`] /
@@ -120,7 +124,7 @@ pub use model::{
 pub use net::{Http, Launcher, ReqwestHttp, SystemLauncher};
 pub use notify::{Notification, NotificationKind};
 pub use service::{
-    Clock, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock, TorrentEvent,
-    TorrentService,
+    ClientWait, Clock, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock,
+    TorrentEvent, TorrentService,
 };
 pub use settings::{ClientKind, ClientSecrets, TorrentSettings};

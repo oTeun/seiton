@@ -796,6 +796,83 @@ fn client_short(c: seiton_torrent::ClientKind) -> &'static str {
     }
 }
 
+/// Why a queued download is not being sent right now: no network, or a closed API client
+/// that Seiton waits for or is starting (#285). Neither is an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueueWait {
+    Network,
+    Client { starting: bool },
+}
+
+fn queue_wait(
+    d: &seiton_torrent::download::DownloadRequest,
+    offline: bool,
+    client: Option<&seiton_torrent::ClientWait>,
+) -> Option<QueueWait> {
+    if d.state != DownloadState::Queued {
+        return None;
+    }
+    if offline {
+        return Some(QueueWait::Network);
+    }
+    // A job retrying after a real error keeps its error and countdown.
+    client
+        .filter(|w| w.client == d.client && d.last_error.is_none())
+        .map(|w| QueueWait::Client {
+            starting: w.starting,
+        })
+}
+
+/// Colour of a download's state pill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PillTone {
+    Plain,
+    Accent,
+    Success,
+    Danger,
+}
+
+/// The state pill of a queue row (14.7, #285).
+fn download_pill(
+    state: DownloadState,
+    wait: Option<QueueWait>,
+    client: seiton_torrent::ClientKind,
+) -> (String, PillTone) {
+    let (text, tone) = match state {
+        DownloadState::HandedOff => ("Done", PillTone::Success),
+        DownloadState::Failed => ("Failed", PillTone::Danger),
+        DownloadState::Cancelled => ("Cancelled", PillTone::Plain),
+        DownloadState::Held => ("On hold", PillTone::Plain),
+        DownloadState::Queued => match wait {
+            Some(QueueWait::Network) => ("Waiting for network", PillTone::Plain),
+            Some(QueueWait::Client { starting }) => {
+                let verb = if starting { "Starting" } else { "Waiting for" };
+                return (format!("{verb} {}", client_short(client)), PillTone::Plain);
+            }
+            None => ("Queued", PillTone::Plain),
+        },
+        DownloadState::Fetching => ("Fetching", PillTone::Accent),
+        DownloadState::Adding => ("Adding", PillTone::Accent),
+        // #256: in the client, which is still fetching the file list for the selection.
+        DownloadState::AwaitingFiles => ("Selecting files", PillTone::Accent),
+    };
+    (text.to_string(), tone)
+}
+
+/// "qBittorrent is not running · 3 downloads wait" (#285).
+fn client_wait_text(w: &seiton_torrent::ClientWait) -> String {
+    let name = client_short(w.client);
+    if w.starting {
+        return format!("Starting {name}...");
+    }
+    let jobs = if w.jobs == 1 {
+        "1 download waits".to_string()
+    } else {
+        format!("{} downloads wait", w.jobs)
+    };
+    format!("{name} is not running · {jobs}")
+}
+
 /// Small uppercase section title with an optional control on the right (redesign).
 fn section_head(theme: &Theme, title: &str, right: Option<AnyElement>) -> Div {
     div()
@@ -1416,19 +1493,22 @@ impl TorrentsPage {
         const KEY: &str = "tor-check-pop";
         let svc = self.tor_svc(cx);
         let now = AppState::now();
-        // Only the three settings the card shows are copied, not all of them (#253).
-        let (on, client, auto_check, last, checking, offline, client_status, waiting) = {
+        // Only the three settings the card shows are copied, not all of them (#253), and the
+        // selected client's wait (#285).
+        let (on, client, auto_check, last, checking, offline, client_status, waiting, wait) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
+            let client = t.settings.download.client;
             (
                 t.settings.automatic.enabled,
-                t.settings.download.client,
+                client,
                 t.settings.discovery.auto_check,
                 t.last_check.clone(),
                 t.checking,
                 s.connectivity == seiton_sync::Connectivity::Offline,
                 t.client_status.clone(),
                 t.waiting.len(),
+                t.client_wait.clone().filter(|w| w.client == client),
             )
         };
         let switch = seiton_ui::toggle::toggle_switch(theme, "tor-auto", on)
@@ -1463,7 +1543,13 @@ impl TorrentsPage {
         } else if let Some(c) = &last {
             outcome.push(format!("Last check {}", clock_time(c.at, now)));
             if c.automatic && !c.downloaded.is_empty() {
-                outcome.push(format!("{} downloading", c.downloaded.len()));
+                // #285: a queue that starts on a button has not downloaded them yet.
+                let what = if c.held {
+                    "added to the queue"
+                } else {
+                    "downloading"
+                };
+                outcome.push(format!("{} {what}", c.downloaded.len()));
             }
             // Waiting releases now, not at the check: Download now and Skip remove them.
             if on && waiting > 0 {
@@ -1480,8 +1566,10 @@ impl TorrentsPage {
         }
 
         // What happens next, or what stops it: one line, most important first.
-        let client_down = client != seiton_torrent::ClientKind::External
-            && matches!(client_status, Some((false, _, _)));
+        let starting = wait.as_ref().is_some_and(|w| w.starting);
+        let client_down = !starting
+            && client != seiton_torrent::ClientKind::External
+            && (wait.is_some() || matches!(client_status, Some((false, _, _))));
         let next: Option<AnyElement> = if offline {
             Some(caption(theme, "Waiting for a connection").into_any_element())
         } else if on && !auto_check {
@@ -1499,15 +1587,28 @@ impl TorrentsPage {
                     }))
                     .into_any_element(),
             )
+        } else if on && starting {
+            Some(caption(theme, format!("Starting {}...", client_short(client))).into_any_element())
         } else if on && client_down {
+            // #285: the way out next to the problem.
+            let can_start = wait.as_ref().is_none_or(|w| w.can_start);
+            let start = self.start_client_button(theme, "tor-auto-start", client, can_start, cx);
             Some(
                 div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.danger)
-                    .child(SharedString::from(format!(
-                        "{} is not reachable: downloads wait for it",
-                        client_short(client)
-                    )))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(layout::SPACE_SM))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.danger)
+                            .child(SharedString::from(format!(
+                                "{} is not reachable: downloads wait for it",
+                                client_short(client)
+                            ))),
+                    )
+                    .child(start)
                     .into_any_element(),
             )
         } else {
@@ -1619,7 +1720,12 @@ impl TorrentsPage {
             ));
         }
         if !c.downloaded.is_empty() {
-            body = body.child(heading(format!("Downloading ({})", c.downloaded.len())));
+            let what = if c.held {
+                "Added to the queue"
+            } else {
+                "Downloading"
+            };
+            body = body.child(heading(format!("{what} ({})", c.downloaded.len())));
             for t in c.downloaded.iter().take(12) {
                 body = body.child(line(t.clone(), String::new()));
             }
@@ -2035,8 +2141,9 @@ impl TorrentsPage {
         let n = marked.len();
         let download = btn_primary(theme, "Download")
             .id("tor-download-marked")
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
                 this.tor_svc(cx).download_marked();
+                this.flash_held(n, cx);
                 cx.notify();
             }));
         let discard = btn_ghost(theme, "Skip")
@@ -2109,6 +2216,11 @@ impl TorrentsPage {
                 let now = AppState::now();
                 this.state.update(cx, |s, _| {
                     s.torrent.client_probe_running = false;
+                    // #285: downloads waiting for the client go on now, not at the next
+                    // slow check.
+                    if matches!(r, Ok(Ok(_))) {
+                        s.services.torrents.client_reachable(kind);
+                    }
                     s.torrent.client_status = Some(match r {
                         Ok(Ok(v)) => (true, v, now),
                         Ok(Err(e)) => (false, e, now),
@@ -2125,14 +2237,17 @@ impl TorrentsPage {
     fn downloads_popover_button(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         const KEY: &str = "tor-dl-pop";
         let open = self.ui.open.as_deref() == Some(KEY);
-        // The queue is only copied for the open popover, and only the rows it shows (#253).
-        let (client, status, downloads) = {
+        // The queue is only copied for the open popover, and only the rows it shows (#253);
+        // the client wait only for it too, the on-hold count for the label (#285).
+        let (client, status, downloads, client_wait, held) = {
             let t = &self.state.read(cx).torrent;
             let shown = if open { 8 } else { 0 };
             (
                 t.settings.download.client,
                 t.client_status.clone(),
                 t.downloads.iter().take(shown).cloned().collect::<Vec<_>>(),
+                t.client_wait.clone().filter(|_| open),
+                t.held_downloads(),
             )
         };
         // The dot gets words too (UX.md 4.4): "qBittorrent · not running".
@@ -2158,9 +2273,14 @@ impl TorrentsPage {
                 Some("checking"),
             ),
         };
-        let label = match word {
-            Some(w) => SharedString::from(format!("{} \u{b7} {w}", client_short(client))),
-            None => SharedString::new_static(client_short(client)),
+        // #285: downloads on hold matter more than the dot's word; the dot keeps the status.
+        let label = if held > 0 {
+            SharedString::from(format!("{} \u{b7} {held} on hold", client_short(client)))
+        } else {
+            match word {
+                Some(w) => SharedString::from(format!("{} \u{b7} {w}", client_short(client))),
+                None => SharedString::new_static(client_short(client)),
+            }
         };
         let button = btn_ghost(theme, "")
             .id("tor-dl-btn")
@@ -2197,22 +2317,47 @@ impl TorrentsPage {
             for d in downloads {
                 list = list.child(self.download_row(theme, d, now, "pop", true, cx));
             }
+            // #285: the closed client and "Start all" where the queue is looked at.
+            let banner = client_wait.map(|w| {
+                div().p(px(layout::SPACE_XS)).child(self.client_wait_banner(
+                    theme,
+                    &w,
+                    "tor-dl-pop-start-client",
+                    cx,
+                ))
+            });
+            let start_all = (held > 0).then(|| {
+                btn_ghost(theme, "Start all")
+                    .id("tor-dl-pop-start-all")
+                    .tooltip(text_tooltip("Start the downloads on hold"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tor_svc(cx).start_held_downloads();
+                    }))
+            });
             let card = popover_card(theme)
                 .id("tor-dl-pop-card")
                 .w(px(460.0))
                 .max_h(px(420.0))
                 .overflow_y_scroll()
+                .children(banner)
                 .child(list)
                 .child(
-                    div().flex().flex_row().justify_end().p(px(6.0)).child(
-                        btn_ghost(theme, SharedString::new_static("Show all downloads"))
-                            .id("tor-dl-pop-all")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ui.open = None;
-                                this.ui.tab = TorTab::Downloads;
-                                cx.notify();
-                            })),
-                    ),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(layout::SPACE_XS))
+                        .p(px(6.0))
+                        .children(start_all)
+                        .child(
+                            btn_ghost(theme, SharedString::new_static("Show all downloads"))
+                                .id("tor-dl-pop-all")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ui.open = None;
+                                    this.ui.tab = TorTab::Downloads;
+                                    cx.notify();
+                                })),
+                        ),
                 );
             el = el.child(float_top("tor-dl-pop-float", div().child(card), 34.0, cx));
         }
@@ -2376,7 +2521,7 @@ impl TorrentsPage {
                     return;
                 }
                 if let Some(k) = this.ui.selected.clone() {
-                    this.tor_svc(cx).download(std::slice::from_ref(&k));
+                    this.download_feed(std::slice::from_ref(&k), cx);
                     cx.notify();
                 }
             }))
@@ -2576,7 +2721,7 @@ impl TorrentsPage {
                     .tooltip(text_tooltip("Download torrent (Enter)"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.tor_svc(cx).download(std::slice::from_ref(&k_dl));
+                        this.download_feed(std::slice::from_ref(&k_dl), cx);
                         cx.notify();
                     })),
             )
@@ -2680,7 +2825,7 @@ impl TorrentsPage {
                 window.focus(&this.ui.focus, cx);
                 // Double-click downloads whatever the check state (9.4).
                 if ev.click_count() >= 2 {
-                    this.tor_svc(cx).download(std::slice::from_ref(&k_click));
+                    this.download_feed(std::slice::from_ref(&k_click), cx);
                 }
                 cx.notify();
             }))
@@ -2793,7 +2938,7 @@ impl TorrentsPage {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     close(this);
-                    this.tor_svc(cx).download(std::slice::from_ref(&k));
+                    this.download_feed(std::slice::from_ref(&k), cx);
                     cx.notify();
                 })),
         );
@@ -2993,6 +3138,117 @@ impl TorrentsPage {
 
     // ---- downloads (14.7) ----------------------------------------------------------------
 
+    /// Download feed rows (Enter, the row button, double-click, the row menu).
+    fn download_feed(&mut self, keys: &[String], cx: &mut Context<Self>) {
+        self.tor_svc(cx).download(keys);
+        self.flash_held(keys.len(), cx);
+    }
+
+    /// When the queue starts on a button (#285), say where the new downloads went.
+    fn flash_held(&mut self, n: usize, cx: &mut Context<Self>) {
+        if n > 0 && self.tor_svc(cx).queue_held() {
+            self.state.update(cx, |s, _| {
+                s.flash(crate::torrents::queued_text(n, true), false)
+            });
+        }
+    }
+
+    /// "Start qBittorrent" (#285), or the way to Settings > Torrents > Clients when Seiton does
+    /// not know where the client is.
+    fn start_client_button(
+        &mut self,
+        theme: &Theme,
+        id: impl Into<ElementId>,
+        kind: seiton_torrent::ClientKind,
+        can_start: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if can_start {
+            btn_ghost(theme, format!("Start {}", client_short(kind)))
+                .id(id)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, _| {
+                        s.start_torrent_client(kind);
+                    });
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            btn_ghost(theme, format!("Set up {}", client_short(kind)))
+                .id(id)
+                .tooltip(text_tooltip(format!(
+                    "Seiton could not find {}: choose its executable",
+                    kind.label()
+                )))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ui.open = None;
+                    cx.emit(PageEvent::OpenTorrentSettings(
+                        super::settings::TorrentTab::Clients,
+                    ));
+                }))
+                .into_any_element()
+        }
+    }
+
+    /// "qBittorrent is not running · 3 downloads wait" with its Start button (#285), on top
+    /// of Torrents > Downloads and in the Downloads popover.
+    fn client_wait_banner(
+        &mut self,
+        theme: &Theme,
+        w: &seiton_torrent::ClientWait,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let start =
+            (!w.starting).then(|| self.start_client_button(theme, id, w.client, w.can_start, cx));
+        let hint = if w.starting {
+            "Waiting downloads go on as soon as it answers."
+        } else if w.client == seiton_torrent::ClientKind::QBittorrent {
+            "Downloads go on by themselves when it runs with its Web UI on."
+        } else {
+            "Downloads go on by themselves when it runs."
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .px(px(layout::SPACE_MD))
+            .py(px(layout::SPACE_SM))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
+            .child(
+                icon(if w.starting {
+                    Icon::Download
+                } else {
+                    Icon::Warning
+                })
+                .size(px(14.0))
+                .text_color(if w.starting {
+                    theme.accent
+                } else {
+                    theme.warning
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(SharedString::from(client_wait_text(w))),
+                    )
+                    .child(caption(theme, hint)),
+            )
+            .children(start)
+    }
+
     /// One queue row (Downloads tab and toolbar popover).
     fn download_row(
         &mut self,
@@ -3004,22 +3260,30 @@ impl TorrentsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = d.id;
-        let offline = self.state.read(cx).connectivity == seiton_sync::Connectivity::Offline;
-        // Offline is a normal state: queued downloads wait, no retry countdown (redesign).
-        let waiting = offline && d.state == DownloadState::Queued;
-        let state_badge = match d.state {
-            DownloadState::HandedOff => state_pill(theme, "Done", Some(theme.success)),
-            DownloadState::Failed => state_pill(theme, "Failed", Some(theme.danger)),
-            DownloadState::Cancelled => state_pill(theme, "Cancelled", None),
-            DownloadState::Queued if waiting => state_pill(theme, "Waiting for network", None),
-            DownloadState::Queued => state_pill(theme, "Queued", None),
-            DownloadState::Fetching => state_pill(theme, "Fetching", Some(theme.accent)),
-            DownloadState::Adding => state_pill(theme, "Adding", Some(theme.accent)),
-            // #256: in the client, which is still fetching the file list for the selection.
-            DownloadState::AwaitingFiles => {
-                state_pill(theme, "Selecting files", Some(theme.accent))
-            }
+        let (offline, wait, can_start) = {
+            let s = self.state.read(cx);
+            let offline = s.connectivity == seiton_sync::Connectivity::Offline;
+            let w = s.torrent.client_wait.as_ref();
+            (
+                offline,
+                queue_wait(&d, offline, w),
+                w.is_some_and(|w| w.can_start),
+            )
         };
+        // Offline or a closed client is a normal state: queued downloads wait, no retry
+        // countdown and no "Retry now" (redesign, #285).
+        let waiting = wait.is_some();
+        let (pill, tone) = download_pill(d.state, wait, d.client);
+        let state_badge = state_pill(
+            theme,
+            pill,
+            match tone {
+                PillTone::Plain => None,
+                PillTone::Accent => Some(theme.accent),
+                PillTone::Success => Some(theme.success),
+                PillTone::Danger => Some(theme.danger),
+            },
+        );
         let mut details = vec![format!(
             "{} · {}",
             origin_label(d.origin),
@@ -3042,8 +3306,9 @@ impl TorrentsPage {
         });
         let eid = |what: &str| ElementId::from(SharedString::from(format!("{prefix}-{what}-{id}")));
         let mut actions = div().flex().flex_row().gap(px(4.0)).flex_none();
+        let client_wait = matches!(wait, Some(QueueWait::Client { .. }));
         if matches!(d.state, DownloadState::Failed | DownloadState::Cancelled)
-            || (d.state == DownloadState::Queued && d.next_attempt_at.is_some())
+            || (d.state == DownloadState::Queued && d.next_attempt_at.is_some() && !client_wait)
         {
             actions = actions.child(btn_ghost(theme, "Retry now").id(eid("retry")).on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -3051,7 +3316,25 @@ impl TorrentsPage {
                 }),
             ));
         }
-        if d.state.is_active() {
+        // #285: held downloads wait for Start; queued ones can be put on hold.
+        if d.state == DownloadState::Held {
+            actions = actions.child(btn_ghost(theme, "Start").id(eid("start")).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.tor_svc(cx).start_download(id);
+                }),
+            ));
+        } else if wait == Some(QueueWait::Client { starting: false }) {
+            let start =
+                self.start_client_button(theme, eid("start-client"), d.client, can_start, cx);
+            actions = actions.child(start);
+        } else if d.state == DownloadState::Queued && !client_wait {
+            actions = actions.child(btn_ghost(theme, "Hold").id(eid("hold")).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.tor_svc(cx).hold_download(id);
+                }),
+            ));
+        }
+        if d.state.is_active() && d.state != DownloadState::Held {
             actions = actions.child(btn_ghost(theme, "Cancel").id(eid("cancel")).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.tor_svc(cx).cancel_download(id);
@@ -3106,12 +3389,13 @@ impl TorrentsPage {
     }
 
     fn downloads_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (downloads, client, offline) = {
+        let (downloads, client, offline, client_wait) = {
             let s = self.state.read(cx);
             (
                 s.torrent.downloads.clone(),
                 s.torrent.settings.download.client,
                 s.connectivity == seiton_sync::Connectivity::Offline,
+                s.torrent.client_wait.clone(),
             )
         };
         let now = AppState::now();
@@ -3125,10 +3409,44 @@ impl TorrentsPage {
                 .child(empty_state(theme, Icon::Download, "No downloads", ""))
                 .children(transfers);
         }
+        // #285: the closed client first, it holds the whole queue back.
+        let banner = client_wait.map(|w| self.client_wait_banner(theme, &w, "dl-start-client", cx));
+        let (held, downloads): (Vec<_>, Vec<_>) = downloads
+            .into_iter()
+            .partition(|d| d.state == DownloadState::Held);
         let (active, done): (Vec<_>, Vec<_>) =
             downloads.into_iter().partition(|d| d.state.is_active());
         let finished: Vec<i64> = done.iter().map(|d| d.id).collect();
-        let mut out = div().flex().flex_col().gap(px(28.0)).children(waiting);
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .children(banner)
+            .children(waiting);
+        if !held.is_empty() {
+            let count = held.len();
+            let mut list = list_card(theme);
+            for d in held {
+                list = list.child(self.download_row(theme, d, now, "dl", false, cx));
+            }
+            let start_all = btn_ghost(theme, "Start all")
+                .id("dl-start-all")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tor_svc(cx).start_held_downloads();
+                }));
+            out = out.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(section_head(
+                        theme,
+                        &format!("On hold ({count})"),
+                        Some(start_all.into_any_element()),
+                    ))
+                    .child(list),
+            );
+        }
         if !active.is_empty() {
             let mut list = list_card(theme);
             for d in active {
@@ -3215,6 +3533,7 @@ impl TorrentsPage {
                         .id(eid("now"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tor_svc(cx).download_waiting_now(id);
+                            this.flash_held(1, cx);
                         })),
                 )
                 .child(
@@ -3993,5 +4312,81 @@ mod tests {
             assert!(answer.ends_with('.'), "{answer}");
         }
         assert!(explain_text(verdicts.last(), 0).1.contains("Dropped"));
+    }
+
+    #[test]
+    fn queue_rows_say_what_they_wait_for() {
+        use seiton_torrent::ClientKind::{QBittorrent, Transmission};
+        use seiton_torrent::download::DownloadRequest;
+        let job = |state, last_error: Option<&str>| DownloadRequest {
+            state,
+            client: QBittorrent,
+            last_error: last_error.map(Into::into),
+            ..Default::default()
+        };
+        let wait = |starting| seiton_torrent::ClientWait {
+            client: QBittorrent,
+            starting,
+            jobs: 3,
+            can_start: true,
+        };
+        let pill = |d: &DownloadRequest, offline, w: Option<&seiton_torrent::ClientWait>| {
+            download_pill(d.state, queue_wait(d, offline, w), d.client).0
+        };
+        let queued = job(DownloadState::Queued, None);
+        assert_eq!(pill(&queued, false, None), "Queued");
+        assert_eq!(pill(&queued, true, None), "Waiting for network");
+        assert_eq!(
+            pill(&queued, false, Some(&wait(false))),
+            "Waiting for qBittorrent"
+        );
+        assert_eq!(
+            pill(&queued, false, Some(&wait(true))),
+            "Starting qBittorrent"
+        );
+        // A real error keeps its retry countdown; another client's wait is not this job's.
+        let erred = job(DownloadState::Queued, Some("HTTP 500"));
+        assert_eq!(pill(&erred, false, Some(&wait(false))), "Queued");
+        let other = seiton_torrent::ClientWait {
+            client: Transmission,
+            ..wait(false)
+        };
+        assert_eq!(pill(&queued, false, Some(&other)), "Queued");
+        let held = job(DownloadState::Held, None);
+        assert_eq!(pill(&held, false, Some(&wait(false))), "On hold");
+        assert_eq!(queue_wait(&held, true, None), None);
+        assert_eq!(
+            download_pill(DownloadState::Failed, None, QBittorrent),
+            ("Failed".to_string(), PillTone::Danger)
+        );
+
+        assert_eq!(
+            client_wait_text(&wait(false)),
+            "qBittorrent is not running · 3 downloads wait"
+        );
+        let one = seiton_torrent::ClientWait {
+            jobs: 1,
+            ..wait(false)
+        };
+        assert_eq!(
+            client_wait_text(&one),
+            "qBittorrent is not running · 1 download waits"
+        );
+        assert_eq!(client_wait_text(&wait(true)), "Starting qBittorrent...");
+    }
+
+    #[test]
+    fn held_downloads_say_where_they_went() {
+        use crate::torrents::queued_text;
+        assert_eq!(queued_text(1, false), "Queued 1 torrent.");
+        assert_eq!(queued_text(3, false), "Queued 3 torrents.");
+        assert_eq!(
+            queued_text(2, true),
+            "Added 2 torrents to the queue. Start them in Torrents > Downloads."
+        );
+        assert_eq!(
+            queued_text(1, true),
+            "Added 1 torrent to the queue. Start it in Torrents > Downloads."
+        );
     }
 }

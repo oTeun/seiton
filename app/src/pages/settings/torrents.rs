@@ -12,7 +12,7 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use seiton_torrent::TorrentSettings;
 use seiton_torrent::model::FeedSource;
-use seiton_torrent::settings::{ClientKind, ExternalMode, SortBy, SortOrder};
+use seiton_torrent::settings::{ClientKind, ExternalMode, QueueStart, SortBy, SortOrder};
 use seiton_torrent::util::format_size;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
@@ -57,6 +57,10 @@ pub struct TorSettingsForm {
     tr_test: Option<String>,
     message: Option<String>,
     cache: Option<seiton_torrent::service::CacheStats>,
+    /// The client executables found on this computer (#285, TOR-13), looked up when the page
+    /// opens, shown when no path is typed.
+    qbt_found: Option<String>,
+    tr_found: Option<String>,
     /// Open select popover (key), as in `select_box`.
     pub open: Option<String>,
 }
@@ -105,6 +109,8 @@ impl TorSettingsForm {
             tr_test: None,
             message: None,
             cache: None,
+            qbt_found: None,
+            tr_found: None,
             open: None,
         };
         f.bind_all(window, cx);
@@ -270,12 +276,21 @@ impl Shell {
             st.refresh_torrent_settings();
             st.torrent.filters = st.services.torrents.filters();
         });
-        let (s, stats) = self.state.update(cx, |st, _| {
+        let (s, stats, qbt_found, tr_found) = self.state.update(cx, |st, _| {
+            let svc = &st.services.torrents;
+            let found = |kind| {
+                svc.found_client(kind)
+                    .map(|p| p.to_string_lossy().into_owned())
+            };
             (
                 st.torrent.settings.clone(),
-                st.services.torrents.cache_stats(),
+                svc.cache_stats(),
+                found(ClientKind::QBittorrent),
+                found(ClientKind::Transmission),
             )
         });
+        self.pages.tor_settings.qbt_found = qbt_found;
+        self.pages.tor_settings.tr_found = tr_found;
         let f = &self.pages.tor_settings;
         let pairs = [
             (&f.interval, s.discovery.check_interval_min.to_string()),
@@ -530,9 +545,14 @@ impl Shell {
             _ => this.pages.tor_settings.tr_test = v,
         };
         slot(self, Some("Testing...".into()));
+        let probe = svc.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move { svc.test_client(kind).await });
         cx.spawn(async move |this, cx| {
             let r = task.await;
+            // #285: downloads waiting for the client go on now.
+            if matches!(r, Ok(Ok(_))) {
+                probe.client_reachable(kind);
+            }
             let _ = this.update(cx, |this, cx| {
                 slot(
                     this,
@@ -996,6 +1016,20 @@ impl Shell {
             |this, v, _, cx| this.tor_set(cx, |s| s.download.sort_order = v),
             cx,
         );
+        // #285: one queue; it starts by itself or when Start is pressed.
+        let queue_start_sel = select_box(
+            theme,
+            open.as_deref(),
+            "st-queue-start",
+            200.0,
+            &s.download.queue_start,
+            vec![
+                (QueueStart::Immediately, "Right away".into()),
+                (QueueStart::Manual, "When I press Start".into()),
+            ],
+            |this, v, _, cx| this.tor_set(cx, |s| s.download.queue_start = v),
+            cx,
+        );
         let mode_sel = select_box(
             theme,
             open.as_deref(),
@@ -1019,8 +1053,15 @@ impl Shell {
         let app_input = self.pages.tor_settings.app_path.clone();
         let app_args = self.pages.tor_settings.app_args.clone();
         let mut downloads = Section::new("Downloads")
-            .keywords("folder magnet client queue")
+            .keywords("folder magnet client queue start hold")
             .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
+            .row(
+                theme,
+                "Start downloads",
+                "When I press Start: every new download, automatic ones too, waits on hold in \
+                 Torrents > Downloads.",
+                queue_start_sel,
+            )
             .row(
                 theme,
                 "Download queue order",
@@ -1157,9 +1198,37 @@ impl Shell {
         let f = self.pages.tor_settings.clone();
         let qbt = &s.clients.qbittorrent;
         let tr = &s.clients.transmission;
+        // #285, TOR-13: an empty path uses the executable found on this computer.
+        let exe_hint = |typed: &str, found: &Option<String>, unreachable: &str| -> String {
+            if !typed.trim().is_empty() {
+                return format!("Started when {unreachable} cannot be reached.");
+            }
+            match found {
+                Some(p) => format!("Found: {p}. Type a path to use another one."),
+                None => "Not found on this computer. Choose it so Seiton can start it.".into(),
+            }
+        };
+        let qbt_exe_hint = exe_hint(&qbt.path, &f.qbt_found, "the Web UI");
+        let tr_exe_hint = exe_hint(&tr.path, &f.tr_found, "RPC");
+        let start_label = match client {
+            ClientKind::External => "Start the client when a download needs it".to_string(),
+            c => format!("Start {} when a download needs it", c.label()),
+        };
         let clients = Section::new("Clients")
-            .keywords("qbittorrent transmission web ui rpc password")
+            .keywords("qbittorrent transmission web ui rpc password start executable")
             .when_some(message, |s, m| s.notice(caption(theme, m)))
+            .row(
+                theme,
+                &start_label,
+                "Off: downloads wait until you start it, or press Start in Torrents > Downloads.",
+                self.tor_toggle(
+                    theme,
+                    "st-start-client",
+                    s.download.start_client,
+                    |s, v| s.download.start_client = v,
+                    cx,
+                ),
+            )
             .row(
                 theme,
                 "qBittorrent",
@@ -1208,7 +1277,7 @@ impl Shell {
             .row(
                 theme,
                 "qBittorrent executable",
-                "Started when the Web UI cannot be reached (optional).",
+                &qbt_exe_hint,
                 self.path_field(theme, &f.qbt_path, false, cx)
                     .into_any_element(),
             )
@@ -1301,7 +1370,7 @@ impl Shell {
             .row(
                 theme,
                 "Transmission executable",
-                "Started when RPC cannot be reached (optional).",
+                &tr_exe_hint,
                 self.path_field(theme, &f.tr_path, false, cx)
                     .into_any_element(),
             )

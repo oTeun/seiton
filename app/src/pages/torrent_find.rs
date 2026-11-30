@@ -583,14 +583,9 @@ impl TorrentsPage {
                 selection,
                 add_to_list,
             );
-            s.flash(
-                if n == 1 {
-                    "Queued 1 torrent.".to_string()
-                } else {
-                    format!("Queued {n} torrents.")
-                },
-                false,
-            );
+            // #285: held when the queue starts on a button.
+            let held = s.services.torrents.queue_held();
+            s.flash(crate::torrents::queued_text(n, held), false);
             cx.notify();
         });
         self.ui.find = None;

@@ -204,11 +204,7 @@ impl TorrentService {
                 req.assign_folder = assign;
             }
             req.client = s.download.client;
-            if self
-                .report(self.inner.db.enqueue_download(&req, now))
-                .flatten()
-                .is_some()
-            {
+            if self.enqueue(req, now).is_some() {
                 n += 1;
             }
         }

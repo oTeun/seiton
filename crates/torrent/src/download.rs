@@ -45,6 +45,9 @@ impl DownloadOrigin {
 pub enum DownloadState {
     #[default]
     Queued,
+    /// On hold (#285): new downloads when the queue starts on a button; kept until the user
+    /// starts it, never picked up by the queue.
+    Held,
     Fetching,
     Adding,
     /// Added to the client; waiting for its file list to apply the file selection (14.8).
@@ -59,6 +62,7 @@ impl DownloadState {
     pub fn as_str(self) -> &'static str {
         match self {
             DownloadState::Queued => "queued",
+            DownloadState::Held => "held",
             DownloadState::Fetching => "fetching",
             DownloadState::Adding => "adding",
             DownloadState::AwaitingFiles => "awaiting_files",
@@ -69,6 +73,7 @@ impl DownloadState {
     }
     pub fn parse(s: &str) -> Self {
         match s {
+            "held" => DownloadState::Held,
             "fetching" => DownloadState::Fetching,
             "adding" => DownloadState::Adding,
             "awaiting_files" => DownloadState::AwaitingFiles,
@@ -78,10 +83,13 @@ impl DownloadState {
             _ => DownloadState::Queued,
         }
     }
+    /// Not finished: counts as "already queued" for duplicates and the automatic planner. A
+    /// held download is active too (#285), so the same release is never queued twice.
     pub fn is_active(self) -> bool {
         matches!(
             self,
             DownloadState::Queued
+                | DownloadState::Held
                 | DownloadState::Fetching
                 | DownloadState::Adding
                 | DownloadState::AwaitingFiles
@@ -446,6 +454,25 @@ mod tests {
             external_command("x.exe", "f", None, "--a \"b c\"").0,
             ["--a", "b c", "f"]
         );
+    }
+
+    #[test]
+    fn held_downloads_are_stored_and_count_as_active() {
+        for s in [
+            DownloadState::Queued,
+            DownloadState::Held,
+            DownloadState::Fetching,
+            DownloadState::Adding,
+            DownloadState::AwaitingFiles,
+            DownloadState::HandedOff,
+            DownloadState::Failed,
+            DownloadState::Cancelled,
+        ] {
+            assert_eq!(DownloadState::parse(s.as_str()), s);
+        }
+        assert_eq!(DownloadState::Held.as_str(), "held");
+        assert!(DownloadState::Held.is_active());
+        assert!(!DownloadState::Failed.is_active());
     }
 
     #[test]

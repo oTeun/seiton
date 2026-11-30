@@ -9,6 +9,8 @@
 //! * [`window`]: native hide/show for close/minimize-to-tray.
 //! * [`network`]: OS network-change hint for offline detection (DATA-09; Windows connectivity
 //!   hint, NetworkManager on Linux).
+//! * [`torrent_client`]: where qBittorrent or Transmission is installed (App Paths, Program
+//!   Files, `PATH`), so a download can start it (#285).
 
 pub mod accessibility;
 pub mod autostart;
@@ -16,5 +18,6 @@ pub mod instance;
 pub mod network;
 pub mod secrets;
 pub mod shell;
+pub mod torrent_client;
 pub mod tray;
 pub mod window;

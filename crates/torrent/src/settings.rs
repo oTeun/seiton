@@ -112,6 +112,17 @@ pub enum ExternalMode {
     Custom,
 }
 
+/// How the download queue starts (#285). Every download goes through the one queue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueStart {
+    /// "Right away": new downloads are queued and sent at once.
+    #[default]
+    Immediately,
+    /// "When I press Start": new downloads, automatic ones too, are stored on hold.
+    Manual,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalSettings {
@@ -154,6 +165,11 @@ pub struct DownloadSettings {
     /// Extra trackers for generated magnets (empty = built-in list).
     pub trackers: Vec<String>,
     pub external: ExternalSettings,
+    /// "Start downloads" (#285): right away, or only when the user presses Start.
+    pub queue_start: QueueStart,
+    /// Start the API client when a download finds it closed (#285), with the executable from
+    /// Settings > Torrents > Clients or the one found on this computer.
+    pub start_client: bool,
 }
 
 impl Default for DownloadSettings {
@@ -170,6 +186,8 @@ impl Default for DownloadSettings {
             subfolder_template: "%romaji%".into(),
             trackers: Vec::new(),
             external: ExternalSettings::default(),
+            queue_start: QueueStart::Immediately,
+            start_client: true,
         }
     }
 }
@@ -402,6 +420,12 @@ mod tests {
         assert_eq!(parsed.download.client, ClientKind::External);
         let parsed: TorrentSettings = serde_json::from_str(r#"{"download":{}}"#).unwrap();
         assert_eq!(parsed.download.client, ClientKind::QBittorrent);
+        // #285: settings saved before the switch existed start the client too.
+        assert!(parsed.download.start_client);
+        assert_eq!(parsed.download.queue_start, QueueStart::Immediately);
+        let manual: TorrentSettings =
+            serde_json::from_str(r#"{"download":{"queue_start":"manual"}}"#).unwrap();
+        assert_eq!(manual.download.queue_start, QueueStart::Manual);
     }
 
     #[test]

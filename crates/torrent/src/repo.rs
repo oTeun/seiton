@@ -592,13 +592,19 @@ impl TorrentDb {
         })
     }
 
-    /// Insert a job unless one with the same hash (or link) is active. Returns the new id.
+    /// Insert a job unless one with the same hash (or link) is active (held ones included,
+    /// #285). Returns the new id. The job starts queued, or held when `d.state` says so.
     pub fn enqueue_download(&self, d: &DownloadRequest, now: i64) -> Result<Option<i64>> {
+        let state = if d.state == DownloadState::Held {
+            DownloadState::Held
+        } else {
+            DownloadState::Queued
+        };
         self.store.write(|tx| {
             let dup: Option<i64> = tx
                 .query_row(
                     "SELECT id FROM torrent_download
-                     WHERE state IN ('queued','fetching','adding','awaiting_files')
+                     WHERE state IN ('queued','held','fetching','adding','awaiting_files')
                      AND ((info_hash IS NOT NULL AND info_hash = ?1) OR link = ?2) LIMIT 1",
                     params![d.info_hash, d.link],
                     |r| r.get(0),
@@ -611,7 +617,7 @@ impl TorrentDb {
                 "INSERT INTO torrent_download(origin, title, link, magnet, info_hash,
                    info_link, source_id, media_id, episode_low, episode_high, file_selection, destination, client,
                    state, attempts, created_at, updated_at, assign_folder, add_to_list)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'queued',0,?14,?14,?15,?16)",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?17,0,?14,?14,?15,?16)",
                 params![
                     d.origin.as_str(),
                     d.title,
@@ -628,7 +634,8 @@ impl TorrentDb {
                     d.client.as_str(),
                     now,
                     d.assign_folder,
-                    d.add_to_list
+                    d.add_to_list,
+                    state.as_str()
                 ],
             )?;
             Ok(Some(tx.last_insert_rowid()))
@@ -661,6 +668,57 @@ impl TorrentDb {
                 [],
                 |r| r.get(0),
             )?)
+        })
+    }
+
+    /// "Start all" (#285): every held job joins the queue. Returns how many.
+    pub fn start_held_downloads(&self, now: i64) -> Result<usize> {
+        self.store.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE torrent_download SET state = 'queued', next_attempt_at = NULL, updated_at = ?1
+                 WHERE state = 'held'",
+                [now],
+            )?)
+        })
+    }
+
+    /// The jobs of `client` (queued or waiting for their file list) wait until at least
+    /// `until`: the client was found closed or starting, and one check per pass is enough
+    /// (#285). Later retry times stay.
+    pub fn defer_client_jobs(&self, client: ClientKind, until: i64) -> Result<()> {
+        self.store.write(|tx| {
+            tx.execute(
+                "UPDATE torrent_download SET next_attempt_at = MAX(COALESCE(next_attempt_at, 0), ?2)
+                 WHERE client = ?1 AND state IN ('queued','awaiting_files')",
+                params![client.as_str(), until],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The jobs of `client` that wait for it (no error, a later `next_attempt_at`) are due at
+    /// `now`: the client answers or was started (#285). Jobs retrying after a real error keep
+    /// their time. Returns how many.
+    pub fn wake_client_jobs(&self, client: ClientKind, now: i64) -> Result<usize> {
+        self.store.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE torrent_download SET next_attempt_at = ?2
+                 WHERE client = ?1 AND state IN ('queued','awaiting_files')
+                 AND last_error IS NULL AND next_attempt_at > ?2",
+                params![client.as_str(), now],
+            )?)
+        })
+    }
+
+    /// Jobs of `client` that need it: queued or waiting for their file list (#285).
+    pub fn client_job_count(&self, client: ClientKind) -> Result<usize> {
+        self.store.read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM torrent_download
+                 WHERE client = ?1 AND state IN ('queued','awaiting_files')",
+                [client.as_str()],
+                |r| r.get::<_, i64>(0),
+            )? as usize)
         })
     }
 
@@ -1073,6 +1131,55 @@ mod tests {
             })
             .unwrap();
         assert_eq!(orphans, 0);
+    }
+
+    /// #285: held jobs are stored held, block duplicates, are never due and survive a restart;
+    /// jobs waiting for their client are deferred and woken together.
+    #[test]
+    fn held_and_client_waiting_downloads() {
+        let db = db();
+        let req = |n: u32| DownloadRequest {
+            title: format!("t{n}"),
+            link: format!("https://x/{n}"),
+            info_hash: Some(format!("h{n}")),
+            client: ClientKind::QBittorrent,
+            ..Default::default()
+        };
+        let held = DownloadRequest {
+            state: DownloadState::Held,
+            ..req(1)
+        };
+        let id = db.enqueue_download(&held, 10).unwrap().unwrap();
+        assert_eq!(db.download(id).unwrap().unwrap().state, DownloadState::Held);
+        assert!(db.enqueue_download(&req(1), 11).unwrap().is_none());
+        assert!(db.next_download(10).unwrap().is_none());
+        assert_eq!(db.next_download_due().unwrap(), None);
+        let reopened = TorrentDb::open(db.store().clone()).unwrap();
+        assert_eq!(
+            reopened.download(id).unwrap().unwrap().state,
+            DownloadState::Held
+        );
+        assert_eq!(db.start_held_downloads(12).unwrap(), 1);
+        assert_eq!(db.next_download(12).unwrap().unwrap().id, id);
+
+        // Deferred together; a later retry time stays; woken together, but not the one
+        // retrying after a real error.
+        let other = db.enqueue_download(&req(2), 12).unwrap().unwrap();
+        let mut failing = db.download(other).unwrap().unwrap();
+        failing.last_error = Some("HTTP 503".into());
+        failing.next_attempt_at = Some(500);
+        db.update_download(&failing, 12).unwrap();
+        db.defer_client_jobs(ClientKind::QBittorrent, 42).unwrap();
+        db.defer_client_jobs(ClientKind::Transmission, 900).unwrap();
+        assert!(db.next_download(41).unwrap().is_none());
+        assert_eq!(db.next_download_due().unwrap(), Some(42));
+        assert_eq!(
+            db.download(other).unwrap().unwrap().next_attempt_at,
+            Some(500)
+        );
+        assert_eq!(db.client_job_count(ClientKind::QBittorrent).unwrap(), 2);
+        assert_eq!(db.wake_client_jobs(ClientKind::QBittorrent, 20).unwrap(), 1);
+        assert_eq!(db.next_download(20).unwrap().unwrap().id, id);
     }
 
     #[test]

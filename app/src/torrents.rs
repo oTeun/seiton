@@ -30,6 +30,31 @@ pub const TRANSMISSION_SECRET: &str = "transmission-password";
 
 /// Notification action id that opens the Torrents page.
 pub const NOTIFY_ACTION: &str = "torrents:new";
+/// Notification action id of "Start qBittorrent" (#285).
+pub const START_CLIENT_ACTION: &str = "torrents:start-client";
+
+/// The torrent service's launcher with the client lookup from `seiton-platform` (#285,
+/// TOR-13): `seiton-torrent` does not depend on the OS crate.
+pub struct AppLauncher;
+
+impl seiton_torrent::Launcher for AppLauncher {
+    fn open(&self, target: &str) -> std::io::Result<()> {
+        seiton_torrent::SystemLauncher.open(target)
+    }
+
+    fn spawn(&self, program: &str, args: &[String], hidden: bool) -> std::io::Result<()> {
+        seiton_torrent::SystemLauncher.spawn(program, args, hidden)
+    }
+
+    fn find_client(&self, kind: seiton_torrent::ClientKind) -> Option<PathBuf> {
+        use seiton_platform::torrent_client::{TorrentClient, find};
+        match kind {
+            seiton_torrent::ClientKind::QBittorrent => find(TorrentClient::QBittorrent),
+            seiton_torrent::ClientKind::Transmission => find(TorrentClient::Transmission),
+            seiton_torrent::ClientKind::External => None,
+        }
+    }
+}
 
 /// Service configuration from the app settings.
 pub fn service_config(
@@ -178,6 +203,8 @@ pub struct TorrentRuntime {
     /// Last "is the API client reachable" probe: (ok, version or error, checked at).
     pub client_status: Option<(bool, String, i64)>,
     pub client_probe_running: bool,
+    /// Downloads waiting for a closed API client, or for one being started (#285).
+    pub client_wait: Option<seiton_torrent::ClientWait>,
     /// Client transfers (15.4), polled while the Downloads tab is visible.
     pub transfers: Option<Result<Vec<seiton_torrent::clients::ClientTorrent>, String>>,
     /// Released-episode hints (TORRENTS 7.6): highest episode seen in a feed per anime,
@@ -203,6 +230,8 @@ pub struct NextEpisode<'a> {
     /// Due time of a release of the episode waiting for a better one.
     pub waiting: Option<i64>,
     pub downloading: bool,
+    /// Its download waits on hold for Start (#285).
+    pub on_hold: bool,
     /// Feed verdicts of the releases covering the episode.
     pub verdicts: Vec<&'a Verdict>,
 }
@@ -223,6 +252,9 @@ impl NextEpisode<'_> {
                     .into()
             };
         };
+        if self.on_hold {
+            return format!("Episode {n} is in the queue: start it in Torrents > Downloads.");
+        }
         if self.downloading {
             return format!("Episode {n} is downloading.");
         }
@@ -276,6 +308,7 @@ impl TorrentRuntime {
             new_episodes,
             waiting: None,
             downloading: false,
+            on_hold: false,
             verdicts: Vec::new(),
         };
         let Some(n) = episode else {
@@ -286,11 +319,17 @@ impl TorrentRuntime {
             .iter()
             .find(|w| w.media_id == id && covers(w.episode, n))
             .map(|w| w.due_at);
-        out.downloading = self.downloads.iter().any(|d| {
-            d.media_id == Some(id)
-                && d.episode.is_some_and(|e| covers(e, n))
-                && (d.state.is_active() || d.state == DownloadState::HandedOff)
-        });
+        let jobs = move || {
+            self.downloads
+                .iter()
+                .filter(move |d| d.media_id == Some(id) && d.episode.is_some_and(|e| covers(e, n)))
+        };
+        let held = |d: &DownloadRequest| d.state == DownloadState::Held;
+        let going = |d: &DownloadRequest| {
+            !held(d) && (d.state.is_active() || d.state == DownloadState::HandedOff)
+        };
+        out.downloading = jobs().any(going);
+        out.on_hold = !out.downloading && jobs().any(held);
         out.verdicts = self
             .rows
             .iter()
@@ -306,6 +345,30 @@ impl TorrentRuntime {
             .iter()
             .filter(|d| d.state != DownloadState::HandedOff && d.state != DownloadState::Cancelled)
             .count()
+    }
+
+    /// Downloads on hold, waiting for Start (#285).
+    pub fn held_downloads(&self) -> usize {
+        self.downloads
+            .iter()
+            .filter(|d| d.state == DownloadState::Held)
+            .count()
+    }
+}
+
+/// "Added 2 torrents to the queue. Start them in Torrents > Downloads." when the queue starts
+/// on a button (#285), else "Queued 2 torrents.".
+pub fn queued_text(n: usize, held: bool) -> String {
+    let torrents = if n == 1 {
+        "1 torrent".to_string()
+    } else {
+        format!("{n} torrents")
+    };
+    if held {
+        let them = if n == 1 { "it" } else { "them" };
+        format!("Added {torrents} to the queue. Start {them} in Torrents > Downloads.")
+    } else {
+        format!("Queued {torrents}.")
     }
 }
 
@@ -445,6 +508,7 @@ impl AppState {
         let svc = self.services.torrents.clone();
         self.torrent.settings = svc.settings();
         self.torrent.downloads = svc.downloads();
+        self.torrent.client_wait = svc.client_wait();
         self.torrent.filters = svc.filters();
         self.torrent.rules_notice = svc.rules_notice();
         self.torrent.waiting = svc.waiting();
@@ -472,6 +536,25 @@ impl AppState {
             self.services.torrents.set_settings(s);
             self.refresh_torrent_settings();
         }
+    }
+
+    /// "Start qBittorrent" (#285) from the Downloads tab, the popover, the automatic card or
+    /// the notification. Flashes what happened; `false` when it could not start.
+    pub fn start_torrent_client(&mut self, kind: seiton_torrent::ClientKind) -> bool {
+        let svc = self.services.torrents.clone();
+        let started = match svc.start_client(kind) {
+            Ok(()) => {
+                self.flash(format!("Starting {}...", kind.label()), false);
+                true
+            }
+            Err(e) => {
+                self.flash(e, true);
+                false
+            }
+        };
+        self.torrent.client_wait = svc.client_wait();
+        self.torrent.version += 1;
+        started
     }
 
     fn torrent_status(&mut self, text: String, flash: bool) {
@@ -503,22 +586,35 @@ impl AppState {
             }
             // The app's notification switch covers every torrent notification.
             TorrentEvent::Notify(_) if !self.settings.notifications.torrents => {}
-            TorrentEvent::Notify(n) => {
-                if n.kind == NotificationKind::NewTorrents {
-                    seiton_platform::shell::notify_with_action(
-                        &n.title,
-                        &n.body,
-                        "Show",
-                        NOTIFY_ACTION,
-                    );
-                } else {
-                    seiton_platform::shell::notify(&n.title, &n.body);
+            TorrentEvent::Notify(n) => match n.kind {
+                NotificationKind::NewTorrents => seiton_platform::shell::notify_with_action(
+                    &n.title,
+                    &n.body,
+                    "Show",
+                    NOTIFY_ACTION,
+                ),
+                // #285: "Start qBittorrent" when Seiton knows where it is.
+                NotificationKind::ClientOffline => {
+                    match svc.client_wait().filter(|w| w.can_start) {
+                        Some(w) => seiton_platform::shell::notify_with_action(
+                            &n.title,
+                            &n.body,
+                            &format!("Start {}", w.client.label()),
+                            START_CLIENT_ACTION,
+                        ),
+                        None => seiton_platform::shell::notify(&n.title, &n.body),
+                    }
                 }
-            }
+                NotificationKind::DownloadError => {
+                    seiton_platform::shell::notify(&n.title, &n.body)
+                }
+            },
             TorrentEvent::DownloadsChanged => {
                 self.torrent.downloads = svc.downloads();
+                self.torrent.client_wait = svc.client_wait();
                 self.refresh_verdicts();
             }
+            TorrentEvent::ClientWaitChanged => self.torrent.client_wait = svc.client_wait(),
             TorrentEvent::DownloadFinished {
                 ok,
                 message,
@@ -526,6 +622,7 @@ impl AppState {
                 ..
             } => {
                 self.torrent.downloads = svc.downloads();
+                self.torrent.client_wait = svc.client_wait();
                 self.torrent.archive = archive_rows(svc.archive());
                 // 14.6: "Add to my list (Planning)" applies after a successful download; the
                 // job carries the choice, so it survives a restart (#8).
@@ -579,6 +676,7 @@ pub fn start(
     state.update(cx, |s, _| {
         s.torrent.settings = svc.settings();
         s.torrent.downloads = svc.downloads();
+        s.torrent.client_wait = svc.client_wait();
         s.torrent.released = svc.released_episode_hints();
     });
 
@@ -637,6 +735,7 @@ mod tests {
             new_episodes: NewEpisodes::LikeOthers,
             waiting: None,
             downloading: false,
+            on_hold: false,
             verdicts,
         }
     }
@@ -693,6 +792,12 @@ mod tests {
         let mut n = next(vec![&will]);
         n.downloading = true;
         assert_eq!(n.line(0), "Episode 5 is downloading.");
+        // #285: a held download has not started.
+        n.on_hold = true;
+        assert_eq!(
+            n.line(0),
+            "Episode 5 is in the queue: start it in Torrents > Downloads."
+        );
         n.new_episodes = NewEpisodes::Never;
         assert!(n.line(0).starts_with("Never"));
         let mut done = next(vec![]);

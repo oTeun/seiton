@@ -107,6 +107,9 @@ pub enum TorrentEvent {
     /// Automatic downloads (8.11): waiting releases or the last check's summary changed; read
     /// `waiting()` and `last_check()`.
     AutomaticChanged,
+    /// Downloads started or stopped waiting for the API client, or it is being started
+    /// (#285); read `client_wait()`.
+    ClientWaitChanged,
     Error(String),
 }
 
@@ -161,6 +164,19 @@ pub struct SearchResponse {
     pub broadened: bool,
 }
 
+/// Downloads wait for a closed API client (#285): a normal state like being offline, not a
+/// failure. Shown on Torrents > Downloads with a "Start" button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientWait {
+    pub client: ClientKind,
+    /// Seiton started the client and waits for it to answer (else: waiting for the user).
+    pub starting: bool,
+    /// Downloads that need the client: queued or waiting for their file list.
+    pub jobs: usize,
+    /// An executable is known (configured or found), so "Start" can work.
+    pub can_start: bool,
+}
+
 /// "Test" result for a feed URL (11.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedTest {
@@ -198,6 +214,20 @@ struct Pending {
     reexamine: bool,
 }
 
+/// What the service knows about a client that does not answer (#285). One per client kind, so
+/// jobs for two closed clients do not restart each other's wait (#256).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ClientDown {
+    /// When Seiton last started its executable. Kept while the client stays away, so it is
+    /// started by itself at most once per [`downloads::CLIENT_RESTART_SECS`].
+    started_at: Option<i64>,
+    /// Started less than [`downloads::CLIENT_START_SECS`] ago: waiting for it to answer.
+    starting: bool,
+    can_start: bool,
+    /// The "downloads are waiting" notification was shown during this wait.
+    notified: bool,
+}
+
 struct State {
     settings: TorrentSettings,
     secrets: ClientSecrets,
@@ -216,10 +246,8 @@ struct State {
     manual_running: bool,
     /// Memory-only archive when `archive_limit == 0`.
     memory_archive: ArchiveSet,
-    client_offline_notified: bool,
-    /// When each client executable was started that is not reachable yet (#256). Per client,
-    /// so jobs for two closed clients do not restart each other's wait.
-    client_started: HashMap<ClientKind, i64>,
+    /// The API clients that did not answer the last download that asked them (#256, #285).
+    client_down: HashMap<ClientKind, ClientDown>,
     /// Until when each job in `AwaitingFiles` waits for its file list (#256). Memory only: after
     /// a restart the wait starts over.
     files_deadline: HashMap<i64, i64>,
@@ -296,8 +324,7 @@ impl TorrentService {
                     pending: Pending::default(),
                     manual_running: false,
                     memory_archive: ArchiveSet::default(),
-                    client_offline_notified: false,
-                    client_started: HashMap::new(),
+                    client_down: HashMap::new(),
                     files_deadline: HashMap::new(),
                     search_cache: HashMap::new(),
                 }),
@@ -382,6 +409,8 @@ impl TorrentService {
             st.identifier = None;
             st.pending.reexamine = true;
         }
+        // A path typed while downloads wait makes "Start" possible at once (#285).
+        self.refresh_can_start();
         self.emit(TorrentEvent::SettingsChanged);
         self.wake();
     }

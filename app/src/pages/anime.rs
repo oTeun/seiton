@@ -3,16 +3,21 @@
 //! recognition settings. A page of the main window with back/forward history.
 //! Opening refreshes the anime from AniList when online (at most every few minutes; F5
 //! always does); offline the cached data is shown.
+//!
+//! The page is its own view (#301, like Torrents in #126): hover, scrolling and episode image
+//! loads redraw only this page, and it asks the [`Shell`] for app-wide things (the anime
+//! context menu, other pages, the Find torrents drawer) through [`AnimePageEvent`]s.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, InteractiveElement as _,
-    IntoElement as _, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter,
+    InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ObjectFit,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Window, canvas, div, img, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::format::{
@@ -33,7 +38,7 @@ use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
 use super::{section_title, text_field};
-use crate::date_picker::date_field;
+use crate::date_picker::{DatePickers, date_field};
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, OrLog};
@@ -75,9 +80,33 @@ struct AnimeForm {
     notes: Entity<InputState>,
 }
 
-/// State of the anime page that outlives a visit.
+/// What the anime page asks of the [`Shell`] (#301). Emitted rather than called, so the page
+/// never updates the Shell while the Shell is updating it.
+#[derive(Clone, Debug)]
+pub enum AnimePageEvent {
+    /// Open another anime's page (Related).
+    OpenDetails(AnimeId),
+    /// Open the anime context menu (More, a right click on a related anime).
+    OpenMenu(ContextMenu),
+    /// Open the Find torrents drawer, for one episode or the whole anime.
+    FindTorrents { id: AnimeId, episode: Option<u32> },
+    /// Open the anime's Torrent preferences.
+    TorrentPrefs(AnimeId),
+}
+
+/// The anime page as its own view (#301). One entity serves every anime: opening another
+/// (a related anime, Back and Forward between two anime pages) points it at the new id and
+/// resets what belongs to one anime, while the hints, refresh times and AniList links stay.
 pub struct AnimePage {
-    /// Anime the form was last filled for; opening another refills it.
+    pub(super) state: Entity<AppState>,
+    /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
+    /// this page as before.
+    pub(super) scroll: ScrollHandle,
+    /// Which select of the list panel is open (status, score), if any.
+    select_open: Option<&'static str>,
+    /// The list panel's Started and Completed pickers.
+    dates: DatePickers,
+    /// Anime the page shows; opening another refills the form.
     pub(super) shown: Option<AnimeId>,
     form: AnimeForm,
     /// Anime that are neither on the list nor in the cache (search results, relations), and
@@ -97,7 +126,7 @@ pub struct AnimePage {
     /// Episode cube last shaken because it has no file: episode, animation key.
     pub(super) episode_shake: Option<(u32, usize)>,
     /// Episode card whose context menu is open, and where (#108).
-    pub(crate) episode_menu: Option<(u32, gpui::Point<gpui::Pixels>)>,
+    pub(super) episode_menu: Option<(u32, gpui::Point<gpui::Pixels>)>,
     /// Card flashed after "Go to episode": episode, animation key (#144).
     pub(super) episode_flash: Option<(u32, usize)>,
     /// "Go to episode" field of long shows.
@@ -125,9 +154,28 @@ pub struct AnimePage {
     notes_generation: u64,
 }
 
+impl EventEmitter<AnimePageEvent> for AnimePage {}
+
 impl AnimePage {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+    pub fn new(
+        state: Entity<AppState>,
+        scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // The list entry, library, queue, stills and resume positions live in `AppState`.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // Stills and thumbnails tell only this page (#301).
+        cx.subscribe(
+            &state,
+            |_, _, _: &crate::stills::EpisodeImagesChanged, cx| cx.notify(),
+        )
+        .detach();
         Self {
+            state,
+            scroll,
+            select_open: None,
+            dates: Default::default(),
             shown: None,
             form: AnimeForm {
                 display_title: text_field(window, cx, "Use the AniList title"),
@@ -195,55 +243,67 @@ impl AnimePage {
             .filter(|(m, _)| *m == id)
             .map(|(_, m)| m.as_ref())
     }
-}
 
-impl Shell {
-    /// Show the anime page for `id` (list rows, cards, search, schedule, now playing...).
-    pub(crate) fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        self.menu = None;
-        let hint = self
-            .pages
-            .search
-            .anime(id)
-            .or_else(|| self.pages.seasons.anime(id));
-        if let Some(a) = hint {
-            self.pages.anime.hint(a);
+    /// Esc (#14): the episode menu, an open select of the list panel or its date picker.
+    /// True when something closed.
+    pub(crate) fn close_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.episode_menu.take().is_some()
+            || self.select_open.take().is_some()
+            || self.dates.close();
+        if closed {
+            cx.notify();
         }
-        self.state
-            .update(cx, |s, cx| s.navigate(Page::Anime(id), cx));
+        closed
+    }
+
+    /// Leaving the page: drop the menus that [`Self::close_on_escape`] closes, so Esc on the
+    /// next page does not act on one that is no longer drawn.
+    pub(crate) fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        self.episode_menu = None;
+        self.select_open = None;
+        self.dates.close();
         cx.notify();
     }
 
+    /// Outside-press handler for the list panel's selects: closes whichever is open.
+    fn dismiss_select(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(|this, _, _, cx| {
+            this.select_open = None;
+            cx.notify();
+        })
+    }
+
+    /// The poster for `anime`, requested after this frame when it is not known yet.
+    fn poster_of(&self, anime: &Anime, cx: &mut App) -> Option<gpui::ImageSource> {
+        crate::posters::poster_for(&self.state, anime, cx)
+    }
+
     /// The anime: list row first (freshest), then what the page has seen.
-    fn page_anime(&self, id: AnimeId, cx: &Context<Self>) -> Option<Anime> {
+    fn page_anime(&self, id: AnimeId, cx: &App) -> Option<Anime> {
         self.state
             .read(cx)
             .row(id)
             .map(|r| r.anime.clone())
-            .or_else(|| self.pages.anime.anime(id))
+            .or_else(|| self.anime(id))
     }
 
-    pub(super) fn anime_page_opened(
-        &mut self,
-        id: AnimeId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.pages.anime.shown != Some(id) {
+    /// The page was shown for `id`: a new anime resets the page, then the anime is
+    /// refreshed when stale and its episode mapping loaded.
+    pub(crate) fn opened(&mut self, id: AnimeId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown != Some(id) {
             self.flush_notes(cx);
-            self.pages.anime.shown = Some(id);
-            self.pages.anime.episode_page = None;
-            self.pages
-                .anime
-                .episode_page_shown
-                .set((usize::MAX, 0.0, 0));
-            self.pages.anime.episode_shake = None;
-            self.pages.anime.episode_menu = None;
-            self.pages.anime.episode_flash = None;
-            self.pages.anime.synopsis_open = false;
-            self.pages.anime.entry_open = false;
-            self.pages.anime.recognition_open = false;
-            self.pages.anime.relations_open = false;
+            self.shown = Some(id);
+            self.episode_page = None;
+            self.episode_page_shown.set((usize::MAX, 0.0, 0));
+            self.episode_shake = None;
+            self.episode_menu = None;
+            self.episode_flash = None;
+            self.synopsis_open = false;
+            self.entry_open = false;
+            self.recognition_open = false;
+            self.relations_open = false;
             self.fill_anime_form(id, window, cx);
         }
         if self.page_anime(id, cx).is_none() {
@@ -255,19 +315,18 @@ impl Shell {
                 .get_anime(id)
                 .or_log("the anime");
             if let Some(a) = cached {
-                self.pages.anime.hint(a);
+                self.hint(a);
             }
         }
         let fresh = self
-            .pages
-            .anime
             .refreshed
             .get(&id)
             .is_some_and(|t| t.elapsed() < REFRESH_AFTER);
         if !fresh {
-            self.refresh_anime(id, cx);
+            self.refresh(id, cx);
         }
         self.load_mapping(id, cx);
+        cx.notify();
     }
 
     fn fill_anime_form(&mut self, id: AnimeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -278,7 +337,7 @@ impl Shell {
                 s.row(id).map(|r| r.entry.notes.clone()).unwrap_or_default(),
             )
         };
-        let f = &self.pages.anime.form;
+        let f = &self.form;
         let set =
             |e: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Self>| {
                 e.update(cx, |i, cx| i.set_value(v, window, cx))
@@ -291,32 +350,31 @@ impl Shell {
 
     /// Refetch the anime from AniList (page open, F5, the context menu's Refresh); offline the
     /// cache stays. Away from the anime's page the result comes as a toast (MEDIA-01).
-    pub(super) fn refresh_anime(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         let sync = self.state.read(cx).services.sync.clone();
-        self.pages.anime.refreshing = Some(id);
+        self.refreshing = Some(id);
         let task = gpui_tokio::Tokio::spawn(cx, async move { sync.refresh_anime(id).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let page = &mut this.pages.anime;
+            let _ = this.update(cx, |page, cx| {
                 if page.refreshing == Some(id) {
                     page.refreshing = None;
                 }
-                let elsewhere = this.state.read(cx).page() != Page::Anime(id);
+                let elsewhere = page.state.read(cx).page() != Page::Anime(id);
                 match result {
                     Ok(Ok(d)) => {
                         page.refreshed.insert(id, Instant::now());
                         page.links.insert(id, d.external_links);
-                        this.state.update(cx, |s, cx| {
+                        page.state.update(cx, |s, cx| {
                             s.request_posters(std::iter::once(&d.anime), cx);
                             if elsewhere {
                                 let title = s.display_title(id);
                                 s.flash(format!("Refreshed {title} from AniList."), false);
                             }
                         });
-                        this.pages.anime.hint(d.anime);
+                        page.hint(d.anime);
                     }
-                    Ok(Err(e)) if elsewhere => this.state.update(cx, |s, _| {
+                    Ok(Err(e)) if elsewhere => page.state.update(cx, |s, _| {
                         s.flash(format!("Could not refresh from AniList: {e}"), true);
                     }),
                     _ => {}
@@ -325,6 +383,7 @@ impl Shell {
             });
         })
         .detach();
+        cx.notify();
     }
 
     /// Episode titles and air dates (AniZip): from the cache, fetched when stale and online.
@@ -336,8 +395,8 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(m))) = task.await {
                 let _ = this.update(cx, |this, cx| {
-                    if this.pages.anime.shown == Some(id) {
-                        this.pages.anime.mapping = Some((id, Arc::new(m)));
+                    if this.shown == Some(id) {
+                        this.mapping = Some((id, Arc::new(m)));
                         cx.notify();
                     }
                 });
@@ -348,7 +407,7 @@ impl Shell {
 
     /// MEDIA-11: display title, recognition synonyms and folder.
     fn save_recognition(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        let f = &self.pages.anime.form;
+        let f = &self.form;
         let display_title = f.display_title.read(cx).value().trim().to_string();
         let synonyms: Vec<String> = f
             .synonyms
@@ -380,14 +439,13 @@ impl Shell {
     /// MEDIA-10: notes save by themselves once typing pauses, so a sentence is one edit
     /// in the sync queue instead of one per keystroke.
     fn notes_changed(&mut self, cx: &mut Context<Self>) {
-        let page = &mut self.pages.anime;
-        page.notes_dirty = page.shown;
-        page.notes_generation += 1;
-        let generation = page.notes_generation;
+        self.notes_dirty = self.shown;
+        self.notes_generation += 1;
+        let generation = self.notes_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTES_SAVE_DELAY).await;
             let _ = this.update(cx, |this, cx| {
-                if this.pages.anime.notes_generation == generation {
+                if this.notes_generation == generation {
                     this.flush_notes(cx);
                 }
             });
@@ -395,12 +453,13 @@ impl Shell {
         .detach();
     }
 
-    /// Save notes typed since the last save (pause, focus lost, another anime opened).
+    /// Save notes typed since the last save (pause, focus lost, another anime opened, the
+    /// window closing).
     pub(crate) fn flush_notes(&mut self, cx: &mut App) {
-        let Some(id) = self.pages.anime.notes_dirty.take() else {
+        let Some(id) = self.notes_dirty.take() else {
             return;
         };
-        let notes = self.pages.anime.form.notes.read(cx).value().to_string();
+        let notes = self.form.notes.read(cx).value().to_string();
         self.state.update(cx, |s, cx| {
             if s.row(id).is_some_and(|r| r.entry.notes != notes) {
                 s.edit_entry(id, |e| e.notes = notes, cx);
@@ -425,7 +484,7 @@ impl Shell {
 
     /// The page: banner hero with the title, actions and list panel, then the synopsis and
     /// episodes beside the details, related anime and recognition settings.
-    pub(super) fn anime_page(
+    fn anime_page(
         &mut self,
         id: AnimeId,
         window: &mut Window,
@@ -433,41 +492,16 @@ impl Shell {
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let Some(anime) = self.page_anime(id, cx) else {
-            let body = if self.pages.anime.refreshing == Some(id) {
-                super::loading_row(&theme, "anime-loading", "Loading...")
-            } else {
-                super::empty_state(
-                    &theme,
-                    Icon::Offline,
-                    "Not available offline",
-                    "This anime is not cached yet. It loads when you are online (F5).",
-                )
-            };
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(body)
-                .into_any_element();
+            return self.anime_missing(&theme, id).into_any_element();
         };
         let (banner, title, panel) = self.anime_hero(&theme, &anime, window, cx);
-        let measured = self.pages.anime.page_w.get();
+        let measured = self.page_w.get();
         let stack = div()
             .flex()
             .flex_col()
             .gap(px(36.0))
             .child(self.anime_synopsis(&theme, &anime, cx))
             .child(self.anime_episodes(&theme, &anime, window, cx));
-        let main = div().flex_grow(2.0).flex_basis(px(420.0)).min_w_0();
-        let side = div()
-            .flex_grow(1.0)
-            .flex_basis(px(280.0))
-            .max_w(px(PANEL_W))
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(36.0));
         let details = div()
             .flex()
             .flex_col()
@@ -478,62 +512,11 @@ impl Shell {
             .child(self.anime_downloads(&theme, &anime, cx))
             .child(self.anime_recognition(&theme, id, cx));
         let content = if measured <= 0.0 || measured >= SIDE_COLUMN_MIN_W {
-            // Once the page is measured the main column gets its width outright: flex would
-            // lay the whole column out at trial widths first, several times a frame, and long
-            // shows made that the cost of every scrolled frame.
-            let main = if measured > 0.0 {
-                main.flex_none().w(px(main_column_w(measured)))
-            } else {
-                main
-            };
-            // Title, synopsis and episodes on the left; the list panel heads the side column,
-            // both reaching up into the banner.
-            div()
-                .relative()
-                .px(px(layout::PAGE_GUTTER))
-                .mt(px(-POSTER_OVERLAP))
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(px(COLUMN_GAP))
-                .child(
-                    main.flex()
-                        .flex_col()
-                        .gap(px(36.0))
-                        .child(title)
-                        .child(stack),
-                )
-                .child(side.flex_none().w(px(PANEL_W)).child(panel).child(details))
+            wide_layout(measured, title, stack, panel, details)
         } else {
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .relative()
-                        .px(px(layout::PAGE_GUTTER))
-                        .mt(px(-POSTER_OVERLAP))
-                        .flex()
-                        .flex_col()
-                        .gap(px(32.0))
-                        .child(title)
-                        // Narrow (W1): the list panel and the details take the full width
-                        // instead of a fixed column with an empty row beside it.
-                        .child(panel.w_full()),
-                )
-                .child(
-                    div()
-                        .px(px(layout::PAGE_GUTTER))
-                        .pt(px(36.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(36.0))
-                        .child(stack)
-                        .child(details),
-                )
+            narrow_layout(title, stack, panel, details)
         };
-        // Measure the page while painting; crossing the breakpoint re-renders.
-        let width_cell = self.pages.anime.page_w.clone();
+        // Measure the page while painting; crossing the breakpoint draws the page again.
         let body = div()
             .relative()
             .flex()
@@ -541,21 +524,28 @@ impl Shell {
             .pb(px(24.0))
             .child(banner)
             .child(content)
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        let w = f32::from(bounds.size.width);
-                        if (w - width_cell.get()).abs() > 0.5 {
-                            width_cell.set(w);
-                            window.refresh();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
+            .child(measure_width(self.page_w.clone(), cx));
         seiton_ui::scroll::scroll_column("anime-scroll", &self.scroll, body).into_any_element()
+    }
+
+    /// The anime is neither on the list nor cached: loading, or offline.
+    fn anime_missing(&self, theme: &Theme, id: AnimeId) -> Div {
+        let body = if self.refreshing == Some(id) {
+            super::loading_row(theme, "anime-loading", "Loading...")
+        } else {
+            super::empty_state(
+                theme,
+                Icon::Offline,
+                "Not available offline",
+                "This anime is not cached yet. It loads when you are online (F5).",
+            )
+        };
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(body)
     }
 
     /// The banner, the poster with the title block and its actions, and the list panel; the
@@ -568,7 +558,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> (AnyElement, Div, Div) {
         let id = anime.id;
-        let banner = self.banner_of(anime, cx);
+        let banner = self.hero_banner(theme, anime, cx);
         let source = self.poster_of(anime, cx);
         let state = self.state.read(cx);
         let title = state.title_of(anime);
@@ -577,126 +567,8 @@ impl Shell {
             .map(|r| seiton_library::next_episode_number(Some(&r.entry), anime.total_episodes()));
         let mut alt: Vec<String> = alt_titles(&anime.titles, &title);
         alt.dedup();
-        // One quiet line above the title: format, season, episodes and score.
-        let eyebrow = [
-            format_name(anime.format).to_string(),
-            format_season(&anime.season_info(), ""),
-            anime
-                .total_episodes()
-                .map(|n| format!("{n} episode{}", if n == 1 { "" } else { "s" }))
-                .unwrap_or_default(),
-            seiton_core::score::format_average(anime.average_score, ""),
-        ]
-        .into_iter()
-        .filter(|s| !s.is_empty() && s != "Unknown")
-        .map(|s| match s.ends_with('%') {
-            true => format!("{s} average"),
-            false => s,
-        })
-        .collect::<Vec<_>>()
-        .join("  ·  ");
-
-        // Parallax (MOTION.md 4.10): the banner scrolls at 0.6x and dims as the page scrolls
-        // past it, gone by the time it leaves. Scrolling re-renders the page anyway; off with
-        // reduced motion.
-        let scrolled = (-f32::from(self.scroll.offset().y)).clamp(0.0, BANNER_H);
-        let (parallax, dim) = if cx.reduce_motion() {
-            (0.0, 0.0)
-        } else {
-            (scrolled * 0.4, scrolled / BANNER_H)
-        };
-        let banner_el = div()
-            .relative()
-            .w_full()
-            .h(px(BANNER_H))
-            .overflow_hidden()
-            .bg(ink(0.04))
-            .when_some(banner, |el, source| {
-                el.child(
-                    img(source)
-                        .absolute()
-                        .left_0()
-                        .top(px(parallax))
-                        .w_full()
-                        .h(px(BANNER_H))
-                        .object_fit(ObjectFit::Cover)
-                        .opacity(if anime.banner_url.is_some() { 1.0 } else { 0.6 } * (1.0 - dim)),
-                )
-            })
-            // The scrim under the title block keeps its text at 4.5:1 on any banner (R1),
-            // then the banner fades into the page over its whole height without a hard edge.
-            // `faded_out` takes the bottom edge to transparent, so a translucent page (#137)
-            // or the background glow (UI-27) shows through instead of an opaque band.
-            .child(div().absolute().size_full().bg(theme.banner_scrim()))
-            // The fade reaches 1px past the bottom: the parallax-shifted image overhangs the
-            // banner, and at a fractional scroll offset the fade's anti-aliased bottom edge
-            // let a hairline of it through. Both are now cut by the same clip.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(BANNER_H + 1.0))
-                    .bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(theme.bg.opacity(0.0), 0.0),
-                        linear_color_stop(theme.bg, 1.0),
-                    )),
-            );
-        let banner_el = faded_out(banner_el);
-
-        // Play and Find torrents; everything else (trailer, folder, AniList, search and external
-        // links, removal) lives in More, the same menu as a right click on the anime anywhere
-        // else (MEDIA-01).
-        let mut actions = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.0));
-        // Not on the list, the list panel offers the add buttons instead.
-        if let Some(n) = next {
-            actions = actions.child(
-                btn_primary(theme, format!("Play episode {n}"))
-                    .id("anime-play-next")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.update(cx, |s, cx| s.play_next(id, cx));
-                    })),
-            );
-        }
-        actions = actions.child(
-            action_button(theme, Icon::Magnet, "Find torrents", true)
-                .id("anime-torrents")
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_find_torrents(id, None, window, cx)
-                })),
-        );
-        actions = actions
-            .child(
-                action_button(theme, Icon::More, "More", false)
-                    .id("anime-more")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.open_menu(
-                                ContextMenu {
-                                    anime: id,
-                                    position: ev.position,
-                                },
-                                cx,
-                            );
-                            cx.stop_propagation();
-                        }),
-                    ),
-            )
-            .child(
-                icon_button(theme, Icon::Sync, self.pages.anime.refreshing != Some(id))
-                    .id("anime-refresh")
-                    .size(px(30.0))
-                    .tooltip(text_tooltip("Refresh from AniList (F5)"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.refresh_anime(id, cx))),
-            );
+        let eyebrow = eyebrow(anime);
+        let actions = self.hero_actions(theme, id, next, cx);
 
         // Over the banner, secondary lines use the full text colour: the scrim guarantees
         // contrast for that one, not for muted text (R1).
@@ -763,7 +635,118 @@ impl Shell {
             .gap(px(32.0))
             .child(poster_el)
             .child(ident);
-        (banner_el.into_any_element(), title, panel)
+        (banner, title, panel)
+    }
+
+    /// The banner with its parallax, scrim and fade into the page.
+    fn hero_banner(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> AnyElement {
+        let banner = self.banner_of(anime, cx);
+        // Parallax (MOTION.md 4.10): the banner scrolls at 0.6x and dims as the page scrolls
+        // past it, gone by the time it leaves. Scrolling re-renders the page anyway; off with
+        // reduced motion.
+        let scrolled = (-f32::from(self.scroll.offset().y)).clamp(0.0, BANNER_H);
+        let (parallax, dim) = if cx.reduce_motion() {
+            (0.0, 0.0)
+        } else {
+            (scrolled * 0.4, scrolled / BANNER_H)
+        };
+        let banner_el = div()
+            .relative()
+            .w_full()
+            .h(px(BANNER_H))
+            .overflow_hidden()
+            .bg(ink(0.04))
+            .when_some(banner, |el, source| {
+                el.child(
+                    img(source)
+                        .absolute()
+                        .left_0()
+                        .top(px(parallax))
+                        .w_full()
+                        .h(px(BANNER_H))
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(if anime.banner_url.is_some() { 1.0 } else { 0.6 } * (1.0 - dim)),
+                )
+            })
+            // The scrim under the title block keeps its text at 4.5:1 on any banner (R1),
+            // then the banner fades into the page over its whole height without a hard edge.
+            // `faded_out` takes the bottom edge to transparent, so a translucent page (#137)
+            // or the background glow (UI-27) shows through instead of an opaque band.
+            .child(div().absolute().size_full().bg(theme.banner_scrim()))
+            // The fade reaches 1px past the bottom: the parallax-shifted image overhangs the
+            // banner, and at a fractional scroll offset the fade's anti-aliased bottom edge
+            // let a hairline of it through. Both are now cut by the same clip.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(BANNER_H + 1.0))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(theme.bg.opacity(0.0), 0.0),
+                        linear_color_stop(theme.bg, 1.0),
+                    )),
+            );
+        faded_out(banner_el).into_any_element()
+    }
+
+    /// Play and Find torrents; everything else (trailer, folder, AniList, search and external
+    /// links, removal) lives in More, the same menu as a right click on the anime anywhere
+    /// else (MEDIA-01).
+    fn hero_actions(
+        &self,
+        theme: &Theme,
+        id: AnimeId,
+        next: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut actions = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0));
+        // Not on the list, the list panel offers the add buttons instead.
+        if let Some(n) = next {
+            actions = actions.child(
+                btn_primary(theme, format!("Play episode {n}"))
+                    .id("anime-play-next")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.update(cx, |s, cx| s.play_next(id, cx));
+                    })),
+            );
+        }
+        actions
+            .child(
+                action_button(theme, Icon::Magnet, "Find torrents", true)
+                    .id("anime-torrents")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(AnimePageEvent::FindTorrents { id, episode: None });
+                    })),
+            )
+            .child(
+                action_button(theme, Icon::More, "More", false)
+                    .id("anime-more")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                            cx.emit(AnimePageEvent::OpenMenu(ContextMenu {
+                                anime: id,
+                                position: ev.position,
+                            }));
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            .child(
+                icon_button(theme, Icon::Sync, self.refreshing != Some(id))
+                    .id("anime-refresh")
+                    .size(px(30.0))
+                    .tooltip(text_tooltip("Refresh from AniList (F5)"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.refresh(id, cx))),
+            )
     }
 
     /// MEDIA-10: the list panel. Status, score and progress up front; dates, rewatches, notes
@@ -776,262 +759,21 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = anime.id;
-        let panel = div()
-            .flex_none()
-            .w(px(PANEL_W))
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .p(px(18.0))
-            .rounded(px(layout::CARD_RADIUS))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.surface_card);
+        let panel = entry_panel(theme);
         let state = self.state.read(cx);
         let Some(row) = state.row(id).cloned() else {
-            // Only the common two; the status can be changed right after adding.
-            let add = |group: ListGroup, primary: bool, cx: &mut Context<Self>| {
-                let anime = anime.clone();
-                let label = if primary {
-                    format!("Add to {}", group.name())
-                } else {
-                    group.name().to_string()
-                };
-                let button = if primary {
-                    btn_primary(theme, label)
-                } else {
-                    btn_ghost(theme, label)
-                };
-                button
-                    .id(ElementId::from(SharedString::from(format!(
-                        "anime-add-{}",
-                        group.name()
-                    ))))
-                    .flex_1()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state
-                            .update(cx, |s, cx| s.add_to_list(&anime, group.status(), cx));
-                    }))
-            };
-            return panel
-                .child(section_title(theme, "My list"))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .text_color(theme.text_muted)
-                        .child("Not on your list yet. Add it, then change the status any time."),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .child(add(ListGroup::Watching, true, cx))
-                        .child(add(ListGroup::Planning, false, cx)),
-                );
+            return self.entry_add(theme, panel, anime, cx);
         };
-        let fmt = state.score_format();
         let queued = state.queue_item(id).cloned();
         let now = AppState::now();
-        let group = row.entry.status.group();
-        let status_open = self.select_open == Some("anime-status");
-        let score_open = self.select_open == Some("anime-score");
-        let toggle = |key: &'static str| {
-            move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                this.select_open = if this.select_open == Some(key) {
-                    None
-                } else {
-                    Some(key)
-                };
-                cx.notify();
-            }
-        };
-        let status_select = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .child(
-                select_trigger(theme, group.name(), status_open)
-                    .id("anime-status")
-                    .on_click(cx.listener(toggle("anime-status"))),
-            )
-            .when(status_open, |el| {
-                let menu = popover_card(theme)
-                    .w(px(170.0))
-                    .children(ListGroup::ALL.map(|g| {
-                        select_row(theme, g.name(), g == group)
-                            .id(ElementId::from(SharedString::from(format!(
-                                "anime-status-{}",
-                                g.name()
-                            ))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_open = None;
-                                this.state
-                                    .update(cx, |s, cx| s.set_status(id, g.status(), cx));
-                            }))
-                    }));
-                el.child(float(
-                    "anime-status-menu",
-                    menu,
-                    34.0,
-                    Shell::dismiss_select(cx),
-                ))
-            });
-        let current_score = row.entry.score;
-        let score_select = div()
-            .relative()
-            .flex_none()
-            // Wide enough for "Not scored" and the chevron.
-            .w(px(118.0))
-            .child(
-                select_trigger(
-                    theme,
-                    fmt.format_or(current_score, "Not scored"),
-                    score_open,
-                )
-                .id("anime-score")
-                .on_click(cx.listener(toggle("anime-score"))),
-            )
-            .when(score_open, |el| {
-                let menu =
-                    popover_card(theme)
-                        .w(px(96.0))
-                        .child(menu_list("anime-score-list").children(
-                            fmt.steps().into_iter().map(|(v, l)| {
-                                select_row(
-                                    theme,
-                                    if v == 0 { "Not scored".to_string() } else { l },
-                                    v == current_score,
-                                )
-                                .id(ElementId::from(SharedString::from(format!(
-                                    "anime-score-{v}"
-                                ))))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.select_open = None;
-                                        this.state.update(cx, |s, cx| s.set_score(id, v, cx));
-                                    },
-                                ))
-                            }),
-                        ));
-                el.child(float(
-                    "anime-score-menu",
-                    menu,
-                    34.0,
-                    Shell::dismiss_select(cx),
-                ))
-            });
-
-        let total = anime.total_episodes();
-        let watched = row.entry.progress;
-        let ratio = total
-            .filter(|t| *t > 0)
-            .map_or(0.0, |t| (watched as f32 / t as f32).min(1.0));
-        let progress = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_end()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_PAGE_TITLE + 2.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(watched.to_string()),
-                    )
-                    .child(
-                        div()
-                            .pb(px(2.0))
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .text_color(theme.text_faint)
-                            .child(format!(
-                                "/ {}",
-                                total.map_or_else(|| "?".to_string(), |t| t.to_string())
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(6.0))
-                    .rounded(px(layout::RADIUS_SM))
-                    .bg(ink(0.10))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(ratio))
-                            .rounded(px(layout::RADIUS_SM))
-                            .bg(theme.accent),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(layout::SPACE_XS))
-                    .child(
-                        icon_button(theme, Icon::Minus, watched > 0)
-                            .id("anime-dec")
-                            .size(px(28.0))
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.increment(id, -1, cx))
-                            })),
-                    )
-                    .child(
-                        icon_button(theme, Icon::Plus, total.is_none_or(|t| watched < t))
-                            .id("anime-inc")
-                            .size(px(28.0))
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.increment(id, 1, cx))
-                            })),
-                    ),
-            );
-
         let (chip, problem) = self.sync_state(theme, id, queued.as_ref(), now, cx);
-        let open = self.pages.anime.entry_open;
-        let text = theme.text;
-        let more_toggle = div()
-            .id("anime-entry-more")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(theme.border)
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.text_muted)
-            .cursor_pointer()
-            .hover(move |s| s.text_color(text))
-            .child("Dates, rewatches and notes")
-            .child(
-                icon(if open {
-                    Icon::ChevronUp
-                } else {
-                    Icon::ChevronDown
-                })
-                .size(px(12.0))
-                .text_color(theme.text_faint),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.pages.anime.entry_open = !this.pages.anime.entry_open;
-                cx.notify();
-            }));
-        let details = if open {
-            Some(self.entry_details(theme, id, &row, cx))
-        } else {
-            None
-        };
+        let status_select = self.entry_status_select(theme, id, row.entry.status.group(), cx);
+        let score_select = self.entry_score_select(theme, id, row.entry.score, cx);
+        let progress = entry_progress(theme, id, row.entry.progress, anime.total_episodes(), cx);
+        let more_toggle = self.entry_more_toggle(theme, cx);
+        let details = self
+            .entry_open
+            .then(|| self.entry_details(theme, id, &row, cx));
         panel
             .child(
                 div()
@@ -1056,6 +798,455 @@ impl Shell {
             .children(details)
     }
 
+    /// The list panel of an anime not on the list: the two add buttons.
+    fn entry_add(&self, theme: &Theme, panel: Div, anime: &Anime, cx: &mut Context<Self>) -> Div {
+        // Only the common two; the status can be changed right after adding.
+        let add = |group: ListGroup, primary: bool, cx: &mut Context<Self>| {
+            let anime = anime.clone();
+            let label = if primary {
+                format!("Add to {}", group.name())
+            } else {
+                group.name().to_string()
+            };
+            let button = if primary {
+                btn_primary(theme, label)
+            } else {
+                btn_ghost(theme, label)
+            };
+            button
+                .id(ElementId::from(SharedString::from(format!(
+                    "anime-add-{}",
+                    group.name()
+                ))))
+                .flex_1()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state
+                        .update(cx, |s, cx| s.add_to_list(&anime, group.status(), cx));
+                }))
+        };
+        panel
+            .child(section_title(theme, "My list"))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child("Not on your list yet. Add it, then change the status any time."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(add(ListGroup::Watching, true, cx))
+                    .child(add(ListGroup::Planning, false, cx)),
+            )
+    }
+
+    /// Click handler that opens the select `key`, or closes it when open.
+    fn toggle_select(
+        key: &'static str,
+    ) -> impl Fn(&mut Self, &gpui::ClickEvent, &mut Window, &mut Context<Self>) + 'static {
+        move |this, _, _, cx| {
+            this.select_open = if this.select_open == Some(key) {
+                None
+            } else {
+                Some(key)
+            };
+            cx.notify();
+        }
+    }
+
+    /// The list status select of the list panel.
+    fn entry_status_select(
+        &self,
+        theme: &Theme,
+        id: AnimeId,
+        group: ListGroup,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.select_open == Some("anime-status");
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(
+                select_trigger(theme, group.name(), open)
+                    .id("anime-status")
+                    .on_click(cx.listener(Self::toggle_select("anime-status"))),
+            )
+            .when(open, |el| {
+                let menu = popover_card(theme)
+                    .w(px(170.0))
+                    .children(ListGroup::ALL.map(|g| {
+                        select_row(theme, g.name(), g == group)
+                            .id(ElementId::from(SharedString::from(format!(
+                                "anime-status-{}",
+                                g.name()
+                            ))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_open = None;
+                                this.state
+                                    .update(cx, |s, cx| s.set_status(id, g.status(), cx));
+                            }))
+                    }));
+                el.child(float(
+                    "anime-status-menu",
+                    menu,
+                    34.0,
+                    Self::dismiss_select(cx),
+                ))
+            })
+    }
+
+    /// The score select of the list panel, in the user's score format.
+    fn entry_score_select(
+        &self,
+        theme: &Theme,
+        id: AnimeId,
+        current: u8,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let fmt = self.state.read(cx).score_format();
+        let open = self.select_open == Some("anime-score");
+        div()
+            .relative()
+            .flex_none()
+            // Wide enough for "Not scored" and the chevron.
+            .w(px(118.0))
+            .child(
+                select_trigger(theme, fmt.format_or(current, "Not scored"), open)
+                    .id("anime-score")
+                    .on_click(cx.listener(Self::toggle_select("anime-score"))),
+            )
+            .when(open, |el| {
+                let menu =
+                    popover_card(theme)
+                        .w(px(96.0))
+                        .child(menu_list("anime-score-list").children(
+                            fmt.steps().into_iter().map(|(v, l)| {
+                                select_row(
+                                    theme,
+                                    if v == 0 { "Not scored".to_string() } else { l },
+                                    v == current,
+                                )
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "anime-score-{v}"
+                                ))))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.select_open = None;
+                                        this.state.update(cx, |s, cx| s.set_score(id, v, cx));
+                                    },
+                                ))
+                            }),
+                        ));
+                el.child(float(
+                    "anime-score-menu",
+                    menu,
+                    34.0,
+                    Self::dismiss_select(cx),
+                ))
+            })
+    }
+
+    /// "Dates, rewatches and notes": folds the rest of the list panel in and out.
+    fn entry_more_toggle(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let open = self.entry_open;
+        let text = theme.text;
+        div()
+            .id("anime-entry-more")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .pt(px(10.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(theme.text_muted)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(text))
+            .child("Dates, rewatches and notes")
+            .child(
+                icon(if open {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                })
+                .size(px(12.0))
+                .text_color(theme.text_faint),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.entry_open = !this.entry_open;
+                cx.notify();
+            }))
+    }
+}
+
+impl Render for AnimePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        match self.shown {
+            Some(id) => self.anime_page(id, window, cx),
+            None => div().into_any_element(),
+        }
+    }
+}
+
+impl Shell {
+    /// Show the anime page for `id` (list rows, cards, search, schedule, now playing...).
+    pub(crate) fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        self.menu = None;
+        let hint = self
+            .pages
+            .search
+            .anime(id)
+            .or_else(|| self.pages.seasons.anime(id));
+        if let Some(a) = hint {
+            self.anime.update(cx, |page, _| page.hint(a));
+        }
+        self.state
+            .update(cx, |s, cx| s.navigate(Page::Anime(id), cx));
+        cx.notify();
+    }
+
+    pub(super) fn anime_page_opened(
+        &mut self,
+        id: AnimeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.anime
+            .update(cx, |page, cx| page.opened(id, window, cx));
+    }
+
+    /// Refetch the anime from AniList (F5 on its page, the context menu's Refresh).
+    pub(super) fn refresh_anime(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        self.anime.update(cx, |page, cx| page.refresh(id, cx));
+    }
+
+    /// Requests from the anime page (#301).
+    pub(crate) fn on_anime_page_event(
+        &mut self,
+        ev: &AnimePageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match *ev {
+            AnimePageEvent::OpenDetails(id) => self.open_details(id, cx),
+            AnimePageEvent::OpenMenu(ref menu) => self.open_menu(menu.clone(), cx),
+            AnimePageEvent::FindTorrents { id, episode } => {
+                self.open_find_torrents(id, episode, window, cx)
+            }
+            AnimePageEvent::TorrentPrefs(id) => self.open_torrent_prefs(id, window, cx),
+        }
+    }
+}
+
+/// Wide pages: title, synopsis and episodes on the left; the list panel heads the side
+/// column, both reaching up into the banner.
+fn wide_layout(measured: f32, title: Div, stack: Div, panel: Div, details: Div) -> Div {
+    let main = div().flex_grow(2.0).flex_basis(px(420.0)).min_w_0();
+    // Once the page is measured the main column gets its width outright: flex would lay the
+    // whole column out at trial widths first, several times a frame, and long shows made
+    // that the cost of every scrolled frame.
+    let main = if measured > 0.0 {
+        main.flex_none().w(px(main_column_w(measured)))
+    } else {
+        main
+    };
+    let side = div()
+        .flex_grow(1.0)
+        .flex_basis(px(280.0))
+        .max_w(px(PANEL_W))
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(36.0));
+    div()
+        .relative()
+        .px(px(layout::PAGE_GUTTER))
+        .mt(px(-POSTER_OVERLAP))
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(COLUMN_GAP))
+        .child(
+            main.flex()
+                .flex_col()
+                .gap(px(36.0))
+                .child(title)
+                .child(stack),
+        )
+        .child(side.flex_none().w(px(PANEL_W)).child(panel).child(details))
+}
+
+/// Narrow pages (W1): the list panel and the details take the full width instead of a fixed
+/// column with an empty row beside it.
+fn narrow_layout(title: Div, stack: Div, panel: Div, details: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .relative()
+                .px(px(layout::PAGE_GUTTER))
+                .mt(px(-POSTER_OVERLAP))
+                .flex()
+                .flex_col()
+                .gap(px(32.0))
+                .child(title)
+                .child(panel.w_full()),
+        )
+        .child(
+            div()
+                .px(px(layout::PAGE_GUTTER))
+                .pt(px(36.0))
+                .flex()
+                .flex_col()
+                .gap(px(36.0))
+                .child(stack)
+                .child(details),
+        )
+}
+
+/// An empty layer over its parent that stores the parent's painted width in `cell`. A new
+/// width draws the page again (after this frame: it is a cached view, and a window refresh
+/// would redraw every cached view).
+pub(super) fn measure_width(
+    cell: std::rc::Rc<std::cell::Cell<f32>>,
+    cx: &Context<AnimePage>,
+) -> gpui::Canvas<()> {
+    let page = cx.entity().entity_id();
+    canvas(
+        move |bounds, _, cx| {
+            let w = f32::from(bounds.size.width);
+            if (w - cell.get()).abs() > 0.5 {
+                cell.set(w);
+                cx.defer(move |cx| cx.notify(page));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// One quiet line above the title: format, season, episodes and score.
+fn eyebrow(anime: &Anime) -> String {
+    [
+        format_name(anime.format).to_string(),
+        format_season(&anime.season_info(), ""),
+        anime
+            .total_episodes()
+            .map(|n| format!("{n} episode{}", if n == 1 { "" } else { "s" }))
+            .unwrap_or_default(),
+        seiton_core::score::format_average(anime.average_score, ""),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty() && s != "Unknown")
+    .map(|s| match s.ends_with('%') {
+        true => format!("{s} average"),
+        false => s,
+    })
+    .collect::<Vec<_>>()
+    .join("  ·  ")
+}
+
+/// The list panel's card.
+fn entry_panel(theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .w(px(PANEL_W))
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .p(px(18.0))
+        .rounded(px(layout::CARD_RADIUS))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(theme.surface_card)
+}
+
+/// Watched of total with a bar and the minus and plus buttons.
+fn entry_progress(
+    theme: &Theme,
+    id: AnimeId,
+    watched: u32,
+    total: Option<u32>,
+    cx: &mut Context<AnimePage>,
+) -> Div {
+    let ratio = total
+        .filter(|t| *t > 0)
+        .map_or(0.0, |t| (watched as f32 / t as f32).min(1.0));
+    let step = |key: &'static str, glyph: Icon, enabled: bool, delta: i32| {
+        icon_button(theme, glyph, enabled)
+            .id(key)
+            .size(px(28.0))
+            .border_1()
+            .border_color(theme.border_strong)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, cx| s.increment(id, delta, cx))
+            }))
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_PAGE_TITLE + 2.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(watched.to_string()),
+                )
+                .child(
+                    div()
+                        .pb(px(2.0))
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text_faint)
+                        .child(format!(
+                            "/ {}",
+                            total.map_or_else(|| "?".to_string(), |t| t.to_string())
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h(px(6.0))
+                .rounded(px(layout::RADIUS_SM))
+                .bg(ink(0.10))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(ratio))
+                        .rounded(px(layout::RADIUS_SM))
+                        .bg(theme.accent),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(layout::SPACE_XS))
+                .child(step("anime-dec", Icon::Minus, watched > 0, -1))
+                .child(step(
+                    "anime-inc",
+                    Icon::Plus,
+                    total.is_none_or(|t| watched < t),
+                    1,
+                )),
+        )
+}
+
+impl AnimePage {
     /// The folded part of the list panel: dates, rewatches, notes and removal.
     fn entry_details(
         &mut self,
@@ -1171,7 +1362,7 @@ impl Shell {
             )
             .child(labelled(
                 "Notes",
-                text_input(theme, &self.pages.anime.form.notes).into_any_element(),
+                text_input(theme, &self.form.notes).into_any_element(),
             ))
             .child(
                 div().flex().flex_row().child(
@@ -1180,7 +1371,7 @@ impl Shell {
                         .id("anime-remove")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             // A pending notes save must not bring the entry back.
-                            this.pages.anime.notes_dirty = None;
+                            this.notes_dirty = None;
                             this.state.update(cx, |s, cx| s.remove(id, cx));
                         })),
                 ),
@@ -1268,7 +1459,7 @@ impl Shell {
         let synopsis = seiton_core::html::strip_html(&anime.description);
         let long = synopsis.chars().count() > SYNOPSIS_COLLAPSE_CHARS
             || synopsis.lines().count() > SYNOPSIS_LINES;
-        let open = self.pages.anime.synopsis_open;
+        let open = self.synopsis_open;
         let text = div()
             .max_w(px(SYNOPSIS_MAX_W))
             .text_size(ui_size(layout::TEXT_BODY))
@@ -1319,7 +1510,7 @@ impl Shell {
                         .text_color(theme.accent),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.anime.synopsis_open = !this.pages.anime.synopsis_open;
+                        this.synopsis_open = !this.synopsis_open;
                         cx.notify();
                     })),
             )
@@ -1390,13 +1581,7 @@ impl Shell {
                 },
             ));
         }
-        let links = self
-            .pages
-            .anime
-            .links
-            .get(&anime.id)
-            .cloned()
-            .unwrap_or_default();
+        let links = self.links.get(&anime.id).cloned().unwrap_or_default();
         // AniList lists regional accounts separately; one "Twitter" is enough to read.
         let mut seen = std::collections::HashSet::new();
         let links: Vec<_> = links
@@ -1467,7 +1652,7 @@ impl Shell {
                 let known = state
                     .row(r.id)
                     .map(|row| row.anime.clone())
-                    .or_else(|| self.pages.anime.hints.get(&r.id).cloned());
+                    .or_else(|| self.hints.get(&r.id).cloned());
                 // Prefer the user's title choice when the related anime is known locally.
                 let title = state
                     .row(r.id)
@@ -1485,7 +1670,7 @@ impl Shell {
         // The story's own line first; recaps and character specials last.
         rows.sort_by_key(|(r, ..)| relation_rank(r.relation_type));
         let total = rows.len();
-        let open = self.pages.anime.relations_open;
+        let open = self.relations_open;
         let shown = if open { total } else { RELATIONS_SHOWN };
         let mut list = section(theme, "Related");
         for (i, (rel, title, on_list, known)) in rows.into_iter().take(shown).enumerate() {
@@ -1539,20 +1724,17 @@ impl Shell {
                             hint.titles.user_preferred = title.to_string();
                             hint.format = rel.format;
                             hint.status = rel.status;
-                            this.pages.anime.hint(hint);
+                            this.hint(hint);
                         }
-                        this.open_details(rel.id, cx);
+                        cx.emit(AnimePageEvent::OpenDetails(rel.id));
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.open_menu(
-                                ContextMenu {
-                                    anime: rel.id,
-                                    position: ev.position,
-                                },
-                                cx,
-                            )
+                        cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                            cx.emit(AnimePageEvent::OpenMenu(ContextMenu {
+                                anime: rel.id,
+                                position: ev.position,
+                            }))
                         }),
                     ),
             );
@@ -1585,7 +1767,7 @@ impl Shell {
                         .text_color(theme.accent),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.anime.relations_open = !this.pages.anime.relations_open;
+                        this.relations_open = !this.relations_open;
                         cx.notify();
                     })),
             )
@@ -1638,8 +1820,8 @@ impl Shell {
         };
         let edit = btn_ghost(theme, "Torrent preferences...")
             .id("anime-torrent-prefs")
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_torrent_prefs(id, window, cx);
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(AnimePageEvent::TorrentPrefs(id));
             }));
         card(theme)
             .p(px(layout::SPACE_MD))
@@ -1663,7 +1845,7 @@ impl Shell {
     }
 
     fn anime_recognition(&self, theme: &Theme, id: AnimeId, cx: &mut Context<Self>) -> Div {
-        let open = self.pages.anime.recognition_open;
+        let open = self.recognition_open;
         let user = self
             .state
             .read(cx)
@@ -1688,7 +1870,7 @@ impl Shell {
         } else {
             summary.join(" · ")
         };
-        let form = &self.pages.anime.form;
+        let form = &self.form;
         let field = |label: &str, input: &Entity<InputState>| {
             div()
                 .flex()
@@ -1738,7 +1920,7 @@ impl Shell {
                 .text_color(theme.text_faint),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.pages.anime.recognition_open = !this.pages.anime.recognition_open;
+                this.recognition_open = !this.recognition_open;
                 cx.notify();
             }));
         let save = btn_ghost(theme, "Save")

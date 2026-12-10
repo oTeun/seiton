@@ -12,6 +12,14 @@ use seiton_sync::ImageCache;
 use crate::posters::Job;
 use crate::state::AppState;
 
+/// An episode still or mpv thumbnail finished loading. Only the anime page draws them, so it
+/// hears this instead of a notify of all of `AppState`, which would draw the Shell, its
+/// titlebar and sidebar again for every card (#301).
+#[derive(Clone, Copy, Debug)]
+pub struct EpisodeImagesChanged;
+
+impl gpui::EventEmitter<EpisodeImagesChanged> for AppState {}
+
 /// mpv processes at once: each decodes video, so keep it gentle.
 const THUMB_WORKERS: usize = 2;
 
@@ -155,7 +163,7 @@ impl AppState {
                         None => s.stills.set_missing(key),
                     }
                     s.pump_stills(cx);
-                    cx.notify();
+                    cx.emit(EpisodeImagesChanged);
                 });
             })
             .detach();
@@ -192,7 +200,7 @@ impl AppState {
                     let state = result.map_or(Thumb::Failed, Thumb::Ready);
                     s.thumbs.states.insert((id, n), state);
                     s.pump_thumbnails(cx);
-                    cx.notify();
+                    cx.emit(EpisodeImagesChanged);
                 });
             })
             .detach();

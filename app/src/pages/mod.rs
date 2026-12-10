@@ -1,6 +1,6 @@
 //! Page bodies, shared page widgets, the anime context menu and confirmation dialogs.
 
-mod anime;
+pub(crate) mod anime;
 mod anime_episodes;
 mod anime_item;
 mod cards;
@@ -70,8 +70,6 @@ pub struct PageState {
     pub play: play_menu::PlayMenuState,
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
     pub history_remove: Option<i64>,
-    /// The anime page (issue #2).
-    pub anime: anime::AnimePage,
     /// Selection, displayed order and keyboard focus of every collection (#104).
     pub items: anime_item::Collections,
     /// Query, view and scroll state of the collection pages (#111).
@@ -101,7 +99,6 @@ impl PageState {
             browser: Default::default(),
             play: Default::default(),
             history_remove: None,
-            anime: anime::AnimePage::new(window, cx),
             items: Default::default(),
             views: Default::default(),
             tag_input: collection::tag_field(window, cx),
@@ -287,9 +284,14 @@ impl Shell {
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let page = self.state.read(cx).page();
-        // The anime page draws its own banner header.
-        if let Page::Anime(id) = page {
-            return self.anime_page(id, window, cx);
+        // The anime page is its own view (#301) with its own banner header, cached like
+        // Torrents: hover and episode image loads redraw only the page.
+        if let Page::Anime(_) = page {
+            return self
+                .anime
+                .clone()
+                .cached(gpui::StyleRefinement::default().size_full())
+                .into_any_element();
         }
         // Settings draw their own page list and header (#36, redesign). Its own view (#300),
         // cached like Torrents: typing and hovers there do not draw the Shell's parts again.
@@ -392,6 +394,7 @@ impl Shell {
             t.ui.close_overlays();
             cx.notify();
         });
+        self.anime.update(cx, |a, cx| a.close_overlays(cx));
         // Selection lives per collection and goes with the page (#104).
         self.pages.items.clear_all();
         if page != Page::Settings {

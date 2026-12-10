@@ -21,7 +21,7 @@ use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::Theme;
 
-use super::anime_item::{Collection, ItemScope};
+use super::anime_item::{Collection, ItemHost, ItemScope};
 use super::list_library::{
     highlight_row, is_next_available, is_next_new, is_playing, progress_segments,
 };
@@ -118,31 +118,35 @@ fn synopsis(a: &Anime) -> String {
 }
 
 impl Shell {
-    /// Any anime the app knows: the list, the shown search results and season, the anime page.
-    pub(crate) fn find_anime(&self, id: AnimeId, cx: &App) -> Option<Anime> {
+    /// Any anime the app knows: the list, the shown search results and season (from the
+    /// collection page), the All airing rows and the anime page.
+    pub(crate) fn shell_anime(&self, id: AnimeId, cx: &App) -> Option<Anime> {
         self.state
             .read(cx)
             .row(id)
             .map(|r| r.anime.clone())
-            .or_else(|| self.pages.search.anime(id))
-            .or_else(|| self.pages.seasons.anime(id))
+            .or_else(|| self.collections.read(cx).page_anime(id))
+            .or_else(|| self.pages.schedule.anime(id))
             .or_else(|| self.anime.read(cx).anime(id))
     }
+}
 
+/// Cards, rows and details tiles from app state, for any [`ItemHost`] (#302).
+pub(crate) trait CardHost: ItemHost {
     /// Selection and focus of `id` where it is drawn.
-    pub(crate) fn item_state(&self, id: AnimeId, scope: ItemScope) -> ItemState {
+    fn item_state(&self, id: AnimeId, scope: ItemScope) -> ItemState {
         match scope {
             ItemScope::In(c) => {
-                let sel = self.pages.items.selection(c);
+                let sel = self.items().selection(c);
                 ItemState {
                     selected: self.item_highlighted(id, c),
                     checked: sel.contains(id),
                     selecting: !sel.is_empty(),
-                    focused: self.pages.items.keyboard && self.selected == Some(id),
+                    focused: self.items().keyboard && self.focused_item() == Some(id),
                 }
             }
             ItemScope::Plain => ItemState {
-                selected: self.menu.as_ref().is_some_and(|m| m.anime == id),
+                selected: self.menu_anime() == Some(id),
                 ..Default::default()
             },
         }
@@ -150,19 +154,19 @@ impl Shell {
 
     /// The hover preview of `id` (#110), built only when it opens. Hidden while a context
     /// menu is open or something is being dragged.
-    pub(crate) fn preview_fn(&self, id: AnimeId, cx: &Context<Self>) -> PreviewFn {
-        let shell = cx.weak_entity();
+    fn preview_fn(&self, id: AnimeId, cx: &Context<Self>) -> PreviewFn {
+        let host = cx.weak_entity();
         Rc::new(move |cx: &mut App| {
             if cx.has_active_drag() {
                 return None;
             }
-            let shell = shell.upgrade()?;
-            let this = shell.read(cx);
-            if this.menu.is_some() || this.pages.column_menu.is_some() {
+            let host = host.upgrade()?;
+            let this = host.read(cx);
+            if this.previews_blocked() {
                 return None;
             }
             let anime = this.find_anime(id, cx)?;
-            let state = this.state.read(cx);
+            let state = this.app_state().read(cx);
             let row = state.row(id);
             let title = row.map_or_else(|| state.title_of(&anime), |r| r.title.clone());
             let entry = row.map(|r| PreviewEntry {
@@ -185,7 +189,7 @@ impl Shell {
     }
 
     /// "Play N" (LIST-12): plays the next episode without opening the item.
-    pub(crate) fn play_slot(
+    fn play_slot(
         theme: &Theme,
         key: &'static str,
         id: AnimeId,
@@ -195,16 +199,16 @@ impl Shell {
         play_pill(theme, next)
             .id(ElementId::NamedInteger(key.into(), id.0 as u64))
             .tooltip(text_tooltip(format!("Play episode {next}")))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                 cx.stop_propagation();
-                this.state.update(cx, |s, cx| s.play_next(id, cx));
+                this.app_state().update(cx, |s, cx| s.play_next(id, cx));
             }))
             .into_any_element()
     }
 
     /// The selection checkbox of an item: like Ctrl+click (#104). `on_cover` darkens an
     /// empty box over cover art.
-    pub(crate) fn check_slot(
+    fn check_slot(
         theme: &Theme,
         id: AnimeId,
         c: Collection,
@@ -220,7 +224,7 @@ impl Shell {
                     el.bg(gpui::black().opacity(0.35))
                 }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                 cx.stop_propagation();
                 this.item_check(id, c, cx);
             }))
@@ -244,9 +248,10 @@ impl Shell {
                 .bg(gpui::white().opacity(0.16))
                 .hover(|s| s.bg(gpui::white().opacity(0.28)))
                 .child(icon(glyph).size(px(10.0)).text_color(gpui::white()))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                     cx.stop_propagation();
-                    this.state.update(cx, |s, cx| s.increment(id, delta, cx));
+                    this.app_state()
+                        .update(cx, |s, cx| s.increment(id, delta, cx));
                 }))
         };
         div()
@@ -259,7 +264,7 @@ impl Shell {
     }
 
     /// The card model of `anime` drawn in `scope`.
-    pub(crate) fn card_model(
+    fn card_model(
         &mut self,
         anime: &Anime,
         spec: &CardSpec,
@@ -267,9 +272,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnimeCardModel {
         let id = anime.id;
-        let poster = self.poster_of(anime, cx);
+        let poster = crate::posters::poster_for(self.app_state(), anime, cx);
         let item = self.item_state(id, scope);
-        let state = self.state.read(cx);
+        let state = self.app_state().read(cx);
         let row = state.row(id);
         let title = row.map_or_else(|| state.title_of(anime), |r| r.title.clone());
         let group = row.map(|r| r.entry.status.group());
@@ -295,7 +300,7 @@ impl Shell {
     }
 
     /// A whole card: model, Play pill, checkbox, steppers, preview and the click rules.
-    pub(crate) fn anime_card_item(
+    fn anime_card_item(
         &mut self,
         theme: &Theme,
         anime: &Anime,
@@ -305,7 +310,11 @@ impl Shell {
     ) -> AnyElement {
         let id = anime.id;
         let m = self.card_model(anime, spec, scope, cx);
-        let next = self.state.read(cx).row(id).map(|r| r.entry.progress + 1);
+        let next = self
+            .app_state()
+            .read(cx)
+            .row(id)
+            .map(|r| r.entry.progress + 1);
         let slots = CardSlots {
             play: m
                 .new
@@ -321,7 +330,7 @@ impl Shell {
     }
 
     /// The fixed lead of a table row for `anime`.
-    pub(crate) fn row_model(
+    fn row_model(
         &mut self,
         anime: &Anime,
         key: &'static str,
@@ -330,9 +339,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnimeRowModel {
         let id = anime.id;
-        let poster = self.poster_of(anime, cx);
+        let poster = crate::posters::poster_for(self.app_state(), anime, cx);
         let state = self.item_state(id, scope);
-        let app = self.state.read(cx);
+        let app = self.app_state().read(cx);
         AnimeRowModel {
             id,
             key,
@@ -349,7 +358,7 @@ impl Shell {
     }
 
     /// The details tile model (SEAS-04).
-    pub(crate) fn details_model(
+    fn details_model(
         &mut self,
         anime: &Anime,
         key: &'static str,
@@ -358,9 +367,9 @@ impl Shell {
     ) -> AnimeDetailsModel {
         let a = anime;
         let id = a.id;
-        let poster = self.poster_of(a, cx);
+        let poster = crate::posters::poster_for(self.app_state(), a, cx);
         let state = self.item_state(id, scope);
-        let app = self.state.read(cx);
+        let app = self.app_state().read(cx);
         let now = AppState::now();
         let today = seiton_core::jst_today(now);
         let meta = [
@@ -400,6 +409,8 @@ impl Shell {
         }
     }
 }
+
+impl<V: ItemHost> CardHost for V {}
 
 #[cfg(test)]
 mod tests {

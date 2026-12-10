@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use seiton_anilist::SearchParams;
 use seiton_core::format::{airing_status_name, format_name, season_name};
@@ -23,9 +23,9 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 use super::anime_item::Collection;
+use super::collection::CollectionPage;
 use super::collection::{Item, PAGE_X, Shown, fallback_sort};
 use super::{empty_state, quiet_label, section_title};
-use crate::shell::Shell;
 
 /// Results per AniList page.
 const PER_PAGE: u32 = 50;
@@ -132,7 +132,7 @@ pub fn previous_season(year: u16, season: SeasonName) -> (u16, SeasonName) {
     }
 }
 
-/// Search page state (also holds the schedule week offset, both are browse state).
+/// Search page state (owned by the collection page entity, #302).
 #[derive(Default)]
 pub struct SearchState {
     /// The submitted text (Enter in the search box).
@@ -149,29 +149,11 @@ pub struct SearchState {
     pub local_only: bool,
     /// Paging failed offline: the footer says more results need a connection.
     pub more_offline: bool,
-    pub schedule_week: i32,
-    /// AIR-02: show every airing anime instead of the list only.
-    pub show_all_airing: bool,
-    /// First midnight of the week the `all_airing` rows belong to.
-    pub all_airing_week: Option<i64>,
-    pub all_airing: Vec<seiton_anilist::AiringEntry>,
-    pub all_airing_busy: bool,
-    /// The week (its first midnight) whose All airing fetch failed, and why; no reason when it
-    /// was only offline. The page does not load that week again on its own: Try again, Refresh,
-    /// F5, reopening the page, switching to All airing or a reconnect clears it (#250). The
-    /// reason stays with its week, so nothing else can clear the notice and leave the failed
-    /// week looking empty (UX.md C4).
-    pub all_airing_failed: Option<(i64, Option<String>)>,
-    /// Why the schedule of the list could not load; the page says so (UX.md C4).
-    pub schedule_error: Option<String>,
-    /// Schedule statuses switched off: Watching, Planning, Rewatching (AIR-01).
-    pub schedule_hidden: [bool; 3],
     generation: u64,
 }
 
 impl SearchState {
-    /// Whether the search results include `id`. Unlike [`Self::anime`], the airing rows the
-    /// Schedule page loads do not count: Search never shows them (#98).
+    /// Whether the search results include `id` (#98).
     pub fn shows(&self, id: AnimeId) -> bool {
         self.results.iter().any(|a| a.id == id)
     }
@@ -181,16 +163,10 @@ impl SearchState {
             .iter()
             .find(|a| a.id == id)
             .map(|a| (**a).clone())
-            .or_else(|| {
-                self.all_airing
-                    .iter()
-                    .find(|e| e.media_id == id)
-                    .and_then(|e| e.anime.clone())
-            })
     }
 }
 
-impl Shell {
+impl CollectionPage {
     /// The query Search sends: the collection's filters with the submitted text and the sort
     /// in force.
     fn search_query(&mut self, cx: &mut Context<Self>) -> AnimeQuery {
@@ -200,9 +176,9 @@ impl Shell {
     }
 
     /// The Search page opened: browse the saved filters once if nothing is shown yet.
-    pub(crate) fn search_page_opened(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn search_page_opened(&mut self, cx: &mut Context<Self>) {
         self.load_collection(Collection::Search, cx);
-        let st = &self.pages.search;
+        let st = &self.search;
         if st.results.is_empty() && st.source.is_none() && !st.busy && st.error.is_none() {
             let text = st.query.clone();
             self.run_search(text, cx);
@@ -212,8 +188,8 @@ impl Shell {
     /// A filter or the sort changed: search again (SRCH-01 "filter change triggers"),
     /// locally when the shown results are local-only.
     pub(crate) fn search_filters_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.pages.search.query.clone();
-        if self.pages.search.local_only {
+        let text = self.search.query.clone();
+        if self.search.local_only {
             self.run_local_search(text, cx);
         } else {
             self.run_search(text, cx);
@@ -223,13 +199,13 @@ impl Shell {
     /// The submitted text changes: relevance while there is text (SRCH-02).
     fn set_search_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.load_collection(Collection::Search, cx);
-        let had = !self.pages.search.query.trim().is_empty();
+        let had = !self.search.query.trim().is_empty();
         let has = !text.trim().is_empty();
-        if self.pages.search.query.trim() != text.trim() {
-            self.pages.items.selection_mut(Collection::Search).clear();
+        if self.search.query.trim() != text.trim() {
+            self.items.selection_mut(Collection::Search).clear();
         }
         self.search_text_changed(had, has);
-        self.pages.search.query = text;
+        self.search.query = text;
     }
 
     pub(crate) fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
@@ -242,7 +218,7 @@ impl Shell {
         });
         self.set_search_text(text, cx);
         let criteria = has_criteria(&self.search_query(cx));
-        let st = &mut self.pages.search;
+        let st = &mut self.search;
         st.more_offline = false;
         st.local_only = false;
         st.error = None;
@@ -250,7 +226,7 @@ impl Shell {
         if !criteria {
             st.busy = false;
             st.results.clear();
-            self.pages.views.invalidate();
+            self.views.invalidate();
             st.source = None;
             st.has_next = false;
             cx.notify();
@@ -261,7 +237,7 @@ impl Shell {
 
     /// "Load more" (SRCH-01): the next page, appended.
     pub(crate) fn load_more_results(&mut self, cx: &mut Context<Self>) {
-        let st = &self.pages.search;
+        let st = &self.search;
         if !st.has_next || st.busy || st.loading_more || st.local_only {
             return;
         }
@@ -271,7 +247,7 @@ impl Shell {
 
     fn fetch_search_page(&mut self, page: u32, cx: &mut Context<Self>) {
         let params = SearchParams::from_query(&self.search_query(cx), page, PER_PAGE);
-        let st = &mut self.pages.search;
+        let st = &mut self.search;
         if page <= 1 {
             st.busy = true;
         } else {
@@ -283,7 +259,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                let st = &mut this.pages.search;
+                let st = &mut this.search;
                 if st.generation != generation {
                     return;
                 }
@@ -302,8 +278,8 @@ impl Shell {
     }
 
     fn apply_search_outcome(&mut self, page: u32, out: SearchOutcome, cx: &mut Context<Self>) {
-        let st = &mut self.pages.search;
-        self.pages.views.invalidate();
+        let st = &mut self.search;
+        self.views.invalidate();
         let new: Vec<Anime> = out.anime;
         self.state
             .update(cx, |s, cx| s.request_posters(new.iter(), cx));
@@ -325,7 +301,7 @@ impl Shell {
     pub(crate) fn run_local_search(&mut self, text: String, cx: &mut Context<Self>) {
         self.set_search_text(text, cx);
         let params = SearchParams::from_query(&self.search_query(cx), 1, PER_PAGE);
-        let st = &mut self.pages.search;
+        let st = &mut self.search;
         st.more_offline = false;
         st.generation += 1;
         st.busy = false;
@@ -335,7 +311,7 @@ impl Shell {
         let result = self.state.read(cx).services.sync.search_local(&params);
         match result {
             Ok(out) => self.apply_search_outcome(1, out, cx),
-            Err(e) => self.pages.search.error = Some(e.to_string()),
+            Err(e) => self.search.error = Some(e.to_string()),
         }
         cx.notify();
     }
@@ -353,7 +329,7 @@ impl Shell {
     pub(crate) fn search_items(&mut self, cx: &mut Context<Self>) -> Shown {
         let scope = self.collection_query(Collection::Search, cx).list;
         let state = self.state.read(cx);
-        let all = &self.pages.search.results;
+        let all = &self.search.results;
         let items = all
             .iter()
             .filter(|a| {
@@ -381,7 +357,7 @@ impl Shell {
         let sort = self.sort_in_force(Collection::Search);
         let (shown, _) = self.collection_counts(Collection::Search);
         let now = crate::state::AppState::now();
-        let st = &self.pages.search;
+        let st = &self.search;
         let (busy, error, source, local_only) =
             (st.busy, st.error.is_some(), st.source, st.local_only);
         let query = st.query.clone();
@@ -481,7 +457,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let Some(e) = self.pages.search.error.clone() else {
+        let Some(e) = self.search.error.clone() else {
             // Field terms no pill holds filter only local collections (LIST-13, #112).
             let terms = self.collection_query(Collection::Search, cx).field_terms();
             return (!terms.is_empty()).then(|| {
@@ -520,7 +496,7 @@ impl Shell {
         total: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let st = &self.pages.search;
+        let st = &self.search;
         let blank = st.source.is_none() && !st.busy && st.error.is_none();
         if blank {
             // Nothing to search yet: offer this season and the last one.
@@ -584,8 +560,8 @@ impl Shell {
                             "search-recent".into(),
                             i as u64,
                         ))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.search_for(q.clone(), false, window, cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.search_for(q.clone(), cx);
                         }))
                 })
                 .collect();
@@ -643,7 +619,7 @@ impl Shell {
     /// The footer: how many are shown and the next page.
     pub(crate) fn search_footer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (shown, _) = self.collection_counts(Collection::Search);
-        let st = &self.pages.search;
+        let st = &self.search;
         let foot = div()
             .flex()
             .flex_row()
@@ -667,7 +643,7 @@ impl Shell {
                 btn_ghost(theme, "Try again")
                     .id("search-more-retry")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.search.more_offline = false;
+                        this.search.more_offline = false;
                         this.load_more_results(cx);
                     })),
             )
@@ -704,23 +680,17 @@ mod tests {
     use seiton_core::AiringStatus;
     use seiton_core::query::ListScope;
 
-    // #98: the airing rows the Schedule page loads are found by `anime` but never shown here.
+    // #98: only the results count as shown.
     #[test]
     fn shows_only_the_results() {
         let st = SearchState {
             results: vec![Anime::new(AnimeId(1)).into()],
-            all_airing: vec![seiton_anilist::AiringEntry {
-                id: 1,
-                media_id: AnimeId(2),
-                episode: 1,
-                airing_at: 0,
-                anime: Some(Anime::new(AnimeId(2))),
-            }],
             ..Default::default()
         };
         assert!(st.shows(AnimeId(1)));
-        assert!(st.anime(AnimeId(2)).is_some());
+        assert!(st.anime(AnimeId(1)).is_some());
         assert!(!st.shows(AnimeId(2)));
+        assert!(st.anime(AnimeId(2)).is_none());
     }
 
     #[test]

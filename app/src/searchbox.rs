@@ -7,10 +7,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_base::input::InputState;
 use seiton_core::ListGroup;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -169,29 +170,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// The clear button inside the titlebar search field, shown while it has text.
-    pub(crate) fn search_clear_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        div().when(!self.search.read(cx).value().is_empty(), |el| {
-            el.child(
-                div()
-                    .id("titlebar-search-clear")
-                    .flex_none()
-                    .cursor_pointer()
-                    .child(
-                        icon(Icon::CloseCircle)
-                            .size(px(14.0))
-                            .text_color(theme.text_faint),
-                    )
-                    .hover(|s| s.opacity(0.8))
-                    .tooltip(text_tooltip("Clear (Esc)"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.clear_search_box(window, cx);
-                        this.search.update(cx, |i, cx| i.focus(window, cx));
-                    })),
-            )
-        })
-    }
-
     /// The page's filter field (UX.md N4): the shared search box, drawn in the toolbar of the
     /// pages [`has_filter_field`] names. On Search it carries the Enter / Ctrl+Enter hints.
     pub(crate) fn page_filter_field(
@@ -201,28 +179,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let on_search = self.state.read(cx).page() == Page::Search;
-        let frame = if on_search {
-            // Search's field is the page's main control: taller, and it says where Enter
-            // and Ctrl+Enter search.
-            seiton_ui::input::search_field_large(theme, &self.search)
-                .child(self.search_clear_button(theme, cx))
-                .child(search_key_hints(theme))
-        } else {
-            seiton_ui::input::search_field(theme, &self.search)
-                .child(self.search_clear_button(theme, cx))
-        };
-        div()
-            .id("page-filter")
-            .flex_none()
-            .map(|el| {
-                if on_search {
-                    el.w_full().max_w(px(width))
-                } else {
-                    el.w(px(width))
-                }
-            })
-            .child(frame)
-            .into_any_element()
+        filter_field(
+            theme,
+            &self.search,
+            on_search,
+            width,
+            |this: &mut Self, window, cx| {
+                this.clear_search_box(window, cx);
+                this.search.update(cx, |i, cx| i.focus(window, cx));
+            },
+            cx,
+        )
     }
 
     /// Ctrl+F / F3: the page's filter field where there is one, else the palette (UX.md N4).
@@ -403,6 +370,65 @@ impl Shell {
             )
             .children(menu)
     }
+}
+
+/// The page's filter field for any view drawing the shared search box `search` (the Shell,
+/// the collection page entity #302). `clear` empties it (the x shown while it has text).
+pub(crate) fn filter_field<V: 'static>(
+    theme: &Theme,
+    search: &Entity<InputState>,
+    on_search: bool,
+    width: f32,
+    clear: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let frame = if on_search {
+        // Search's field is the page's main control: taller, and it says where Enter
+        // and Ctrl+Enter search.
+        seiton_ui::input::search_field_large(theme, search)
+            .child(search_clear_button(theme, search, clear, cx))
+            .child(search_key_hints(theme))
+    } else {
+        seiton_ui::input::search_field(theme, search)
+            .child(search_clear_button(theme, search, clear, cx))
+    };
+    div()
+        .id("page-filter")
+        .flex_none()
+        .map(|el| {
+            if on_search {
+                el.w_full().max_w(px(width))
+            } else {
+                el.w(px(width))
+            }
+        })
+        .child(frame)
+        .into_any_element()
+}
+
+/// The clear button inside the search field, shown while it has text.
+fn search_clear_button<V: 'static>(
+    theme: &Theme,
+    search: &Entity<InputState>,
+    clear: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> Div {
+    div().when(!search.read(cx).value().is_empty(), |el| {
+        el.child(
+            div()
+                .id("titlebar-search-clear")
+                .flex_none()
+                .cursor_pointer()
+                .child(
+                    icon(Icon::CloseCircle)
+                        .size(px(14.0))
+                        .text_color(theme.text_faint),
+                )
+                .hover(|s| s.opacity(0.8))
+                .tooltip(text_tooltip("Clear (Esc)"))
+                .on_click(cx.listener(move |this, _, window, cx| clear(this, window, cx))),
+        )
+    })
 }
 
 /// SRCH-05 on the Search page: which key searches where, inside the search box.

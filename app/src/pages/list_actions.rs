@@ -5,9 +5,8 @@
 
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, PathPromptOptions, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::batch::{BatchEdit, apply_batch, common_value};
@@ -22,7 +21,7 @@ use seiton_ui::input::text_input;
 use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
 use seiton_ui::theme::{Theme, layout};
 
-use super::collection::Column;
+use super::anime_item::{Collections, ItemHost as _};
 use crate::date_picker::{PickFn, wire_calendar};
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
@@ -73,10 +72,9 @@ pub enum BatchInput {
     Notes,
 }
 
-/// Menu, column and batch dialog state of the collection pages (lives in `PageState`).
+/// Context menu submenus and the batch dialog (live in `PageState`: the context menu is the
+/// Shell's, for the collection pages and the Library alike), and the external links editor.
 pub struct ListUi {
-    /// Column whose header was right-clicked (for Move left/right).
-    pub column_target: Option<Column>,
     pub menu_sub: Option<MenuSub>,
     /// Open batch input dialog and the entries it applies to.
     pub batch: Option<(BatchInput, Vec<AnimeId>)>,
@@ -93,7 +91,6 @@ impl ListUi {
         })
         .detach();
         Self {
-            column_target: None,
             menu_sub: None,
             batch: None,
             batch_field,
@@ -170,48 +167,15 @@ impl Shell {
 
     /// The selected entries among those shown, or the single selected entry of the page (#98).
     pub(crate) fn selected_ids(&self, cx: &Context<Self>) -> Vec<AnimeId> {
-        let ids = self
-            .current_collection(cx)
-            .map(|c| self.pages.items.selected(c))
-            .unwrap_or_default();
+        let ids = match self.shown_collection(cx) {
+            Some(page) => page.read(cx).collection_selected(cx),
+            None => self.collection_selected(cx),
+        };
         if ids.is_empty() {
             self.page_selected(cx).into_iter().collect()
         } else {
             ids
         }
-    }
-
-    /// Ctrl+A in a collection (#104).
-    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
-        let Some(c) = self.current_collection(cx) else {
-            return;
-        };
-        let order = self.pages.items.order(c).to_vec();
-        if order.is_empty() {
-            return;
-        }
-        self.pages.items.selection_mut(c).select_all(&order);
-        if self.selected.is_none_or(|id| !order.contains(&id)) {
-            self.selected = order.first().copied();
-        }
-        cx.notify();
-    }
-
-    /// MEDIA-07: invert the selection among the items shown.
-    pub(crate) fn invert_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(c) = self.current_collection(cx) else {
-            return;
-        };
-        let order = self.pages.items.order(c).to_vec();
-        let sel = self.pages.items.selection_mut(c);
-        if sel.is_empty()
-            && let Some(id) = self.selected
-        {
-            sel.set_single(id);
-        }
-        sel.invert(&order);
-        self.selected = sel.in_order(&order).first().copied();
-        cx.notify();
     }
 
     /// MEDIA-07: copy the titles (or AniList links) of `ids`, one per line.
@@ -338,59 +302,23 @@ impl Shell {
         self.batch(ids, edit, cx);
     }
 
-    /// LIST-16: write the whole list as Markdown into a chosen folder.
-    pub(crate) fn export_markdown(&mut self, cx: &mut Context<Self>) {
-        self.select_open = None;
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Select Export Location".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(dir) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.state.update(cx, |s, cx| {
-                    let items: Vec<_> = s
-                        .rows
-                        .iter()
-                        .map(|r| seiton_core::export::ExportItem {
-                            title: r.title.to_string(),
-                            status: r.entry.status,
-                            progress: r.entry.progress,
-                            total: r.anime.total_episodes(),
-                        })
-                        .collect();
-                    let path = dir.join(seiton_core::export::markdown_file_name(AppState::now()));
-                    match std::fs::write(&path, seiton_core::export::list_markdown(&items)) {
-                        Ok(()) => s.flash(format!("Exported list to {}.", path.display()), false),
-                        Err(e) => s.flash(
-                            format!("Could not export list to {}: {e}", path.display()),
-                            true,
-                        ),
-                    }
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
-    }
-
     fn external_links(&self, cx: &Context<Self>) -> Vec<ExternalLink> {
         parse_external_links(&self.state.read(cx).settings.list.external_links)
     }
 
     /// Whether the context menu for `anime` acts on a multi-selection.
     fn batch_menu(&self, anime: AnimeId, cx: &Context<Self>) -> bool {
-        self.current_collection(cx).is_some_and(|c| {
-            let sel = self.pages.items.selection(c);
+        let Some(c) = self.current_collection(cx) else {
+            return false;
+        };
+        let check = |items: &Collections| {
+            let sel = items.selection(c);
             sel.len() > 1 && sel.contains(anime)
-        })
+        };
+        match self.shown_collection(cx) {
+            Some(page) => check(&page.read(cx).items),
+            None => check(&self.pages.items),
+        }
     }
 
     /// Extra rows of the single-anime context menu: search links and copy.
@@ -578,7 +506,7 @@ impl Shell {
                     move |this, _, _, cx| {
                         this.menu = None;
                         this.clear_selection(cx);
-                        this.selected = d.first().copied();
+                        this.set_shown_focus(d.first().copied(), cx);
                         cx.notify();
                     },
                 )),

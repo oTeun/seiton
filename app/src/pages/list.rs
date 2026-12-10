@@ -15,10 +15,10 @@ use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, layout};
 
 use super::anime_item::Collection;
+use super::collection::CollectionPage;
 use super::collection::{Item, Shown, evaluate, fallback_sort};
 use super::empty_state;
 use crate::nav::{ListTab, Page};
-use crate::shell::Shell;
 use crate::state::AppState;
 
 /// The tab the page shows.
@@ -50,7 +50,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-impl Shell {
+impl CollectionPage {
     /// The tab's entries through the query (LIST-08/13), sorted (LIST-03), with the ones whose
     /// next episode is on disk first when that is on (LIST-12).
     pub(crate) fn list_items(&mut self, cx: &mut Context<Self>) -> Shown {

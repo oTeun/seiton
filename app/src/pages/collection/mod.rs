@@ -5,12 +5,14 @@
 //! keyboard focus (#104); empty and offline states. Each collection keeps its query, view,
 //! group-by and columns in session.json.
 //!
-//! Pages supply what differs ([`Shell::collection_items`], the header above the toolbar, their
+//! Pages supply what differs ([`CollectionPage::collection_items`], the header above the toolbar, their
 //! own empty states and the footer); everything else is shared.
 
 mod columns;
 mod filters;
+mod host;
 pub(crate) mod marquee;
+mod page;
 mod table;
 
 use std::ops::Range;
@@ -18,10 +20,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, DispatchPhase, Div, ElementId, HitboxBehavior, InteractiveElement as _,
-    IntoElement as _, ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement as _,
-    PinchEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, list, point,
+    AnyElement, App, Context, DispatchPhase, Div, ElementId, HitboxBehavior,
+    InteractiveElement as _, IntoElement as _, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, ParentElement as _, PinchEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, list, point,
     prelude::FluentBuilder as _, px,
 };
 use seiton_core::format::format_name;
@@ -42,13 +44,14 @@ use seiton_ui::typography::ui_size;
 pub(crate) use columns::Column;
 use columns::{ColumnLayout, ColumnSet};
 pub(crate) use filters::{tag_field, tool_button};
+pub(crate) use page::{CollectionEvent, CollectionPage};
 
-use super::anime_item::{Collection, ItemScope};
-use super::cards::{CardSpec, Foot, next_episode_day};
+use super::anime_item::{Collection, ItemHost as _, ItemScope};
+use super::cards::{CardHost as _, CardSpec, Foot, next_episode_day};
 use super::empty_state;
 use super::list_actions::{BatchInput, MenuSub};
 use crate::nav::{ListTab, Page};
-use crate::shell::{ContextMenu, Shell};
+use crate::shell::ContextMenu;
 use crate::state::{AppState, Row};
 
 /// Base card widths for the small, medium and large card sizes (MOTION.md G2): your own anime
@@ -554,16 +557,12 @@ fn build_lines(
     (lines, item_line, line_start)
 }
 
-impl Shell {
-    /// Open `target` from the sidebar; on the page already, glide back to its top.
-    pub(crate) fn go_to(&mut self, target: Page, cx: &mut Context<Self>) {
-        if self.state.read(cx).page() != target {
-            self.state.update(cx, |s, cx| s.navigate(target, cx));
-            return;
-        }
+impl CollectionPage {
+    /// Glide the list of `page` back to its top (its sidebar row clicked again).
+    pub(crate) fn scroll_to_top(&mut self, page: Page, cx: &mut Context<Self>) {
         seiton_ui::scroll::glide_to("page-scroll", &self.scroll, 0.0, cx);
-        if let Some(c) = Collection::of(target)
-            && let Some(list) = &self.pages.views.get(c).list
+        if let Some(c) = Collection::of(page)
+            && let Some(list) = &self.views.get(c).list
         {
             seiton_ui::scroll::glide_to(LIST_SCROLL, list, 0.0, cx);
         }
@@ -571,20 +570,20 @@ impl Shell {
     }
 
     /// Where the collection list of `page` is scrolled, if `page` is a collection.
-    pub(crate) fn collection_scroll_top(&self, page: Page) -> Option<gpui::ListOffset> {
+    pub(crate) fn scroll_top(&self, page: Page) -> Option<gpui::ListOffset> {
         let c = Collection::of(page)?;
-        Some(self.pages.views.get(c).list.as_ref()?.logical_scroll_top())
+        Some(self.views.get(c).list.as_ref()?.logical_scroll_top())
     }
 
     /// Load the saved query and view of `c` once.
     pub(crate) fn load_collection(&mut self, c: Collection, cx: &mut Context<Self>) {
-        if self.pages.views.get(c).loaded {
+        if self.views.get(c).loaded {
             return;
         }
         let now = chrono::Local::now();
         let today = (chrono::Datelike::year(&now), chrono::Datelike::month(&now));
         let (query, view, group_by) = saved_view(c, &self.state.read(cx).session, today);
-        let v = self.pages.views.get_mut(c);
+        let v = self.views.get_mut(c);
         v.query = query;
         v.view = view;
         v.group_by = group_by;
@@ -593,7 +592,7 @@ impl Shell {
 
     /// Write the query, view, group-by and columns of `c` to session.json.
     pub(crate) fn save_collection(&mut self, c: Collection, cx: &mut Context<Self>) {
-        let v = self.pages.views.get(c);
+        let v = self.views.get(c);
         let mut query = v.query.clone();
         // The text belongs to the search box (NAV-05); the list's tab is the page.
         query.text.clear();
@@ -643,7 +642,7 @@ impl Shell {
         f: impl FnOnce(&mut AnimeQuery),
     ) {
         self.load_collection(c, cx);
-        let v = self.pages.views.get_mut(c);
+        let v = self.views.get_mut(c);
         let before = v.query.clone();
         f(&mut v.query);
         if v.query == before {
@@ -655,7 +654,7 @@ impl Shell {
             // A sort picked by hand is the browse sort again.
             v.browse_sort = None;
         }
-        self.pages.items.selection_mut(c).clear();
+        self.items.selection_mut(c).clear();
         self.save_collection(c, cx);
         match c {
             // The list scope filters the shown results only (SRCH-01), no new search.
@@ -676,7 +675,7 @@ impl Shell {
 
     /// Set the view mode of `c`.
     fn set_view(&mut self, c: Collection, view: ViewMode, cx: &mut Context<Self>) {
-        let v = self.pages.views.get_mut(c);
+        let v = self.views.get_mut(c);
         if v.view != view {
             v.view = view;
             self.save_collection(c, cx);
@@ -685,7 +684,7 @@ impl Shell {
     }
 
     fn set_group_by(&mut self, c: Collection, group_by: Option<GroupBy>, cx: &mut Context<Self>) {
-        let v = self.pages.views.get_mut(c);
+        let v = self.views.get_mut(c);
         if v.group_by != group_by {
             v.group_by = group_by;
             self.save_collection(c, cx);
@@ -708,7 +707,7 @@ impl Shell {
 
     /// The sort applied to `c` right now.
     pub(crate) fn sort_in_force(&self, c: Collection) -> Sort {
-        let mut q = self.pages.views.get(c).query.clone();
+        let mut q = self.views.get(c).query.clone();
         q.text = self.collection_text(c);
         q.sort_in_force(fallback_sort(c))
     }
@@ -717,7 +716,7 @@ impl Shell {
     /// submitted query on Search.
     pub(crate) fn collection_text(&self, c: Collection) -> String {
         match c {
-            Collection::Search => self.pages.search.query.clone(),
+            Collection::Search => self.search.query.clone(),
             _ => self.filter.to_string(),
         }
     }
@@ -725,7 +724,7 @@ impl Shell {
     /// The query of `c` with the search box's text.
     pub(crate) fn collection_query(&mut self, c: Collection, cx: &mut Context<Self>) -> AnimeQuery {
         self.load_collection(c, cx);
-        let mut q = self.pages.views.get(c).query.clone();
+        let mut q = self.views.get(c).query.clone();
         q.text = self.collection_text(c);
         q
     }
@@ -733,7 +732,7 @@ impl Shell {
     /// Search's text changed: relevance while there is text, the browse sort again without
     /// (SRCH-02).
     pub(crate) fn search_text_changed(&mut self, had_text: bool, has_text: bool) {
-        let v = self.pages.views.get_mut(Collection::Search);
+        let v = self.views.get_mut(Collection::Search);
         if !had_text && has_text {
             v.browse_sort = Some(v.query.sort);
             v.query.sort = Sort::by(SortKey::Relevance);
@@ -772,8 +771,8 @@ impl Shell {
     /// saves it and names it in a toast.
     fn zoom_cards(&mut self, c: Collection, travel: f32, cx: &mut Context<Self>) {
         let size = self.card_size(c, cx);
-        let (next, left) = zoom_step(size, self.pages.zoom_travel + travel);
-        self.pages.zoom_travel = left;
+        let (next, left) = zoom_step(size, self.zoom_travel + travel);
+        self.zoom_travel = left;
         if next == size {
             return;
         }
@@ -845,7 +844,7 @@ impl Shell {
             group_by,
             today: seiton_core::jst_today(AppState::now()),
         };
-        if let Some(cached) = &self.pages.views.get(c).items
+        if let Some(cached) = &self.views.get(c).items
             && cached.key == key
         {
             return cached.clone();
@@ -880,7 +879,7 @@ impl Shell {
             groups,
             total,
         });
-        self.pages.views.get_mut(c).items = Some(shown.clone());
+        self.views.get_mut(c).items = Some(shown.clone());
         shown
     }
 
@@ -895,24 +894,24 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let page = self.state.read(cx).page();
         let (view, group_by) = {
-            let v = self.pages.views.get(c);
+            let v = self.views.get(c);
             (v.view, effective_group_by(c, page, v.group_by))
         };
         let shown = self.shown_items(c, page, group_by, cx);
-        let (items, groups) = (shown.items.clone(), &shown.groups);
-        self.pages.views.get_mut(c).counts = (items.len(), shown.total);
-        let total = shown.total;
+        let items = shown.items.clone();
+        self.views.get_mut(c).counts = (items.len(), shown.total);
         let view = if modes(c).contains(&view) {
             view
         } else {
             default_view(c)
         };
+        let per_line = self.per_line(c, view, window, cx);
         let layout = Layout {
             view,
-            per_line: self.per_line(c, view, window, cx),
+            per_line,
             card_w: grid_card_width(
                 self.content_width(window, cx),
-                self.per_line(c, view, window, cx),
+                per_line,
                 card_base(c, self.card_size(c, cx)),
             ),
             // Every collection's header scrolls away with the items (UX.md D1).
@@ -925,29 +924,12 @@ impl Shell {
         } else {
             layout.per_line
         };
-        self.pages.items.set_order(c, ids, keyboard_per_line);
+        self.items.set_order(c, ids, keyboard_per_line);
 
         let empty = items.is_empty();
-        let body: AnyElement = if empty {
-            let empty_el = self
-                .collection_empty(c, total, cx)
-                .unwrap_or_else(|| self.no_match(c, &theme, cx));
-            let mut col = div().flex().flex_col();
-            if layout.top_scrolls {
-                col = col.child(self.collection_top(c, layout, window, cx));
-            }
-            col = col.child(empty_el);
-            // Loaded results the list scope hides all of: the footer still offers the next
-            // page, which may match.
-            if self.collection_has_footer(c)
-                && let Some(foot) = self.collection_footer(c, &theme, cx)
-            {
-                col = col.child(foot);
-            }
-            seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, col).into_any_element()
+        let body = if empty {
+            self.empty_body(c, shown.total, layout, &theme, window, cx)
         } else {
-            let has_footer = self.collection_has_footer(c);
-            let (lines, item_line, line_start) = build_lines(groups, layout, has_footer);
             let shape = Shape {
                 page,
                 view,
@@ -955,85 +937,10 @@ impl Shell {
                 group_by,
                 query: self.collection_query(c, cx),
             };
-            let restore = self.list_restore.take().filter(|(p, _)| *p == page);
-            let v = self.pages.views.get_mut(c);
-            let state = v
-                .list
-                .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(600.0)))
-                .clone();
-            if v.shape.as_ref() != Some(&shape) {
-                state.reset(lines.len());
-                v.shape = Some(shape);
-                // Back or Forward to this page: where it was left (UX.md N3).
-                if let Some((_, top)) = restore {
-                    state.scroll_to(top);
-                }
-            } else {
-                if v.card_w != layout.card_w {
-                    state.remeasure();
-                }
-                let old = state.item_count();
-                let new = lines.len();
-                if new > old {
-                    state.splice(old..old, new - old);
-                } else if new < old {
-                    state.splice(new..old, 0);
-                }
-                // The top and the footer change height with their content.
-                if layout.top_scrolls {
-                    state.remeasure_items(0..1);
-                }
-                if has_footer && new > 0 {
-                    state.remeasure_items(new - 1..new);
-                }
-            }
-            v.item_line = item_line;
-            v.line_start = line_start;
-            v.card_w = layout.card_w;
-            let lines = Rc::new(lines);
-            let busy = self.collection_busy(c);
-            div()
-                .relative()
-                .size_full()
-                .child(
-                    list(
-                        state.clone(),
-                        cx.processor(move |this, ix: usize, window, cx| match lines.get(ix) {
-                            Some(line) => {
-                                this.collection_line(c, line, &items, layout, busy, window, cx)
-                            }
-                            None => div().into_any_element(),
-                        }),
-                    )
-                    .size_full(),
-                )
-                .child(seiton_ui::scroll::smooth_wheel(LIST_SCROLL, state.clone()))
-                .when(layout.view == ViewMode::Cards, |el| {
-                    // G5: drag on empty grid space to select (MOTION.md 5).
-                    el.child(self.density_gesture(c, cx))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev, _, cx| this.marquee_down(c, ev, cx)),
-                        )
-                        .on_mouse_move(cx.listener(|this, ev, _, cx| this.marquee_move(ev, cx)))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, ev, _, cx| this.marquee_up(ev, cx)),
-                        )
-                        .on_mouse_up_out(
-                            MouseButton::Left,
-                            cx.listener(|this, ev, _, cx| this.marquee_up(ev, cx)),
-                        )
-                        .children(self.marquee_rect(
-                            c,
-                            state.viewport_bounds().origin,
-                            &Theme::of(cx).clone(),
-                        ))
-                })
-                .into_any_element()
+            self.items_body(c, &shown, shape, layout, cx)
         };
 
-        let selected = self.pages.items.selected(c);
+        let selected = self.items.selected(c);
         let mut page_el = div().size_full().relative().flex().flex_col();
         if !layout.top_scrolls {
             page_el = page_el.child(self.collection_top(c, layout, window, cx));
@@ -1051,6 +958,139 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Nothing to show: the header, the page's empty state (or No anime match) and, when
+    /// loaded results are all hidden, the footer that offers the next page.
+    fn empty_body(
+        &mut self,
+        c: Collection,
+        total: usize,
+        layout: Layout,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let empty_el = self
+            .collection_empty(c, total, cx)
+            .unwrap_or_else(|| self.no_match(c, theme, cx));
+        let mut col = div().flex().flex_col();
+        if layout.top_scrolls {
+            col = col.child(self.collection_top(c, layout, window, cx));
+        }
+        col = col.child(empty_el);
+        // Loaded results the list scope hides all of: the footer still offers the next
+        // page, which may match.
+        if self.collection_has_footer(c)
+            && let Some(foot) = self.collection_footer(c, theme, cx)
+        {
+            col = col.child(foot);
+        }
+        seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, col).into_any_element()
+    }
+
+    /// The virtualised lines of `shown`, with the card grid's zoom and marquee gestures.
+    fn items_body(
+        &mut self,
+        c: Collection,
+        shown: &ShownItems,
+        shape: Shape,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let has_footer = self.collection_has_footer(c);
+        let (lines, item_line, line_start) = build_lines(&shown.groups, layout, has_footer);
+        let state = self.sync_list(c, shape, lines.len(), layout, has_footer);
+        let v = self.views.get_mut(c);
+        v.item_line = item_line;
+        v.line_start = line_start;
+        v.card_w = layout.card_w;
+        let lines = Rc::new(lines);
+        let items = shown.items.clone();
+        let busy = self.collection_busy(c);
+        div()
+            .relative()
+            .size_full()
+            .child(
+                list(
+                    state.clone(),
+                    cx.processor(move |this, ix: usize, window, cx| match lines.get(ix) {
+                        Some(line) => {
+                            this.collection_line(c, line, &items, layout, busy, window, cx)
+                        }
+                        None => div().into_any_element(),
+                    }),
+                )
+                .size_full(),
+            )
+            .child(seiton_ui::scroll::smooth_wheel(LIST_SCROLL, state.clone()))
+            .when(layout.view == ViewMode::Cards, |el| {
+                // G5: drag on empty grid space to select (MOTION.md 5).
+                el.child(self.density_gesture(c, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev, _, cx| this.marquee_down(c, ev, cx)),
+                    )
+                    .on_mouse_move(cx.listener(|this, ev, _, cx| this.marquee_move(ev, cx)))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, ev, _, cx| this.marquee_up(ev, cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, ev, _, cx| this.marquee_up(ev, cx)),
+                    )
+                    .children(self.marquee_rect(
+                        c,
+                        state.viewport_bounds().origin,
+                        &Theme::of(cx).clone(),
+                    ))
+            })
+            .into_any_element()
+    }
+
+    /// The list state of `c` for `count` lines: reset (and put back where Back or Forward
+    /// left it) when the shape changed, else grown or shrunk in place.
+    fn sync_list(
+        &mut self,
+        c: Collection,
+        shape: Shape,
+        count: usize,
+        layout: Layout,
+        has_footer: bool,
+    ) -> ListState {
+        let restore = self.list_restore.take().filter(|(p, _)| *p == shape.page);
+        let v = self.views.get_mut(c);
+        let state = v
+            .list
+            .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(600.0)))
+            .clone();
+        if v.shape.as_ref() != Some(&shape) {
+            state.reset(count);
+            v.shape = Some(shape);
+            // Back or Forward to this page: where it was left (UX.md N3).
+            if let Some((_, top)) = restore {
+                state.scroll_to(top);
+            }
+        } else {
+            if v.card_w != layout.card_w {
+                state.remeasure();
+            }
+            let old = state.item_count();
+            if count > old {
+                state.splice(old..old, count - old);
+            } else if count < old {
+                state.splice(count..old, 0);
+            }
+            // The top and the footer change height with their content.
+            if layout.top_scrolls {
+                state.remeasure_items(0..1);
+            }
+            if has_footer && count > 0 {
+                state.remeasure_items(count - 1..count);
+            }
+        }
+        state
+    }
+
     /// Once the header has scrolled away: a 44 px bar with the title, counts, active filters
     /// and the view switch, and the table's column header (UX.md D1, the large title that
     /// collapses).
@@ -1062,7 +1102,7 @@ impl Shell {
         empty: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let top = self.pages.views.get(c).list.as_ref()?.logical_scroll_top();
+        let top = self.views.get(c).list.as_ref()?.logical_scroll_top();
         if empty || top.item_ix == 0 {
             return None;
         }
@@ -1089,7 +1129,7 @@ impl Shell {
             );
         }
         let to_top = move |this: &mut Self, cx: &mut Context<Self>| {
-            if let Some(list) = &this.pages.views.get(c).list {
+            if let Some(list) = &this.views.get(c).list {
                 seiton_ui::scroll::glide_to(LIST_SCROLL, list, 0.0, cx);
             }
             cx.notify();
@@ -1214,88 +1254,109 @@ impl Shell {
                 )
                 .into_any_element(),
             Line::Cards(range) => {
-                let now = AppState::now();
-                let entrance = self.first_load(c.surface());
-                let start = range.start;
-                let cards: Vec<AnyElement> = items[range.clone()]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, it)| {
-                        let caption = {
-                            let state = self.state.read(cx);
-                            let row = match it {
-                                Item::Listed(r) => Some(r.clone()),
-                                Item::Remote(a) => state.row(a.id).cloned(),
-                            };
-                            caption(c, it.anime(), row.as_deref(), state, now)
-                        };
-                        let spec = CardSpec {
-                            key: "card",
-                            width: layout.card_w as f32,
-                            caption: caption.into(),
-                            foot: if c == Collection::List {
-                                Foot::Progress
-                            } else {
-                                Foot::Status
-                            },
-                            steps: c == Collection::List,
-                        };
-                        let card =
-                            self.anime_card_item(&theme, it.anime(), &spec, ItemScope::In(c), cx);
-                        if entrance {
-                            let id =
-                                ElementId::NamedInteger("card-in".into(), it.anime().id.0 as u64);
-                            seiton_ui::motion::stagger_in(id, start + i, card)
-                        } else {
-                            card
-                        }
-                    })
-                    .collect();
-                dim(div()
-                    .w_full()
-                    .h(px(card_height(layout.card_w as f32) + CARD_ROW_GAP))
-                    .px(px(PAGE_X))
-                    .flex()
-                    .flex_row()
-                    .gap(px(CARD_GAP))
-                    .children(cards))
-                .into_any_element()
+                dim(self.card_line(c, range, items, layout, &theme, cx)).into_any_element()
             }
             Line::Row(i) => {
                 let row = self.collection_row(c, &theme, &items[*i], cx);
                 dim(div().child(row)).into_any_element()
             }
             Line::Details(range) => {
-                let tiles: Vec<AnyElement> = items[range.clone()]
-                    .iter()
-                    .map(|it| {
-                        let id = it.id();
-                        let m = self.details_model(it.anime(), "details", ItemScope::In(c), cx);
-                        let check = Self::check_slot(&theme, id, c, m.state.checked, false, cx);
-                        let preview = self.preview_fn(id, cx);
-                        Self::item_events(
-                            anime_details(&theme, &m, Some(check), Some(preview)),
-                            id,
-                            ItemScope::In(c),
-                            cx,
-                        )
-                        .into_any_element()
-                    })
-                    .collect();
-                dim(div()
-                    .w_full()
-                    .px(px(PAGE_X))
-                    .pb(px(DETAILS_GAP_Y))
-                    .flex()
-                    .flex_row()
-                    .gap(px(DETAILS_GAP_X))
-                    .children(tiles))
-                .into_any_element()
+                dim(self.details_line(c, range, items, &theme, cx)).into_any_element()
             }
             Line::Foot => self
                 .collection_footer(c, &theme, cx)
                 .unwrap_or_else(|| div().into_any_element()),
         }
+    }
+
+    /// A line of cards; they stagger in on the collection's first load (MOTION.md 4.11).
+    fn card_line(
+        &mut self,
+        c: Collection,
+        range: &Range<usize>,
+        items: &[Item],
+        layout: Layout,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let now = AppState::now();
+        let entrance = self.first_load(c.surface());
+        let start = range.start;
+        let cards: Vec<AnyElement> = items[range.clone()]
+            .iter()
+            .enumerate()
+            .map(|(i, it)| {
+                let caption = {
+                    let state = self.state.read(cx);
+                    let row = match it {
+                        Item::Listed(r) => Some(r.clone()),
+                        Item::Remote(a) => state.row(a.id).cloned(),
+                    };
+                    caption(c, it.anime(), row.as_deref(), state, now)
+                };
+                let spec = CardSpec {
+                    key: "card",
+                    width: layout.card_w as f32,
+                    caption: caption.into(),
+                    foot: if c == Collection::List {
+                        Foot::Progress
+                    } else {
+                        Foot::Status
+                    },
+                    steps: c == Collection::List,
+                };
+                let card = self.anime_card_item(theme, it.anime(), &spec, ItemScope::In(c), cx);
+                if entrance {
+                    let id = ElementId::NamedInteger("card-in".into(), it.anime().id.0 as u64);
+                    seiton_ui::motion::stagger_in(id, start + i, card)
+                } else {
+                    card
+                }
+            })
+            .collect();
+        div()
+            .w_full()
+            .h(px(card_height(layout.card_w as f32) + CARD_ROW_GAP))
+            .px(px(PAGE_X))
+            .flex()
+            .flex_row()
+            .gap(px(CARD_GAP))
+            .children(cards)
+    }
+
+    /// A line of details tiles (SEAS-04).
+    fn details_line(
+        &mut self,
+        c: Collection,
+        range: &Range<usize>,
+        items: &[Item],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let tiles: Vec<AnyElement> = items[range.clone()]
+            .iter()
+            .map(|it| {
+                let id = it.id();
+                let m = self.details_model(it.anime(), "details", ItemScope::In(c), cx);
+                let check = Self::check_slot(theme, id, c, m.state.checked, false, cx);
+                let preview = self.preview_fn(id, cx);
+                Self::item_events(
+                    anime_details(theme, &m, Some(check), Some(preview)),
+                    id,
+                    ItemScope::In(c),
+                    cx,
+                )
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .w_full()
+            .px(px(PAGE_X))
+            .pb(px(DETAILS_GAP_Y))
+            .flex()
+            .flex_row()
+            .gap(px(DETAILS_GAP_X))
+            .children(tiles)
     }
 
     /// "No anime match": the filters a click drops, and the text (#111).
@@ -1346,7 +1407,7 @@ impl Shell {
                     format!("Clear \u{201c}{}\u{201d}", query.text.trim()),
                 )
                 .id("drop-text")
-                .on_click(cx.listener(|this, _, window, cx| this.clear_search_box(window, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.clear_search_box(cx))),
             );
         }
         empty_state(theme, Icon::Search, "No anime match", hint)
@@ -1363,40 +1424,9 @@ impl Shell {
         ids: Vec<AnimeId>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let n = ids.len();
         let first = ids[0];
-        let menu_button = |key: &'static str,
-                           label: Option<&'static str>,
-                           sub: Option<MenuSub>,
-                           cx: &mut Context<Self>| {
-            tool_button(theme, false)
-                .id(key)
-                .text_color(theme.text)
-                .when_some(label, |el, l| {
-                    el.child(l).child(
-                        icon(Icon::ChevronDown)
-                            .size(px(12.0))
-                            .text_color(theme.text_faint),
-                    )
-                })
-                .when(label.is_none(), |el| {
-                    el.child(icon(Icon::More).size(px(14.0)).text_color(theme.text_muted))
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.open_menu(
-                            ContextMenu {
-                                anime: first,
-                                position: ev.position,
-                            },
-                            cx,
-                        );
-                        // `open_menu` resets the submenu; open straight into this one.
-                        this.pages.list.menu_sub = sub;
-                    }),
-                )
+        let menu_button = |key, label, sub, cx: &mut Context<Self>| {
+            Self::batch_menu_button(theme, key, label, sub, first, cx)
         };
         let separator = || div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(hairline(0.10));
         let any_listed = {
@@ -1404,16 +1434,7 @@ impl Shell {
             ids.iter().any(|id| state.row(*id).is_some())
         };
         let episode_ids = ids.clone();
-        // NAV-06: the selection summary, from the listed entries among the selected.
-        let summary = {
-            let state = self.state.read(cx);
-            let entries: Vec<(u32, u8)> = ids
-                .iter()
-                .filter_map(|id| state.row(*id))
-                .map(|r| (r.entry.progress, r.entry.score))
-                .collect();
-            seiton_core::selection::selection_summary(n, &entries, state.score_format())
-        };
+        let summary = self.selection_summary(&ids, cx);
         let bar = div()
             .id("selection-bar")
             .occlude()
@@ -1454,13 +1475,11 @@ impl Shell {
                         .id("batch-bar-episode")
                         .text_color(theme.text)
                         .child("Episode...")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_batch_input(
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(CollectionEvent::OpenBatchInput(
                                 BatchInput::Episode,
                                 episode_ids.clone(),
-                                window,
-                                cx,
-                            );
+                            ));
                         })),
                 )
             })
@@ -1472,7 +1491,7 @@ impl Shell {
                     .child(icon(Icon::Close).size(px(12.0)))
                     .child("Clear")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.items.selection_mut(c).clear();
+                        this.items.selection_mut(c).clear();
                         cx.notify();
                     })),
             );
@@ -1487,9 +1506,60 @@ impl Shell {
             .child(bar)
     }
 
+    /// A batch bar button that opens the Shell's context menu at itself, straight into `sub`
+    /// (More: the batch menu's root).
+    fn batch_menu_button(
+        theme: &Theme,
+        key: &'static str,
+        label: Option<&'static str>,
+        sub: Option<MenuSub>,
+        first: AnimeId,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        tool_button(theme, false)
+            .id(key)
+            .text_color(theme.text)
+            .when_some(label, |el, l| {
+                el.child(l).child(
+                    icon(Icon::ChevronDown)
+                        .size(px(12.0))
+                        .text_color(theme.text_faint),
+                )
+            })
+            .when(label.is_none(), |el| {
+                el.child(icon(Icon::More).size(px(14.0)).text_color(theme.text_muted))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    // Straight into this submenu of the Shell's context menu.
+                    this.open_menu_at(
+                        ContextMenu {
+                            anime: first,
+                            position: ev.position,
+                        },
+                        sub,
+                        cx,
+                    );
+                }),
+            )
+    }
+
+    /// NAV-06: the selection summary, from the listed entries among the selected.
+    fn selection_summary(&self, ids: &[AnimeId], cx: &App) -> String {
+        let state = self.state.read(cx);
+        let entries: Vec<(u32, u8)> = ids
+            .iter()
+            .filter_map(|id| state.row(*id))
+            .map(|r| (r.entry.progress, r.entry.score))
+            .collect();
+        seiton_core::selection::selection_summary(ids.len(), &entries, state.score_format())
+    }
+
     /// Scroll the line of item `index` of `c` into view (#104 arrow keys).
-    pub(crate) fn reveal_focus(&mut self, c: Collection, index: usize, _cx: &mut Context<Self>) {
-        let v = self.pages.views.get(c);
+    pub(crate) fn reveal_focus(&mut self, c: Collection, index: usize) {
+        let v = self.views.get(c);
         if let (Some(list), Some(&line)) = (&v.list, v.item_line.get(index)) {
             list.scroll_to_reveal_item(line);
         }
@@ -1497,7 +1567,7 @@ impl Shell {
 
     /// Where Shift+F10 opens the menu of item `index`: inside its card or row, else `None`.
     pub(crate) fn item_position(&self, c: Collection, index: usize) -> Option<Point<Pixels>> {
-        let v = self.pages.views.get(c);
+        let v = self.views.get(c);
         let line = *v.item_line.get(index)?;
         let bounds = v.list.as_ref()?.bounds_for_item(line)?;
         let x = match v.view {
@@ -1609,10 +1679,10 @@ pub(crate) fn evaluate(
     kept.into_iter().map(|p| p.item.clone()).collect()
 }
 
-impl Shell {
+impl CollectionPage {
     /// Items shown and before the filters, as last drawn.
     pub(crate) fn collection_counts(&self, c: Collection) -> (usize, usize) {
-        self.pages.views.get(c).counts
+        self.views.get(c).counts
     }
 
     /// What `c` shows, filtered and in order.
@@ -1669,7 +1739,7 @@ impl Shell {
     }
 
     fn collection_has_footer(&self, c: Collection) -> bool {
-        c == Collection::Search && !self.pages.search.results.is_empty()
+        c == Collection::Search && !self.search.results.is_empty()
     }
 
     fn collection_footer(
@@ -1683,7 +1753,7 @@ impl Shell {
 
     /// Searching again keeps the old results, dimmed, so nothing jumps.
     fn collection_busy(&self, c: Collection) -> bool {
-        c == Collection::Search && self.pages.search.busy
+        c == Collection::Search && self.search.busy
     }
 }
 

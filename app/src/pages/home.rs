@@ -25,8 +25,8 @@ use seiton_ui::poster::poster;
 use seiton_ui::scroll::Sideways;
 use seiton_ui::theme::{Theme, ink, layout, wash};
 
-use super::anime_item::ItemScope;
-use super::cards::{CardSpec, Foot};
+use super::anime_item::{ItemHost as _, ItemScope};
+use super::cards::{CardHost as _, CardSpec, Foot};
 use super::section_title;
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};

@@ -9,7 +9,7 @@ use gpui::{
 };
 use seiton_core::format::{format_date_range, format_name, format_relative_time, format_season};
 use seiton_core::preview::{compact_count, episodes_label};
-use seiton_core::query::SortKey;
+use seiton_core::query::{Sort, SortKey};
 use seiton_core::{Anime, ListGroup};
 use seiton_ui::anime::{CHECK_W, RowSlots, anime_row, checkbox, status_dot};
 use seiton_ui::dialog::text_tooltip;
@@ -19,10 +19,11 @@ use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::columns::{self, Column};
+use super::page::CollectionPage;
 use super::{Item, PAGE_X, ROW_PL, caps, column_layout};
-use crate::pages::anime_item::{Collection, ItemScope};
+use crate::pages::anime_item::{Collection, ItemHost as _, ItemScope};
+use crate::pages::cards::CardHost as _;
 use crate::pages::list_library::highlight_row;
-use crate::shell::Shell;
 use crate::state::{AppState, Row};
 
 const ROW_GAP: f32 = 24.0;
@@ -128,7 +129,22 @@ fn list_cell(theme: &Theme, row: Option<&Row>, episodes: Option<u32>) -> Div {
     }
 }
 
-impl Shell {
+/// The sort direction arrow on the header of `k` while `sort` sorts by it.
+fn sort_mark(el: Div, k: Option<SortKey>, sort: Sort, theme: &Theme) -> Div {
+    el.when(k.is_some() && k == Some(sort.key), |el| {
+        el.child(
+            icon(if sort.ascending {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            })
+            .size(px(12.0))
+            .text_color(theme.text_muted),
+        )
+    })
+}
+
+impl CollectionPage {
     /// Column headers: select all, Title, then the visible columns (LIST-02/03).
     pub(crate) fn table_header(
         &mut self,
@@ -139,63 +155,8 @@ impl Shell {
         let sort = self.sort_in_force(c);
         let caps = caps(c);
         let columns = columns::visible(&column_layout(self.state.read(cx), c));
-        let order = self.pages.items.order(c).to_vec();
-        let (all, some) = {
-            let sel = self.pages.items.selection(c);
-            let hits = order.iter().filter(|id| sel.contains(**id)).count();
-            (hits > 0 && hits == order.len(), hits > 0)
-        };
-        let select_all = div()
-            .id("select-all")
-            .w(px(CHECK_W))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(checkbox(theme, all, some))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if all {
-                    this.pages.items.selection_mut(c).clear();
-                    cx.notify();
-                } else {
-                    this.select_all(cx);
-                }
-            }));
-        let sort_mark = move |el: Div, k: Option<SortKey>| {
-            el.when(k.is_some() && k == Some(sort.key), |el| {
-                el.child(
-                    icon(if sort.ascending {
-                        Icon::ChevronUp
-                    } else {
-                        Icon::ChevronDown
-                    })
-                    .size(px(12.0))
-                    .text_color(theme.text_muted),
-                )
-            })
-        };
-        let title_cell = sort_mark(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .child("Title"),
-            Some(SortKey::Title),
-        )
-        .id("col-title")
-        .cursor_pointer()
-        .text_color(if sort.key == SortKey::Title {
-            theme.text
-        } else {
-            theme.text_faint
-        })
-        .hover(|s| s.text_color(theme.text_muted))
-        .on_click(cx.listener(move |this, _, _, cx| this.set_sort_key(c, SortKey::Title, cx)));
-
+        let select_all = self.select_all_cell(c, theme, cx);
+        let title_cell = Self::title_head(c, sort, theme, cx);
         let mut header = div()
             .flex_none()
             // Full width wherever it is mounted: as a line of the scrolling list it would
@@ -215,8 +176,8 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    this.pages.list.column_target = None;
-                    this.pages.column_menu = Some(ev.position);
+                    this.column_target = None;
+                    this.column_menu = Some(ev.position);
                     cx.notify();
                 }),
             )
@@ -228,88 +189,164 @@ impl Shell {
             .child(title_cell);
         for &(col, w) in &columns {
             let k = col.sort_key().filter(|k| caps.supports_sort(*k));
-            let label = SharedString::from(col.label());
-            let head = sort_mark(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(div().truncate().child(label.clone())),
-                k,
-            )
-            .id(col.id())
-            .text_color(if k.is_some() && k == Some(sort.key) {
-                theme.text
-            } else {
-                theme.text_faint
-            })
-            .when_some(k, |el, k| {
-                el.cursor_pointer()
-                    .hover(|s| s.text_color(theme.text_muted))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_sort_key(c, k, cx)))
-            })
-            .on_drag(
-                ColumnDrag {
-                    column: col,
-                    label: label.clone(),
-                },
-                |d, _, _, cx| cx.new(|_| DragGhost(Some(d.label.clone()))),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.pages.list.column_target = Some(col);
-                    this.pages.column_menu = Some(ev.position);
-                    cx.notify();
-                }),
-            );
-            // The resize grip sits in the gap after the header, outside the sort target.
-            let grip = div()
-                .id(("col-resize", col as usize))
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right(px(-(ROW_GAP + 8.0) / 2.0))
-                .w(px(8.0))
-                .cursor_col_resize()
-                .on_drag(ColumnResize { column: col }, |_, _, _, cx| {
-                    cx.new(|_| DragGhost(None))
-                });
-            header = header.child(
-                div()
-                    .relative()
-                    .w(px(w))
-                    .flex_none()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .rounded(px(layout::RADIUS_SM))
-                    .drag_over::<ColumnDrag>(|s, _, _, _| s.bg(wash(0.08)))
-                    .on_drop(cx.listener(move |this, d: &ColumnDrag, _, cx| {
-                        let dragged = d.column;
-                        this.update_columns(c, true, cx, |l| columns::move_to(l, dragged, col));
-                    }))
-                    .on_drag_move(cx.listener(
-                        move |this, ev: &DragMoveEvent<ColumnResize>, _, cx| {
-                            if ev.drag(cx).column != col {
-                                return;
-                            }
-                            let width = f32::from(ev.event.position.x - ev.bounds.left());
-                            this.update_columns(c, false, cx, |l| {
-                                columns::set_width(l, col, width)
-                            });
-                        },
-                    ))
-                    .child(head)
-                    .child(grip),
-            );
+            header = header.child(Self::column_head(c, col, w, k, sort, theme, cx));
         }
         header
+    }
+
+    /// The header's checkbox: selects every shown item, or clears them all.
+    fn select_all_cell(
+        &self,
+        c: Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let order = self.items.order(c);
+        let (all, some) = {
+            let sel = self.items.selection(c);
+            let hits = order.iter().filter(|id| sel.contains(**id)).count();
+            (hits > 0 && hits == order.len(), hits > 0)
+        };
+        div()
+            .id("select-all")
+            .w(px(CHECK_W))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(checkbox(theme, all, some))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if all {
+                    this.items.selection_mut(c).clear();
+                    cx.notify();
+                } else {
+                    this.select_all(cx);
+                }
+            }))
+    }
+
+    /// The Title header: always there, sorts by title.
+    fn title_head(
+        c: Collection,
+        sort: Sort,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        sort_mark(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child("Title"),
+            Some(SortKey::Title),
+            sort,
+            theme,
+        )
+        .id("col-title")
+        .cursor_pointer()
+        .text_color(if sort.key == SortKey::Title {
+            theme.text
+        } else {
+            theme.text_faint
+        })
+        .hover(|s| s.text_color(theme.text_muted))
+        .on_click(cx.listener(move |this, _, _, cx| this.set_sort_key(c, SortKey::Title, cx)))
+    }
+
+    /// One column's header `w` wide: sorts by `k` when the source can, drags to reorder,
+    /// resizes at its grip and opens the column menu on right click.
+    #[allow(clippy::too_many_arguments)] // the column, its place and the sort it shows
+    fn column_head(
+        c: Collection,
+        col: Column,
+        w: f32,
+        k: Option<SortKey>,
+        sort: Sort,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let label = SharedString::from(col.label());
+        let head = sort_mark(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(div().truncate().child(label.clone())),
+            k,
+            sort,
+            theme,
+        )
+        .id(col.id())
+        .text_color(if k.is_some() && k == Some(sort.key) {
+            theme.text
+        } else {
+            theme.text_faint
+        })
+        .when_some(k, |el, k| {
+            el.cursor_pointer()
+                .hover(|s| s.text_color(theme.text_muted))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_sort_key(c, k, cx)))
+        })
+        .on_drag(
+            ColumnDrag {
+                column: col,
+                label: label.clone(),
+            },
+            |d, _, _, cx| cx.new(|_| DragGhost(Some(d.label.clone()))),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.column_target = Some(col);
+                this.column_menu = Some(ev.position);
+                cx.notify();
+            }),
+        );
+        // The resize grip sits in the gap after the header, outside the sort target.
+        let grip = div()
+            .id(("col-resize", col as usize))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-(ROW_GAP + 8.0) / 2.0))
+            .w(px(8.0))
+            .cursor_col_resize()
+            .on_drag(ColumnResize { column: col }, |_, _, _, cx| {
+                cx.new(|_| DragGhost(None))
+            });
+        div()
+            .relative()
+            .w(px(w))
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .rounded(px(layout::RADIUS_SM))
+            .drag_over::<ColumnDrag>(|s, _, _, _| s.bg(wash(0.08)))
+            .on_drop(cx.listener(move |this, d: &ColumnDrag, _, cx| {
+                let dragged = d.column;
+                this.update_columns(c, true, cx, |l| columns::move_to(l, dragged, col));
+            }))
+            .on_drag_move(
+                cx.listener(move |this, ev: &DragMoveEvent<ColumnResize>, _, cx| {
+                    if ev.drag(cx).column != col {
+                        return;
+                    }
+                    let width = f32::from(ev.event.position.x - ev.bounds.left());
+                    this.update_columns(c, false, cx, |l| columns::set_width(l, col, width));
+                }),
+            )
+            .child(head)
+            .child(grip)
     }
 
     /// Second line under a title: format and season, then Rewatching, the next airing
@@ -610,7 +647,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = row.anime.id;
-        let score_open = self.pages.score_open == Some(id);
+        let score_open = self.score_open == Some(id);
         let fmt = self.state.read(cx).score_format();
         let current = row.entry.score;
         // Unscored is a quiet dash; the outline shows on row hover (D2).
@@ -662,7 +699,7 @@ impl Shell {
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.pages.score_open = if this.pages.score_open == Some(id) {
+                        this.score_open = if this.score_open == Some(id) {
                             None
                         } else {
                             Some(id)
@@ -689,7 +726,7 @@ impl Shell {
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.pages.score_open = None;
+                                            this.score_open = None;
                                             this.state.update(cx, |s, cx| s.set_score(id, v, cx));
                                         },
                                     ))
@@ -701,7 +738,7 @@ impl Shell {
                             card,
                             26.0,
                             cx.listener(|this, _, _, cx| {
-                                this.pages.score_open = None;
+                                this.score_open = None;
                                 cx.notify();
                             }),
                         ))
@@ -712,12 +749,12 @@ impl Shell {
 
     /// Header right-click menu: move the clicked column, show/hide columns, reset (LIST-02).
     pub(crate) fn render_column_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let position = self.pages.column_menu?;
+        let position = self.column_menu?;
         let c = self.current_collection(cx)?;
         let theme = Theme::of(cx).clone();
         let layout_now = column_layout(self.state.read(cx), c);
         let mut card = popover_card(&theme).w(px(190.0));
-        if let Some(target) = self.pages.list.column_target {
+        if let Some(target) = self.column_target {
             card = card.child(menu_heading(&theme, target.label()));
             for (key, label, delta) in [
                 ("colmove-left", "Move left", -1),
@@ -731,7 +768,7 @@ impl Shell {
                         .child(div().w(px(14.0)))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.column_menu = None;
+                            this.column_menu = None;
                             this.update_columns(c, true, cx, |l| {
                                 columns::move_by(l, target, delta)
                             });
@@ -771,7 +808,7 @@ impl Shell {
                 .child(div().w(px(14.0)))
                 .child("Reset to defaults")
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pages.column_menu = None;
+                    this.column_menu = None;
                     this.update_columns(c, true, cx, |l| {
                         *l = columns::resolve(super::column_set(c), &[]);
                         true
@@ -788,7 +825,7 @@ impl Shell {
                             .id("column-menu")
                             .occlude()
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.pages.column_menu = None;
+                                this.column_menu = None;
                                 cx.notify();
                             }))
                             .child(seiton_ui::frost::frosted(layout::CARD_RADIUS, card)),

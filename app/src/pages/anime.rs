@@ -997,10 +997,10 @@ impl Shell {
     pub(crate) fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         self.menu = None;
         let hint = self
-            .pages
-            .search
-            .anime(id)
-            .or_else(|| self.pages.seasons.anime(id));
+            .collections
+            .read(cx)
+            .page_anime(id)
+            .or_else(|| self.pages.schedule.anime(id));
         if let Some(a) = hint {
             self.anime.update(cx, |page, _| page.hint(a));
         }

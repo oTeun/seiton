@@ -25,8 +25,8 @@ mod torrent_prefs;
 pub(crate) mod torrents;
 pub(crate) mod torrents_filters;
 
-pub(crate) use anime_item::{Collection, Step};
-pub(crate) use collection::marquee::Marquee;
+pub(crate) use anime_item::Step;
+pub(crate) use collection::CollectionPage;
 
 use std::collections::HashSet;
 
@@ -55,14 +55,11 @@ const REMOVE_TITLES_SHOWN: usize = 5;
 
 /// Per-page UI state that is not shared through `AppState`.
 pub struct PageState {
-    pub search: search::SearchState,
-    pub seasons: seasons::SeasonsState,
+    /// The Schedule's week and All airing rows (AIR-01/02).
+    pub schedule: schedule::ScheduleState,
     pub stats: statistics::StatsState,
-    /// Anime whose inline score popover is open (LIST-07).
-    pub score_open: Option<AnimeId>,
-    /// Position of the column show/hide menu (LIST-02), when open.
-    pub column_menu: Option<gpui::Point<gpui::Pixels>>,
-    /// Anime List selection, menus and dialogs (LIST-02/15/16, MEDIA-05..07, SET-APP-06).
+    /// Context menu submenus, the batch dialog and the external links editor (MEDIA-05..07,
+    /// SET-APP-06).
     pub list: list_actions::ListUi,
     /// Library page file browser (LIBR-08).
     pub browser: library_browser::LibraryBrowser,
@@ -70,18 +67,13 @@ pub struct PageState {
     pub play: play_menu::PlayMenuState,
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
     pub history_remove: Option<i64>,
-    /// Selection, displayed order and keyboard focus of every collection (#104).
+    /// Selection, displayed order and keyboard focus of the Library (#104). The Anime List,
+    /// Search and Seasons keep theirs in their own view, [`CollectionPage`] (#302).
     pub items: anime_item::Collections,
-    /// Query, view and scroll state of the collection pages (#111).
-    pub views: collection::Views,
-    /// The Tags filter's field (#111).
-    pub tag_input: Entity<InputState>,
     /// Off-list anime being read for `AppState::off_list` (#125).
     pub anime_loading: HashSet<AnimeId>,
     /// Home's Continue watching shelf, for its arrows.
     pub home_shelf: gpui::ScrollHandle,
-    /// Ctrl+wheel / pinch travel not yet turned into a card size step (MOTION.md G2).
-    pub zoom_travel: f32,
     /// First run: "Continue without" was picked for the AniList step (#155). Not kept, so a
     /// restart before the flow is finished asks again.
     pub onboarding_skipped_account: bool,
@@ -90,21 +82,15 @@ pub struct PageState {
 impl PageState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
-            search: search::SearchState::default(),
-            seasons: seasons::SeasonsState::default(),
+            schedule: schedule::ScheduleState::default(),
             stats: statistics::StatsState::default(),
-            score_open: None,
-            column_menu: None,
             list: list_actions::ListUi::new(window, cx),
             browser: Default::default(),
             play: Default::default(),
             history_remove: None,
             items: Default::default(),
-            views: Default::default(),
-            tag_input: collection::tag_field(window, cx),
             anime_loading: HashSet::new(),
             home_shelf: gpui::ScrollHandle::new(),
-            zoom_travel: 0.0,
             onboarding_skipped_account: false,
         }
     }
@@ -306,12 +292,10 @@ impl Shell {
         if page == Page::Home {
             return self.home_page(cx);
         }
-        // The collection pages (#111): the Anime List, Search and Seasons draw their own
-        // headers above the shared filter bar and items.
-        if let Some(c) = anime_item::Collection::of(page)
-            && c != anime_item::Collection::Library
-        {
-            return self.collection_page(c, window, cx);
+        // The collection pages (#111): the Anime List, Search and Seasons are their own view
+        // (#302), cached like Torrents.
+        if self.shown_collection(cx).is_some() {
+            return self.collection_view(cx);
         }
         // The schedule's title is the week it shows (AIR-01).
         if page == Page::Schedule {
@@ -385,8 +369,7 @@ impl Shell {
     ) {
         // Overlays belong to the page they opened on. Otherwise Esc closes one that is no
         // longer drawn instead of clearing the new page's search.
-        self.pages.score_open = None;
-        self.pages.column_menu = None;
+        self.collections.update(cx, |p, cx| p.page_changed(cx));
         self.pages.browser.menu = None;
         self.close_settings_overlays(cx);
         self.pages.list.batch = None;
@@ -522,12 +505,12 @@ impl Shell {
     /// `selected` itself survives page changes, so the list keeps its highlight on return.
     pub(crate) fn page_selected(&self, cx: &Context<Self>) -> Option<AnimeId> {
         let page = self.state.read(cx).page();
-        selection::page_selection(page, self.selected, |id| match page {
-            Page::AnimeList(_) => self.pages.items.order(Collection::List).contains(&id),
-            Page::Search => self.pages.search.shows(id),
-            Page::Seasons => self.pages.seasons.anime(id).is_some(),
-            _ => false,
-        })
+        let collections = self.collections.read(cx);
+        let selected = match self.shown_collection(cx) {
+            Some(_) => collections.selected,
+            None => self.selected,
+        };
+        selection::page_selection(page, selected, |id| collections.lists(page, id))
     }
 
     /// Ctrl+= / Ctrl+- on the selected entry (LIST-06).
@@ -586,8 +569,7 @@ impl Shell {
     /// Notes editor keeps its text on Esc (Cancel closes it), like the other editors.
     pub(crate) fn close_overlay_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let pages = &mut self.pages;
-        pages.score_open.take().is_some()
-            || pages.column_menu.take().is_some()
+        self.collections.update(cx, |p, cx| p.close_on_escape(cx))
             || pages.browser.menu.take().is_some()
             || self.close_settings_fonts(cx)
             || self.torrents.update(cx, |t, cx| t.close_on_escape(cx))
@@ -612,7 +594,6 @@ impl Shell {
         self.selected = Some(menu.anime);
         self.menu = Some(menu);
         self.pages.list.menu_sub = None;
-        self.pages.score_open = None;
         cx.notify();
     }
 
@@ -633,7 +614,7 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let row = state.row(menu.anime).cloned();
-        let anime = self.find_anime(menu.anime, cx);
+        let anime = self.shell_anime(menu.anime, cx);
         let in_list = row.is_some();
         let id = menu.anime;
         let unrecognized = state.now.unrecognized.is_some();

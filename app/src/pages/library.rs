@@ -22,7 +22,8 @@ use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use super::anime_item::{Collection, ItemScope};
+use super::anime_item::{Collection, ItemHost as _, ItemScope};
+use super::cards::CardHost as _;
 use super::library_browser::{LibraryMenu, LibraryView, ParsedName, btn_outline};
 use super::list_library::is_playing;
 use super::settings::SettingsPage;

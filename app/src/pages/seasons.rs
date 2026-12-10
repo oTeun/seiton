@@ -27,11 +27,11 @@ use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::anime_item::Collection;
+use super::collection::CollectionPage;
 use super::collection::{
     Item, PAGE_X, Shown, evaluate, fallback_sort, query_season, set_query_season,
 };
 use super::empty_state;
-use crate::shell::Shell;
 use crate::state::AppState;
 
 /// Oldest year listed on its own in the selector, and the oldest decade.
@@ -83,16 +83,16 @@ fn current_season() -> Season {
 
 const SEASON_LABELS: [&str; 4] = ["Winter", "Spring", "Summer", "Fall"];
 
-impl Shell {
+impl CollectionPage {
     /// The season the query names; the session's (or today's) on first open.
     fn shown_season(&mut self, cx: &mut Context<Self>) -> Season {
         self.load_collection(Collection::Seasons, cx);
-        if let Some(s) = query_season(&self.pages.views.get(Collection::Seasons).query) {
+        if let Some(s) = query_season(&self.views.get(Collection::Seasons).query) {
             return s;
         }
         let s = Season::from_key(&self.state.read(cx).session.seasons.season)
             .unwrap_or_else(current_season);
-        set_query_season(&mut self.pages.views.get_mut(Collection::Seasons).query, s);
+        set_query_season(&mut self.views.get_mut(Collection::Seasons).query, s);
         s
     }
 
@@ -109,14 +109,14 @@ impl Shell {
     /// Render the cached season at once, then refresh it when stale (or `force`, F5).
     pub(crate) fn load_season(&mut self, force: bool, cx: &mut Context<Self>) {
         let season = self.shown_season(cx);
-        let st = &mut self.pages.seasons;
+        let st = &mut self.seasons;
         st.busy = true;
         st.error = None;
         st.generation += 1;
         let generation = st.generation;
         if st.loaded != Some(season) {
             st.anime.clear();
-            self.pages.views.invalidate();
+            self.views.invalidate();
             st.fetched_at = None;
         }
         let sync = self.state.read(cx).services.sync.clone();
@@ -127,21 +127,21 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(out)) = cached.await {
                 let _ = this.update(cx, |this, cx| {
-                    let st = &mut this.pages.seasons;
+                    let st = &mut this.seasons;
                     if st.generation == generation
                         && !(out.anime.is_empty() && st.loaded == Some(season))
                     {
                         st.anime = out.anime.into_iter().map(Arc::new).collect();
                         st.fetched_at = out.fetched_at;
                         st.loaded = Some(season);
-                        this.pages.views.invalidate();
+                        this.views.invalidate();
                         cx.notify();
                     }
                 });
             }
             let result = fresh.await;
             let _ = this.update(cx, |this, cx| {
-                let st = &mut this.pages.seasons;
+                let st = &mut this.seasons;
                 if st.generation != generation {
                     return;
                 }
@@ -151,7 +151,7 @@ impl Shell {
                         st.anime = out.anime.into_iter().map(Arc::new).collect();
                         st.fetched_at = out.fetched_at;
                         st.loaded = Some(season);
-                        this.pages.views.invalidate();
+                        this.views.invalidate();
                     }
                     Ok(Err(e)) => st.error = Some(e.to_string()),
                     Err(e) => st.error = Some(e.to_string()),
@@ -275,7 +275,7 @@ impl Shell {
                 list = list.child(self.year_chips(theme, year, seasons, shown, current, cx));
             }
             list = list.child(menu_heading(theme, "Older"));
-            let open_decade = self.pages.seasons.decade_open;
+            let open_decade = self.seasons.decade_open;
             for (decade, years) in sel.decades {
                 let expanded = open_decade == Some(decade);
                 list = list.child(
@@ -293,7 +293,7 @@ impl Shell {
                             .text_color(theme.text_muted),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let d = &mut this.pages.seasons.decade_open;
+                            let d = &mut this.seasons.decade_open;
                             *d = if *d == Some(decade) {
                                 None
                             } else {
@@ -324,7 +324,12 @@ impl Shell {
                     .overflow_y_scroll()
                     .child(list),
             );
-            wrapper = wrapper.child(float("season-menu", card, 44.0, Shell::dismiss_select(cx)));
+            wrapper = wrapper.child(float(
+                "season-menu",
+                card,
+                44.0,
+                CollectionPage::dismiss_select(cx),
+            ));
         }
         wrapper
     }
@@ -342,7 +347,7 @@ impl Shell {
         let now = AppState::now();
         let current = current_season();
         let offline = self.state.read(cx).connectivity == Connectivity::Offline;
-        let st = &self.pages.seasons;
+        let st = &self.seasons;
         let (busy, fetched_at, failed) = (st.busy, st.fetched_at, st.error.is_some());
 
         // The title is the season between its arrows (C1).
@@ -398,7 +403,7 @@ impl Shell {
         header = header.action(controls);
         let mut out = div().flex().flex_col().child(header);
         // Only a failed download while online is a warning; offline is the grey pill.
-        if let Some(e) = &self.pages.seasons.error {
+        if let Some(e) = &self.seasons.error {
             out = out.child(
                 div().px(px(PAGE_X)).pb(px(layout::SPACE_MD)).child(
                     notice(
@@ -488,7 +493,7 @@ impl Shell {
         let mut q = self.collection_query(Collection::Seasons, cx);
         q.year = None;
         q.season = None;
-        let st = &self.pages.seasons;
+        let st = &self.seasons;
         let state = self.state.read(cx);
         let items = st
             .anime
@@ -513,7 +518,7 @@ impl Shell {
     ) -> AnyElement {
         let shown = self.shown_season(cx);
         let state = self.state.read(cx);
-        let anime = &self.pages.seasons.anime;
+        let anime = &self.seasons.anime;
         let total = anime.len();
         let on_list = anime.iter().filter(|a| state.row(a.id).is_some()).count();
         let summary = (total > 0).then(|| format!("{total} anime \u{b7} {on_list} on your list"));
@@ -534,7 +539,7 @@ impl Shell {
         let shown = self.shown_season(cx);
         let season_label = format_season(&shown, "this season");
         let offline = self.state.read(cx).connectivity == Connectivity::Offline;
-        let st = &self.pages.seasons;
+        let st = &self.seasons;
         let (busy, fetched, failed) = (st.busy, st.fetched_at.is_some(), st.error.is_some());
         if busy && !offline {
             return Some(

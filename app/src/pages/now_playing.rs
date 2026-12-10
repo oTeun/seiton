@@ -23,6 +23,8 @@ use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
+use super::anime_item::ItemHost as _;
+use super::cards::CardHost as _;
 use super::play_menu::Confidence;
 use super::{empty_state, section_title};
 use crate::playing::Recognized;

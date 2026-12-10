@@ -2,7 +2,7 @@
 //! Decisions 14). A left click opens the anime page, or toggles the item while anything in
 //! its collection is selected; Ctrl+click toggles, Shift+click selects a range; right click
 //! opens the context menu; buttons inside an item stop propagation; double and middle clicks
-//! mean nothing. Pages never write their own handlers: they call [`Shell::item_events`].
+//! mean nothing. Pages never write their own handlers: they call [`ItemHost::item_events`].
 //!
 //! Multi-selection lives per collection (Anime List, Search, Seasons, Library). On Home,
 //! Schedule, Now Playing and History items are [`ItemScope::Plain`]: modified clicks open
@@ -11,14 +11,15 @@
 //! Esc clears and Shift+F10 / the menu key opens the menu at the focused item.
 
 use gpui::{
-    ClickEvent, Context, Div, InteractiveElement as _, MouseButton, MouseDownEvent, Pixels, Point,
-    Stateful, StatefulInteractiveElement as _, Styled as _,
+    App, ClickEvent, Context, Div, Entity, InteractiveElement as _, MouseButton, MouseDownEvent,
+    Pixels, Point, Stateful, StatefulInteractiveElement as _, Styled as _,
 };
-use seiton_core::AnimeId;
+use seiton_core::{Anime, AnimeId};
 
 use super::selection::{Click, Selection};
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
+use crate::state::AppState;
 
 /// A page whose items can be multi-selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,7 +31,7 @@ pub enum Collection {
 }
 
 impl Collection {
-    /// Its key for [`crate::shell::Shell::first_load`].
+    /// Its key for `first_load` (MOTION.md 4.11).
     pub fn surface(self) -> &'static str {
         match self {
             Collection::List => "list",
@@ -64,7 +65,8 @@ pub enum ItemScope {
     Plain,
 }
 
-/// Selection, displayed order and keyboard focus of every collection (in `PageState`).
+/// Selection, displayed order and keyboard focus of every collection. The Shell keeps one
+/// for the Library, the collection page entity one for the Anime List, Search and Seasons.
 #[derive(Default)]
 pub struct Collections {
     selections: [Selection; 4],
@@ -147,21 +149,53 @@ pub fn step_index(
     })
 }
 
-impl Shell {
+/// A view that draws anime items with the shared click and keyboard rules (#104): the
+/// [`Shell`] (Library, Home, Schedule, Now Playing, History) and the collection page entity
+/// (Anime List, Search, Seasons, #302). Each keeps its own [`Collections`] and focused item;
+/// the rules below are written once against these accessors.
+pub(crate) trait ItemHost: 'static + Sized {
+    fn app_state(&self) -> &Entity<AppState>;
+    fn items(&self) -> &Collections;
+    fn items_mut(&mut self) -> &mut Collections;
+    /// The item keyboard actions and the context menu act on (`selected`).
+    fn focused_item(&self) -> Option<AnimeId>;
+    fn set_focused_item(&mut self, id: Option<AnimeId>);
+    /// The anime whose context menu is open, if any.
+    fn menu_anime(&self) -> Option<AnimeId>;
+    /// A menu is open over the items: hover previews stay hidden.
+    fn previews_blocked(&self) -> bool;
+    /// Any anime the view knows (the list, results, the season, the anime page).
+    fn find_anime(&self, id: AnimeId, cx: &App) -> Option<Anime>;
+    /// Open the anime page of `id`.
+    fn open_item(&mut self, id: AnimeId, cx: &mut Context<Self>);
+    /// Open the anime context menu.
+    fn open_item_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>);
+    /// Scroll the line of item `index` of `c` into view (#104 arrow keys).
+    fn reveal_item(&mut self, _c: Collection, _index: usize) {}
+    /// Where Shift+F10 opens the menu of item `index`: inside its card or row, else `None`.
+    fn item_anchor(&self, _c: Collection, _index: usize) -> Option<Point<Pixels>> {
+        None
+    }
+
+    /// The collection the current page shows.
+    fn current_collection(&self, cx: &App) -> Option<Collection> {
+        Collection::of(self.app_state().read(cx).page())
+    }
+
     /// Attach the shared click rules (#104) to an anime card or row.
-    pub(crate) fn item_events(
+    fn item_events(
         el: Stateful<Div>,
         id: AnimeId,
         scope: ItemScope,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         el.cursor_pointer()
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this: &mut Self, ev: &ClickEvent, _, cx| {
                 this.item_click(id, scope, ev, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this: &mut Self, ev: &MouseDownEvent, _, cx| {
                     this.item_menu(id, scope, ev.position, cx);
                 }),
             )
@@ -176,39 +210,37 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let m = ev.modifiers();
-        self.pages.items.keyboard = false;
+        self.items_mut().keyboard = false;
         let ItemScope::In(c) = scope else {
-            self.open_details(id, cx);
+            self.open_item(id, cx);
             return;
         };
-        let order = self.pages.items.order(c).to_vec();
+        let order = self.items().order(c).to_vec();
         let outcome = self
-            .pages
-            .items
+            .items_mut()
             .selection_mut(c)
             .click(id, m.secondary(), m.shift, &order);
-        self.selected = Some(id);
+        self.set_focused_item(Some(id));
         match outcome {
-            Click::Open => self.open_details(id, cx),
+            Click::Open => self.open_item(id, cx),
             Click::Selected => cx.notify(),
         }
     }
 
     /// The checkbox in an item: like Ctrl+click.
-    pub(crate) fn item_check(&mut self, id: AnimeId, c: Collection, cx: &mut Context<Self>) {
-        let order = self.pages.items.order(c).to_vec();
-        self.pages
-            .items
+    fn item_check(&mut self, id: AnimeId, c: Collection, cx: &mut Context<Self>) {
+        let order = self.items().order(c).to_vec();
+        self.items_mut()
             .selection_mut(c)
             .click(id, true, false, &order);
-        self.selected = Some(id);
-        self.pages.items.keyboard = false;
+        self.set_focused_item(Some(id));
+        self.items_mut().keyboard = false;
         cx.notify();
     }
 
     /// Right click: the menu acts on the selection when the item is in it, else on the item
     /// alone (a selection it is not part of is dropped, as in Explorer).
-    pub(crate) fn item_menu(
+    fn item_menu(
         &mut self,
         id: AnimeId,
         scope: ItemScope,
@@ -216,12 +248,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let ItemScope::In(c) = scope {
-            let sel = self.pages.items.selection_mut(c);
+            let sel = self.items_mut().selection_mut(c);
             if !sel.contains(id) {
                 sel.clear();
             }
         }
-        self.open_menu(
+        self.open_item_menu(
             ContextMenu {
                 anime: id,
                 position,
@@ -230,27 +262,23 @@ impl Shell {
         );
     }
 
-    /// The collection the current page shows.
-    pub(crate) fn current_collection(&self, cx: &Context<Self>) -> Option<Collection> {
-        Collection::of(self.state.read(cx).page())
-    }
-
     /// Whether `id` is highlighted in `c`: selected, or the item a menu or the keyboard
     /// acts on while nothing is selected.
-    pub(crate) fn item_highlighted(&self, id: AnimeId, c: Collection) -> bool {
-        let sel = self.pages.items.selection(c);
-        sel.contains(id) || (sel.is_empty() && self.selected == Some(id) && self.menu.is_some())
+    fn item_highlighted(&self, id: AnimeId, c: Collection) -> bool {
+        let sel = self.items().selection(c);
+        sel.contains(id)
+            || (sel.is_empty() && self.focused_item() == Some(id) && self.menu_anime().is_some())
     }
 
     /// Arrow keys (#104): move the focus, or extend the selection with Shift.
-    pub(crate) fn step_focus(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
+    fn step_focus(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
         let Some(c) = self.current_collection(cx) else {
             return;
         };
-        let order = self.pages.items.order(c).to_vec();
-        let per_line = self.pages.items.per_line(c);
+        let order = self.items().order(c).to_vec();
+        let per_line = self.items().per_line(c);
         let current = self
-            .selected
+            .focused_item()
             .and_then(|id| order.iter().position(|&x| x == id));
         let Some(next) = step_index(current, order.len(), per_line, step) else {
             return;
@@ -258,54 +286,140 @@ impl Shell {
         let to = order[next];
         if extend {
             let from = current.map_or(to, |i| order[i]);
-            self.pages.items.selection_mut(c).extend(from, to, &order);
+            self.items_mut().selection_mut(c).extend(from, to, &order);
         }
-        self.selected = Some(to);
-        self.pages.items.keyboard = true;
-        self.reveal_focus(c, next, cx);
+        self.set_focused_item(Some(to));
+        self.items_mut().keyboard = true;
+        self.reveal_item(c, next);
         cx.notify();
     }
 
     /// Space: toggle the focused item.
-    pub(crate) fn toggle_focus(&mut self, cx: &mut Context<Self>) {
-        let (Some(c), Some(id)) = (self.current_collection(cx), self.selected) else {
+    fn toggle_focus(&mut self, cx: &mut Context<Self>) {
+        let (Some(c), Some(id)) = (self.current_collection(cx), self.focused_item()) else {
             return;
         };
-        if !self.pages.items.order(c).contains(&id) {
+        if !self.items().order(c).contains(&id) {
             return;
         }
-        self.pages.items.selection_mut(c).toggle(id);
-        self.pages.items.keyboard = true;
+        self.items_mut().selection_mut(c).toggle(id);
+        self.items_mut().keyboard = true;
         cx.notify();
     }
 
     /// Shift+F10 / the menu key: the context menu at the focused item.
-    pub(crate) fn focus_menu(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+    fn focus_menu(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focused_item() else {
+            return;
+        };
         let Some(c) = self.current_collection(cx) else {
             return;
         };
-        let Some(i) = self.pages.items.order(c).iter().position(|&x| x == id) else {
+        let Some(i) = self.items().order(c).iter().position(|&x| x == id) else {
             return;
         };
         let position = self
-            .item_position(c, i)
+            .item_anchor(c, i)
             .unwrap_or_else(|| window.mouse_position());
         self.item_menu(id, ItemScope::In(c), position, cx);
     }
 
     /// Esc: clear the current collection's selection. True when there was one.
-    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
+    fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(c) = self.current_collection(cx) else {
             return false;
         };
-        let sel = self.pages.items.selection_mut(c);
+        let sel = self.items_mut().selection_mut(c);
         if sel.is_empty() {
             return false;
         }
         sel.clear();
         cx.notify();
         true
+    }
+
+    /// Ctrl+A in a collection (#104).
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.current_collection(cx) else {
+            return;
+        };
+        let order = self.items().order(c).to_vec();
+        if order.is_empty() {
+            return;
+        }
+        self.items_mut().selection_mut(c).select_all(&order);
+        if self.focused_item().is_none_or(|id| !order.contains(&id)) {
+            self.set_focused_item(order.first().copied());
+        }
+        cx.notify();
+    }
+
+    /// MEDIA-07: invert the selection among the items shown.
+    fn invert_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.current_collection(cx) else {
+            return;
+        };
+        let order = self.items().order(c).to_vec();
+        let focused = self.focused_item();
+        let sel = self.items_mut().selection_mut(c);
+        if sel.is_empty()
+            && let Some(id) = focused
+        {
+            sel.set_single(id);
+        }
+        sel.invert(&order);
+        let first = sel.in_order(&order).first().copied();
+        self.set_focused_item(first);
+        cx.notify();
+    }
+
+    /// The selected ids of the current collection in displayed order.
+    fn collection_selected(&self, cx: &App) -> Vec<AnimeId> {
+        self.current_collection(cx)
+            .map(|c| self.items().selected(c))
+            .unwrap_or_default()
+    }
+}
+
+impl ItemHost for Shell {
+    fn app_state(&self) -> &Entity<AppState> {
+        &self.state
+    }
+
+    fn items(&self) -> &Collections {
+        &self.pages.items
+    }
+
+    fn items_mut(&mut self) -> &mut Collections {
+        &mut self.pages.items
+    }
+
+    fn focused_item(&self) -> Option<AnimeId> {
+        self.selected
+    }
+
+    fn set_focused_item(&mut self, id: Option<AnimeId>) {
+        self.selected = id;
+    }
+
+    fn menu_anime(&self) -> Option<AnimeId> {
+        self.menu.as_ref().map(|m| m.anime)
+    }
+
+    fn previews_blocked(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    fn find_anime(&self, id: AnimeId, cx: &App) -> Option<Anime> {
+        self.shell_anime(id, cx)
+    }
+
+    fn open_item(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        self.open_details(id, cx);
+    }
+
+    fn open_item_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
+        self.open_menu(menu, cx);
     }
 }
 

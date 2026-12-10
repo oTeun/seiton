@@ -23,10 +23,10 @@ use seiton_ui::tabs::{segment_icon, segment_track};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
+use super::page::CollectionPage;
 use super::{PAGE_X, caps, effective_group_by, modes};
 use crate::nav::{ListTab, Page};
-use crate::pages::anime_item::Collection;
-use crate::shell::Shell;
+use crate::pages::anime_item::{Collection, ItemHost as _};
 
 const FORMATS: [MediaFormat; 7] = [
     MediaFormat::Tv,
@@ -121,7 +121,10 @@ fn field_of(key: &str) -> Option<QueryField> {
 }
 
 /// The tags field of the Tags pill: Enter adds the tags to the current collection's query.
-pub(crate) fn tag_field(window: &mut Window, cx: &mut Context<Shell>) -> Entity<InputState> {
+pub(crate) fn tag_field(
+    window: &mut Window,
+    cx: &mut Context<CollectionPage>,
+) -> Entity<InputState> {
     let input = cx.new(|cx| InputState::new(window, cx).placeholder("Add tags"));
     cx.subscribe_in(
         &input,
@@ -155,7 +158,7 @@ fn pill(
     label: &'static str,
     value: Option<String>,
     open: bool,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<CollectionPage>,
 ) -> Div {
     let on = value.is_some();
     let text = theme.text;
@@ -306,7 +309,7 @@ fn genre_tile(theme: &Theme, name: &'static str, selected: bool) -> Div {
         })
 }
 
-impl Shell {
+impl CollectionPage {
     /// The pill's clear button clears that filter (SRCH-02). Returns whether `key` was a
     /// collection menu.
     pub(crate) fn clear_filter_menu(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
@@ -364,7 +367,7 @@ impl Shell {
         view: ViewMode,
         cx: &mut Context<Self>,
     ) -> Div {
-        let columns_open = self.pages.column_menu.is_some();
+        let columns_open = self.column_menu.is_some();
         let columns_button = (view == ViewMode::Table).then(|| {
             tool_button(theme, columns_open)
                 .id("collection-columns")
@@ -374,8 +377,8 @@ impl Shell {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                        this.pages.list.column_target = None;
-                        this.pages.column_menu = Some(ev.position);
+                        this.column_target = None;
+                        this.column_menu = Some(ev.position);
                         cx.notify();
                     }),
                 )
@@ -575,7 +578,7 @@ impl Shell {
                 ElementId::from(SharedString::from(format!("{key}-menu"))),
                 card,
                 34.0,
-                Shell::dismiss_select(cx),
+                CollectionPage::dismiss_select(cx),
             ))
         })
     }
@@ -693,7 +696,7 @@ impl Shell {
                 "f-season-menu",
                 card,
                 34.0,
-                Shell::dismiss_select(cx),
+                CollectionPage::dismiss_select(cx),
             ))
         })
     }
@@ -773,7 +776,12 @@ impl Shell {
                 .gap(px(8.0))
                 .child(header)
                 .child(grid);
-            el.child(float("f-genre-menu", card, 34.0, Shell::dismiss_select(cx)))
+            el.child(float(
+                "f-genre-menu",
+                card,
+                34.0,
+                CollectionPage::dismiss_select(cx),
+            ))
         })
     }
 
@@ -788,7 +796,7 @@ impl Shell {
         let key = "f-tag";
         let open = self.select_open == Some(key);
         let tags = q.tags.clone();
-        let input = self.pages.tag_input.clone();
+        let input = self.tag_input.clone();
         pill(theme, key, "Tags", first_and_more(&tags), open, cx).when(open, |el| {
             let mut chips = div().flex().flex_row().flex_wrap().gap(px(6.0));
             for (i, t) in tags.iter().enumerate() {
@@ -814,7 +822,12 @@ impl Shell {
                 .gap(px(10.0))
                 .child(seiton_ui::input::search_field(theme, &input))
                 .when(!tags.is_empty(), |el| el.child(chips));
-            el.child(float("f-tag-menu", card, 34.0, Shell::dismiss_select(cx)))
+            el.child(float(
+                "f-tag-menu",
+                card,
+                34.0,
+                CollectionPage::dismiss_select(cx),
+            ))
         })
     }
 
@@ -920,7 +933,12 @@ impl Shell {
                                     }
                                 }))
                         }));
-                el.child(float("sort-menu", card, 34.0, Shell::dismiss_select(cx)))
+                el.child(float(
+                    "sort-menu",
+                    card,
+                    34.0,
+                    CollectionPage::dismiss_select(cx),
+                ))
             })
     }
 
@@ -929,7 +947,7 @@ impl Shell {
         let page = self.state.read(cx).page();
         // LIST-01: the All tab is always grouped, by list status unless another is picked.
         let all_tab = c == Collection::List && page == Page::AnimeList(ListTab::All);
-        let current = effective_group_by(c, page, self.pages.views.get(c).group_by);
+        let current = effective_group_by(c, page, self.views.get(c).group_by);
         let key = "c-group";
         let open = self.select_open == Some(key);
         div()
@@ -984,7 +1002,12 @@ impl Shell {
                             })),
                     );
                 }
-                el.child(float("group-menu", card, 34.0, Shell::dismiss_select(cx)))
+                el.child(float(
+                    "group-menu",
+                    card,
+                    34.0,
+                    CollectionPage::dismiss_select(cx),
+                ))
             })
     }
 
@@ -1069,7 +1092,7 @@ impl Shell {
                     "collection-more-menu",
                     card,
                     34.0,
-                    Shell::dismiss_select(cx),
+                    CollectionPage::dismiss_select(cx),
                 ))
             })
     }

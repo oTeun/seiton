@@ -34,8 +34,6 @@ pub struct Shell {
     /// Where each page was scrolled when it was left, for Back and Forward (UX.md N3).
     page_scroll: HashMap<Page, Point<Pixels>>,
     list_scroll: HashMap<Page, ListOffset>,
-    /// A collection list position to put back once the list is rebuilt for this page.
-    pub(crate) list_restore: Option<(Page, ListOffset)>,
     pub(crate) search: Entity<InputState>,
     pub(crate) titlebar_should_move: bool,
     /// Which select popover is open (by id), if any.
@@ -58,6 +56,8 @@ pub struct Shell {
     pub(crate) settings: Entity<crate::pages::settings::SettingsView>,
     /// The anime page, its own view (#301).
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
+    /// The Anime List, Search and Seasons pages, their own view (#302).
+    pub(crate) collections: Entity<crate::pages::CollectionPage>,
     /// The sidebar body as a cached view (#126), made on the first render.
     sidebar_body: Option<Entity<ChromeSlot>>,
     /// The sidebar's list height for this frame, read by its [`ChromeSlot`].
@@ -71,8 +71,6 @@ pub struct Shell {
     first_paint: HashMap<&'static str, std::time::Instant>,
     /// The touchpad swipe under way (MOTION.md G1).
     pub(crate) swipe: Option<crate::swipe::Swipe>,
-    /// The rubber-band selection under way (MOTION.md G5).
-    pub(crate) marquee: Option<crate::pages::Marquee>,
     /// The sidebar's sliding selection, in rows (MOTION.md 4.4).
     pub(crate) sidebar_sel: Option<seiton_ui::motion::Animated>,
     /// Where the sidebar's selected row was really laid out (MOTION.md 4.4).
@@ -129,13 +127,10 @@ pub enum Confirm {
 
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Re-render whenever navigation or badges change. The list, library or settings may
-        // have changed too, so the collections filter and sort again (#117).
-        cx.observe(&state, |this, _, cx| {
-            this.pages.views.invalidate();
-            cx.notify();
-        })
-        .detach();
+        // Re-render whenever navigation or badges change. The collection pages observe it
+        // themselves (#302).
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self::watch_posters(&state, cx);
         let (collapsed, expanded, sidebar_full) = {
             let s = state.read(cx);
             (s.sidebar_collapsed, s.list_expanded, s.sidebar_width)
@@ -172,11 +167,7 @@ impl Shell {
                 InputEvent::Change => {
                     this.filter = input.read(cx).value().to_lowercase().into();
                     // The text filters the list and Seasons live: their selection goes (#104).
-                    if let Some(c) = this.current_collection(cx)
-                        && c != crate::pages::Collection::Search
-                    {
-                        this.pages.items.selection_mut(c).clear();
-                    }
+                    this.search_text_typed(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary, .. } => this.on_search_enter(*secondary, cx),
@@ -222,6 +213,14 @@ impl Shell {
             this.on_anime_page_event(ev, window, cx)
         })
         .detach();
+        let collections = {
+            let (state, search) = (state.clone(), search.clone());
+            cx.new(|cx| crate::pages::CollectionPage::new(state, search, window, cx))
+        };
+        cx.subscribe_in(&collections, window, |this, _, ev, window, cx| {
+            this.on_collection_event(ev.clone(), window, cx)
+        })
+        .detach();
         Self {
             state,
             focus,
@@ -232,7 +231,6 @@ impl Shell {
             page_epoch: 0,
             page_scroll: HashMap::new(),
             list_scroll: HashMap::new(),
-            list_restore: None,
             search,
             titlebar_should_move: false,
             select_open: None,
@@ -248,6 +246,7 @@ impl Shell {
             torrents,
             settings,
             anime,
+            collections,
             sidebar_body: None,
             sidebar_list_height: 0.0,
             sidebar_rail: false,
@@ -256,7 +255,6 @@ impl Shell {
             sidebar_measure: Default::default(),
             first_paint: HashMap::new(),
             swipe: None,
-            marquee: None,
             page_texts: Default::default(),
             message_timer: false,
             geometry_generation: 0,
@@ -372,13 +370,6 @@ impl Shell {
         } else {
             s.sidebar_width
         }
-    }
-
-    /// The sidebar lists the statuses with their counts, so the Anime List needs no tabs
-    /// (UX.md N1).
-    pub(crate) fn sidebar_shows_statuses(&self, window: &Window, cx: &gpui::App) -> bool {
-        let s = self.state.read(cx);
-        !s.sidebar_collapsed && s.list_expanded && !Self::narrow_window(window)
     }
 
     /// The resize handle on the sidebar's right edge (G4): drag to resize, past the snap
@@ -569,7 +560,7 @@ impl Render for Shell {
             seiton_ui::scroll::stop_glides(cx);
             if let Some(prev) = prev {
                 self.page_scroll.insert(prev, self.scroll.offset());
-                if let Some(top) = self.collection_scroll_top(prev) {
+                if let Some(top) = self.collection_scroll_top(prev, cx) {
                     self.list_scroll.insert(prev, top);
                 }
             }
@@ -579,9 +570,11 @@ impl Render for Shell {
                 .flatten()
                 .unwrap_or_else(|| point(px(0.0), px(0.0)));
             self.scroll.set_offset(offset);
-            self.list_restore = restore
+            let list_restore = restore
                 .then(|| self.list_scroll.get(&page).map(|o| (page, *o)))
                 .flatten();
+            self.collections
+                .update(cx, |p, _| p.list_restore = list_restore);
             self.select_open = None;
             self.dates.close();
             self.menu = None;
@@ -730,7 +723,10 @@ impl Render for Shell {
                 }
                 // SRCH-02: Esc on an open filter menu only closes it. Clearing stays on the
                 // pill's x, so Esc never wipes several genre or tag picks (#238).
-                if this.select_open.take().is_some() || this.close_settings_select(cx) {
+                if this.select_open.take().is_some()
+                    || this.close_settings_select(cx)
+                    || this.collections.update(cx, |p, cx| p.close_select(cx))
+                {
                     cx.notify();
                     return;
                 }
@@ -825,7 +821,6 @@ impl Render for Shell {
             .children(handle)
             .child(self.render_titlebar(frame, window, cx))
             .children(self.render_menu(window, cx))
-            .children(self.render_column_menu(cx))
             .children(self.render_dialog(window, cx))
             .children(
                 self.torrents

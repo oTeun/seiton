@@ -177,6 +177,13 @@ impl Toast {
     }
 }
 
+/// A poster finished loading, or failed to (#302). Emitted instead of a notify: only the
+/// views that draw it need to draw again, not every `AppState` observer (#246).
+#[derive(Clone, Copy, Debug)]
+pub struct PosterLoaded;
+
+impl gpui::EventEmitter<PosterLoaded> for AppState {}
+
 pub struct AppState {
     nav: NavHistory<Page>,
     pub sidebar_collapsed: bool,
@@ -1010,7 +1017,7 @@ impl AppState {
                         None => s.posters.set_missing(key),
                     }
                     s.pump_posters(cx);
-                    cx.notify();
+                    cx.emit(PosterLoaded);
                 });
             })
             .detach();

@@ -10,8 +10,8 @@ use seiton_core::AnimeId;
 use seiton_ui::anime::card_height;
 use seiton_ui::theme::Theme;
 
+use super::page::CollectionPage;
 use super::{CARD_GAP, Collection, PAGE_X};
-use crate::shell::Shell;
 
 /// Travel before a press on empty space becomes a marquee.
 const START: f32 = 4.0;
@@ -43,15 +43,15 @@ pub fn hits(rect: Bounds<Pixels>, cards: &[(AnimeId, Bounds<Pixels>)]) -> Vec<An
         .collect()
 }
 
-impl Shell {
+impl CollectionPage {
     /// Window bounds of every card of `c` drawn last frame.
     fn card_rects(&self, c: Collection) -> Vec<(AnimeId, Bounds<Pixels>)> {
-        let v = self.pages.views.get(c);
+        let v = self.views.get(c);
         let Some(state) = v.list.as_ref() else {
             return Vec::new();
         };
         let card_w = v.card_w as f32;
-        let order = self.pages.items.order(c);
+        let order = self.items.order(c);
         let mut out = Vec::new();
         for (k, &id) in order.iter().enumerate() {
             let Some(&line) = v.item_line.get(k) else {
@@ -82,7 +82,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let rects = self.card_rects(c);
-        let v = self.pages.views.get(c);
+        let v = self.views.get(c);
         let on_grid = v.list.as_ref().is_some_and(|state| {
             let mut lines: Vec<usize> = v.item_line.clone();
             lines.dedup();
@@ -95,7 +95,7 @@ impl Shell {
             return;
         }
         let base = if ev.modifiers.shift {
-            self.pages.items.selected(c)
+            self.items.selected(c)
         } else {
             Vec::new()
         };
@@ -126,11 +126,8 @@ impl Shell {
         m.dragging = true;
         let (c, rect, base) = (m.c, span(m.from, m.to), m.base.clone());
         let hit = hits(rect, &self.card_rects(c));
-        let order = self.pages.items.order(c).to_vec();
-        self.pages
-            .items
-            .selection_mut(c)
-            .set_marquee(&base, &hit, &order);
+        let order = self.items.order(c).to_vec();
+        self.items.selection_mut(c).set_marquee(&base, &hit, &order);
         cx.notify();
     }
 

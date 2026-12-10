@@ -81,8 +81,14 @@ everything. No crate below `app` depends on gpui.
   draws with `.cached(...)`, so its redraws (countdown, transfers poll, hover) re-render only
   that page. It holds its UI state and talks back through `PageEvent`s that the `Shell`
   subscribes to (open settings, search, open details); helpers shared with `Shell` code are
-  generic over the view (`select_box` via `SelectHost`, `segmented`, `text_field`). Torrents is
-  the first one. The sidebar body is a cached `ChromeSlot` that redraws only when the `Shell`
+  generic over the view (`select_box` via `SelectHost`, `segmented`, `text_field`). Torrents,
+  Settings (`SettingsView`), Anime (`AnimePage`) and the collection pages (`CollectionPage`: Anime
+  List, Search, Seasons) are entities (#299). A cached page redraws only when it is
+  notified, so it must `cx.observe` every entity it reads, and narrow events stand in for a full
+  `AppState` notify where only one page draws the data (`PosterLoaded`, `EpisodeImagesChanged`).
+  Settings, Anime and the `Shell` share one scroll handle so Back and Forward restore the
+  position. New pages should follow the same pattern; the `Shell` keeps routing, overlays and
+  the Esc chain. The sidebar body is a cached `ChromeSlot` that redraws only when the `Shell`
   notifies. gpui always renders the root view, and the titlebar stays uncached: a reused
   subtree does not carry its window-control hitboxes (drag strip, caption buttons).
 - **Services** run on tokio and own IO: `SyncService`, `LibraryService`, `PlayerService`,

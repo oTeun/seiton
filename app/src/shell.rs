@@ -56,6 +56,8 @@ pub struct Shell {
     pub(crate) torrents: Entity<crate::pages::torrents::TorrentsPage>,
     /// The Settings page, its own view (#300).
     pub(crate) settings: Entity<crate::pages::settings::SettingsView>,
+    /// The anime page, its own view (#301).
+    pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The sidebar body as a cached view (#126), made on the first render.
     sidebar_body: Option<Entity<ChromeSlot>>,
     /// The sidebar's list height for this frame, read by its [`ChromeSlot`].
@@ -183,7 +185,8 @@ impl Shell {
         )
         .detach();
         // Notes typed just before the window closes still save (MEDIA-10).
-        cx.on_release(|this, cx| this.flush_notes(cx)).detach();
+        cx.on_release(|this, cx| this.anime.update(cx, |a, cx| a.flush_notes(cx)))
+            .detach();
         // The focused control left the frame (its menu or dialog closed, its page changed):
         // hand focus back to the menu's opener, else to the shell, so the shortcuts and
         // Tab keep working (#14).
@@ -211,6 +214,14 @@ impl Shell {
         };
         cx.subscribe(&settings, |this, _, ev, cx| this.on_settings_event(ev, cx))
             .detach();
+        let anime = {
+            let (state, scroll) = (state.clone(), scroll.clone());
+            cx.new(|cx| crate::pages::anime::AnimePage::new(state, scroll, window, cx))
+        };
+        cx.subscribe_in(&anime, window, |this, _, ev, window, cx| {
+            this.on_anime_page_event(ev, window, cx)
+        })
+        .detach();
         Self {
             state,
             focus,
@@ -236,6 +247,7 @@ impl Shell {
             pages: crate::pages::PageState::new(window, cx),
             torrents,
             settings,
+            anime,
             sidebar_body: None,
             sidebar_list_height: 0.0,
             sidebar_rail: false,
@@ -702,7 +714,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
             .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
                 if this.menu.take().is_some()
-                    || this.pages.anime.episode_menu.take().is_some()
+                    || this.anime.update(cx, |a, cx| a.close_on_escape(cx))
                     || this.pages.browser.file_menu.take().is_some()
                     || std::mem::take(&mut this.about_open)
                     || this.dates.close()

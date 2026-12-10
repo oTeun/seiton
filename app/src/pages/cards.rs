@@ -126,7 +126,7 @@ impl Shell {
             .map(|r| r.anime.clone())
             .or_else(|| self.pages.search.anime(id))
             .or_else(|| self.pages.seasons.anime(id))
-            .or_else(|| self.pages.anime.anime(id))
+            .or_else(|| self.anime.read(cx).anime(id))
     }
 
     /// Selection and focus of `id` where it is drawn.

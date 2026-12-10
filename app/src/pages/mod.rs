@@ -55,7 +55,6 @@ const REMOVE_TITLES_SHOWN: usize = 5;
 
 /// Per-page UI state that is not shared through `AppState`.
 pub struct PageState {
-    pub settings: settings::SettingsForm,
     pub search: search::SearchState,
     pub seasons: seasons::SeasonsState,
     pub stats: statistics::StatsState,
@@ -69,19 +68,8 @@ pub struct PageState {
     pub browser: library_browser::LibraryBrowser,
     /// Play submenu of the context menu and the now-playing candidate picker (LIBR-06, NP-12).
     pub play: play_menu::PlayMenuState,
-    /// Library settings section fields (MATCH-17, SET-LIB-02, SET-REC-04).
-    pub library_settings: settings::LibraryForm,
-    /// Settings > Appearance font picker (UI-18).
-    pub fonts: settings::FontPicker,
-    /// Settings > Appearance colour picker (UI-17).
-    pub colors: settings::ColorPicker,
-    /// Settings > Shortcuts recording state (UI-21).
-    pub shortcuts: settings::ShortcutsState,
     /// HIST-02: history row whose inline "Remove?" confirmation is showing.
     pub history_remove: Option<i64>,
-    /// Torrents page, filter editor, Torrent preferences and find drawer (TOR-*).
-    /// Torrent settings fields (Settings > Torrents).
-    pub tor_settings: settings::TorSettingsForm,
     /// The anime page (issue #2).
     pub anime: anime::AnimePage,
     /// Selection, displayed order and keyboard focus of every collection (#104).
@@ -104,7 +92,6 @@ pub struct PageState {
 impl PageState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
-            settings: settings::SettingsForm::new(window, cx),
             search: search::SearchState::default(),
             seasons: seasons::SeasonsState::default(),
             stats: statistics::StatsState::default(),
@@ -113,12 +100,7 @@ impl PageState {
             list: list_actions::ListUi::new(window, cx),
             browser: Default::default(),
             play: Default::default(),
-            library_settings: settings::LibraryForm::new(window, cx),
-            fonts: Default::default(),
-            colors: Default::default(),
-            shortcuts: Default::default(),
             history_remove: None,
-            tor_settings: settings::TorSettingsForm::new(window, cx),
             anime: anime::AnimePage::new(window, cx),
             items: Default::default(),
             views: Default::default(),
@@ -309,9 +291,14 @@ impl Shell {
         if let Page::Anime(id) = page {
             return self.anime_page(id, window, cx);
         }
-        // Settings draw their own page list and header (#36, redesign).
+        // Settings draw their own page list and header (#36, redesign). Its own view (#300),
+        // cached like Torrents: typing and hovers there do not draw the Shell's parts again.
         if page == Page::Settings {
-            return self.settings_body(&theme, window, cx).into_any_element();
+            return self
+                .settings
+                .clone()
+                .cached(gpui::StyleRefinement::default().size_full())
+                .into_any_element();
         }
         // Home draws its own greeting.
         if page == Page::Home {
@@ -599,7 +586,7 @@ impl Shell {
         pages.score_open.take().is_some()
             || pages.column_menu.take().is_some()
             || pages.browser.menu.take().is_some()
-            || std::mem::take(&mut pages.fonts.open)
+            || self.close_settings_fonts(cx)
             || self.torrents.update(cx, |t, cx| t.close_on_escape(cx))
             || self
                 .pages
@@ -927,7 +914,7 @@ impl Shell {
                 .id("confirm-card")
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.confirm = None;
-                    this.pages.settings.switch_token = None;
+                    this.forget_switch_token(cx);
                     cx.notify();
                 }))
                 .child(dialog_title(&theme, title))
@@ -941,7 +928,7 @@ impl Shell {
                         .child(btn_ghost(&theme, "Cancel").id("confirm-cancel").on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.confirm = None;
-                                this.pages.settings.switch_token = None;
+                                this.forget_switch_token(cx);
                                 cx.notify();
                             }),
                         ))
@@ -973,11 +960,7 @@ impl Shell {
     fn run_confirm(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match confirm {
             Confirm::ResetSettings { page, tab } => self.reset_settings_page(page, tab, window, cx),
-            Confirm::SwitchAccount { .. } => {
-                if let Some(token) = self.pages.settings.switch_token.take() {
-                    self.save_token_and_login(token, seiton_sync::QueuedEdits::Discard, cx);
-                }
-            }
+            Confirm::SwitchAccount { .. } => self.switch_account(cx),
             Confirm::Remove { ids } => {
                 self.state.update(cx, |s, cx| s.remove_many(&ids, cx));
             }

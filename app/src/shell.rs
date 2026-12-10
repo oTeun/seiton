@@ -54,6 +54,8 @@ pub struct Shell {
     pub(crate) pages: crate::pages::PageState,
     /// The Torrents page, its own view (#126).
     pub(crate) torrents: Entity<crate::pages::torrents::TorrentsPage>,
+    /// The Settings page, its own view (#300).
+    pub(crate) settings: Entity<crate::pages::settings::SettingsView>,
     /// The sidebar body as a cached view (#126), made on the first render.
     sidebar_body: Option<Entity<ChromeSlot>>,
     /// The sidebar's list height for this frame, read by its [`ChromeSlot`].
@@ -200,13 +202,22 @@ impl Shell {
             this.on_page_event(ev.clone(), cx)
         })
         .detach();
+        let scroll = ScrollHandle::new();
+        let settings = {
+            let (state, torrents, scroll) = (state.clone(), torrents.clone(), scroll.clone());
+            cx.new(|cx| {
+                crate::pages::settings::SettingsView::new(state, torrents, scroll, window, cx)
+            })
+        };
+        cx.subscribe(&settings, |this, _, ev, cx| this.on_settings_event(ev, cx))
+            .detach();
         Self {
             state,
             focus,
             sidebar_width: Animated::new(if collapsed { 0.0 } else { sidebar_full }, RESIZE),
             list_height: Animated::new(list_target(expanded), COLLAPSE),
             last_page: None,
-            scroll: ScrollHandle::new(),
+            scroll,
             page_epoch: 0,
             page_scroll: HashMap::new(),
             list_scroll: HashMap::new(),
@@ -224,6 +235,7 @@ impl Shell {
             about_fx: Default::default(),
             pages: crate::pages::PageState::new(window, cx),
             torrents,
+            settings,
             sidebar_body: None,
             sidebar_list_height: 0.0,
             sidebar_rail: false,
@@ -267,10 +279,7 @@ impl Shell {
         use crate::pages::torrents::PageEvent;
         match ev {
             PageEvent::OpenSettings(page) => self.open_settings_at(page, cx),
-            PageEvent::OpenTorrentSettings(tab) => {
-                self.pages.settings.torrent_tab = tab;
-                self.open_settings_at(crate::pages::settings::SettingsPage::Torrents, cx);
-            }
+            PageEvent::OpenTorrentSettings(tab) => self.open_torrent_settings_at(tab, cx),
             PageEvent::SearchAniList(title) => {
                 self.page_texts.set(Page::Search, title.clone());
                 self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
@@ -709,7 +718,7 @@ impl Render for Shell {
                 }
                 // SRCH-02: Esc on an open filter menu only closes it. Clearing stays on the
                 // pill's x, so Esc never wipes several genre or tag picks (#238).
-                if this.select_open.take().is_some() {
+                if this.select_open.take().is_some() || this.close_settings_select(cx) {
                     cx.notify();
                     return;
                 }

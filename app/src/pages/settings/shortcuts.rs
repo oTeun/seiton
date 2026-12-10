@@ -17,9 +17,9 @@ use seiton_ui::palette::key_combo;
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
+use super::SettingsView;
 use super::kit::{ROW_SEPARATOR_OVERLAP, Section, card_actions};
 use crate::keymap::{self, Keymap, RecordOutcome};
-use crate::shell::Shell;
 
 /// Width of the reset / clear icons at the end of a row; fixed rows keep it empty so
 /// every row's keys line up.
@@ -47,7 +47,7 @@ impl ShortcutsState {
     }
 }
 
-impl Shell {
+impl SettingsView {
     fn save_shortcuts(
         &mut self,
         cx: &mut Context<Self>,
@@ -69,7 +69,7 @@ impl Shell {
         keystroke: &gpui::Keystroke,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(action) = self.pages.shortcuts.recording.clone() else {
+        let Some(action) = self.shortcuts.recording.clone() else {
             return false;
         };
         let m = &keystroke.modifiers;
@@ -83,14 +83,14 @@ impl Shell {
         ) {
             RecordOutcome::Ignored => {}
             RecordOutcome::Cancelled => {
-                self.pages.shortcuts.stop();
+                self.shortcuts.stop();
                 cx.notify();
             }
             RecordOutcome::Set(keys) => {
                 let km = Keymap::of(cx);
                 let effective = km.effective();
                 if let Some(owner) = keymap::conflict_owner(&effective, &action, &keys) {
-                    self.pages.shortcuts.notice = Some(format!(
+                    self.shortcuts.notice = Some(format!(
                         "{} is already used by \"{}\". Press another combination or Esc.",
                         keymap::display(&keys),
                         keymap::describe(owner).0
@@ -98,7 +98,7 @@ impl Shell {
                     cx.notify();
                 } else {
                     let defaults = km.defaults();
-                    self.pages.shortcuts.stop();
+                    self.shortcuts.stop();
                     self.save_shortcuts(cx, |o| {
                         keymap::set_override(o, &defaults, &action, vec![keys])
                     });
@@ -116,7 +116,7 @@ impl Shell {
         overridden: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let recording = self.pages.shortcuts.recording.as_deref() == Some(name);
+        let recording = self.shortcuts.recording.as_deref() == Some(name);
         let (label, _) = keymap::describe(name);
         let id = |what: &str| ElementId::from(SharedString::from(format!("sc-{what}-{name}")));
         let caps: AnyElement = if recording {
@@ -156,7 +156,7 @@ impl Shell {
             .child(caps)
             .tooltip(text_tooltip(if recording { "Cancel" } else { "Change" }))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let st = &mut this.pages.shortcuts;
+                let st = &mut this.shortcuts;
                 st.notice = None;
                 st.recording = if st.recording.as_deref() == Some(n1.as_str()) {
                     None
@@ -278,7 +278,7 @@ impl Shell {
         let any_override = !overrides.is_empty();
         let conflicts = keymap::conflicts(&effective);
         let mut notices = Vec::new();
-        if let Some(n) = self.pages.shortcuts.notice.clone() {
+        if let Some(n) = self.shortcuts.notice.clone() {
             notices.push(notice_chip(theme, true, n));
         }
         for (keys, owners) in conflicts {
@@ -321,7 +321,7 @@ impl Shell {
                     btn_ghost(theme, "Restore defaults")
                         .id("sc-reset-all")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.shortcuts.stop();
+                            this.shortcuts.stop();
                             this.save_shortcuts(cx, |o| o.clear());
                         })),
                 ),

@@ -21,11 +21,13 @@ mod validate;
 use std::collections::HashSet;
 
 use gpui::{
-    Context, Div, ElementId, Entity, InteractiveElement as _, ParentElement as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, ParentElement as _,
+    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::{InputEvent, InputState};
+use gpui_base::input::{InputEvent, InputState, TextareaState};
+use seiton_core::AnimeId;
+use seiton_core::links::{ExternalLink, parse_external_links};
 use seiton_ui::button::icon_button;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
@@ -34,17 +36,19 @@ use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
-pub(crate) use appearance::FontPicker;
-pub(crate) use color_picker::ColorPicker;
-pub(crate) use fields::{bind, bind_text_area};
+use appearance::FontPicker;
+use color_picker::ColorPicker;
+use fields::{bind, bind_text_area};
 use kit::{Section, matches, search_words};
 pub(crate) use kit::{segmented, setting_row, settings_card};
-pub(crate) use library::LibraryForm;
-pub(crate) use shortcuts::ShortcutsState;
-pub(crate) use torrents::TorSettingsForm;
+use library::LibraryForm;
+use shortcuts::ShortcutsState;
+use torrents::TorSettingsForm;
 
 use crate::pages::section_title;
+use crate::pages::torrents::TorrentsPage;
 use crate::shell::{Confirm, Shell};
+use crate::state::AppState;
 
 /// Width of the settings page list.
 const NAV_WIDTH: f32 = 232.0;
@@ -182,12 +186,14 @@ pub struct SettingsForm {
     pub more: network::MoreForm,
     /// Inline messages and saved texts of the auto-saving fields.
     pub fields: fields::FieldState,
-    /// Open Advanced folds, by key (see `Shell::fold_trigger`).
+    /// Open Advanced folds, by key (see `SettingsView::fold_trigger`).
     pub folds: HashSet<&'static str>,
+    /// Settings > Anime List: the external links editor (SET-APP-06).
+    pub links: Entity<TextareaState>,
 }
 
 impl SettingsForm {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let username = super::text_field(window, cx, "AniList username");
         bind(
             window,
@@ -208,6 +214,28 @@ impl SettingsForm {
             }
         })
         .detach();
+        // `rows(n)` alone only sets a one-line minimum height; auto-grow reserves the rows and
+        // grows with the text up to the cap, then scrolls (#36).
+        let links = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(8, 24)
+                .placeholder("Name|https://example.com")
+        });
+        // Settings > Anime List: saved when the editor loses focus (#36).
+        bind_text_area(window, cx, &links, |this, text, _, cx| {
+            if this.state.read(cx).settings.list.external_links == text {
+                return;
+            }
+            let n = parse_external_links(&text)
+                .iter()
+                .filter(|l| matches!(l, ExternalLink::Link { .. }))
+                .count();
+            this.update_settings(cx, |s| s.list.external_links = text);
+            this.state.update(cx, |s, cx| {
+                s.flash(format!("External links saved ({n})."), false);
+                cx.notify();
+            });
+        });
         Self {
             page: SettingsPage::default(),
             torrent_tab: TorrentTab::default(),
@@ -220,6 +248,7 @@ impl SettingsForm {
             more: network::MoreForm::new(window, cx),
             fields: Default::default(),
             folds: HashSet::new(),
+            links,
         }
     }
 }
@@ -258,19 +287,148 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> Stateful<Div> {
         .child(div().flex_1().min_w_0().truncate().child(page.label()))
 }
 
-impl Shell {
-    /// Open Settings at `page` (Torrents' Settings button, the first-run "Set up account").
-    pub(crate) fn open_settings_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+/// What the Settings page asks of the [`Shell`] (#300), like the Torrents page's
+/// `PageEvent`: emitted rather than called, so the page never updates the Shell while the
+/// Shell is updating it.
+#[derive(Clone, Debug)]
+pub enum SettingsEvent {
+    /// Ask before acting: reset a page (#36) or switch accounts (#243). The dialog is the
+    /// Shell's.
+    Confirm(Confirm),
+    /// Read these off-list anime into `AppState` (#125), for the queued changes on
+    /// Account & Sync.
+    WantAnime(Vec<AnimeId>),
+    /// The login started, finished or failed: Home's first-run steps show it too (#155).
+    LoginChanged,
+}
+
+/// The Settings page as its own view (#300, like Torrents in #126). Its form state lives
+/// here, so typing in a field, a picker's hover or a recording notify this entity, not the
+/// [`Shell`]. The Shell draws it as a cached view and keeps the app-wide parts: navigation,
+/// the confirmation dialog and the keystroke interceptor, which hands keys to
+/// [`SettingsView::record_shortcut_key`].
+pub struct SettingsView {
+    pub(crate) state: Entity<AppState>,
+    pub(crate) form: SettingsForm,
+    /// Library settings section fields (MATCH-17, SET-LIB-02, SET-REC-04).
+    library: LibraryForm,
+    /// Settings > Appearance font picker (UI-18).
+    fonts: FontPicker,
+    /// Settings > Appearance colour picker (UI-17).
+    colors: ColorPicker,
+    /// Settings > Shortcuts recording state (UI-21).
+    shortcuts: ShortcutsState,
+    /// Torrent settings fields (Settings > Torrents).
+    tor: TorSettingsForm,
+    /// Which select popover is open (by id), if any.
+    select_open: Option<&'static str>,
+    /// The Shell's page scroll, so Back and Forward put Settings back where it was (UX.md N3).
+    scroll: ScrollHandle,
+    /// Settings > Torrents > Filters draws the Torrents page's filter editor.
+    torrents: Entity<TorrentsPage>,
+}
+
+impl gpui::EventEmitter<SettingsEvent> for SettingsView {}
+
+impl SettingsView {
+    pub fn new(
+        state: Entity<AppState>,
+        torrents: Entity<TorrentsPage>,
+        scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Settings, the account, the queue and the caches live in `AppState`.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // The filter editor is the Torrents page's: draw again when it changes, while shown.
+        cx.observe(&torrents, |this, _, cx| {
+            let shown = this.form.page == SettingsPage::Torrents
+                && this.form.torrent_tab == TorrentTab::Filters;
+            if shown || !this.form.search.read(cx).value().is_empty() {
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            state,
+            form: SettingsForm::new(window, cx),
+            library: LibraryForm::new(window, cx),
+            fonts: Default::default(),
+            colors: Default::default(),
+            shortcuts: Default::default(),
+            tor: TorSettingsForm::new(window, cx),
+            select_open: None,
+            scroll,
+            torrents,
+        }
+    }
+
+    /// Outside-press handler for a floated select: closes whichever is open.
+    pub(crate) fn dismiss_select(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(|this, _, _, cx| {
+            this.select_open = None;
+            cx.notify();
+        })
+    }
+
+    /// Esc (#14) on an open select or the font picker: close it. True when one closed.
+    fn close_select_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.select_open.take().is_some();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Esc on the open font picker: close it. True when it was open.
+    fn close_fonts_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = std::mem::take(&mut self.fonts.open);
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Ask the Shell to read off-list anime that `AppState` does not know yet (#125).
+    fn want_anime(&mut self, ids: Vec<AnimeId>, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let missing: Vec<AnimeId> = ids
+            .into_iter()
+            .filter(|&id| state.row(id).is_none() && !state.off_list.contains_key(&id))
+            .collect();
+        if !missing.is_empty() {
+            cx.emit(SettingsEvent::WantAnime(missing));
+        }
+    }
+
+    /// Draw again, and let Home's first-run steps follow the login (#155).
+    fn login_changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::LoginChanged);
+        cx.notify();
+    }
+
+    /// Load the external links text into the editor (Settings opened).
+    fn sync_links(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.form
+            .links
+            .update(cx, |i, cx| i.set_value(text, window, cx));
+    }
+
+    /// Open `page` (Torrents' Settings button, the first-run "Set up account"); the Shell
+    /// navigates (`Shell::open_settings_at`).
+    fn open_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         // About dialog > More... gets here while already on Settings, where neither the page
         // change nor `show_settings_page` runs: stop a shortcut recording here too (#240).
         self.close_settings_overlays(cx);
         // Not on the settings yet (or about to reload them): no text is pending.
-        if self.pages.settings.page != page {
-            self.pages.settings.page = page;
+        if self.form.page != page {
+            self.form.page = page;
             self.select_open = None;
         }
-        self.state
-            .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx));
+        cx.notify();
     }
 
     fn show_settings_page(
@@ -281,9 +439,9 @@ impl Shell {
     ) {
         self.clear_settings_search(window, cx);
         self.close_settings_overlays(cx);
-        if self.pages.settings.page != page {
+        if self.form.page != page {
             self.commit_settings_fields(window, cx);
-            self.pages.settings.page = page;
+            self.form.page = page;
             self.select_open = None;
             self.scroll.set_offset(point(px(0.0), px(0.0)));
         }
@@ -294,15 +452,15 @@ impl Shell {
     /// They belong to the settings page they opened on: left running, recording would bind
     /// the next key pressed anywhere in the app (#240).
     pub(crate) fn close_settings_overlays(&mut self, cx: &mut Context<Self>) {
-        self.pages.shortcuts.stop();
-        self.pages.fonts.open = false;
-        if self.pages.colors.is_open() {
+        self.shortcuts.stop();
+        self.fonts.open = false;
+        if self.colors.is_open() {
             self.close_color_picker(cx);
         }
     }
 
     fn clear_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = self.pages.settings.search.clone();
+        let search = self.form.search.clone();
         if !search.read(cx).value().is_empty() {
             search.update(cx, |i, cx| i.set_value("", window, cx));
         }
@@ -317,7 +475,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(tab) = tab {
-            self.pages.settings.torrent_tab = tab;
+            self.form.torrent_tab = tab;
         }
         self.show_settings_page(page, window, cx);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -463,15 +621,12 @@ impl Shell {
     pub(crate) fn load_settings_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = self.state.read(cx).settings.clone();
         let user = s.account.username.clone();
-        self.pages
-            .settings
+        self.form
             .username
             .update(cx, |i, cx| i.set_value(user, window, cx));
-        self.pages.settings.more.sync_from(&s, window, cx);
-        self.pages
-            .list
-            .sync_links(&s.list.external_links, window, cx);
-        self.pages.library_settings.sync_from(&s, window, cx);
+        self.form.more.sync_from(&s, window, cx);
+        self.sync_links(&s.list.external_links, window, cx);
+        self.library.sync_from(&s, window, cx);
         self.sync_torrent_settings(window, cx);
         self.mark_settings_fields_saved(cx);
         self.load_cache_sizes(cx);
@@ -493,7 +648,7 @@ impl Shell {
             SettingsPage::Library => self.settings_library(theme, cx),
             SettingsPage::Playback => self.settings_playback(theme, cx),
             SettingsPage::Torrents => {
-                let tab = self.pages.settings.torrent_tab;
+                let tab = self.form.torrent_tab;
                 self.settings_torrents(theme, cx)
                     .into_iter()
                     .filter(|(t, _)| *t == tab)
@@ -507,7 +662,7 @@ impl Shell {
     }
 
     fn torrent_tabs(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let current = self.pages.settings.torrent_tab;
+        let current = self.form.torrent_tab;
         underline_bar(theme, "settings-tor-tabs").children(
             TorrentTab::ALL.into_iter().enumerate().map(|(ix, t)| {
                 underline_tab(
@@ -523,9 +678,9 @@ impl Shell {
                 ))))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.commit_settings_fields(window, cx);
-                    this.pages.settings.torrent_tab = t;
+                    this.form.torrent_tab = t;
                     this.select_open = None;
-                    this.pages.tor_settings.open = None;
+                    this.tor.open = None;
                     cx.notify();
                 }))
             }),
@@ -607,7 +762,7 @@ impl Shell {
         searching: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let current = self.pages.settings.page;
+        let current = self.form.page;
         let sum = account::sync_summary(self.state.read(cx));
         let mut groups = div().flex().flex_col().gap(px(20.0));
         for group in GROUPS {
@@ -661,7 +816,7 @@ impl Shell {
 
     /// Title and the ⋯ menu with "Reset to defaults…" of the open page.
     fn settings_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (page, tab) = (self.pages.settings.page, self.pages.settings.torrent_tab);
+        let (page, tab) = (self.form.page, self.form.torrent_tab);
         let open = self.select_open == Some(PAGE_MENU);
         div()
             .flex()
@@ -692,7 +847,10 @@ impl Shell {
                             .child("Reset to defaults…")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_open = None;
-                                this.confirm = Some(Confirm::ResetSettings { page, tab });
+                                cx.emit(SettingsEvent::Confirm(Confirm::ResetSettings {
+                                    page,
+                                    tab,
+                                }));
                                 cx.notify();
                             })),
                     );
@@ -719,21 +877,16 @@ impl Shell {
                                 PAGE_MENU,
                                 menu,
                                 36.0,
-                                Shell::dismiss_select(cx),
+                                SettingsView::dismiss_select(cx),
                             )))
                         }),
                 )
             })
     }
 
-    pub(crate) fn settings_body(
-        &mut self,
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let page = self.pages.settings.page;
-        let search = self.pages.settings.search.clone();
+    fn settings_body(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let page = self.form.page;
+        let search = self.form.search.clone();
         let words = search_words(&search.read(cx).value());
         let nav = self.settings_nav(theme, &search, !words.is_empty(), cx);
 
@@ -777,5 +930,123 @@ impl Shell {
                         ),
                 )),
         )
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let theme = Theme::of(cx).clone();
+        self.settings_body(&theme, window, cx)
+    }
+}
+
+/// The Shell's ways into the Settings page (#300): navigation, page changes, the
+/// confirmation dialog, the keystroke interceptor and Home's first-run steps.
+impl Shell {
+    /// Open Settings at `page` (Torrents' Settings button, the first-run "Set up account",
+    /// About > More..., the Library page).
+    pub(crate) fn open_settings_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.settings.update(cx, |v, cx| v.open_at(page, cx));
+        self.state
+            .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx));
+    }
+
+    /// Open Settings > Torrents at `tab`.
+    pub(crate) fn open_torrent_settings_at(&mut self, tab: TorrentTab, cx: &mut Context<Self>) {
+        self.settings.update(cx, |v, _| v.form.torrent_tab = tab);
+        self.open_settings_at(SettingsPage::Torrents, cx);
+    }
+
+    /// Any page change: stop a recording, close the pickers and selects (#240).
+    pub(crate) fn close_settings_overlays(&mut self, cx: &mut Context<Self>) {
+        self.settings.update(cx, |v, cx| {
+            v.close_settings_overlays(cx);
+            v.select_open = None;
+            cx.notify();
+        });
+    }
+
+    /// Settings opened: load the stored values into the fields.
+    pub(crate) fn load_settings_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |v, cx| v.load_settings_fields(window, cx));
+    }
+
+    /// Settings left: save what is pending.
+    pub(crate) fn leave_settings_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |v, cx| v.leave_settings_fields(window, cx));
+    }
+
+    /// Esc on an open settings select. True when one closed.
+    pub(crate) fn close_settings_select(&mut self, cx: &mut Context<Self>) -> bool {
+        self.settings
+            .update(cx, |v, cx| v.close_select_on_escape(cx))
+    }
+
+    /// Esc on the open font picker. True when it was open.
+    pub(crate) fn close_settings_fonts(&mut self, cx: &mut Context<Self>) -> bool {
+        self.settings
+            .update(cx, |v, cx| v.close_fonts_on_escape(cx))
+    }
+
+    /// Keystrokes while a shortcut is being recorded (UI-21). True = consumed.
+    pub(crate) fn record_shortcut_key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.settings
+            .update(cx, |v, cx| v.record_shortcut_key(keystroke, cx))
+    }
+
+    /// `Confirm::ResetSettings` was confirmed.
+    pub(crate) fn reset_settings_page(
+        &mut self,
+        page: SettingsPage,
+        tab: TorrentTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings
+            .update(cx, |v, cx| v.reset_settings_page(page, tab, window, cx));
+    }
+
+    /// `Confirm::SwitchAccount` was confirmed (#243): log in, discarding the queued edits.
+    pub(crate) fn switch_account(&mut self, cx: &mut Context<Self>) {
+        self.settings.update(cx, |v, cx| {
+            if let Some(token) = v.form.switch_token.take() {
+                v.save_token_and_login(token, seiton_sync::QueuedEdits::Discard, cx);
+            }
+        });
+    }
+
+    /// `Confirm::SwitchAccount` was cancelled: forget the waiting token.
+    pub(crate) fn forget_switch_token(&mut self, cx: &mut Context<Self>) {
+        self.settings.update(cx, |v, _| v.form.switch_token = None);
+    }
+
+    /// The login in progress and its last error, for Home's first-run steps (#155).
+    pub(crate) fn login_progress(&self, cx: &gpui::App) -> (bool, Option<String>) {
+        let form = &self.settings.read(cx).form;
+        (form.login_busy, form.login_error.clone())
+    }
+
+    /// SYNC-02: log in through the browser (Home's first-run steps).
+    pub(crate) fn login_in_browser(&mut self, cx: &mut Context<Self>) {
+        self.settings.update(cx, |v, cx| v.login_in_browser(cx));
+    }
+
+    /// Requests from the Settings page.
+    pub(crate) fn on_settings_event(&mut self, ev: &SettingsEvent, cx: &mut Context<Self>) {
+        match ev {
+            SettingsEvent::Confirm(confirm) => {
+                self.confirm = Some(confirm.clone());
+                cx.notify();
+            }
+            // Not a redraw: the Settings page draws again when `AppState` has them.
+            SettingsEvent::WantAnime(ids) => self.want_anime(ids.iter().copied(), cx),
+            SettingsEvent::LoginChanged => cx.notify(),
+        }
     }
 }

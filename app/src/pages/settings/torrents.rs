@@ -20,11 +20,11 @@ use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
+use super::SettingsView;
 use super::kit::Section;
 use super::{TorrentTab, bind, validate};
 use crate::pages::text_field;
 use crate::pages::torrents::{caption, read_input, select_box, set_input};
-use crate::shell::Shell;
 use crate::torrents::{QBT_SECRET, TRANSMISSION_SECRET};
 
 #[derive(Clone)]
@@ -65,7 +65,11 @@ pub struct TorSettingsForm {
     pub open: Option<String>,
 }
 
-fn masked(window: &mut Window, cx: &mut Context<Shell>, placeholder: &str) -> Entity<InputState> {
+fn masked(
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+    placeholder: &str,
+) -> Entity<InputState> {
     use gpui::AppContext as _;
     let placeholder = placeholder.to_string();
     cx.new(|cx| {
@@ -76,7 +80,7 @@ fn masked(window: &mut Window, cx: &mut Context<Shell>, placeholder: &str) -> En
 }
 
 impl TorSettingsForm {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let f = Self {
             interval: text_field(window, cx, "60"),
             custom_name: text_field(window, cx, "Name"),
@@ -118,7 +122,7 @@ impl TorSettingsForm {
     }
 
     /// Every field saves itself (#36).
-    fn bind_all(&self, window: &mut Window, cx: &mut Context<Shell>) {
+    fn bind_all(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
         bind(
             window,
             cx,
@@ -269,7 +273,7 @@ impl TorSettingsForm {
     }
 }
 
-impl Shell {
+impl SettingsView {
     /// Load the torrent settings into the fields (Settings page opened).
     pub(crate) fn sync_torrent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |st, _| {
@@ -289,9 +293,9 @@ impl Shell {
                 found(ClientKind::Transmission),
             )
         });
-        self.pages.tor_settings.qbt_found = qbt_found;
-        self.pages.tor_settings.tr_found = tr_found;
-        let f = &self.pages.tor_settings;
+        self.tor.qbt_found = qbt_found;
+        self.tor.tr_found = tr_found;
+        let f = &self.tor;
         let pairs = [
             (&f.interval, s.discovery.check_interval_min.to_string()),
             (&f.search_override, s.discovery.search_url_override.clone()),
@@ -315,7 +319,7 @@ impl Shell {
         for (e, v) in pairs {
             set_input(&e, v, window, cx);
         }
-        self.pages.tor_settings.cache = Some(stats);
+        self.tor.cache = Some(stats);
     }
 
     fn tor_set(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TorrentSettings)) {
@@ -338,13 +342,13 @@ impl Shell {
     }
 
     fn tor_message(&mut self, m: impl Into<String>, cx: &mut Context<Self>) {
-        self.pages.tor_settings.message = Some(m.into());
+        self.tor.message = Some(m.into());
         cx.notify();
     }
 
     /// Add the typed tag(s) to qBittorrent's tags.
     fn add_qbt_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.pages.tor_settings.qbt_tag_new.clone();
+        let input = self.tor.qbt_tag_new.clone();
         let typed = read_input(&input, cx);
         if typed.is_empty() {
             return;
@@ -404,7 +408,7 @@ impl Shell {
             .items_center()
             .gap(px(6.0))
             .children(chips)
-            .child(self.field(theme, &self.pages.tor_settings.qbt_tag_new, Some(160.0)))
+            .child(self.field(theme, &self.tor.qbt_tag_new, Some(160.0)))
             .child(
                 btn_ghost(theme, "Add")
                     .id("st-qbt-tag-add")
@@ -433,7 +437,7 @@ impl Shell {
             .services
             .torrents
             .set_client_secrets(crate::torrents::load_secrets());
-        let f = &self.pages.tor_settings;
+        let f = &self.tor;
         let input = if account == QBT_SECRET {
             f.qbt_pass.clone()
         } else {
@@ -444,7 +448,7 @@ impl Shell {
     }
 
     fn add_custom_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let f = &self.pages.tor_settings;
+        let f = &self.tor;
         let (name_e, url_e) = (f.custom_name.clone(), f.custom_url.clone());
         let name = read_input(&name_e, cx);
         let url = match validate::http_url(&read_input(&url_e, cx)) {
@@ -501,12 +505,12 @@ impl Shell {
         if url.is_empty() {
             return;
         }
-        self.pages.tor_settings.feed_test = Some("Testing...".into());
+        self.tor.feed_test = Some("Testing...".into());
         let task = gpui_tokio::Tokio::spawn(cx, async move { svc.test_feed(&url).await });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.pages.tor_settings.feed_test = Some(match r {
+                this.tor.feed_test = Some(match r {
                     Ok(Ok(t)) => format!(
                         "{} items ({}), first: {}",
                         t.item_count,
@@ -540,9 +544,9 @@ impl Shell {
         // Test what is typed: save pending fields first.
         self.commit_settings_fields(window, cx);
         let svc = self.state.read(cx).services.torrents.clone();
-        let slot = move |this: &mut Shell, v: Option<String>| match kind {
-            ClientKind::QBittorrent => this.pages.tor_settings.qbt_test = v,
-            _ => this.pages.tor_settings.tr_test = v,
+        let slot = move |this: &mut SettingsView, v: Option<String>| match kind {
+            ClientKind::QBittorrent => this.tor.qbt_test = v,
+            _ => this.tor.tr_test = v,
         };
         slot(self, Some("Testing...".into()));
         let probe = svc.clone();
@@ -575,7 +579,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Section {
-        let cache = self.pages.tor_settings.cache.clone();
+        let cache = self.tor.cache.clone();
         // ---- cache (11.6) ----
         let stats = cache.unwrap_or_default();
         let clear = |key: &'static str, what: u8, cx: &mut Context<Self>| {
@@ -589,7 +593,7 @@ impl Shell {
                         2 => svc.clear_feed_cache(false),
                         _ => svc.clear_feed_cache(true),
                     }
-                    this.pages.tor_settings.cache = Some(svc.cache_stats());
+                    this.tor.cache = Some(svc.cache_stats());
                     cx.notify();
                 }))
                 .into_any_element()
@@ -721,8 +725,8 @@ impl Shell {
                 .id(id)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.commit_settings_fields(window, cx);
-                    this.pages.settings.torrent_tab = tab;
-                    this.pages.tor_settings.open = None;
+                    this.form.torrent_tab = tab;
+                    this.tor.open = None;
                     cx.notify();
                 }))
                 .into_any_element()
@@ -743,6 +747,7 @@ impl Shell {
     }
 
     /// The sections of every tab, each with its tab.
+    /// Settings > Torrents, each section with its tab.
     pub(super) fn settings_torrents(
         &mut self,
         theme: &Theme,
@@ -752,45 +757,38 @@ impl Shell {
             let t = &self.state.read(cx).torrent;
             (t.settings.clone(), t.sources.clone())
         };
-        let open = self.pages.tor_settings.open.clone();
-        let f = &self.pages.tor_settings;
-        let (feed_test, qbt_test, tr_test, message) = (
-            f.feed_test.clone(),
-            f.qbt_test.clone(),
-            f.tr_test.clone(),
-            f.message.clone(),
-        );
+        let message = self.tor.message.clone();
+        let automatic = self.tor_automatic_section(theme, &s, cx);
+        let wanted = self.what_gets_downloaded(theme, &s, cx);
+        let discovery = self.tor_feeds_section(theme, &s, &sources, message.clone(), cx);
+        let downloads = self.tor_downloads_section(theme, &s, message.clone(), cx);
+        let clients = self.tor_clients_section(theme, &s, message, cx);
+        let filters = Section::new("Filters")
+            .keywords("filter prefer discard")
+            .bare()
+            .child(
+                self.torrents
+                    .update(cx, |t, cx| t.torrent_filters_section(theme, cx)),
+            );
+        vec![
+            (TorrentTab::Automatic, automatic),
+            (TorrentTab::Automatic, wanted),
+            (TorrentTab::Discovery, discovery),
+            (TorrentTab::Downloads, downloads),
+            (TorrentTab::Clients, clients),
+            (TorrentTab::Filters, filters),
+        ]
+    }
 
-        // ---- discovery (11.1) ----
-        let source_opts: Vec<(String, SharedString)> = sources
-            .iter()
-            .map(|s| (s.id.clone(), s.name.clone().into()))
-            .collect();
-        let search_opts: Vec<(String, SharedString)> = sources
-            .iter()
-            .filter(|s| s.search_url.is_some() || s.id == "subsplease")
-            .map(|s| (s.id.clone(), s.name.clone().into()))
-            .collect();
-        let source_sel = select_box(
-            theme,
-            open.as_deref(),
-            "st-source",
-            220.0,
-            &s.discovery.source_id,
-            source_opts,
-            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.source_id = v),
-            cx,
-        );
-        let search_sel = select_box(
-            theme,
-            open.as_deref(),
-            "st-search-source",
-            220.0,
-            &s.discovery.search_source_id,
-            search_opts,
-            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_source_id = v),
-            cx,
-        );
+    /// Automatic downloads (8.11, #165): the switch, waiting for a better release, group
+    /// searches, background checks and notifications.
+    fn tor_automatic_section(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let open = self.tor.open.clone();
         // 8.11.2: "Wait for a better release" choices, in minutes (0 = don't wait).
         let wait_options: Vec<(u32, SharedString)> = [0, 15, 30, 60, 120, 360]
             .into_iter()
@@ -819,9 +817,8 @@ impl Shell {
             |this, v, _, cx| this.tor_set(cx, |s| s.automatic.wait_minutes = v),
             cx,
         );
-        // ---- automatic downloads (8.11, #165) ----
         let on = s.automatic.enabled;
-        let automatic = Section::new("Automatic downloads")
+        Section::new("Automatic downloads")
             .keywords("automatic download check interval background wait better release group search notify")
             .row(
                 theme,
@@ -874,7 +871,7 @@ impl Shell {
                 theme,
                 "Check every (minutes)",
                 "10 to 3600 minutes.",
-                self.field(theme, &self.pages.tor_settings.interval, Some(100.0))
+                self.field(theme, &self.tor.interval, Some(100.0))
                     .into_any_element(),
                 s.discovery.auto_check,
             )
@@ -890,9 +887,49 @@ impl Shell {
                     |s, v| s.automatic.notify = v,
                     cx,
                 ),
-            );
-        let wanted = self.what_gets_downloaded(theme, &s, cx);
+            )
+    }
 
+    /// Feeds (11.1): the feeds for new releases and for searching, and custom feeds.
+    fn tor_feeds_section(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        sources: &[FeedSource],
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let open = self.tor.open.clone();
+        let feed_test = self.tor.feed_test.clone();
+        let source_opts: Vec<(String, SharedString)> = sources
+            .iter()
+            .map(|s| (s.id.clone(), s.name.clone().into()))
+            .collect();
+        let search_opts: Vec<(String, SharedString)> = sources
+            .iter()
+            .filter(|s| s.search_url.is_some() || s.id == "subsplease")
+            .map(|s| (s.id.clone(), s.name.clone().into()))
+            .collect();
+        let source_sel = select_box(
+            theme,
+            open.as_deref(),
+            "st-source",
+            220.0,
+            &s.discovery.source_id,
+            source_opts,
+            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.source_id = v),
+            cx,
+        );
+        let search_sel = select_box(
+            theme,
+            open.as_deref(),
+            "st-search-source",
+            220.0,
+            &s.discovery.search_source_id,
+            search_opts,
+            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_source_id = v),
+            cx,
+        );
         let custom_sources: Vec<FeedSource> =
             sources.iter().filter(|s| !s.builtin).cloned().collect();
         let mut discovery = Section::new("Feeds")
@@ -935,7 +972,7 @@ impl Shell {
                 theme,
                 "Custom search URL",
                 "Overrides the search feed when set; %title% is replaced by the title.",
-                self.field(theme, &self.pages.tor_settings.search_override, None)
+                self.field(theme, &self.tor.search_override, None)
                     .into_any_element(),
             );
         for src in custom_sources {
@@ -967,15 +1004,25 @@ impl Shell {
                 .flex_row()
                 .items_start()
                 .gap(px(6.0))
-                .child(self.field(theme, &self.pages.tor_settings.custom_name, Some(140.0)))
-                .child(self.field(theme, &self.pages.tor_settings.custom_url, None))
+                .child(self.field(theme, &self.tor.custom_name, Some(140.0)))
+                .child(self.field(theme, &self.tor.custom_url, None))
                 .child(btn_ghost(theme, "Add").id("st-add-feed").on_click(
                     cx.listener(|this, _, window, cx| this.add_custom_source(window, cx)),
                 ))
                 .into_any_element(),
         );
+        discovery
+    }
 
-        // ---- downloads (11.2, SET-TOR-02) ----
+    /// Downloads (11.2, SET-TOR-02): the queue, folders, the client and its options.
+    fn tor_downloads_section(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let open = self.tor.open.clone();
         let client = s.download.client;
         let client_sel = select_box(
             theme,
@@ -1049,9 +1096,9 @@ impl Shell {
         let use_folder = s.download.use_anime_folder;
         let custom_folder = use_folder && !s.download.fallback_folder.trim().is_empty();
         let has_library = !self.state.read(cx).settings.library.folders.is_empty();
-        let folder_input = self.pages.tor_settings.fallback_folder.clone();
-        let app_input = self.pages.tor_settings.app_path.clone();
-        let app_args = self.pages.tor_settings.app_args.clone();
+        let folder_input = self.tor.fallback_folder.clone();
+        let app_input = self.tor.app_path.clone();
+        let app_args = self.tor.app_args.clone();
         let mut downloads = Section::new("Downloads")
             .keywords("folder magnet client queue start hold")
             .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
@@ -1176,26 +1223,37 @@ impl Shell {
                 theme,
                 "Download path for .torrent files",
                 "Advanced: empty keeps them in the data folder.",
-                self.path_field(theme, &self.pages.tor_settings.torrent_dir, true, cx)
+                self.path_field(theme, &self.tor.torrent_dir, true, cx)
                     .into_any_element(),
             )
             .row(
                 theme,
                 "Subfolder name",
                 "Advanced: format string for the anime subfolder.",
-                self.field(theme, &self.pages.tor_settings.subfolder_template, None)
+                self.field(theme, &self.tor.subfolder_template, None)
                     .into_any_element(),
             )
             .row(
                 theme,
                 "Archive limit",
                 "Advanced: how many handled torrents to remember (0 = this session only).",
-                self.field(theme, &self.pages.tor_settings.archive_limit, Some(100.0))
+                self.field(theme, &self.tor.archive_limit, Some(100.0))
                     .into_any_element(),
             );
+        downloads
+    }
 
-        // ---- clients (11.4) ----
-        let f = self.pages.tor_settings.clone();
+    /// Clients (11.4): starting the client, qBittorrent and Transmission.
+    fn tor_clients_section(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let (qbt_test, tr_test) = (self.tor.qbt_test.clone(), self.tor.tr_test.clone());
+        let client = s.download.client;
+        let f = self.tor.clone();
         let qbt = &s.clients.qbittorrent;
         let tr = &s.clients.transmission;
         // #285, TOR-13: an empty path uses the executable found on this computer.
@@ -1214,7 +1272,7 @@ impl Shell {
             ClientKind::External => "Start the client when a download needs it".to_string(),
             c => format!("Start {} when a download needs it", c.label()),
         };
-        let clients = Section::new("Clients")
+        Section::new("Clients")
             .keywords("qbittorrent transmission web ui rpc password start executable")
             .when_some(message, |s, m| s.notice(caption(theme, m)))
             .row(
@@ -1398,28 +1456,12 @@ impl Shell {
                         this.test_client(ClientKind::Transmission, window, cx)
                     }))
                     .into_any_element(),
-            );
-
-        let filters = Section::new("Filters")
-            .keywords("filter prefer discard")
-            .bare()
-            .child(
-                self.torrents
-                    .update(cx, |t, cx| t.torrent_filters_section(theme, cx)),
-            );
-        vec![
-            (TorrentTab::Automatic, automatic),
-            (TorrentTab::Automatic, wanted),
-            (TorrentTab::Discovery, discovery),
-            (TorrentTab::Downloads, downloads),
-            (TorrentTab::Clients, clients),
-            (TorrentTab::Filters, filters),
-        ]
+            )
     }
 }
 
-impl crate::pages::torrents::SelectHost for Shell {
+impl crate::pages::torrents::SelectHost for SettingsView {
     fn select_open(&mut self) -> &mut Option<String> {
-        &mut self.pages.tor_settings.open
+        &mut self.tor.open
     }
 }

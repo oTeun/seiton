@@ -17,9 +17,9 @@ use seiton_ui::theme::{Theme, ThemePreset, hairline, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{family_label, font_choices, ui_size};
 
+use super::SettingsView;
 use super::color_picker::PickTarget;
 use super::kit::Section;
-use crate::shell::Shell;
 
 /// The font picker popover: a filter field over the installed families.
 #[derive(Default)]
@@ -30,7 +30,7 @@ pub struct FontPicker {
     pub families: Vec<String>,
 }
 
-impl Shell {
+impl SettingsView {
     fn set_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppearanceSettings)) {
         crate::appearance::update(&self.state, cx, f);
     }
@@ -161,13 +161,18 @@ impl Shell {
                                     }))
                             },
                         )));
-                el.child(float((key, 1usize), card, 34.0, Shell::dismiss_select(cx)))
+                el.child(float(
+                    (key, 1usize),
+                    card,
+                    34.0,
+                    SettingsView::dismiss_select(cx),
+                ))
             })
             .into_any_element()
     }
 
     fn open_font_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picker = &mut self.pages.fonts;
+        let picker = &mut self.fonts;
         if picker.open {
             picker.open = false;
             cx.notify();
@@ -186,23 +191,22 @@ impl Shell {
             i.set_value("", window, cx);
             i.focus(window, cx);
         });
-        self.pages.fonts.open = true;
+        self.fonts.open = true;
         self.select_open = None;
         cx.notify();
     }
 
     fn font_picker(&mut self, theme: &Theme, current: &str, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.pages.fonts.open;
+        let open = self.fonts.open;
         let mut el = div().relative().w(px(220.0)).child(
             select_trigger(theme, family_label(current).to_string(), open)
                 .id("font-select")
                 .on_click(cx.listener(|this, _, window, cx| this.open_font_picker(window, cx))),
         );
-        if open && let Some(filter) = self.pages.fonts.filter.clone() {
+        if open && let Some(filter) = self.fonts.filter.clone() {
             let query = filter.read(cx).value().to_lowercase();
             let current = current.to_string();
             let rows = self
-                .pages
                 .fonts
                 .families
                 .iter()
@@ -219,7 +223,7 @@ impl Shell {
                             el.font_family(SharedString::from(family.clone()))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.fonts.open = false;
+                            this.fonts.open = false;
                             let family = family.clone();
                             this.set_appearance(cx, |a| a.font_family = family);
                         }))
@@ -242,7 +246,7 @@ impl Shell {
                 card,
                 34.0,
                 cx.listener(|this, _, _, cx| {
-                    this.pages.fonts.open = false;
+                    this.fonts.open = false;
                     cx.notify();
                 }),
             ));

@@ -977,10 +977,7 @@ impl Shell {
         let logged_in = matches!(state.auth, AuthState::LoggedIn);
         let name = state.viewer.as_ref().map(|v| v.name.clone());
         let folders = state.settings.library.folders.clone();
-        let (busy, error) = (
-            self.pages.settings.login_busy,
-            self.pages.settings.login_error.clone(),
-        );
+        let (busy, error) = self.login_progress(cx);
         let skipped = self.pages.onboarding_skipped_account;
         let account_done = logged_in || skipped;
 

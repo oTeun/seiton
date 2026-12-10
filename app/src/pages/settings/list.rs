@@ -10,10 +10,10 @@ use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
 
+use super::SettingsView;
 use super::kit::{Section, card_actions, card_hint};
-use crate::shell::Shell;
 
-impl Shell {
+impl SettingsView {
     pub(super) fn settings_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
         let display = Section::new("List display")
@@ -78,7 +78,7 @@ impl Shell {
             .bg(ink(0.04))
             .text_size(ui_size(layout::TEXT_FIELD))
             .text_color(theme.text)
-            .child(Textarea::new(&self.pages.list.links));
+            .child(Textarea::new(&self.form.links));
         let links = Section::new("External links")
             .keywords("url menu")
             .row_el(
@@ -96,7 +96,7 @@ impl Shell {
                         .id("links-reset")
                         .on_click(cx.listener(|this, _, window, cx| {
                             let text = seiton_core::links::DEFAULT_EXTERNAL_LINKS;
-                            this.pages.list.sync_links(text, window, cx);
+                            this.sync_links(text, window, cx);
                             this.update_settings(cx, |s| s.list.external_links = text.into());
                         })),
                 ),

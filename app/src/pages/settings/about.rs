@@ -7,8 +7,8 @@ use gpui::{
 use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::Theme;
 
+use super::SettingsView;
 use super::kit::{Section, setting_row};
-use crate::shell::Shell;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SOURCE_URL: &str = "https://github.com/oTeun/seiton";
@@ -30,7 +30,7 @@ fn notices_text() -> String {
     )
 }
 
-impl Shell {
+impl SettingsView {
     pub(super) fn settings_about(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
         let data_dir = self.state.read(cx).services.dirs.root().to_path_buf();
         let shown_dir = data_dir.display().to_string();

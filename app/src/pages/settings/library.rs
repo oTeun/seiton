@@ -17,8 +17,9 @@ use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
 
 use super::kit::{Section, card_actions, card_hint};
-use super::{bind, validate};
+use super::{SettingsView, bind, validate};
 use crate::shell::Shell;
+use crate::state::AppState;
 
 /// Text fields of the page (and the notification text on Playback).
 pub struct LibraryForm {
@@ -36,7 +37,7 @@ pub struct LibraryForm {
 }
 
 impl LibraryForm {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let mut f = |p: &str| crate::pages::text_field(window, cx, p);
         let form = Self {
             rescan: f("30"),
@@ -91,11 +92,13 @@ impl LibraryForm {
         form
     }
 
-    pub fn sync_from(&self, s: &Settings, window: &mut Window, cx: &mut Context<Shell>) {
-        let set =
-            |e: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Shell>| {
-                e.update(cx, |i, cx| i.set_value(v, window, cx));
-            };
+    pub fn sync_from(&self, s: &Settings, window: &mut Window, cx: &mut Context<SettingsView>) {
+        let set = |e: &Entity<InputState>,
+                   v: String,
+                   window: &mut Window,
+                   cx: &mut Context<SettingsView>| {
+            e.update(cx, |i, cx| i.set_value(v, window, cx));
+        };
         set(
             &self.rescan,
             s.library.rescan_minutes.to_string(),
@@ -117,11 +120,49 @@ impl LibraryForm {
     }
 }
 
-fn read(e: &Entity<InputState>, cx: &Context<Shell>) -> String {
-    e.read(cx).value().trim().to_string()
+/// Pick folders and add them; with `onboard`, adding one also finishes the first-run steps
+/// (#155). Settings, the Library page and Home's first-run steps.
+fn pick_library_folders<V: 'static>(state: Entity<AppState>, onboard: bool, cx: &mut Context<V>) {
+    let rx = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: true,
+        prompt: Some("Add library folder".into()),
+    });
+    cx.spawn(async move |_, cx| {
+        let Ok(Ok(Some(paths))) = rx.await else {
+            return;
+        };
+        state.update(cx, |s, cx| {
+            s.add_library_folders(paths, cx);
+            if onboard && !s.settings.library.folders.is_empty() {
+                // Onboarding is settled for good, as `Shell::finish_onboarding` does.
+                s.settings.onboarded = true;
+                s.save_settings();
+                cx.notify();
+            }
+        });
+    })
+    .detach();
 }
 
 impl Shell {
+    /// Pick folders and add them to the library (the Library page).
+    pub(crate) fn add_library_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_library_folders(false, cx);
+    }
+
+    /// [`pick_library_folders`] for the Library page and Home's first-run steps.
+    pub(crate) fn pick_library_folders(&mut self, onboard: bool, cx: &mut Context<Self>) {
+        pick_library_folders(self.state.clone(), onboard, cx);
+    }
+}
+
+fn read(e: &Entity<InputState>, cx: &Context<SettingsView>) -> String {
+    e.read(cx).value().trim().to_string()
+}
+
+impl SettingsView {
     /// A library switch: saves, restarts the folder watcher when needed and refreshes what
     /// depends on the library.
     pub(super) fn lib_toggle(
@@ -148,53 +189,29 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Pick folders and add them to the library (Settings and the Library page).
-    pub(crate) fn add_library_folder(&mut self, cx: &mut Context<Self>) {
-        self.pick_library_folders(false, cx);
-    }
-
-    /// Pick folders and add them; with `onboard`, adding one also finishes the first-run
-    /// steps (#155).
-    pub(crate) fn pick_library_folders(&mut self, onboard: bool, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: true,
-            prompt: Some("Add library folder".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.state
-                    .update(cx, |s, cx| s.add_library_folders(paths, cx));
-                if onboard && !this.state.read(cx).settings.library.folders.is_empty() {
-                    this.finish_onboarding(cx);
-                }
-            });
-        })
-        .detach();
+    /// Pick folders and add them to the library.
+    fn add_library_folder(&mut self, cx: &mut Context<Self>) {
+        pick_library_folders(self.state.clone(), false, cx);
     }
 
     fn add_match_rule(&mut self, cx: &mut Context<Self>) {
-        let f = &self.pages.library_settings;
+        let f = &self.library;
         let (pattern, id) = (read(&f.rule_pattern, cx), read(&f.rule_id, cx));
         let rule = MatchRule {
             pattern,
             media_id: id.parse().unwrap_or(0),
         };
         if let Some(e) = rule_error(std::slice::from_ref(&rule), &[]) {
-            self.pages.library_settings.error = Some(e);
+            self.library.error = Some(e);
             cx.notify();
             return;
         }
-        self.pages.library_settings.error = None;
+        self.library.error = None;
         self.update_rules(cx, |s| s.library.match_rules.push(rule));
     }
 
     fn add_hydration_rule(&mut self, cx: &mut Context<Self>) {
-        let f = &self.pages.library_settings;
+        let f = &self.library;
         let rule = HydrationRule {
             pattern: read(&f.hyd_pattern, cx),
             media_id: read(&f.hyd_id, cx).parse().unwrap_or(0),
@@ -202,11 +219,11 @@ impl Shell {
             kind: read(&f.hyd_kind, cx),
         };
         if let Some(e) = rule_error(&[], std::slice::from_ref(&rule)) {
-            self.pages.library_settings.error = Some(e);
+            self.library.error = Some(e);
             cx.notify();
             return;
         }
-        self.pages.library_settings.error = None;
+        self.library.error = None;
         self.update_rules(cx, |s| s.library.hydration_rules.push(rule));
     }
 
@@ -227,7 +244,7 @@ impl Shell {
     ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
         let rule_errors = self.state.read(cx).lib.rule_errors.clone();
-        let f = &self.pages.library_settings;
+        let f = &self.library;
         let (rescan, min_size) = (f.rescan.clone(), f.min_size.clone());
         let (rp, ri) = (f.rule_pattern.clone(), f.rule_id.clone());
         let (hp, hi, he, hk) = (

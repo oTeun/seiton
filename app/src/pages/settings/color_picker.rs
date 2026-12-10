@@ -27,7 +27,7 @@ use seiton_ui::theme::{
 };
 use seiton_ui::typography::ui_size;
 
-use crate::shell::Shell;
+use super::SettingsView;
 
 /// Which colour a picker edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,8 +262,8 @@ fn fraction(p: Pixels, b: Bounds<Pixels>, inset: f32) -> f32 {
 fn drag_tracker(
     slot: Slot,
     dragging: bool,
-    shell: WeakEntity<Shell>,
-    on: fn(&mut Shell, Point<Pixels>, bool, &mut Window, &mut Context<Shell>),
+    shell: WeakEntity<SettingsView>,
+    on: fn(&mut SettingsView, Point<Pixels>, bool, &mut Window, &mut Context<SettingsView>),
 ) -> impl gpui::IntoElement {
     canvas(
         move |bounds, _, _| slot.set(Some(bounds)),
@@ -289,7 +289,7 @@ fn drag_tracker(
     .inset_0()
 }
 
-impl Shell {
+impl SettingsView {
     /// A colour row's control: its swatch and hex, opening the picker.
     pub(super) fn colour_control(
         &mut self,
@@ -300,7 +300,7 @@ impl Shell {
         let appearance = &self.state.read(cx).settings.appearance;
         let rgb = target.rgb(appearance);
         let hsb = target.sliders(appearance);
-        let open = self.pages.colors.open == Some(target);
+        let open = self.colors.open == Some(target);
         let id = match target {
             PickTarget::Background => "background-colour",
             PickTarget::Accent => "accent-colour",
@@ -328,15 +328,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pages.colors.open == Some(target) {
+        if self.colors.open == Some(target) {
             self.close_color_picker(cx);
             return;
         }
-        let input = match self.pages.colors.hex.clone() {
+        let input = match self.colors.hex.clone() {
             Some(input) => input,
             None => {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb"));
-                self.pages.colors._hex_changes =
+                self.colors._hex_changes =
                     Some(
                         cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, _, cx| {
                             if matches!(ev, InputEvent::Change) {
@@ -347,11 +347,11 @@ impl Shell {
                             }
                         }),
                     );
-                self.pages.colors.hex = Some(input.clone());
+                self.colors.hex = Some(input.clone());
                 input
             }
         };
-        self.pages.colors.open = Some(target);
+        self.colors.open = Some(target);
         let hex = format_hex(target.rgb(&self.state.read(cx).settings.appearance));
         input.update(cx, |i, cx| i.set_value(hex, window, cx));
         self.select_open = None;
@@ -359,7 +359,7 @@ impl Shell {
     }
 
     pub(super) fn close_color_picker(&mut self, cx: &mut Context<Self>) {
-        let picker = &mut self.pages.colors;
+        let picker = &mut self.colors;
         picker.open = None;
         if picker.drag.take().is_some() {
             crate::appearance::update(&self.state, cx, |_| {});
@@ -369,8 +369,7 @@ impl Shell {
 
     /// Point the hex field at the open picker's colour, unless it already says that.
     fn sync_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(target), Some(input)) = (self.pages.colors.open, self.pages.colors.hex.clone())
-        else {
+        let (Some(target), Some(input)) = (self.colors.open, self.colors.hex.clone()) else {
             return;
         };
         let rgb = target.rgb(&self.state.read(cx).settings.appearance);
@@ -381,7 +380,7 @@ impl Shell {
 
     /// A colour typed into the hex field, used as typed.
     fn typed_color(&mut self, rgb: u32, cx: &mut Context<Self>) {
-        let Some(target) = self.pages.colors.open else {
+        let Some(target) = self.colors.open else {
             return;
         };
         if target.rgb(&self.state.read(cx).settings.appearance) != rgb {
@@ -399,14 +398,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(target), Some(channel)) = (self.pages.colors.open, self.pages.colors.drag) else {
+        let (Some(target), Some(channel)) = (self.colors.open, self.colors.drag) else {
             return;
         };
-        let Some(b) = self.pages.colors.sliders[channel.index()].get() else {
+        let Some(b) = self.colors.sliders[channel.index()].get() else {
             return;
         };
         if done {
-            self.pages.colors.drag = None;
+            self.colors.drag = None;
         }
         let hsb = target.sliders(&self.state.read(cx).settings.appearance);
         let hsb = channel.set(hsb, channel.value_at(fraction(at.x, b, THUMB / 2.0)));
@@ -450,10 +449,10 @@ impl Shell {
                 ))
             }));
         let tracker = drag_tracker(
-            self.pages.colors.sliders[channel.index()].clone(),
-            self.pages.colors.drag == Some(channel),
+            self.colors.sliders[channel.index()].clone(),
+            self.colors.drag == Some(channel),
             cx.entity().downgrade(),
-            Shell::slider_moved,
+            SettingsView::slider_moved,
         );
         let x = channel.position(value) * (SLIDER_W - THUMB);
         let slider = div()
@@ -482,7 +481,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                    this.pages.colors.drag = Some(channel);
+                    this.colors.drag = Some(channel);
                     this.slider_moved(ev.position, false, window, cx);
                 }),
             );
@@ -513,7 +512,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let sliders = Channel::ALL.map(|c| self.colour_slider(theme, c, hsb, rgb, cx));
-        let hex = self.pages.colors.hex.clone();
+        let hex = self.colors.hex.clone();
         popover_card(theme)
             .w(px(SLIDER_W + 2.0 * layout::CARD_INSET))
             .gap(px(12.0))

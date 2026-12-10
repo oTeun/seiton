@@ -14,8 +14,8 @@ use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
+use super::SettingsView;
 use crate::pages::section_title;
-use crate::shell::Shell;
 
 /// Rows draw their separator as a bottom border and pull the next element up over it by this
 /// much. The last row's separator then lands on the card's own bottom border, where the card's
@@ -496,7 +496,7 @@ impl Section {
     }
 }
 
-impl Shell {
+impl SettingsView {
     /// Change the settings and save them (skipped when nothing changed).
     pub(crate) fn update_settings(
         &mut self,
@@ -535,11 +535,11 @@ impl Shell {
         key: &'static str,
         cx: &mut Context<Self>,
     ) -> (bool, Stateful<Div>) {
-        let open = self.pages.settings.folds.contains(key);
+        let open = self.form.folds.contains(key);
         let trigger = div()
             .id(ElementId::from(SharedString::from(format!("{key}-fold"))))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let folds = &mut this.pages.settings.folds;
+                let folds = &mut this.form.folds;
                 if !folds.remove(key) {
                     folds.insert(key);
                 }
@@ -556,7 +556,7 @@ impl Shell {
         key: &'static str,
         options: &[(T, &'static str)],
         current: T,
-        pick: impl Fn(&mut Shell, T, &mut Context<Shell>) + Clone + 'static,
+        pick: impl Fn(&mut SettingsView, T, &mut Context<SettingsView>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         segmented(theme, key, options, current, pick, cx)
@@ -604,7 +604,7 @@ impl Shell {
         options: &[(T, &'static str)],
         current: T,
         set: fn(&mut Settings, T),
-        then: fn(&mut Shell, &mut Context<Shell>),
+        then: fn(&mut SettingsView, &mut Context<SettingsView>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.select_open == Some(key);
@@ -640,7 +640,12 @@ impl Shell {
                                 then(this, cx);
                             }))
                     }));
-                el.child(float((key, 0usize), card, 34.0, Shell::dismiss_select(cx)))
+                el.child(float(
+                    (key, 0usize),
+                    card,
+                    34.0,
+                    SettingsView::dismiss_select(cx),
+                ))
             })
             .into_any_element()
     }

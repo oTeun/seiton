@@ -3,15 +3,16 @@
 //! (SET-REC-01..03), and what happens after an episode is recognized (SET-REC-04, NP-13).
 
 use gpui::{Context, InteractiveElement as _, IntoElement as _, StatefulInteractiveElement as _};
+use seiton_store::Settings;
 use seiton_store::settings::EpisodeAhead;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
 
+use super::SettingsView;
 use super::kit::Section;
-use crate::shell::Shell;
 
-impl Shell {
+impl SettingsView {
     /// DET-18: add input-ipc-server to mpv.conf (backup first) so mpv started elsewhere is seen.
     fn add_to_mpv_conf(&mut self, cx: &mut Context<Self>) {
         let (exe, name) = {
@@ -51,13 +52,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
-        let f = &self.pages.settings.more;
-        let (mpv_path, mpv_ipc, mpv_args) =
-            (f.mpv_path.clone(), f.mpv_ipc.clone(), f.mpv_args.clone());
-        let (poll, delay, percent) = (f.poll.clone(), f.delay.clone(), f.percent.clone());
-        let format = self.pages.library_settings.notify_format.clone();
+        vec![
+            self.mpv_section(theme, &s, cx),
+            self.updating_section(theme, &s, cx),
+            self.after_recognizing_section(theme, &s, cx),
+        ]
+    }
 
-        // ---- mpv ----
+    /// mpv: where it is, its arguments, resuming and IPC.
+    fn mpv_section(&mut self, theme: &Theme, s: &Settings, cx: &mut Context<Self>) -> Section {
+        let f = &self.form.more;
+        let (mpv_path, mpv_ipc, mpv_args, poll) = (
+            f.mpv_path.clone(),
+            f.mpv_ipc.clone(),
+            f.mpv_args.clone(),
+            f.poll.clone(),
+        );
         // #146: turning resume off also forgets the saved positions.
         let resume_on = s.mpv.resume;
         let resume = toggle_switch(theme, "mpv-resume", resume_on)
@@ -70,7 +80,7 @@ impl Shell {
             }))
             .into_any_element();
         let (advanced_open, advanced) = self.fold_trigger("playback-mpv-advanced", cx);
-        let mpv = Section::new("mpv")
+        Section::new("mpv")
             .keywords("player video")
             .stacked(
                 theme,
@@ -114,11 +124,14 @@ impl Shell {
                 self.field(theme, &poll, Some(90.0)).into_any_element(),
             )
             .advanced()
-            .fold(advanced_open, "Advanced", None, advanced);
+            .fold(advanced_open, "Advanced", None, advanced)
+    }
 
-        // ---- updating the list (moved from Library) ----
+    /// Updating your list (moved from Library): recognition and when the list updates.
+    fn updating_section(&mut self, theme: &Theme, s: &Settings, cx: &mut Context<Self>) -> Section {
+        let (delay, percent) = (self.form.more.delay.clone(), self.form.more.percent.clone());
         let on = s.recognition.detection_enabled;
-        let updating = Section::new("Updating your list")
+        Section::new("Updating your list")
             .keywords("recognition mpv update list watched detect")
             .row(
                 theme,
@@ -215,10 +228,18 @@ impl Shell {
                     cx,
                 ),
                 on,
-            );
+            )
+    }
 
-        // ---- after recognizing (moved from General) ----
-        let after = Section::new("After recognizing an episode")
+    /// After recognizing an episode (moved from General): notifications and the window.
+    fn after_recognizing_section(
+        &mut self,
+        theme: &Theme,
+        s: &Settings,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let format = self.library.notify_format.clone();
+        Section::new("After recognizing an episode")
             .keywords("notification notify window")
             .row(
                 theme,
@@ -274,7 +295,6 @@ impl Shell {
                     |s, v| s.recognition.show_on_not_recognized = v,
                     cx,
                 ),
-            );
-        vec![mpv, updating, after]
+            )
     }
 }

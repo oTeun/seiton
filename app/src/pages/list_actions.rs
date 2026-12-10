@@ -4,12 +4,12 @@
 //! `anime_item.rs` (#104); the old configurable click actions (LIST-15) are gone.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, PathPromptOptions, Pixels, Point, SharedString,
+    AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, PathPromptOptions, Pixels, Point, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::{InputEvent, InputState, TextareaState};
+use gpui_base::input::{InputEvent, InputState};
 use seiton_core::batch::{BatchEdit, apply_batch, common_value};
 use seiton_core::links::{ExternalLink, parse_external_links, search_links};
 use seiton_core::{AnimeId, FuzzyDate, ListGroup};
@@ -81,8 +81,6 @@ pub struct ListUi {
     /// Open batch input dialog and the entries it applies to.
     pub batch: Option<(BatchInput, Vec<AnimeId>)>,
     pub batch_field: Entity<InputState>,
-    /// SET-APP-06 editor.
-    pub links: Entity<TextareaState>,
 }
 
 impl ListUi {
@@ -94,41 +92,12 @@ impl ListUi {
             }
         })
         .detach();
-        // `rows(n)` alone only sets a one-line minimum height; auto-grow reserves the rows and
-        // grows with the text up to the cap, then scrolls (#36).
-        let links = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(8, 24)
-                .placeholder("Name|https://example.com")
-        });
-        // Settings > Anime List: saved when the editor loses focus (#36).
-        super::settings::bind_text_area(window, cx, &links, |this, text, _, cx| {
-            if this.state.read(cx).settings.list.external_links == text {
-                return;
-            }
-            let n = parse_external_links(&text)
-                .iter()
-                .filter(|l| matches!(l, ExternalLink::Link { .. }))
-                .count();
-            this.update_settings(cx, |s| s.list.external_links = text);
-            this.state.update(cx, |s, cx| {
-                s.flash(format!("External links saved ({n})."), false);
-                cx.notify();
-            });
-        });
         Self {
             column_target: None,
             menu_sub: None,
             batch: None,
             batch_field,
-            links,
         }
-    }
-
-    /// Load the external links text into the editor (Settings opened).
-    pub fn sync_links(&self, text: &str, window: &mut Window, cx: &mut Context<Shell>) {
-        let text = text.to_owned();
-        self.links.update(cx, |i, cx| i.set_value(text, window, cx));
     }
 }
 

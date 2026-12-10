@@ -7,10 +7,10 @@ use seiton_core::TitleLanguage;
 use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
 
+use super::SettingsView;
 use super::kit::Section;
-use crate::shell::Shell;
 
-impl Shell {
+impl SettingsView {
     pub(super) fn settings_general(
         &mut self,
         theme: &Theme,

@@ -18,9 +18,10 @@ use seiton_ui::input::text_input;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
-use crate::shell::Shell;
+use super::SettingsView;
 
-type Commit = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) -> Result<(), String>>;
+type Commit =
+    Rc<dyn Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>) -> Result<(), String>>;
 type ReadText = Rc<dyn Fn(&App) -> Option<String>>;
 
 struct Bound {
@@ -53,10 +54,10 @@ fn register(cx: &mut App, id: EntityId, text: ReadText, commit: Commit) {
 /// show, `apply` stores the value.
 pub(crate) fn bind<T: 'static>(
     window: &mut Window,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<SettingsView>,
     input: &Entity<InputState>,
     parse: fn(&str) -> Result<T, String>,
-    apply: fn(&mut Shell, T, &mut Window, &mut Context<Shell>),
+    apply: fn(&mut SettingsView, T, &mut Window, &mut Context<SettingsView>),
 ) {
     let id = input.entity_id();
     let weak: WeakEntity<InputState> = input.downgrade();
@@ -65,12 +66,12 @@ pub(crate) fn bind<T: 'static>(
     let commit: Commit = {
         let text = text.clone();
         Rc::new(
-            move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            move |this: &mut SettingsView, window: &mut Window, cx: &mut Context<SettingsView>| {
                 let Some(value) = text(cx) else {
                     return Ok(());
                 };
                 // Not loaded (Settings not open) or unchanged: nothing to save.
-                match this.pages.settings.fields.saved.get(&id) {
+                match this.form.fields.saved.get(&id) {
                     None => return Ok(()),
                     Some(saved) if *saved == value => {
                         this.set_field_error(id, None, cx);
@@ -82,7 +83,7 @@ pub(crate) fn bind<T: 'static>(
                 if result.is_ok() {
                     // `apply` may have rewritten the field (passwords are cleared).
                     let now = text(cx).unwrap_or_default();
-                    this.pages.settings.fields.saved.insert(id, now);
+                    this.form.fields.saved.insert(id, now);
                 }
                 this.set_field_error(id, result.as_ref().err().cloned(), cx);
                 result
@@ -99,7 +100,7 @@ pub(crate) fn bind<T: 'static>(
                     let _ = commit(this, window, cx);
                 }
                 // A message goes away as soon as the text parses.
-                InputEvent::Change if this.pages.settings.fields.errors.contains_key(&id) => {
+                InputEvent::Change if this.form.fields.errors.contains_key(&id) => {
                     let value = input.read(cx).value().to_string();
                     this.set_field_error(id, parse(&value).err(), cx);
                 }
@@ -113,9 +114,9 @@ pub(crate) fn bind<T: 'static>(
 /// Bind a multi-line field: it commits when it loses focus (Enter adds a line).
 pub(crate) fn bind_text_area(
     window: &mut Window,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<SettingsView>,
     input: &Entity<TextareaState>,
-    apply: fn(&mut Shell, String, &mut Window, &mut Context<Shell>),
+    apply: fn(&mut SettingsView, String, &mut Window, &mut Context<SettingsView>),
 ) {
     let id = input.entity_id();
     let weak: WeakEntity<TextareaState> = input.downgrade();
@@ -124,13 +125,13 @@ pub(crate) fn bind_text_area(
     let commit: Commit = {
         let text = text.clone();
         Rc::new(
-            move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            move |this: &mut SettingsView, window: &mut Window, cx: &mut Context<SettingsView>| {
                 let Some(value) = text(cx) else {
                     return Ok(());
                 };
-                let saved = this.pages.settings.fields.saved.get(&id);
+                let saved = this.form.fields.saved.get(&id);
                 if saved.is_some_and(|s| *s != value) {
-                    this.pages.settings.fields.saved.insert(id, value.clone());
+                    this.form.fields.saved.insert(id, value.clone());
                     apply(this, value, window, cx);
                 }
                 Ok(())
@@ -150,7 +151,7 @@ pub(crate) fn bind_text_area(
     .detach();
 }
 
-impl Shell {
+impl SettingsView {
     /// Commit every changed field (switching the settings page, leaving Settings). A field
     /// that does not parse keeps its message; the first one is flashed.
     pub(crate) fn commit_settings_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -175,12 +176,12 @@ impl Shell {
     /// Leaving Settings: save what is pending, then stop tracking until the fields are loaded
     /// again.
     pub(crate) fn leave_settings_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.settings.fields.saved.is_empty() {
+        if self.form.fields.saved.is_empty() {
             return;
         }
         self.commit_settings_fields(window, cx);
-        self.pages.settings.fields.saved.clear();
-        self.pages.settings.fields.errors.clear();
+        self.form.fields.saved.clear();
+        self.form.fields.errors.clear();
     }
 
     /// Commit one field (after Browse... filled it in).
@@ -199,7 +200,7 @@ impl Shell {
             .try_global::<BoundFields>()
             .map(|g| g.0.iter().map(|f| (f.id, f.text.clone())).collect())
             .unwrap_or_default();
-        let state = &mut self.pages.settings.fields;
+        let state = &mut self.form.fields;
         state.errors.clear();
         state.saved.clear();
         for (id, text) in texts {
@@ -217,7 +218,7 @@ impl Shell {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let errors = &mut self.pages.settings.fields.errors;
+        let errors = &mut self.form.fields.errors;
         let changed = match error {
             Some(e) => errors.insert(id, e.clone()).as_ref() != Some(&e),
             None => errors.remove(&id).is_some(),
@@ -235,13 +236,7 @@ impl Shell {
         input: &Entity<InputState>,
         width: Option<f32>,
     ) -> Div {
-        let error = self
-            .pages
-            .settings
-            .fields
-            .errors
-            .get(&input.entity_id())
-            .cloned();
+        let error = self.form.fields.errors.get(&input.entity_id()).cloned();
         let frame =
             text_input(theme, input).when(error.is_some(), |el| el.border_color(theme.danger));
         let el = div().flex().flex_col().gap(px(4.0));

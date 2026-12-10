@@ -16,9 +16,9 @@ use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
+use super::SettingsView;
 use super::kit::Section;
 use super::{bind, validate};
-use crate::shell::Shell;
 use crate::state::OrLog;
 
 /// HIST-04 choices (0 = keep everything).
@@ -47,8 +47,8 @@ pub struct MoreForm {
 }
 
 impl MoreForm {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let field = |p: &str, window: &mut Window, cx: &mut Context<Shell>| {
+    pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let field = |p: &str, window: &mut Window, cx: &mut Context<SettingsView>| {
             crate::pages::text_field(window, cx, p)
         };
         let pass = {
@@ -149,11 +149,13 @@ impl MoreForm {
     }
 
     /// Load the current values into the fields.
-    pub fn sync_from(&self, s: &Settings, window: &mut Window, cx: &mut Context<Shell>) {
-        let set =
-            |e: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Shell>| {
-                e.update(cx, |i, cx| i.set_value(v, window, cx));
-            };
+    pub fn sync_from(&self, s: &Settings, window: &mut Window, cx: &mut Context<SettingsView>) {
+        let set = |e: &Entity<InputState>,
+                   v: String,
+                   window: &mut Window,
+                   cx: &mut Context<SettingsView>| {
+            e.update(cx, |i, cx| i.set_value(v, window, cx));
+        };
         set(
             &self.poll,
             s.recognition.poll_interval_secs.to_string(),
@@ -211,7 +213,7 @@ trait NewInput {
     ) -> Entity<InputState>;
 }
 
-impl NewInput for Context<'_, Shell> {
+impl NewInput for Context<'_, SettingsView> {
     fn new_input(
         &mut self,
         window: &mut Window,
@@ -280,7 +282,7 @@ fn cache_label(k: CacheKind) -> &'static str {
     }
 }
 
-impl Shell {
+impl SettingsView {
     /// Change the proxy; it is read at startup, so say so when it changed.
     fn update_proxy(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProxySettings)) {
         let before = self.state.read(cx).settings.proxy.clone();
@@ -346,7 +348,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let sizes = read.await.or_log("the cache sizes");
             let _ = this.update(cx, |this, cx| {
-                this.pages.settings.more.cache_sizes = sizes;
+                this.form.more.cache_sizes = sizes;
                 cx.notify();
             });
         })
@@ -393,7 +395,12 @@ impl Shell {
                                 });
                             }))
                     }));
-                el.child(float("ttl-menu", card, 34.0, Shell::dismiss_select(cx)))
+                el.child(float(
+                    "ttl-menu",
+                    card,
+                    34.0,
+                    SettingsView::dismiss_select(cx),
+                ))
             })
             .into_any_element()
     }
@@ -449,7 +456,7 @@ impl Shell {
                     "history-limit-menu",
                     card,
                     34.0,
-                    Shell::dismiss_select(cx),
+                    SettingsView::dismiss_select(cx),
                 ))
             })
             .into_any_element()
@@ -462,8 +469,8 @@ impl Shell {
     ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
         let offline = self.state.read(cx).connectivity == seiton_sync::Connectivity::Offline;
-        let sizes = self.pages.settings.more.cache_sizes.clone();
-        let f = &self.pages.settings.more;
+        let sizes = self.form.more.cache_sizes.clone();
+        let f = &self.form.more;
         let (host, port, user, pass) = (
             f.proxy_host.clone(),
             f.proxy_port.clone(),

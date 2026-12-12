@@ -100,8 +100,9 @@ pub struct AnimeCardModel {
 /// Interactive parts of a card that the app wires up.
 #[derive(Default)]
 pub struct CardSlots {
-    /// Shown over the cover's top-left corner on hover, in place of the "New" badge.
+    /// An always-visible episode button in the Anime List, a hover pill elsewhere.
     pub play: Option<AnyElement>,
+    pub always_show_play: bool,
     /// The selection checkbox, top-right.
     pub check: Option<AnyElement>,
     /// Buttons on the right of the progress foot (episode -/+), shown on hover.
@@ -227,6 +228,32 @@ pub fn play_pill(theme: &Theme, next: u32) -> Div {
         // Quiet: a table of these must not read as a column of primary buttons.
         .child(icon(Icon::Play).size(px(10.0)).text_color(theme.text_muted))
         .child(format!("Play {next}"))
+}
+
+/// Compact play control over poster art. The tint of its outline marks a recent arrival.
+pub fn episode_button(theme: &Theme, next: u32, fresh: bool) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(layout::SPACE_XS))
+        .px(px(6.0))
+        .py(px(layout::SPACE_2XS))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(if fresh {
+            theme.accent
+        } else {
+            grey(255).opacity(0.26)
+        })
+        .bg(grey(10).opacity(0.76))
+        .text_color(grey(255))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|s| s.bg(grey(10).opacity(0.95)).border_color(grey(255)))
+        .child(icon(Icon::Play).size(px(13.0)).text_color(grey(255)))
+        .child(format!("E{next}"))
 }
 
 /// LIST-12: the now-playing mark over a poster's top-left corner.
@@ -416,7 +443,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                 )))
             })
     });
-    let new_badge = (m.fresh && !m.playing).then(|| {
+    let new_badge = (m.fresh && !m.playing && !slots.always_show_play).then(|| {
         div()
             .absolute()
             .top(px(7.0))
@@ -430,16 +457,18 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
             .group_hover(group.clone(), |s| s.opacity(0.0))
             .child("New")
     });
-    // LIST-12: the Play pill shows on hover wherever the next episode is on disk.
+    // LIST-12: keep Play visible on the Anime List even before hovering.
     let play = slots.play.filter(|_| m.new && !m.playing).map(|p| {
         div()
             .absolute()
             .top(px(6.0))
             .left(px(6.0))
-            .rounded_full()
-            .bg(theme.float_bg())
-            .opacity(0.0)
-            .group_hover(group.clone(), |s| s.opacity(1.0))
+            .when(!slots.always_show_play, |el| {
+                el.rounded_full()
+                    .bg(theme.float_bg())
+                    .opacity(0.0)
+                    .group_hover(group.clone(), |s| s.opacity(1.0))
+            })
             .child(p)
     });
     let check = slots.check.map(|c| {

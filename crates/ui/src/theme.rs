@@ -150,13 +150,13 @@ impl ThemePreset {
         Self::DEFAULT,
         // The neutral dark theme from before #161, exactly.
         Self::new("Graphite", 0x060606, 0x5c57fb),
-        Self::new("Crimson", 0x190304, 0xf90a1f),
-        Self::new("Forest", 0x000e05, 0x14cc61),
-        Self::new("Ember", 0x110802, 0xeeb400),
+        Self::new("Crimson", 0x160409, 0xf42a52),
+        Self::new("Forest", 0x02100b, 0x1dd68a),
+        Self::new("Ember", 0x140a04, 0xf29f24),
         // The light theme from before #161.
         Self::new("Paper", 0xebe5dc, 0x5c57fb),
-        Self::new("Sky", 0xdaebf7, 0x076be3),
-        Self::new("Rose", 0xf8e1e4, 0xd42789),
+        Self::new("Sky", 0xdcecf8, 0x1278eb),
+        Self::new("Rose", 0xf7e3e8, 0xd6368c),
     ];
 
     pub fn theme(self, surface: Surface) -> Theme {

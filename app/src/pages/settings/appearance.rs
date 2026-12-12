@@ -31,58 +31,88 @@ pub struct FontPicker {
 }
 
 impl SettingsView {
-    fn set_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppearanceSettings)) {
+    pub(super) fn set_appearance(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut AppearanceSettings),
+    ) {
         crate::appearance::update(&self.state, cx, f);
     }
 
-    /// The built-in themes as picture tiles, four to a row. One is selected while both
-    /// colours are exactly its own.
+    /// The built-in themes as picture tiles, four to a row. Each tile previews and applies its
+    /// curated colours and paired backdrop; one is selected while both colours match.
     fn theme_tiles(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let tile = |preset: ThemePreset| {
-            let selected =
-                theme.background == preset.background && theme.accent_pick == preset.accent;
-            div()
-                .id(ElementId::from(SharedString::from(format!(
-                    "theme-tile-{}",
-                    preset.name
-                ))))
-                .w(gpui::relative(0.25))
-                .px(px(6.0))
-                .pb(px(12.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .h(px(64.0))
-                        .w_full()
-                        .rounded(px(layout::PANEL_RADIUS))
-                        .overflow_hidden()
-                        .when(selected, |el| el.border_2().border_color(theme.accent))
-                        .when(!selected, |el| {
-                            el.border_1().border_color(theme.border_strong)
+        let tiles: Vec<_> = ThemePreset::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, preset)| {
+                let selected =
+                    theme.background == preset.background && theme.accent_pick == preset.accent;
+                let (style, variant, strength) = super::backdrop::preset_backdrop(preset.name);
+                let shown = preset.theme(theme.surface_style);
+                let mut preview_prefs = AppearanceSettings {
+                    background_style: style,
+                    glow_strength: strength,
+                    ..AppearanceSettings::default()
+                };
+                if let Some(v) = variant {
+                    preview_prefs.backdrop_variant.insert(style, v);
+                }
+                let glow = self.backdrop.presets[i].preview(
+                    &shown,
+                    &preview_prefs,
+                    style,
+                    move |view: &mut Self| &mut view.backdrop.presets[i],
+                    cx,
+                );
+                div()
+                    .id(ElementId::from(SharedString::from(format!(
+                        "theme-tile-{}",
+                        preset.name
+                    ))))
+                    .w(gpui::relative(0.25))
+                    .px(px(6.0))
+                    .pb(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .h(px(64.0))
+                            .w_full()
+                            .rounded(px(layout::PANEL_RADIUS))
+                            .overflow_hidden()
+                            .when(selected, |el| el.border_2().border_color(theme.accent))
+                            .when(!selected, |el| {
+                                el.border_1().border_color(theme.border_strong)
+                            })
+                            .child(mini_window(&shown, glow)),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(if selected {
+                                theme.text
+                            } else {
+                                theme.text_muted
+                            })
+                            .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                            .child(preset.name),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_appearance(cx, |a| {
+                            PickTarget::Background.set_rgb(a, preset.background);
+                            PickTarget::Accent.set_rgb(a, preset.accent);
+                            a.background_style = style;
+                            a.glow_strength = strength;
+                            if let Some(v) = variant {
+                                a.backdrop_variant.insert(style, v);
+                            }
                         })
-                        .child(mini_window(&preset.theme(theme.surface_style))),
-                )
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(if selected {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
-                        .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                        .child(preset.name),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_appearance(cx, |a| {
-                        PickTarget::Background.set_rgb(a, preset.background);
-                        PickTarget::Accent.set_rgb(a, preset.accent);
-                    })
-                }))
-        };
+                    }))
+            })
+            .collect();
         div()
             .flex()
             .flex_row()
@@ -93,7 +123,7 @@ impl SettingsView {
             .border_b_1()
             .border_color(hairline(0.06))
             .mb(px(-1.0))
-            .children(ThemePreset::ALL.into_iter().map(tile))
+            .children(tiles)
     }
 
     /// A segmented control bound to one appearance field (two or three choices).
@@ -274,20 +304,7 @@ impl SettingsView {
             cx,
         );
         // UI-27
-        let backdrop = self.appearance_select(
-            theme,
-            "background-style",
-            &[
-                (BackgroundStyle::None, "None"),
-                (BackgroundStyle::LightLeak, "Light leak"),
-                (BackgroundStyle::Aurora, "Aurora"),
-                (BackgroundStyle::Lamp, "Lamp"),
-                (BackgroundStyle::DotGrid, "Dot grid"),
-            ],
-            a.background_style,
-            |a, v| a.background_style = v,
-            cx,
-        );
+        let backdrop = self.backdrop_tiles(theme, &a, cx);
         let strength = self.appearance_segmented(
             theme,
             "glow-strength",
@@ -368,7 +385,7 @@ impl SettingsView {
         let colours = Section::new("Colours")
             .keywords(
                 "theme dark light mode tint background colour color picker custom saturation \
-                 vivid grey hue brightness hex glow light leak aurora lamp dot grid background style strength midnight graphite crimson forest ember paper sky rose",
+                 vivid grey hue brightness hex surface frosted opaque midnight graphite crimson forest ember paper sky rose",
             )
             .row_el(
                 "Theme presets midnight graphite crimson forest ember paper sky rose",
@@ -381,31 +398,30 @@ impl SettingsView {
                  and panels follow it.",
                 background,
             )
-            .row(
-                theme,
-                "Accent",
-                "",
-                accent,
+            .row(theme, "Accent", "", accent)
+            .row(theme, "Surfaces", "", surface);
+        let mut backdrop_section = Section::new("Backdrop")
+            .keywords(
+                "glow light leak aurora lamp dot grid stars silk polar glass afterglow \
+                 iris noctilucent density width fold depth backdrop background style variant strength",
             )
-            .row(
-                theme,
-                "Surfaces",
-                "",
-                surface,
-            )
-            .row(
-                theme,
-                "Backdrop",
-                "Light in the accent behind the top of every page.",
+            .row_el(
+                "Backdrop none light leak aurora lamp dot grid stars",
                 backdrop,
-            )
-            .sub(
-                theme,
-                "Strength",
-                "",
-                strength,
-                a.background_style != BackgroundStyle::None,
             );
+        if let Some(variant_row) = self.backdrop_variant_row(theme, &a, cx) {
+            backdrop_section = backdrop_section.row_el(
+                "Style variation silk polar glass afterglow iris noctilucent",
+                variant_row,
+            );
+        }
+        if a.background_style != BackgroundStyle::None {
+            let adj = super::backdrop::adjustment(a.background_style);
+            backdrop_section = backdrop_section.row_el(
+                format!("Strength soft bright {adj}"),
+                self.backdrop_tuning_row(theme, &a, strength, cx),
+            );
+        }
         let text = Section::new("Text").keywords("font size").row(
             theme,
             "Font",
@@ -433,12 +449,13 @@ impl SettingsView {
                 "For episodes without a still. mpv saves one frame per file; needs mpv.",
                 thumbs,
             );
-        vec![colours, text, motion, episodes]
+        vec![colours, backdrop_section, text, motion, episodes]
     }
 }
 
-/// A tiny picture of the app window in `shown`'s colours, for the theme tiles.
-fn mini_window(shown: &Theme) -> Div {
+/// A tiny picture of the app window in `shown`'s colours and paired backdrop, for the theme
+/// tiles.
+fn mini_window(shown: &Theme, glow: Option<AnyElement>) -> Div {
     let bar = |w: f32, c: gpui::Hsla| div().h(px(4.0)).w(gpui::relative(w)).rounded(px(2.0)).bg(c);
     div()
         .size_full()
@@ -447,16 +464,24 @@ fn mini_window(shown: &Theme) -> Div {
         .child(div().w(px(18.0)).h_full().bg(shown.surface))
         .child(
             div()
+                .relative()
                 .flex_1()
                 .h_full()
+                .overflow_hidden()
                 .bg(shown.bg)
-                .p(px(8.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(bar(0.5, shown.text))
-                .child(bar(0.8, shown.surface_raised))
-                .child(bar(0.3, shown.accent_strong))
-                .child(bar(0.65, shown.surface_raised)),
+                .children(glow)
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .p(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(bar(0.5, shown.text))
+                        .child(bar(0.8, shown.surface_raised))
+                        .child(bar(0.3, shown.accent_strong))
+                        .child(bar(0.65, shown.surface_raised)),
+                ),
         )
 }

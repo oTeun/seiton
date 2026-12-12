@@ -6,6 +6,7 @@ use crate::error::{Result, StoreError};
 use seiton_core::query::{AnimeQuery, GroupBy};
 use seiton_core::{AiringStatus, MediaFormat, SeasonName, TitleLanguage};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -364,7 +365,7 @@ pub enum SurfaceStyle {
 }
 
 /// Accent light behind the top of every page (UI-27).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundStyle {
     #[default]
@@ -373,6 +374,7 @@ pub enum BackgroundStyle {
     Aurora,
     Lamp,
     DotGrid,
+    Stars,
 }
 
 /// How strongly the [`BackgroundStyle`] shows (UI-27).
@@ -414,6 +416,14 @@ pub struct AppearanceSettings {
     pub surface: SurfaceStyle,
     pub background_style: BackgroundStyle,
     pub glow_strength: GlowStrength,
+    /// Independent slider positions. An absent key means the original midpoint.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub backdrop_tuning: BTreeMap<BackgroundStyle, u8>,
+    /// Selected style variation per backdrop (e.g. Aurora's Silk..Noctilucent). Stored per
+    /// [`BackgroundStyle`] so variations can be added to other backdrop styles later without
+    /// changing the schema.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub backdrop_variant: BTreeMap<BackgroundStyle, u8>,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
     /// UI base size in px (rem), 12-20; 16 is the design size (UI-18).
@@ -448,6 +458,8 @@ impl Default for AppearanceSettings {
             surface: SurfaceStyle::Frosted,
             background_style: BackgroundStyle::LightLeak,
             glow_strength: GlowStrength::Soft,
+            backdrop_tuning: BTreeMap::new(),
+            backdrop_variant: BTreeMap::new(),
             font_family: String::new(),
             font_size: 16,
             reduced_motion: ReducedMotion::System,
@@ -534,6 +546,19 @@ pub struct Hsb {
 impl Eq for Hsb {}
 
 impl AppearanceSettings {
+    pub fn tuning(&self, style: BackgroundStyle) -> u8 {
+        self.backdrop_tuning
+            .get(&style)
+            .copied()
+            .unwrap_or(50)
+            .min(100)
+    }
+
+    /// Selected variation index for `style` (defaults to 0).
+    pub fn variant(&self, style: BackgroundStyle) -> u8 {
+        self.backdrop_variant.get(&style).copied().unwrap_or(0)
+    }
+
     pub const MIN_FONT_SIZE: u8 = 12;
     pub const MAX_FONT_SIZE: u8 = 20;
 
@@ -872,6 +897,23 @@ mod appearance_tests {
         assert_eq!(s.appearance, AppearanceSettings::default());
         assert_eq!(s.appearance.background_color, "#040a1c");
         assert!(s.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn backdrop_tuning_is_independent_and_backwards_compatible() {
+        let mut a: AppearanceSettings =
+            serde_json::from_str(r#"{"background_style":"lamp"}"#).unwrap();
+        assert_eq!(a.tuning(a.background_style), 50);
+        a.backdrop_tuning.insert(BackgroundStyle::Stars, 78);
+        a.backdrop_tuning.insert(BackgroundStyle::Lamp, 255);
+        a.background_style = BackgroundStyle::Aurora;
+        a.backdrop_variant.insert(BackgroundStyle::Aurora, 3);
+        let saved: AppearanceSettings =
+            serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(saved.tuning(BackgroundStyle::Stars), 78);
+        assert_eq!(saved.tuning(BackgroundStyle::Lamp), 100);
+        assert_eq!(saved.tuning(saved.background_style), 50);
+        assert_eq!(saved.variant(BackgroundStyle::Aurora), 3);
     }
 
     #[test]

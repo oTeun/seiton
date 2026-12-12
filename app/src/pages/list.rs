@@ -5,7 +5,7 @@
 use seiton_ui::typography::ui_size;
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use seiton_sync::Connectivity;
@@ -93,7 +93,6 @@ impl CollectionPage {
     pub(crate) fn list_header(
         &mut self,
         theme: &Theme,
-        controls: Div,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -119,7 +118,12 @@ impl CollectionPage {
         })
         .summary(plural(n, "entry", "entries"))
         .action(sync)
-        .action(controls)
+        .action(
+            div()
+                .rounded(px(layout::CONTROL_RADIUS))
+                .bg(theme.bg.opacity(0.78))
+                .child(self.page_filter_field(theme, 220.0, cx)),
+        )
         .bottom(layout::SPACE_MD);
         if self.sidebar_shows_statuses(window, cx) {
             return header.eyebrow("Anime list").into_any_element();

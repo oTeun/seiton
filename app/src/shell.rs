@@ -582,9 +582,13 @@ impl Render for Shell {
             self.on_page_changed(page, window, cx);
         }
 
+        let glow = self.glow.layer(&theme, &self.state, window, cx);
+        let sidebar_bleed = self.glow.sidebar_layer();
+
         // Tab order (#14): titlebar, then sidebar, then the page; menus and dialogs keep
         // Tab inside themselves.
         let sidebar = div()
+            .relative()
             .tab_index(1)
             .tab_stop(false)
             .tab_group()
@@ -593,6 +597,7 @@ impl Render for Shell {
             .overflow_hidden()
             .w(px(sidebar_w))
             .pt(px(layout::TITLEBAR_HEIGHT))
+            .when(sidebar_w > 0.0, |el| el.children(sidebar_bleed))
             // Not drawn while fully collapsed, so Tab skips its hidden rows (#14).
             .when(sidebar_w > 0.0, |el| {
                 el.child(
@@ -610,7 +615,6 @@ impl Render for Shell {
         let handle = (!self.sidebar_rail && sidebar_w > 0.0)
             .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
 
-        let glow = self.glow.layer(&theme, &self.state, window, cx);
         // The content card is inset from the window edge and floats over glass; frosted, the
         // glass shows through it too (#137). The glow lies under the page (UI-27).
         let card = div()

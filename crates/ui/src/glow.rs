@@ -172,6 +172,329 @@ pub fn paint(shape: GlowShape, style: &GlowStyle, width: u32) -> Vec<u8> {
     out
 }
 
+/// Representative colours sampled from a rendered top glow texture, used to drive the
+/// lower-canvas bounce wash, mode echo, and sidebar bleed without duplicating palettes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmbientPalette {
+    /// Brightest signature hue of the backdrop (sRGB 0..1).
+    pub primary: [f32; 3],
+    /// Contrasting secondary hue of the backdrop (sRGB 0..1).
+    pub secondary: [f32; 3],
+    /// Deeper shadow/atmosphere tone (sRGB 0..1).
+    pub deep: [f32; 3],
+    /// Colour near the left edge of the content card, for the sidebar bleed (sRGB 0..1).
+    pub side: [f32; 3],
+}
+
+/// Derive an [`AmbientPalette`] directly from a rendered top glow texture (`paint` output),
+/// so every current and future backdrop or variation automatically gets matching full-window
+/// atmosphere with zero hardcoded colour tables.
+pub fn sample_ambient(rgba: &[u8], width: u32, height: u32, style: &GlowStyle) -> AmbientPalette {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return AmbientPalette {
+            primary: style.hot,
+            secondary: style.deep,
+            deep: style.deep,
+            side: style.hot,
+        };
+    }
+
+    let mut peak = 0.0_f32;
+    let mut sum_all = [0.0_f32; 3];
+    let mut w_all = 0.0_f32;
+    let mut sum_left = [0.0_f32; 3];
+    let mut w_left = 0.0_f32;
+
+    let step = (w / 96).max(1);
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let i = (y * w + x) * 4;
+            let a = f32::from(rgba[i + 3]) / 255.0;
+            if a <= 0.01 {
+                continue;
+            }
+            peak = peak.max(a);
+            let rgb = [0, 1, 2].map(|c| f32::from(rgba[i + c]) / 255.0);
+            for c in 0..3 {
+                sum_all[c] += rgb[c] * a;
+            }
+            w_all += a;
+            if x < w / 3 {
+                for c in 0..3 {
+                    sum_left[c] += rgb[c] * a;
+                }
+                w_left += a;
+            }
+        }
+    }
+
+    if w_all <= 1e-4 {
+        return AmbientPalette {
+            primary: style.hot,
+            secondary: style.deep,
+            deep: style.deep,
+            side: style.hot,
+        };
+    }
+    let avg_all = sum_all.map(|v| v / w_all);
+
+    let mut sum_pri = [0.0_f32; 3];
+    let mut w_pri = 0.0_f32;
+    let mut sum_deep = [0.0_f32; 3];
+    let mut w_deep = 0.0_f32;
+    let hi_cut = peak * 0.52;
+    let lo_cut = peak * 0.14;
+
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let i = (y * w + x) * 4;
+            let a = f32::from(rgba[i + 3]) / 255.0;
+            if a <= lo_cut {
+                continue;
+            }
+            let rgb = [0, 1, 2].map(|c| f32::from(rgba[i + c]) / 255.0);
+            if a >= hi_cut {
+                let wt = a * a;
+                for c in 0..3 {
+                    sum_pri[c] += rgb[c] * wt;
+                }
+                w_pri += wt;
+            } else {
+                for c in 0..3 {
+                    sum_deep[c] += rgb[c] * a;
+                }
+                w_deep += a;
+            }
+        }
+    }
+
+    let primary = if w_pri > 1e-4 {
+        sum_pri.map(|v| v / w_pri)
+    } else {
+        avg_all
+    };
+    let deep = if w_deep > 1e-4 {
+        sum_deep.map(|v| v / w_deep)
+    } else {
+        style.deep
+    };
+
+    // Secondary: weighted toward pixels that contrast most with `primary`.
+    let mut sum_sec = [0.0_f32; 3];
+    let mut w_sec = 0.0_f32;
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let i = (y * w + x) * 4;
+            let a = f32::from(rgba[i + 3]) / 255.0;
+            if a <= lo_cut {
+                continue;
+            }
+            let rgb = [0, 1, 2].map(|c| f32::from(rgba[i + c]) / 255.0);
+            let dist = ((rgb[0] - primary[0]).powi(2)
+                + (rgb[1] - primary[1]).powi(2)
+                + (rgb[2] - primary[2]).powi(2))
+            .sqrt();
+            let wt = a * dist * dist;
+            for c in 0..3 {
+                sum_sec[c] += rgb[c] * wt;
+            }
+            w_sec += wt;
+        }
+    }
+    let secondary = if w_sec > 1e-3 {
+        sum_sec.map(|v| v / w_sec)
+    } else {
+        deep
+    };
+
+    // Blend left-edge colour with overall primary so corner-right beams still tint the sidebar.
+    let side = if w_left > w_all * 0.08 {
+        let left = sum_left.map(|v| v / w_left);
+        [0, 1, 2].map(|c| left[c] * 0.65 + primary[c] * 0.35)
+    } else {
+        [0, 1, 2].map(|c| avg_all[c] * 0.55 + primary[c] * 0.45)
+    };
+
+    AmbientPalette {
+        primary,
+        secondary,
+        deep,
+        side,
+    }
+}
+
+/// Full-card lower ambient bounce wash and mode-specific echo (straight-alpha RGBA, `width` x
+/// `height`). Fades to zero across the upper third so it complements the top glow without
+/// muddying it.
+pub fn paint_ambient(
+    shape: GlowShape,
+    style: &GlowStyle,
+    palette: &AmbientPalette,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; w * h * 4];
+    let pri = palette.primary.map(to_linear);
+    let sec = palette.secondary.map(to_linear);
+    let deep = palette.deep.map(to_linear);
+    let scale = style.strength * if style.dark { 1.0 } else { 0.72 };
+    let mut seed = 0x517c_c1b7_u32;
+
+    for y in 0..h {
+        let fy = (y as f32 + 0.5) / h as f32;
+        // Stay completely clear of the top edge so the primary top glow stays crisp.
+        let lower_fade = smoothstep(0.28, 0.72, fy);
+        if lower_fade <= 0.0 {
+            continue;
+        }
+        for x in 0..w {
+            let fx = (x as f32 + 0.5) / w as f32;
+
+            // Opposite-corner bounce wash (bottom-left secondary + bottom-right primary).
+            let bl = blob(fx, fy, 0.14, 0.96, 0.42, 0.36);
+            let br = blob(fx, fy, 0.92, 0.92, 0.38, 0.32);
+
+            let mut w_pri = br * 0.13;
+            let mut w_sec = bl * 0.19;
+            let mut w_deep = (bl + br) * 0.06;
+
+            // Mode-specific lower echo.
+            match shape {
+                GlowShape::Stars => {
+                    let neb = blob(fx, fy, 0.58, 0.96, 0.55, 0.24);
+                    w_deep += neb * 0.14;
+                    w_sec += neb * 0.06;
+                }
+                GlowShape::Aurora => {
+                    let refl_l = blob(fx, fy, 0.38, 0.98, 0.46, 0.16);
+                    let refl_r = blob(fx, fy, 0.76, 0.96, 0.44, 0.18);
+                    w_pri += refl_l * 0.16;
+                    w_sec += refl_r * 0.15;
+                    w_deep += smoothstep(0.68, 1.0, fy) * 0.10;
+                }
+                GlowShape::Eclipse => {
+                    let arc = blob(fx, fy, 0.70, 0.98, 0.44, 0.20);
+                    w_pri += arc * 0.15;
+                    w_sec += arc * 0.08;
+                }
+                GlowShape::Leak | GlowShape::Lamp | GlowShape::DotGrid => {}
+            }
+
+            let total = (w_pri + w_sec + w_deep) * lower_fade;
+            if total <= 1e-4 {
+                continue;
+            }
+            let inv = 1.0 / (w_pri + w_sec + w_deep).max(1e-6);
+            let rgb = [0, 1, 2]
+                .map(|c| to_srgb((pri[c] * w_pri + sec[c] * w_sec + deep[c] * w_deep) * inv));
+            let a = (1.0 - (-total * 1.1).exp()) * scale;
+            let i = (y * w + x) * 4;
+            for (c, byte) in rgb.into_iter().enumerate() {
+                out[i + c] = dither(byte, &mut seed);
+            }
+            out[i + 3] = dither(a, &mut seed);
+        }
+    }
+
+    // Sparse faint lower-canvas motes for Stars and Eclipse.
+    if matches!(shape, GlowShape::Stars | GlowShape::Eclipse) {
+        let count = if shape == GlowShape::Stars { 32 } else { 18 };
+        let mut s = if shape == GlowShape::Stars {
+            0x243f_6a88_u32
+        } else {
+            0x85a3_08d3_u32
+        };
+        let mut next = || {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (s >> 8) as f32 / ((1u32 << 24) as f32)
+        };
+        let mote_rgb = if shape == GlowShape::Stars {
+            style.glint
+        } else {
+            palette.primary
+        };
+        for _ in 0..count {
+            let cx = (0.04 + 0.92 * next()) * w as f32;
+            let cy = (0.44 + 0.52 * next()) * h as f32;
+            let rad = 0.75 + 0.75 * next();
+            let alpha = (0.18 + 0.34 * next()) * scale;
+            let x0 = (cx - rad * 2.5).floor().max(0.0) as usize;
+            let x1 = (cx + rad * 2.5).ceil().min((w - 1) as f32) as usize;
+            let y0 = (cy - rad * 2.5).floor().max(0.0) as usize;
+            let y1 = (cy + rad * 2.5).ceil().min((h - 1) as f32) as usize;
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let dist = ((x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy)) / rad;
+                    let a = alpha * (-dist * dist * 1.4).exp();
+                    if a <= 1.0 / 255.0 {
+                        continue;
+                    }
+                    let i = (y * w + x) * 4;
+                    let dst_a = f32::from(out[i + 3]) / 255.0;
+                    let out_a = (dst_a + a * (1.0 - dst_a)).clamp(0.0, 1.0);
+                    if out_a > 1e-4 {
+                        for (c, &src_c) in mote_rgb.iter().enumerate() {
+                            let dst_c = f32::from(out[i + c]) / 255.0;
+                            let blended = (src_c * a + dst_c * dst_a * (1.0 - a)) / out_a;
+                            out[i + c] = (blended.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        }
+                        out[i + 3] = (out_a * 255.0).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Subtle bleed layer painted behind the left sidebar so the backdrop does not stop at a hard
+/// vertical line against the content card.
+pub fn paint_sidebar_bleed(
+    style: &GlowStyle,
+    palette: &AmbientPalette,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; w * h * 4];
+    let side = palette.side.map(to_linear);
+    let sec = palette.secondary.map(to_linear);
+    let deep = palette.deep.map(to_linear);
+    let scale = style.strength * if style.dark { 1.0 } else { 0.65 };
+    let mut seed = 0x7f4a_7c15_u32;
+
+    for y in 0..h {
+        let fy = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let fx = (x as f32 + 0.5) / w as f32;
+            // Bleed in from the right border (adjacent to the content card) near the top, plus
+            // a whisper of secondary light near the bottom-right.
+            let top = blob(fx, fy, 1.04, 0.12, 0.95, 0.30);
+            let low = blob(fx, fy, 1.04, 0.90, 0.85, 0.26);
+            let w_side = top * 0.22;
+            let w_deep = top * 0.08;
+            let w_sec = low * 0.10;
+            let total = w_side + w_deep + w_sec;
+            if total <= 1e-4 {
+                continue;
+            }
+            let inv = 1.0 / total;
+            let rgb = [0, 1, 2]
+                .map(|c| to_srgb((side[c] * w_side + deep[c] * w_deep + sec[c] * w_sec) * inv));
+            let a = (1.0 - (-total * 1.1).exp()) * scale;
+            let i = (y * w + x) * 4;
+            for (c, byte) in rgb.into_iter().enumerate() {
+                out[i + c] = dither(byte, &mut seed);
+            }
+            out[i + 3] = dither(a, &mut seed);
+        }
+    }
+    out
+}
+
 /// Dot size and opacity follow the wave. Density changes the spacing, never the phase.
 pub fn grid_dot(style: &GlowStyle, fx: f32, fy: f32) -> Option<(f32, [f32; 3], f32)> {
     let light = grid_light(fx, fy);
@@ -495,6 +818,39 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn ambient_and_sidebar_bleed_are_derived_from_the_top_glow() {
+        let (w, h) = (180, (180.0 * ASPECT).round() as u32);
+        for shape in SHAPES {
+            let s = style();
+            let top = paint(shape, &s, w);
+            let pal = sample_ambient(&top, w, h, &s);
+            let ambient = paint_ambient(shape, &s, &pal, 96, 72);
+            assert_eq!(ambient.len(), 96 * 72 * 4);
+            // Top edge of the lower ambient wash stays clear so it never muddies the top glow.
+            for x in 0..96 {
+                assert_eq!(alpha(&ambient, 96, x, 0), 0, "{shape:?} top row at {x}");
+            }
+            // Lower half has visible bounce/echo.
+            let max_lower = ambient[(96 * 36 * 4)..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3])
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_lower > 10,
+                "{shape:?} lower ambient too faint: {max_lower}"
+            );
+
+            let bleed = paint_sidebar_bleed(&s, &pal, 48, 96);
+            assert_eq!(bleed.len(), 48 * 96 * 4);
+            // Right edge (adjacent to the content card) is brighter than the far left edge.
+            assert!(alpha(&bleed, 48, 47, 12) > alpha(&bleed, 48, 0, 12));
         }
     }
 }

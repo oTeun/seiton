@@ -61,6 +61,7 @@ impl Key {
         theme: &Theme,
         prefs: &AppearanceSettings,
         mode: BackgroundStyle,
+        variant: Option<u8>,
         width: u32,
     ) -> Option<Self> {
         let shape = shape_of(mode)?;
@@ -70,6 +71,7 @@ impl Key {
         };
         let mut style = GlowStyle::of(theme, strength);
         style.tuning = prefs.tuning(mode);
+        style.variant = variant.unwrap_or_else(|| prefs.variant(mode));
         Some(Self {
             shape,
             style,
@@ -90,7 +92,7 @@ impl GlowCache {
     ) -> Option<AnyElement> {
         let prefs = &state.read(cx).settings.appearance;
         let width = texture_size(f32::from(window.viewport_size().width) * window.scale_factor()).0;
-        let Some(key) = Key::new(theme, prefs, prefs.background_style, width) else {
+        let Some(key) = Key::new(theme, prefs, prefs.background_style, None, width) else {
             self.clear(cx);
             self.pending = None;
             return None;
@@ -107,7 +109,21 @@ impl GlowCache {
         slot: impl FnOnce(&mut T) -> &mut GlowCache + 'static,
         cx: &mut Context<T>,
     ) -> Option<AnyElement> {
-        let key = Key::new(theme, prefs, mode, PREVIEW_WIDTH)?;
+        let key = Key::new(theme, prefs, mode, None, PREVIEW_WIDTH)?;
+        Some(self.draw(key, slot, cx))
+    }
+
+    /// Render a preview tile for a specific style variation of `mode`.
+    pub fn preview_variant<T: 'static>(
+        &mut self,
+        theme: &Theme,
+        prefs: &AppearanceSettings,
+        mode: BackgroundStyle,
+        variant: u8,
+        slot: impl FnOnce(&mut T) -> &mut GlowCache + 'static,
+        cx: &mut Context<T>,
+    ) -> Option<AnyElement> {
+        let key = Key::new(theme, prefs, mode, Some(variant), PREVIEW_WIDTH)?;
         Some(self.draw(key, slot, cx))
     }
 

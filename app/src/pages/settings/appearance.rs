@@ -359,7 +359,7 @@ impl SettingsView {
         let colours = Section::new("Colours")
             .keywords(
                 "theme dark light mode tint background colour color picker custom saturation \
-                 vivid grey hue brightness hex glow light leak aurora lamp dot grid stars eclipse density width fold depth flare position backdrop background style strength midnight graphite crimson forest ember paper sky rose",
+                 vivid grey hue brightness hex surface frosted opaque midnight graphite crimson forest ember paper sky rose",
             )
             .row_el(
                 "Theme presets midnight graphite crimson forest ember paper sky rose",
@@ -372,37 +372,31 @@ impl SettingsView {
                  and panels follow it.",
                 background,
             )
-            .row(
-                theme,
-                "Accent",
-                "",
-                accent,
+            .row(theme, "Accent", "", accent)
+            .row(theme, "Surfaces", "", surface);
+        let mut backdrop_section = Section::new("Backdrop")
+            .keywords(
+                "glow light leak aurora lamp dot grid stars eclipse silk polar glass afterglow \
+                 iris noctilucent opal prominence blue hour totality thin film density width fold \
+                 depth flare position backdrop background style variant strength",
             )
-            .row(
-                theme,
-                "Surfaces",
-                "",
-                surface,
-            )
-            .stacked(theme, "Backdrop", "", backdrop)
-            .sub(
-                theme,
-                "Strength",
-                "",
-                strength,
-                a.background_style != BackgroundStyle::None,
+            .row_el(
+                "Backdrop none light leak aurora lamp dot grid stars eclipse",
+                backdrop,
             );
-        let colours = if a.background_style == BackgroundStyle::None {
-            colours
-        } else {
-            colours.sub(
-                theme,
-                super::backdrop::adjustment(a.background_style),
-                "",
-                self.backdrop_slider(theme, &a, cx),
-                true,
-            )
-        };
+        if let Some(variant_row) = self.backdrop_variant_row(theme, &a, cx) {
+            backdrop_section = backdrop_section.row_el(
+                "Style variation silk polar glass afterglow iris noctilucent opal prominence blue hour totality thin film",
+                variant_row,
+            );
+        }
+        if a.background_style != BackgroundStyle::None {
+            let adj = super::backdrop::adjustment(a.background_style);
+            backdrop_section = backdrop_section.row_el(
+                format!("Strength soft bright {adj}"),
+                self.backdrop_tuning_row(theme, &a, strength, cx),
+            );
+        }
         let text = Section::new("Text").keywords("font size").row(
             theme,
             "Font",
@@ -430,7 +424,7 @@ impl SettingsView {
                 "For episodes without a still. mpv saves one frame per file; needs mpv.",
                 thumbs,
             );
-        vec![colours, text, motion, episodes]
+        vec![colours, backdrop_section, text, motion, episodes]
     }
 }
 

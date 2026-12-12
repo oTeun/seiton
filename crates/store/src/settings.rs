@@ -420,6 +420,11 @@ pub struct AppearanceSettings {
     /// Independent slider positions. An absent key means the original midpoint.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub backdrop_tuning: BTreeMap<BackgroundStyle, u8>,
+    /// Selected style variation per backdrop (e.g. Aurora's Silk..Noctilucent or Eclipse's
+    /// Opal..Thin film). Stored per [`BackgroundStyle`] so variations can be added to other
+    /// backdrop styles later without changing the schema.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub backdrop_variant: BTreeMap<BackgroundStyle, u8>,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
     pub font_family: String,
     /// UI base size in px (rem), 12-20; 16 is the design size (UI-18).
@@ -455,6 +460,7 @@ impl Default for AppearanceSettings {
             background_style: BackgroundStyle::LightLeak,
             glow_strength: GlowStrength::Soft,
             backdrop_tuning: BTreeMap::new(),
+            backdrop_variant: BTreeMap::new(),
             font_family: String::new(),
             font_size: 16,
             reduced_motion: ReducedMotion::System,
@@ -547,6 +553,11 @@ impl AppearanceSettings {
             .copied()
             .unwrap_or(50)
             .min(100)
+    }
+
+    /// Selected variation index for `style` (defaults to 0).
+    pub fn variant(&self, style: BackgroundStyle) -> u8 {
+        self.backdrop_variant.get(&style).copied().unwrap_or(0)
     }
 
     pub const MIN_FONT_SIZE: u8 = 12;

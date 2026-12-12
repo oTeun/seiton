@@ -8,6 +8,9 @@
 //! composition when the card is larger or smaller (#181).
 
 mod stars;
+mod studies;
+
+pub use studies::{AURORA_VARIANTS, ECLIPSE_VARIANTS};
 
 use crate::theme::{Theme, hsla_to_rgb24, max_chroma, oklch, rgb_to_oklch};
 
@@ -26,6 +29,18 @@ pub enum GlowShape {
     Stars,
     /// A backlit disc with a crescent of light.
     Eclipse,
+}
+
+impl GlowShape {
+    /// Named variations for this shape; empty for single-style shapes (variations can be
+    /// added to any shape later without changing the settings schema).
+    pub fn variants(self) -> &'static [&'static str] {
+        match self {
+            Self::Aurora => &AURORA_VARIANTS,
+            Self::Eclipse => &ECLIPSE_VARIANTS,
+            Self::Leak | Self::Lamp | Self::DotGrid | Self::Stars => &[],
+        }
+    }
 }
 
 /// Height of the glow over its width: the whole card's width, and about this much of it
@@ -57,8 +72,12 @@ pub struct GlowStyle {
     pub strength: f32,
     /// The selected shape's adjustment, from 0 to 100.
     pub tuning: u8,
+    /// Selected variation index for shapes with multiple styles (0 for single-style shapes).
+    pub variant: u8,
     /// High-contrast pinpoint accents, darker on light backgrounds.
     pub glint: [f32; 3],
+    /// Whether the page behind the glow is dark.
+    pub dark: bool,
 }
 
 impl GlowStyle {
@@ -88,7 +107,9 @@ impl GlowStyle {
             hot,
             deep,
             tuning: 50,
+            variant: 0,
             glint: tone(if dark { 0.94 } else { 0.40 }, 4.0),
+            dark,
             // On a light page Soft must still show: the curve lifts the lower strengths.
             strength: if dark { strength } else { strength.sqrt() },
         }
@@ -114,20 +135,32 @@ pub fn paint(shape: GlowShape, style: &GlowStyle, width: u32) -> Vec<u8> {
         let fy = (y as f32 + 0.5) / w as f32;
         for x in 0..w {
             let fx = (x as f32 + 0.5) / w as f32;
-            let (a, t) = match shape {
-                GlowShape::Leak => leak(fx, fy, amount),
-                GlowShape::Aurora => aurora(fx, fy, amount),
-                GlowShape::Lamp => lamp(fx, fy, amount),
-                GlowShape::DotGrid => {
-                    let light = grid_light(fx, fy);
-                    (light * 0.32, light * 0.5)
+            let (a, rgb) = match shape {
+                GlowShape::Aurora => {
+                    let (a, rgb) = studies::aurora(style.variant, fx, fy, amount);
+                    (a, adapt_study(rgb, style.dark))
                 }
-                GlowShape::Stars => stars::haze(fx, fy),
-                GlowShape::Eclipse => eclipse(fx, fy, amount),
+                GlowShape::Eclipse => {
+                    let (a, rgb) = studies::eclipse(style.variant, fx, fy, amount);
+                    (a, adapt_study(rgb, style.dark))
+                }
+                _ => {
+                    let (a, t) = match shape {
+                        GlowShape::Leak => leak(fx, fy, amount),
+                        GlowShape::Lamp => lamp(fx, fy, amount),
+                        GlowShape::DotGrid => {
+                            let light = grid_light(fx, fy);
+                            (light * 0.32, light * 0.5)
+                        }
+                        GlowShape::Stars => stars::haze(fx, fy),
+                        GlowShape::Aurora | GlowShape::Eclipse => unreachable!(),
+                    };
+                    (a, mix(&deep, &hot, t))
+                }
             };
             let a = cover(shape, a, fx, fy) * style.strength;
             let i = (y * w + x) * 4;
-            for (c, byte) in mix(&deep, &hot, t).into_iter().enumerate() {
+            for (c, byte) in rgb.into_iter().enumerate() {
                 out[i + c] = dither(byte, &mut seed);
             }
             out[i + 3] = dither(a, &mut seed);
@@ -170,6 +203,16 @@ fn cover(shape: GlowShape, a: f32, fx: f32, fy: f32) -> f32 {
     1.0 - (-a * 1.1).exp()
 }
 
+/// On a light page, bright highlights would disappear against paper; tone them down into a
+/// deeper pigment while preserving the hue.
+fn adapt_study(rgb: [f32; 3], dark: bool) -> [f32; 3] {
+    if dark {
+        rgb
+    } else {
+        rgb.map(|c| (c * 0.68).min(0.64))
+    }
+}
+
 /// The deep tone moved `t` of the way to the hot one, in linear light, as sRGB 0..1.
 fn mix(deep: &[f32; 3], hot: &[f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
@@ -199,21 +242,6 @@ fn blob(fx: f32, fy: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
     (-(((fx - cx) / rx).powi(2) + ((fy - cy) / ry).powi(2))).exp()
 }
 
-/// Two broad folds in a diffuse wash. Keep the edges soft even at maximum depth.
-fn aurora(x: f32, y: f32, amount: f32) -> (f32, f32) {
-    let u = x + 0.28 * y;
-    let fold = 0.043 * (u * 8.6 + 0.1).sin() + 0.022 * (13.1 * u + 2.7).cos();
-    let d = y - 0.076 - (0.35 + amount) * fold;
-    let r = d - 0.026 - 0.055 * (u * 7.0 - 1.6).sin();
-    let wash = blob(x, y, 0.72, 0.0, 0.50, 0.23);
-    let near = blob(u, d, 0.66, 0.0, 0.32, 0.045);
-    let far = blob(u, r, 0.86, 0.0, 0.28, 0.054);
-    (
-        0.36 * wash + 0.43 * near + 0.28 * far,
-        0.09 * wash + 0.65 * near,
-    )
-}
-
 /// A line along the top edge, brightest in the middle, and a widening cone under it.
 fn lamp(fx: f32, fy: f32, amount: f32) -> (f32, f32) {
     let dx = (fx - 0.5) / (0.5 + amount);
@@ -227,22 +255,6 @@ fn grid_light(x: f32, y: f32) -> f32 {
     let crest = (-(d / 0.042).powi(2)).exp();
     let echo = (-((d - 0.11) / 0.064).powi(2)).exp();
     (0.32 + 0.58 * crest + 0.24 * echo) * blob(x, y, 0.84, 0.0, 0.49, 0.30)
-}
-
-/// A luminous rim just inside the shadow, with a much wider corona outside.
-/// Rotate the brightest point around the arc instead of moving it over the text.
-fn eclipse(x: f32, y: f32, amount: f32) -> (f32, f32) {
-    let (u, v) = (x - 0.76, y + 0.103);
-    let d = (u * u + v * v).sqrt() - 0.187;
-    let angle = (amount - 0.5) * 1.9;
-    let flare = blob(u, v, 0.187 * angle.sin(), 0.187 * angle.cos(), 0.078, 0.063);
-    let rim = (-(d / 0.0035).powi(2)).exp();
-    let halo = (-d.abs() / 0.045).exp() * smoothstep(-0.02, 0.005, d);
-    let sky = blob(x, y, 0.75, 0.0, 0.34, 0.21) * smoothstep(-0.06, 0.04, d);
-    (
-        0.43 * sky + (0.58 + flare) * (rim + 0.56 * halo) + flare * 0.32,
-        0.48 * rim + 0.61 * flare + 0.13 * halo,
-    )
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -299,6 +311,8 @@ mod tests {
             strength: 1.0,
             glint: [1.0, 0.9, 0.8],
             tuning: 50,
+            variant: 0,
+            dark: true,
         }
     }
 
@@ -447,5 +461,40 @@ mod tests {
         assert_eq!(full, paint(GlowShape::Leak, &style(), w));
         let (a, b) = (alpha(&full, w, w - 40, 40), alpha(&half, w, w - 40, 40));
         assert!(b.abs_diff(a / 2) <= 2, "{a} vs {b}");
+    }
+
+    #[test]
+    fn every_aurora_and_eclipse_variant_renders_distinctly_and_fades_out() {
+        let (w, h) = (180, (180.0 * ASPECT).round() as u32);
+        for shape in [GlowShape::Aurora, GlowShape::Eclipse] {
+            let count = shape.variants().len() as u8;
+            assert_eq!(count, 5);
+            let mut rendered = Vec::new();
+            for variant in 0..count {
+                let s = GlowStyle { variant, ..style() };
+                let px = paint(shape, &s, w);
+                for y in 0..h {
+                    assert!(alpha(&px, w, 0, y) <= 1, "{shape:?} v{variant} left at {y}");
+                }
+                for x in 0..w {
+                    assert!(
+                        alpha(&px, w, x, h - 1) <= 1,
+                        "{shape:?} v{variant} bottom at {x}"
+                    );
+                }
+                let low = paint(shape, &GlowStyle { tuning: 0, ..s }, w);
+                let high = paint(shape, &GlowStyle { tuning: 100, ..s }, w);
+                assert_ne!(low, high, "{shape:?} v{variant} ignores tuning");
+                rendered.push(px);
+            }
+            for i in 0..rendered.len() {
+                for j in (i + 1)..rendered.len() {
+                    assert_ne!(
+                        rendered[i], rendered[j],
+                        "{shape:?} variants {i} and {j} are identical"
+                    );
+                }
+            }
+        }
     }
 }

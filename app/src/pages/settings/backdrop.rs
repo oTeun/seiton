@@ -1,13 +1,15 @@
-//! Settings > Appearance > Backdrop. Each tile uses the page's actual glow renderer.
+//! Settings > Appearance > Backdrop. Each tile and variation chip uses the page's actual glow
+//! renderer.
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, MouseButton,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px, relative,
+    prelude::FluentBuilder as _, px, relative,
 };
 use seiton_store::settings::{AppearanceSettings, BackgroundStyle};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::focus::control;
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::glow::{AURORA_VARIANTS, ECLIPSE_VARIANTS};
+use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::SettingsView;
@@ -24,6 +26,9 @@ const MODES: [(BackgroundStyle, &str); 7] = [
     (BackgroundStyle::Eclipse, "Eclipse"),
 ];
 
+/// Most variations any backdrop family currently defines.
+const MAX_VARIANTS: usize = 5;
+
 pub(super) fn adjustment(mode: BackgroundStyle) -> &'static str {
     match mode {
         BackgroundStyle::None => "",
@@ -36,9 +41,27 @@ pub(super) fn adjustment(mode: BackgroundStyle) -> &'static str {
     }
 }
 
+/// Named variations for `mode` (empty for single-style modes; variations can be added to other
+/// families here later).
+pub(super) fn variants(mode: BackgroundStyle) -> &'static [&'static str] {
+    match mode {
+        BackgroundStyle::Aurora => &AURORA_VARIANTS,
+        BackgroundStyle::Eclipse => &ECLIPSE_VARIANTS,
+        _ => &[],
+    }
+}
+
+pub(super) fn family_label(mode: BackgroundStyle) -> &'static str {
+    MODES
+        .iter()
+        .find(|(m, _)| *m == mode)
+        .map_or("", |(_, l)| *l)
+}
+
 #[derive(Default)]
 pub(super) struct BackdropPicker {
     tiles: [GlowCache; MODES.len()],
+    variants: [GlowCache; MAX_VARIANTS],
     slider: Slot,
     dragging: bool,
 }
@@ -46,13 +69,23 @@ pub(super) struct BackdropPicker {
 const THUMB: f32 = 14.0;
 const WIDTH: f32 = 180.0;
 
+fn flush_row() -> Div {
+    div()
+        .w_full()
+        .px(px(20.0))
+        .py(px(16.0))
+        .border_b_1()
+        .border_color(hairline(0.06))
+        .mb(px(-1.0))
+}
+
 impl SettingsView {
     pub(super) fn backdrop_tiles(
         &mut self,
         theme: &Theme,
         prefs: &AppearanceSettings,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Div {
         let tiles = MODES.into_iter().enumerate().map(|(i, (mode, label))| {
             let selected = prefs.background_style == mode;
             let image = self.backdrop.tiles[i].preview(
@@ -67,7 +100,7 @@ impl SettingsView {
                 .id(("backdrop", i))
                 .flex_1()
                 .min_w(ui_size(64.0))
-                .max_w(ui_size(90.0))
+                .max_w(ui_size(94.0))
                 .flex()
                 .flex_col()
                 .gap(px(layout::SPACE_XS))
@@ -78,6 +111,7 @@ impl SettingsView {
                 } else {
                     theme.text_muted
                 })
+                .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
                 .hover(move |el| el.text_color(accent))
                 .child(
                     div()
@@ -87,11 +121,9 @@ impl SettingsView {
                         .rounded(px(layout::CONTROL_RADIUS))
                         .overflow_hidden()
                         .bg(theme.bg)
-                        .border_1()
-                        .border_color(if selected {
-                            accent
-                        } else {
-                            theme.border_strong
+                        .when(selected, |el| el.border_2().border_color(accent))
+                        .when(!selected, |el| {
+                            el.border_1().border_color(theme.border_strong)
                         })
                         .children(image),
                 )
@@ -100,14 +132,161 @@ impl SettingsView {
                     this.set_appearance(cx, |a| a.background_style = mode);
                 }))
         });
-        div()
-            .w_full()
+        flush_row()
             .flex()
             .flex_row()
             .flex_wrap()
             .gap(px(layout::SPACE_SM))
             .children(tiles)
-            .into_any_element()
+    }
+
+    /// Contextual style strip shown flush beneath the family row when the active backdrop has
+    /// multiple variations.
+    pub(super) fn backdrop_variant_row(
+        &mut self,
+        theme: &Theme,
+        prefs: &AppearanceSettings,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let mode = prefs.background_style;
+        let names = variants(mode);
+        if names.is_empty() {
+            return None;
+        }
+        let active = usize::from(prefs.variant(mode)).min(names.len() - 1);
+        let accent = theme.accent;
+        let chips = names.iter().enumerate().map(|(i, &label)| {
+            let selected = i == active;
+            let image = self.backdrop.variants[i].preview_variant(
+                theme,
+                prefs,
+                mode,
+                i as u8,
+                move |view: &mut Self| &mut view.backdrop.variants[i],
+                cx,
+            );
+            control(div(), theme)
+                .id(("backdrop-variant", i))
+                .flex_1()
+                .min_w(ui_size(88.0))
+                .p(px(4.0))
+                .rounded(px(layout::PANEL_RADIUS))
+                .bg(if selected {
+                    theme.accent_wash
+                } else {
+                    wash(0.02)
+                })
+                .border_1()
+                .border_color(if selected {
+                    accent
+                } else {
+                    theme.border_strong
+                })
+                .hover(move |el| el.border_color(accent))
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .relative()
+                        .h(px(42.0))
+                        .w_full()
+                        .rounded(px(layout::CONTROL_RADIUS))
+                        .overflow_hidden()
+                        .bg(theme.bg)
+                        .children(image),
+                )
+                .child(
+                    div()
+                        .px(px(3.0))
+                        .pb(px(1.0))
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(if selected {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
+                        .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_appearance(cx, |a| {
+                        a.backdrop_variant.insert(mode, i as u8);
+                    });
+                }))
+        });
+
+        let heading = format!("{} style", family_label(mode));
+        Some(
+            flush_row()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_BODY))
+                                .text_color(theme.text)
+                                .child(heading),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_faint)
+                                .child(names[active]),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(layout::SPACE_SM))
+                        .children(chips),
+                ),
+        )
+    }
+
+    /// Flush tuning bar combining strength (`Soft` / `Bright`) and the active backdrop's
+    /// adjustment slider on one compact row.
+    pub(super) fn backdrop_tuning_row(
+        &self,
+        theme: &Theme,
+        prefs: &AppearanceSettings,
+        strength: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let label = adjustment(prefs.background_style);
+        flush_row()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .child(strength)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(layout::SPACE_MD))
+                    .child(
+                        div()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child(label),
+                    )
+                    .child(self.backdrop_slider(theme, prefs, cx)),
+            )
     }
 
     fn tune_backdrop(

@@ -76,6 +76,18 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
         .hover(move |s| s.bg(wash(0.06)).text_color(text))
 }
 
+fn list_button(theme: &Theme, selected: bool) -> Div {
+    seiton_ui::focus::control(tool_button(theme, selected), theme)
+        .rounded(px(layout::CONTROL_RADIUS))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .bg(theme.bg.opacity(0.62))
+        .when(selected, |el| {
+            el.border_color(theme.accent)
+                .text_color(theme.accent)
+                .bg(theme.accent.opacity(0.14))
+        })
+}
+
 /// Comma-separated tags, trimmed, without blanks or case-insensitive duplicates.
 pub(crate) fn parse_tags(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -325,14 +337,86 @@ impl CollectionPage {
         }
     }
 
-    /// Filter bar, then the text, count and the view controls.
+    /// Keep the common offline filter next to the disclosure. The status tabs and text
+    /// search stay in the header, and the same filter editors are used on all pages.
+    pub(super) fn list_toolbar(
+        &mut self,
+        theme: &Theme,
+        controls: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = Collection::List;
+        let query = self.collection_query(c, cx);
+        let active = query
+            .removable(&caps(c))
+            .iter()
+            .filter(|(field, _)| *field != QueryField::OnDisk)
+            .count();
+        let open = self.list_filters_open;
+        let filters = list_button(theme, open || active > 0)
+            .id("list-filters")
+            .child(icon(Icon::Filter).size(px(15.0)))
+            .child("Filters")
+            .when(active > 0, |el| el.child(active.to_string()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_open = None;
+                this.list_filters_open = !this.list_filters_open;
+                cx.notify();
+            }));
+        let disk = list_button(theme, query.on_disk)
+            .id("f-disk")
+            .child(icon(Icon::Folder).size(px(15.0)))
+            .child("On disk")
+            .tooltip(text_tooltip("Next episode on disk"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.update_query(c, cx, |q| q.on_disk = !q.on_disk);
+            }));
+        let (shown, total) = self.collection_counts(c);
+        let filtered = active > 0 || query.on_disk || !query.text.trim().is_empty();
+        let left = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .child(filters)
+            .child(disk)
+            .when(filtered && total > 0, |el| {
+                el.child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .child(format!("{shown} of {total} match")),
+                )
+            });
+        let row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_between()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .child(left)
+            .child(controls);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(layout::SPACE_MD))
+            .px(px(PAGE_X))
+            .pt(px(layout::SPACE_XS))
+            .pb(px(layout::SPACE_LG))
+            .child(row)
+            .when(open, |el| el.child(self.filter_pills(c, theme, None, cx)))
+    }
+
+    /// The always-visible filter row for Search and Seasons.
     pub(crate) fn collection_toolbar(
         &mut self,
         c: Collection,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        // The list and Seasons filter as you type in their own field, first in the pill row
+        // Seasons filters as you type in its own field, first in the pill row
         // (UX.md N4); Search's box is in its header.
         let field = (c != Collection::Search).then(|| self.page_filter_field(theme, 220.0, cx));
         let pills = self.filter_pills(c, theme, field, cx);
@@ -358,8 +442,7 @@ impl CollectionPage {
             .child(pills.children(count))
     }
 
-    /// How the page is shown: sort, group, columns and view. The page header holds these, on
-    /// the title's line, so they stay put while the filters below wrap or grow.
+    /// Sort, group, columns and view. In the Anime List toolbar or the browse page header.
     pub(crate) fn collection_controls(
         &mut self,
         c: Collection,
@@ -389,11 +472,16 @@ impl CollectionPage {
             .flex_row()
             .items_center()
             .gap(px(10.0))
+            .when(c == Collection::List, |el| {
+                el.gap(px(layout::SPACE_SM)).flex_wrap().flex_shrink(1.0)
+            })
             .child(self.sort_select(c, theme, cx))
             .child(self.group_select(c, theme, cx))
             .children(columns_button)
             .child(self.view_switch(c, theme, view, cx))
-            .child(div().w(px(1.0)).h(px(18.0)).bg(hairline(0.08)))
+            .when(c != Collection::List, |el| {
+                el.child(div().w(px(1.0)).h(px(18.0)).bg(hairline(0.08)))
+            })
             .child(self.collection_more_menu(c, theme, cx))
     }
 
@@ -490,7 +578,7 @@ impl CollectionPage {
                 ),
             );
         }
-        if caps.supports(QueryField::OnDisk) {
+        if c != Collection::List && caps.supports(QueryField::OnDisk) {
             bar = bar.child(self.toggle_pill(
                 c,
                 theme,
@@ -847,6 +935,7 @@ impl CollectionPage {
             .relative()
             .child(
                 tool_button(theme, open)
+                    .when(c == Collection::List, |el| el.bg(theme.bg.opacity(0.62)))
                     .id("sort-trigger")
                     .child(div().text_color(theme.text_faint).child("Sort"))
                     .child(
@@ -954,6 +1043,7 @@ impl CollectionPage {
             .relative()
             .child(
                 tool_button(theme, open)
+                    .when(c == Collection::List, |el| el.bg(theme.bg.opacity(0.62)))
                     .id("group-trigger")
                     .child(div().text_color(theme.text_faint).child("Group"))
                     .child(
@@ -1021,6 +1111,9 @@ impl CollectionPage {
     ) -> Div {
         let bar = SharedString::from(format!("view-{c:?}"));
         let mut track = segment_track(theme, bar.clone());
+        if c == Collection::List {
+            track = track.bg(theme.bg.opacity(0.62));
+        }
         for (ix, &mode) in modes(c).iter().enumerate() {
             let (id, glyph, label) = match mode {
                 ViewMode::Cards => ("view-cards", Icon::Grid, "Cards"),

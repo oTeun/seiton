@@ -282,10 +282,11 @@ pub(crate) fn caps(c: Collection) -> Capabilities {
 }
 
 /// The views a collection offers: Details only on Seasons (FEATURES.md Decisions 15).
-/// The views `c` offers, always in the same order: Cards, Table, Details (UX.md C3).
+/// The views in toolbar order, shared by the full and compact headers.
 pub(crate) fn modes(c: Collection) -> &'static [ViewMode] {
     match c {
-        Collection::List | Collection::Search => &[ViewMode::Cards, ViewMode::Table],
+        Collection::List => &[ViewMode::Table, ViewMode::Cards],
+        Collection::Search => &[ViewMode::Cards, ViewMode::Table],
         Collection::Seasons | Collection::Library => {
             &[ViewMode::Cards, ViewMode::Table, ViewMode::Details]
         }
@@ -1205,8 +1206,17 @@ impl CollectionPage {
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let controls = self.collection_controls(c, &theme, layout.view, cx);
-        let header = self.collection_header(c, controls, window, cx);
-        let toolbar = self.collection_toolbar(c, &theme, cx);
+        let (header, toolbar) = if c == Collection::List {
+            let header = self.list_header(&theme, window, cx);
+            (header, self.list_toolbar(&theme, controls, cx))
+        } else {
+            let header = if c == Collection::Search {
+                self.search_header(&theme, controls, cx)
+            } else {
+                self.seasons_header(&theme, controls, cx)
+            };
+            (header, self.collection_toolbar(c, &theme, cx))
+        };
         let notice = self.collection_notice(c, &theme, cx);
         // Full width: as a list item it is otherwise measured at its widest, and the filter
         // pills would never wrap.
@@ -1691,22 +1701,6 @@ impl CollectionPage {
             Collection::List => self.list_items(cx),
             Collection::Search => self.search_items(cx),
             Collection::Seasons | Collection::Library => self.season_items(cx),
-        }
-    }
-
-    /// The page's own header above the toolbar.
-    fn collection_header(
-        &mut self,
-        c: Collection,
-        controls: Div,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = Theme::of(cx).clone();
-        match c {
-            Collection::List => self.list_header(&theme, controls, _window, cx),
-            Collection::Search => self.search_header(&theme, controls, cx),
-            Collection::Seasons | Collection::Library => self.seasons_header(&theme, controls, cx),
         }
     }
 

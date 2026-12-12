@@ -31,7 +31,11 @@ pub struct FontPicker {
 }
 
 impl SettingsView {
-    fn set_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppearanceSettings)) {
+    pub(super) fn set_appearance(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut AppearanceSettings),
+    ) {
         crate::appearance::update(&self.state, cx, f);
     }
 
@@ -274,20 +278,7 @@ impl SettingsView {
             cx,
         );
         // UI-27
-        let backdrop = self.appearance_select(
-            theme,
-            "background-style",
-            &[
-                (BackgroundStyle::None, "None"),
-                (BackgroundStyle::LightLeak, "Light leak"),
-                (BackgroundStyle::Aurora, "Aurora"),
-                (BackgroundStyle::Lamp, "Lamp"),
-                (BackgroundStyle::DotGrid, "Dot grid"),
-            ],
-            a.background_style,
-            |a, v| a.background_style = v,
-            cx,
-        );
+        let backdrop = self.backdrop_tiles(theme, &a, cx);
         let strength = self.appearance_segmented(
             theme,
             "glow-strength",
@@ -368,7 +359,7 @@ impl SettingsView {
         let colours = Section::new("Colours")
             .keywords(
                 "theme dark light mode tint background colour color picker custom saturation \
-                 vivid grey hue brightness hex glow light leak aurora lamp dot grid background style strength midnight graphite crimson forest ember paper sky rose",
+                 vivid grey hue brightness hex glow light leak aurora lamp dot grid stars eclipse density width fold depth flare position backdrop background style strength midnight graphite crimson forest ember paper sky rose",
             )
             .row_el(
                 "Theme presets midnight graphite crimson forest ember paper sky rose",
@@ -393,12 +384,7 @@ impl SettingsView {
                 "",
                 surface,
             )
-            .row(
-                theme,
-                "Backdrop",
-                "Light in the accent behind the top of every page.",
-                backdrop,
-            )
+            .stacked(theme, "Backdrop", "", backdrop)
             .sub(
                 theme,
                 "Strength",
@@ -406,6 +392,17 @@ impl SettingsView {
                 strength,
                 a.background_style != BackgroundStyle::None,
             );
+        let colours = if a.background_style == BackgroundStyle::None {
+            colours
+        } else {
+            colours.sub(
+                theme,
+                super::backdrop::adjustment(a.background_style),
+                "",
+                self.backdrop_slider(theme, &a, cx),
+                true,
+            )
+        };
         let text = Section::new("Text").keywords("font size").row(
             theme,
             "Font",

@@ -15,7 +15,7 @@ use seiton_core::preview::{PreviewEntry, compact_count, episodes_label, preview,
 use seiton_core::{Anime, AnimeId, ListGroup};
 use seiton_ui::anime::{
     AnimeCardModel, AnimeDetailsModel, AnimeRowModel, CardSlots, ItemState, PreviewFn,
-    ProgressModel, ROW_H, anime_card, checkbox, play_pill,
+    ProgressModel, ROW_H, anime_card, checkbox, episode_button, play_pill,
 };
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -190,13 +190,13 @@ pub(crate) trait CardHost: ItemHost {
 
     /// "Play N" (LIST-12): plays the next episode without opening the item.
     fn play_slot(
-        theme: &Theme,
+        button: gpui::Div,
         key: &'static str,
         id: AnimeId,
         next: u32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        play_pill(theme, next)
+        button
             .id(ElementId::NamedInteger(key.into(), id.0 as u64))
             .tooltip(text_tooltip(format!("Play episode {next}")))
             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
@@ -315,10 +315,17 @@ pub(crate) trait CardHost: ItemHost {
             .read(cx)
             .row(id)
             .map(|r| r.entry.progress + 1);
+        let always_show_play = matches!(scope, ItemScope::In(Collection::List));
         let slots = CardSlots {
-            play: m
-                .new
-                .then(|| Self::play_slot(theme, "card-play", id, next.unwrap_or(1), cx)),
+            always_show_play,
+            play: next.filter(|_| m.new).map(|ep| {
+                let button = if always_show_play {
+                    episode_button(theme, ep, m.fresh)
+                } else {
+                    play_pill(theme, ep)
+                };
+                Self::play_slot(button, "card-play", id, ep, cx)
+            }),
             check: match scope {
                 ItemScope::In(c) => Some(Self::check_slot(theme, id, c, m.state.checked, true, cx)),
                 ItemScope::Plain => None,

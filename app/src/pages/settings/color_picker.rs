@@ -9,14 +9,12 @@
 //!
 //! Dragging applies live without saving; letting go saves once.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use super::slider::{Slot, drag_tracker, fraction};
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, DispatchPhase, Entity, Hsla,
-    InteractiveElement as _, IntoElement as _, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, px,
+    AnyElement, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, linear_color_stop, linear_gradient, px,
 };
 use gpui_base::input::{Input, InputEvent, InputState};
 use seiton_store::settings::{AppearanceSettings, Hsb};
@@ -227,8 +225,6 @@ fn near(a: u32, b: u32) -> bool {
         .all(|sh| ((a >> sh & 0xff) as i32 - (b >> sh & 0xff) as i32).abs() <= 2)
 }
 
-type Slot = Rc<Cell<Option<Bounds<Pixels>>>>;
-
 /// The open picker, if any, and the slider being dragged.
 #[derive(Default)]
 pub struct ColorPicker {
@@ -249,45 +245,6 @@ impl ColorPicker {
 const SLIDER_W: f32 = 248.0;
 const THUMB: f32 = 18.0;
 const TRACK_H: f32 = 10.0;
-
-/// Where `p` falls across `b`, 0..1, leaving `inset` px at each end.
-fn fraction(p: Pixels, b: Bounds<Pixels>, inset: f32) -> f32 {
-    let w = (f32::from(b.size.width) - 2.0 * inset).max(1.0);
-    ((f32::from(p - b.left()) - inset) / w).clamp(0.0, 1.0)
-}
-
-/// Records where its parent was laid out into `slot`, and while `dragging`, follows the
-/// pointer anywhere in the window (calling `on` with `done` false) until the button comes
-/// up (`done` true).
-fn drag_tracker(
-    slot: Slot,
-    dragging: bool,
-    shell: WeakEntity<SettingsView>,
-    on: fn(&mut SettingsView, Point<Pixels>, bool, &mut Window, &mut Context<SettingsView>),
-) -> impl gpui::IntoElement {
-    canvas(
-        move |bounds, _, _| slot.set(Some(bounds)),
-        move |_, _, window, _| {
-            if !dragging {
-                return;
-            }
-            let moved = shell.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && ev.pressed_button == Some(MouseButton::Left) {
-                    let _ = moved.update(cx, |this, cx| on(this, ev.position, false, window, cx));
-                }
-            });
-            let released = shell.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    let _ = released.update(cx, |this, cx| on(this, ev.position, true, window, cx));
-                }
-            });
-        },
-    )
-    .absolute()
-    .inset_0()
-}
 
 impl SettingsView {
     /// A colour row's control: its swatch and hex, opening the picker.

@@ -7,6 +7,8 @@
 //! Every shape is laid out in texture widths (x 0..1, y 0..[`ASPECT`]), so it keeps its
 //! composition when the card is larger or smaller (#181).
 
+mod stars;
+
 use crate::theme::{Theme, hsla_to_rgb24, max_chroma, oklch, rgb_to_oklch};
 
 /// What the light looks like.
@@ -18,8 +20,12 @@ pub enum GlowShape {
     Aurora,
     /// A bright line on the top edge with a cone of light under it.
     Lamp,
-    /// A fine dot grid lit from the top-right corner.
+    /// A wave of light passing across a fixed grid.
     DotGrid,
+    /// A band of stardust with points of light and meteor trails.
+    Stars,
+    /// A backlit disc with a crescent of light.
+    Eclipse,
 }
 
 /// Height of the glow over its width: the whole card's width, and about this much of it
@@ -49,6 +55,10 @@ pub struct GlowStyle {
     pub deep: [f32; 3],
     /// Peak opacity over the page.
     pub strength: f32,
+    /// The selected shape's adjustment, from 0 to 100.
+    pub tuning: u8,
+    /// High-contrast pinpoint accents, darker on light backgrounds.
+    pub glint: [f32; 3],
 }
 
 impl GlowStyle {
@@ -77,6 +87,8 @@ impl GlowStyle {
         Self {
             hot,
             deep,
+            tuning: 50,
+            glint: tone(if dark { 0.94 } else { 0.40 }, 4.0),
             // On a light page Soft must still show: the curve lifts the lower strengths.
             strength: if dark { strength } else { strength.sqrt() },
         }
@@ -96,16 +108,22 @@ pub fn paint(shape: GlowShape, style: &GlowStyle, width: u32) -> Vec<u8> {
     let mut out = vec![0u8; w * h * 4];
     let hot = style.hot.map(to_linear);
     let deep = style.deep.map(to_linear);
+    let amount = f32::from(style.tuning) * 0.01;
     let mut seed = 0x9e37_79b9_u32;
     for y in 0..h {
         let fy = (y as f32 + 0.5) / w as f32;
         for x in 0..w {
             let fx = (x as f32 + 0.5) / w as f32;
             let (a, t) = match shape {
-                GlowShape::Leak => leak(fx, fy),
-                GlowShape::Aurora => aurora(fx, fy),
-                GlowShape::Lamp => lamp(fx, fy),
-                GlowShape::DotGrid => (grid_light(fx, fy) * 0.25, grid_light(fx, fy)),
+                GlowShape::Leak => leak(fx, fy, amount),
+                GlowShape::Aurora => aurora(fx, fy, amount),
+                GlowShape::Lamp => lamp(fx, fy, amount),
+                GlowShape::DotGrid => {
+                    let light = grid_light(fx, fy);
+                    (light * 0.32, light * 0.5)
+                }
+                GlowShape::Stars => stars::haze(fx, fy),
+                GlowShape::Eclipse => eclipse(fx, fy, amount),
             };
             let a = cover(shape, a, fx, fy) * style.strength;
             let i = (y * w + x) * 4;
@@ -115,24 +133,30 @@ pub fn paint(shape: GlowShape, style: &GlowStyle, width: u32) -> Vec<u8> {
             out[i + 3] = dither(a, &mut seed);
         }
     }
+    if shape == GlowShape::Stars {
+        stars::scatter(&mut out, w, style);
+    }
     out
 }
 
-/// One dot of the dot grid: its opacity and sRGB colour at `(fx, fy)` in texture widths,
-/// or `None` where it is too faint to draw.
-pub fn grid_dot(style: &GlowStyle, fx: f32, fy: f32) -> Option<(f32, [f32; 3])> {
+/// Dot size and opacity follow the wave. Density changes the spacing, never the phase.
+pub fn grid_dot(style: &GlowStyle, fx: f32, fy: f32) -> Option<(f32, [f32; 3], f32)> {
     let light = grid_light(fx, fy);
-    let a = cover(GlowShape::DotGrid, light * 2.2, fx, fy) * style.strength;
+    let a = cover(GlowShape::DotGrid, light * 1.7, fx, fy) * style.strength;
     (a >= 1.0 / 255.0).then(|| {
-        let rgb = mix(&style.deep.map(to_linear), &style.hot.map(to_linear), light);
-        (a, rgb)
+        let rgb = mix(
+            &style.hot.map(to_linear),
+            &style.glint.map(to_linear),
+            light,
+        );
+        (a, rgb, 1.35 + light * 2.2)
     })
 }
 
-/// Spacing of the dot grid's dots, in logical pixels.
-pub const GRID_SPACING: f32 = 20.0;
-/// Diameter of one dot, in logical pixels.
-pub const GRID_DOT: f32 = 2.2;
+/// Logical pixels. Even at full density leave room between the brightest dots.
+pub fn grid_spacing(style: &GlowStyle) -> f32 {
+    23.0 - 0.12 * f32::from(style.tuning)
+}
 
 /// `cover` faded out toward the texture's edges, then rolled off instead of clipped so a
 /// source never turns into a flat disc.
@@ -157,13 +181,13 @@ fn mix(deep: &[f32; 3], hot: &[f32; 3], t: f32) -> [f32; 3] {
 
 /// A beam from just past the top-right corner, down and to the left, flatter than the
 /// diagonal so it runs along the page header; it widens as it travels.
-fn leak(fx: f32, fy: f32) -> (f32, f32) {
+fn leak(fx: f32, fy: f32, amount: f32) -> (f32, f32) {
     let (dx, dy) = (fx - 1.06, fy + 0.10);
     let (ax, ay) = (-0.83_f32, 0.56_f32);
     let d = (dx * dx + dy * dy).sqrt();
     let along = dx * ax + dy * ay;
     let off = dx * ay - dy * ax;
-    let width = 0.06 + 0.22 * along.max(0.0);
+    let width = (0.06 + 0.22 * along.max(0.0)) * (0.5 + amount);
     let bloom = (-(d / 0.20).powi(2)).exp();
     let beam = (-(off / width).powi(2)).exp() * (-along.max(0.0) / 0.62).exp();
     let wash = (-d / 0.42).exp();
@@ -175,27 +199,50 @@ fn blob(fx: f32, fy: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
     (-(((fx - cx) / rx).powi(2) + ((fy - cy) / ry).powi(2))).exp()
 }
 
-/// Three clouds along the top, hot on the right, deep on the left.
-fn aurora(fx: f32, fy: f32) -> (f32, f32) {
-    let b1 = blob(fx, fy, 0.82, -0.02, 0.26, 0.17);
-    let b2 = blob(fx, fy, 0.42, -0.06, 0.30, 0.15);
-    let b3 = blob(fx, fy, 1.02, 0.22, 0.16, 0.20);
-    let a = b1 * 0.50 + b2 * 0.32 + b3 * 0.30;
-    (a, (b1 * 0.9 + b3 * 0.5) / (b1 + b2 + b3 + 1e-3))
+/// Two broad folds in a diffuse wash. Keep the edges soft even at maximum depth.
+fn aurora(x: f32, y: f32, amount: f32) -> (f32, f32) {
+    let u = x + 0.28 * y;
+    let fold = 0.043 * (u * 8.6 + 0.1).sin() + 0.022 * (13.1 * u + 2.7).cos();
+    let d = y - 0.076 - (0.35 + amount) * fold;
+    let r = d - 0.026 - 0.055 * (u * 7.0 - 1.6).sin();
+    let wash = blob(x, y, 0.72, 0.0, 0.50, 0.23);
+    let near = blob(u, d, 0.66, 0.0, 0.32, 0.045);
+    let far = blob(u, r, 0.86, 0.0, 0.28, 0.054);
+    (
+        0.36 * wash + 0.43 * near + 0.28 * far,
+        0.09 * wash + 0.65 * near,
+    )
 }
 
 /// A line along the top edge, brightest in the middle, and a widening cone under it.
-fn lamp(fx: f32, fy: f32) -> (f32, f32) {
-    let dx = fx - 0.5;
+fn lamp(fx: f32, fy: f32, amount: f32) -> (f32, f32) {
+    let dx = (fx - 0.5) / (0.5 + amount);
     let line = (-(dx / 0.22).powi(2)).exp() * (-(fy / 0.004).powi(2)).exp();
     let cone = (-(dx / (0.16 + fy * 0.8)).powi(2)).exp() * (-fy / 0.22).exp();
     (line * 2.0 + cone, (line * 2.0 + cone * 0.45).min(1.0))
 }
 
-/// The dot grid's light: from the top-right corner.
-fn grid_light(fx: f32, fy: f32) -> f32 {
-    let (dx, dy) = (fx - 1.0, fy);
-    (-(dx * dx + dy * dy).sqrt() / 0.36).exp()
+fn grid_light(x: f32, y: f32) -> f32 {
+    let d = y - 0.065 + 0.045 * (x * 9.0 + 0.5).sin();
+    let crest = (-(d / 0.042).powi(2)).exp();
+    let echo = (-((d - 0.11) / 0.064).powi(2)).exp();
+    (0.32 + 0.58 * crest + 0.24 * echo) * blob(x, y, 0.84, 0.0, 0.49, 0.30)
+}
+
+/// A luminous rim just inside the shadow, with a much wider corona outside.
+/// Rotate the brightest point around the arc instead of moving it over the text.
+fn eclipse(x: f32, y: f32, amount: f32) -> (f32, f32) {
+    let (u, v) = (x - 0.76, y + 0.103);
+    let d = (u * u + v * v).sqrt() - 0.187;
+    let angle = (amount - 0.5) * 1.9;
+    let flare = blob(u, v, 0.187 * angle.sin(), 0.187 * angle.cos(), 0.078, 0.063);
+    let rim = (-(d / 0.0035).powi(2)).exp();
+    let halo = (-d.abs() / 0.045).exp() * smoothstep(-0.02, 0.005, d);
+    let sky = blob(x, y, 0.75, 0.0, 0.34, 0.21) * smoothstep(-0.06, 0.04, d);
+    (
+        0.43 * sky + (0.58 + flare) * (rim + 0.56 * halo) + flare * 0.32,
+        0.48 * rim + 0.61 * flare + 0.13 * halo,
+    )
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -236,11 +283,13 @@ fn to_srgb(c: f32) -> f32 {
 mod tests {
     use super::*;
 
-    const SHAPES: [GlowShape; 4] = [
+    const SHAPES: [GlowShape; 6] = [
         GlowShape::Leak,
         GlowShape::Aurora,
         GlowShape::Lamp,
         GlowShape::DotGrid,
+        GlowShape::Stars,
+        GlowShape::Eclipse,
     ];
 
     fn style() -> GlowStyle {
@@ -248,6 +297,8 @@ mod tests {
             hot: [0.9, 0.6, 0.2],
             deep: [0.5, 0.1, 0.05],
             strength: 1.0,
+            glint: [1.0, 0.9, 0.8],
+            tuning: 50,
         }
     }
 
@@ -337,6 +388,38 @@ mod tests {
                 let peak = [0, 1, 2].map(|c| bg[c] + (glow.hot[c] - bg[c]) * a);
                 let d = delta(peak, bg);
                 assert!(d >= min, "{name} at {strength}: {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_adjustment_changes_its_backdrop() {
+        let low = GlowStyle {
+            tuning: 0,
+            ..style()
+        };
+        let high = GlowStyle {
+            tuning: 100,
+            ..style()
+        };
+        for shape in SHAPES {
+            if shape == GlowShape::DotGrid {
+                assert!(grid_spacing(&high) < grid_spacing(&low));
+                continue;
+            }
+            let a = paint(shape, &low, 180);
+            let b = paint(shape, &high, 180);
+            assert!(a != b, "{shape:?} ignores its adjustment");
+            if shape == GlowShape::Stars {
+                // A denser sky adds stars without moving or dimming the original ones.
+                assert!(
+                    a.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(b.as_chunks::<4>().0)
+                        .all(|(p, q)| p[3] <= q[3])
+                );
+                assert!(b == paint(shape, &high, 180));
             }
         }
     }

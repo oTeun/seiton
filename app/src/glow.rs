@@ -11,13 +11,13 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Corners, IntoElement as _, RenderImage,
     Styled as _, Window, canvas, point, px, size,
 };
-use seiton_store::settings::{BackgroundStyle, GlowStrength};
-use seiton_ui::glow::{
-    ASPECT, GRID_DOT, GRID_SPACING, GlowShape, GlowStyle, grid_dot, paint, texture_size,
-};
+use seiton_store::settings::{AppearanceSettings, BackgroundStyle, GlowStrength};
+use seiton_ui::glow::{ASPECT, GlowShape, GlowStyle, grid_dot, grid_spacing, paint, texture_size};
 use seiton_ui::theme::Theme;
 
 use crate::shell::Shell;
+
+const PREVIEW_WIDTH: u32 = 180;
 
 /// What a texture was painted for.
 #[derive(Clone, Copy, PartialEq)]
@@ -35,13 +35,15 @@ pub struct GlowCache {
 }
 
 /// The shape a setting paints; `None` draws nothing.
-pub fn shape_of(style: BackgroundStyle) -> Option<GlowShape> {
+fn shape_of(style: BackgroundStyle) -> Option<GlowShape> {
     match style {
         BackgroundStyle::None => None,
         BackgroundStyle::LightLeak => Some(GlowShape::Leak),
         BackgroundStyle::Aurora => Some(GlowShape::Aurora),
         BackgroundStyle::Lamp => Some(GlowShape::Lamp),
         BackgroundStyle::DotGrid => Some(GlowShape::DotGrid),
+        BackgroundStyle::Stars => Some(GlowShape::Stars),
+        BackgroundStyle::Eclipse => Some(GlowShape::Eclipse),
     }
 }
 
@@ -54,47 +56,88 @@ fn glow_bounds(card: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
     Bounds::new(card.origin, size(px(w), px(h)))
 }
 
+impl Key {
+    fn new(
+        theme: &Theme,
+        prefs: &AppearanceSettings,
+        mode: BackgroundStyle,
+        width: u32,
+    ) -> Option<Self> {
+        let shape = shape_of(mode)?;
+        let strength = match prefs.glow_strength {
+            GlowStrength::Soft => 0.6,
+            GlowStrength::Bright => 1.0,
+        };
+        let mut style = GlowStyle::of(theme, strength);
+        style.tuning = prefs.tuning(mode);
+        Some(Self {
+            shape,
+            style,
+            width,
+        })
+    }
+}
+
 impl GlowCache {
     /// The glow for the settings in `theme`, filling its (relative) parent; `None` while the
     /// style is None.
     pub fn layer(
         &mut self,
         theme: &Theme,
-        style: BackgroundStyle,
-        strength: GlowStrength,
+        state: &gpui::Entity<crate::state::AppState>,
         window: &Window,
         cx: &mut Context<Shell>,
     ) -> Option<AnyElement> {
-        let Some(shape) = shape_of(style) else {
+        let prefs = &state.read(cx).settings.appearance;
+        let width = texture_size(f32::from(window.viewport_size().width) * window.scale_factor()).0;
+        let Some(key) = Key::new(theme, prefs, prefs.background_style, width) else {
             self.clear(cx);
             self.pending = None;
             return None;
         };
-        let glow = GlowStyle::of(
-            theme,
-            match strength {
-                GlowStrength::Soft => 0.6,
-                GlowStrength::Bright => 1.0,
-            },
-        );
-        // The card is most of the window; its exact width only matters in texture-size steps.
-        let device_width = f32::from(window.viewport_size().width) * window.scale_factor();
-        let key = Key {
+        Some(self.draw(key, |shell| &mut shell.glow, cx))
+    }
+
+    /// The tiles and page share the same renderer. Each tile caches just one small texture.
+    pub fn preview<T: 'static>(
+        &mut self,
+        theme: &Theme,
+        prefs: &AppearanceSettings,
+        mode: BackgroundStyle,
+        slot: impl FnOnce(&mut T) -> &mut GlowCache + 'static,
+        cx: &mut Context<T>,
+    ) -> Option<AnyElement> {
+        let key = Key::new(theme, prefs, mode, PREVIEW_WIDTH)?;
+        Some(self.draw(key, slot, cx))
+    }
+
+    fn draw<T: 'static>(
+        &mut self,
+        key: Key,
+        slot: impl FnOnce(&mut T) -> &mut GlowCache + 'static,
+        cx: &mut Context<T>,
+    ) -> AnyElement {
+        let Key {
             shape,
             style: glow,
-            width: texture_size(device_width).0,
-        };
+            width,
+        } = key;
         let current = self.shown.as_ref().is_some_and(|(k, _)| *k == key);
-        if !current && self.pending != Some(key) {
+        // Coalesce drag events: on completion the next frame asks for the latest value.
+        // Never enqueue a whole texture for every intermediate mouse position.
+        if current {
+            self.pending = None;
+        } else if self.pending.is_none() {
             self.pending = Some(key);
             let paint = cx.background_spawn(async move { render(key) });
             cx.spawn(async move |this, cx| {
                 let image = paint.await;
-                let _ = this.update(cx, |shell, cx| {
-                    if shell.glow.pending == Some(key) {
-                        shell.glow.pending = None;
-                        shell.glow.clear(cx);
-                        shell.glow.shown = Some((key, image));
+                let _ = this.update(cx, |owner, cx| {
+                    let cache = slot(owner);
+                    if cache.pending == Some(key) {
+                        cache.pending = None;
+                        cache.clear(cx);
+                        cache.shown = Some((key, image));
                         cx.notify();
                     }
                 });
@@ -107,25 +150,28 @@ impl GlowCache {
             .as_ref()
             .filter(|(k, _)| k.shape == shape)
             .map(|(_, image)| image.clone());
-        Some(
-            canvas(
-                |_, _, _| {},
-                move |card, (), window, _| {
-                    let at = glow_bounds(card);
-                    if let Some(image) = image {
-                        let _ = window.paint_image(at, Corners::default(), image, 0, false);
-                    }
-                    if shape == GlowShape::DotGrid {
-                        paint_dots(card, at, &glow, window);
-                    }
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .into_any_element(),
+        canvas(
+            |_, _, _| {},
+            move |card, (), window, _| {
+                let preview = width == PREVIEW_WIDTH;
+                let at = if preview {
+                    Bounds::new(card.origin, size(card.size.width, card.size.width * ASPECT))
+                } else {
+                    glow_bounds(card)
+                };
+                if let Some(image) = image {
+                    let _ = window.paint_image(at, Corners::default(), image, 0, false);
+                }
+                if shape == GlowShape::DotGrid {
+                    paint_dots(at, &glow, preview, window);
+                }
+            },
         )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
     }
 
     fn clear(&mut self, cx: &mut App) {
@@ -137,33 +183,31 @@ impl GlowCache {
 
 /// The dot grid's dots, on a fixed logical-pixel grid from the card's top-left corner so
 /// they stay round and crisp at any size and scale.
-fn paint_dots(
-    card: Bounds<gpui::Pixels>,
-    at: Bounds<gpui::Pixels>,
-    glow: &GlowStyle,
-    window: &mut Window,
-) {
+fn paint_dots(at: Bounds<gpui::Pixels>, glow: &GlowStyle, preview: bool, window: &mut Window) {
     let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let (cols, rows) = ((w / GRID_SPACING) as usize, (h / GRID_SPACING) as usize);
+    let scale = if preview { 0.38 } else { 1.0 };
+    let spacing = grid_spacing(glow) * scale;
+    let (cols, rows) = ((w / spacing) as usize, (h / spacing) as usize);
     for row in 0..rows {
-        let y = (row as f32 + 0.5) * GRID_SPACING;
+        let y = (row as f32 + 0.5) * spacing;
         for col in 0..cols {
-            let x = (col as f32 + 0.5) * GRID_SPACING;
+            let x = (col as f32 + 0.5) * spacing;
             // The same point in texture widths, as if the glow were stretched over the card.
             let (fx, fy) = (x / w, y / h * ASPECT);
-            let Some((alpha, [r, g, b])) = grid_dot(glow, fx, fy) else {
+            let Some((alpha, [r, g, b], diameter)) = grid_dot(glow, fx, fy) else {
                 continue;
             };
+            let diameter = diameter * scale;
             let origin = point(
-                card.origin.x + px(x - GRID_DOT / 2.0),
-                card.origin.y + px(y - GRID_DOT / 2.0),
+                at.origin.x + px(x - diameter / 2.0),
+                at.origin.y + px(y - diameter / 2.0),
             );
             window.paint_quad(gpui::quad(
-                Bounds::new(origin, size(px(GRID_DOT), px(GRID_DOT))),
-                px(GRID_DOT / 2.0),
+                Bounds::new(origin, size(px(diameter), px(diameter))),
+                px(diameter / 2.0),
                 gpui::Hsla::from(gpui::Rgba { r, g, b, a: alpha }),
                 px(0.0),
                 gpui::transparent_black(),

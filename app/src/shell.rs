@@ -610,9 +610,7 @@ impl Render for Shell {
         let handle = (!self.sidebar_rail && sidebar_w > 0.0)
             .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
 
-        let appearance = &self.state.read(cx).settings.appearance;
-        let (style, strength) = (appearance.background_style, appearance.glow_strength);
-        let glow = self.glow.layer(&theme, style, strength, window, cx);
+        let glow = self.glow.layer(&theme, &self.state, window, cx);
         // The content card is inset from the window edge and floats over glass; frosted, the
         // glass shows through it too (#137). The glow lies under the page (UI-27).
         let card = div()

@@ -459,7 +459,15 @@ impl CollectionPage {
                     .flex_none()
                     .flex()
                     .flex_row()
-                    .children(ready.then(|| Self::play_slot(theme, "row-play", id, next, cx)))
+                    .children(ready.then(|| {
+                        Self::play_slot(
+                            seiton_ui::anime::play_pill(theme, next),
+                            "row-play",
+                            id,
+                            next,
+                            cx,
+                        )
+                    }))
                     .into_any_element(),
             ),
             cells,

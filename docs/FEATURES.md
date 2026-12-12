@@ -67,7 +67,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-24 [SKIP] Zeron syntax palette, terminal/markdown/diff/browser panes, sounds, file icons — app-domain specific.
 - UI-25 [SKIP] Qt QSS light/dark themes, Material Symbols, v1 `data/theme/`, UI theme setting — ZER theme replaces.
 - UI-26 [SKIP] Redundant v1 chrome: menubar toolbar band plus main toolbar, rebar, hand-drawn sidebar separators, F10/Alt menu hot-tracking.
-- UI-27 [LATER] [done] Backdrop: accent light behind the top of every page (None, Light leak, Aurora, Lamp, Dot grid; Soft/Bright), painted once on the CPU per theme since gpui has no custom shaders.
+- UI-27 [LATER] [done] Backdrop: accent light behind the top of every page (None, Light leak, Aurora, Lamp, Dot grid, Stars, Eclipse). Appearance previews each style with Soft or Bright strength and remembers its individual adjustment. Textures are painted on the CPU and cached.
 
 ## NAV: navigation, toolbar, search box, status bar, shortcuts
 
@@ -110,7 +110,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - LIST-09 [CORE] [done] Row interactions (Decisions 14, #104): click opens the anime page or toggles while anything is selected, Ctrl/Shift+click select, checkbox, right-click context menu (on the selection when the item is in it), Enter opens, arrows move the focus, Shift+arrows extend, Space toggles, Shift+F10 / menu key open the menu, Ctrl+A, Esc clears, Del removes, Ctrl+C copies titles, Ctrl+O opens folder; double and middle click do nothing.
 - LIST-10 [CORE] [done] Persist list state (sort column/order, view mode, column layout) in session file.
 - LIST-11 [LATER] [done] Progress bar extra segments: available-in-library, aired-estimated; missing-episodes/airing tooltips — needs library index.
-- LIST-12 [LATER] [done] Highlight rows with next episode in library, optional float-on-top; now-playing row play icon — needs availability index.
+- LIST-12 [LATER] [done] Highlight rows with the next episode in the library, optional float-on-top and a now-playing row icon. Anime List cards show a play button with the next episode number when it is on disk.
 - LIST-13 [LATER] [done] Advanced filter syntax (`id: eps: title: genre: producer: tag: note: type: season: year: rewatch: duration: score:` with `= >= > <= <`); v1 only. Typed into the search box on any collection, translated into the query model (`seiton-core` `query.rs`, #107) and shown as removable pills (#111). On Search only the terms a pill holds apply (they go to AniList); the rest (`score:`, `eps:`, `note:`, ...) are left out of the request and a note names them as ignored (#112). `score:` is your own list score on your score scale; AniList's average score is Search's Score pill.
 - LIST-14 [LATER] [open] Group view while typing (per-status groups plus "Not in list" remote results) — Search page covers this.
 - LIST-15 [SKIP] Configurable double-click / middle-click actions (nothing, edit, open folder, play next, info, page) — replaced by one set of click rules (Decisions 14, #104).

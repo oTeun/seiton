@@ -5,6 +5,7 @@
 mod about;
 mod account;
 mod appearance;
+mod backdrop;
 mod color_picker;
 mod fields;
 mod general;
@@ -15,6 +16,7 @@ mod network;
 mod playback;
 mod reset;
 mod shortcuts;
+mod slider;
 mod torrents;
 mod validate;
 
@@ -316,6 +318,7 @@ pub struct SettingsView {
     fonts: FontPicker,
     /// Settings > Appearance colour picker (UI-17).
     colors: ColorPicker,
+    backdrop: backdrop::BackdropPicker,
     /// Settings > Shortcuts recording state (UI-21).
     shortcuts: ShortcutsState,
     /// Torrent settings fields (Settings > Torrents).
@@ -355,6 +358,7 @@ impl SettingsView {
             library: LibraryForm::new(window, cx),
             fonts: Default::default(),
             colors: Default::default(),
+            backdrop: Default::default(),
             shortcuts: Default::default(),
             tor: TorSettingsForm::new(window, cx),
             select_open: None,

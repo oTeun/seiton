@@ -64,6 +64,8 @@ pub struct CollectionPage {
     pub(crate) items: Collections,
     /// Query, view and scroll state of the collections (#111), and their item cache (#117).
     pub(crate) views: Views,
+    /// Whether Anime List shows the secondary filter row.
+    pub(crate) list_filters_open: bool,
     /// The Tags filter's field (#111).
     pub(crate) tag_input: Entity<InputState>,
     /// Ctrl+wheel / pinch travel not yet turned into a card size step (MOTION.md G2).
@@ -114,6 +116,7 @@ impl CollectionPage {
             column_target: None,
             items: Collections::default(),
             views: Views::default(),
+            list_filters_open: false,
             tag_input: tag_field(window, cx),
             zoom_travel: 0.0,
             selected: None,

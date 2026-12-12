@@ -1,19 +1,80 @@
-//! Multi-layer backdrop variations for Aurora and Eclipse (UI-27).
+//! Multi-layer backdrop variations for Aurora (UI-27).
 //!
-//! Each variation composes translucent pigment layers in card-width coordinates (`x` in `0..1`,
-//! `y` in `0..ASPECT`). Adding variations to other backdrop families can follow the same
-//! pattern.
+//! Every pigment layer is derived from the active theme's accent colour via OKLCH hue shifts,
+//! lightness, and chroma share—so each variation keeps its multi-colour harmony on Midnight
+//! while adapting cleanly to any dark, light, or custom accent theme.
 
-use super::{blob, smoothstep, srgb};
+use super::{GlowStyle, blob, smoothstep};
 
 type Rgb = [f32; 3];
 
 /// Named variations for [`super::GlowShape::Aurora`].
 pub const AURORA_VARIANTS: [&str; 5] = ["Silk", "Polar glass", "Afterglow", "Iris", "Noctilucent"];
 
-/// Named variations for [`super::GlowShape::Eclipse`].
-pub const ECLIPSE_VARIANTS: [&str; 5] =
-    ["Opal", "Prominence", "Blue hour", "Totality", "Thin film"];
+/// Precomputed sRGB pigment layers for one Aurora variation under a specific [`GlowStyle`].
+/// Computed once per texture so the per-pixel loop does no colour-space conversions.
+pub(super) struct AuroraPalette {
+    c: [Rgb; 6],
+}
+
+impl AuroraPalette {
+    pub(super) fn of(variant: u8, style: &GlowStyle) -> Self {
+        let t = |l: f32, dh: f32, chroma: f32| style.tone(l, dh, chroma);
+        let c = match variant {
+            // 0: Silk — deep sky, accent ribbon, lighter warm-shifted fold, cool contrasting
+            // curtain, and a crisp pale edge highlight.
+            0 => [
+                t(0.46, -22.0, 0.92),
+                t(0.64, -2.0, 0.92),
+                t(0.78, 16.0, 0.85),
+                t(0.76, -65.0, 0.95),
+                t(0.94, 6.0, 0.28),
+                t(0.50, 0.0, 0.50),
+            ],
+            // 1: Polar glass — deep sky, subtle accent echo, cool ocean base, crystalline
+            // split-harmony curtain, bright crest, and delicate motes.
+            1 => [
+                t(0.45, -24.0, 0.88),
+                t(0.62, 10.0, 0.86),
+                t(0.60, -56.0, 0.92),
+                t(0.70, -52.0, 0.94),
+                t(0.84, -104.0, 0.96),
+                t(0.92, -96.0, 0.42),
+            ],
+            // 2: Afterglow — deep shadow sky, accent veil, warm rose-shifted band, golden
+            // sunset edge, bright filaments, and a soft accent counter-rim.
+            2 => [
+                t(0.44, -8.0, 0.86),
+                t(0.60, 4.0, 0.92),
+                t(0.66, 62.0, 0.96),
+                t(0.78, 106.0, 0.94),
+                t(0.93, 114.0, 0.36),
+                t(0.78, 14.0, 0.78),
+            ],
+            // 3: Iris — deep sky, cool blue-shifted wash, refracted accent-to-magenta fold,
+            // bright cyan-shifted reflection, soft halo, and luminous fold highlight.
+            3 => [
+                t(0.44, -18.0, 0.90),
+                t(0.56, -42.0, 0.92),
+                t(0.58, -4.0, 0.94),
+                t(0.72, 42.0, 0.92),
+                t(0.84, -82.0, 0.92),
+                t(0.89, 34.0, 0.48),
+            ],
+            // 4: Noctilucent — deep sky, accent whisper, cool mid-cloud, bright backlit edge,
+            // icy crest, and fine pinpoint motes.
+            _ => [
+                t(0.45, -24.0, 0.88),
+                t(0.56, -6.0, 0.84),
+                t(0.58, -42.0, 0.92),
+                t(0.79, -68.0, 0.90),
+                t(0.95, -72.0, 0.28),
+                t(0.93, -64.0, 0.32),
+            ],
+        };
+        Self { c }
+    }
+}
 
 fn g(d: f32, w: f32) -> f32 {
     (-(d / w).powi(2)).exp()
@@ -27,10 +88,9 @@ fn blend(a: f32, b: f32, x: f32) -> f32 {
     a + (b - a) * x
 }
 
-fn tint(a: u32, b: u32, t: f32) -> Rgb {
-    let c = srgb(a);
-    let d = srgb(b);
-    [0, 1, 2].map(|i| blend(c[i], d[i], t.clamp(0.0, 1.0)))
+fn mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let t = t.clamp(0.0, 1.0);
+    [0, 1, 2].map(|i| blend(a[i], b[i], t))
 }
 
 fn hash(x: i32, y: i32) -> f32 {
@@ -71,10 +131,6 @@ struct Light {
 }
 
 impl Light {
-    fn add(&mut self, c: u32, p: f32) {
-        self.layer(srgb(c), p);
-    }
-
     fn layer(&mut self, c: Rgb, p: f32) {
         let w = p.max(0.0);
         self.weight += w;
@@ -88,8 +144,8 @@ impl Light {
     }
 }
 
-/// Paint one of the five Aurora variations (`variant` in `0..5`).
-pub(super) fn aurora(variant: u8, x: f32, y: f32, depth: f32) -> (f32, Rgb) {
+/// Paint one of the five Aurora variations (`variant` in `0..5`) using `pal`.
+pub(super) fn aurora(variant: u8, pal: &AuroraPalette, x: f32, y: f32, depth: f32) -> (f32, Rgb) {
     let mut l = Light::default();
     if y > 0.49 {
         return l.finish();
@@ -104,28 +160,29 @@ pub(super) fn aurora(variant: u8, x: f32, y: f32, depth: f32) -> (f32, Rgb) {
         + 0.16 * noise(u * 110.0, 11.0)
         + 0.15 * noise(u * 275.0, 11.0)
         + 0.065 * (u * 187.0).sin();
+    let c = &pal.c;
     match variant {
         // 0: Silk — five pigment layers with fine curtain grain.
         0 => {
             let near = reach * g(u - 0.65, 0.30) * silk;
-            l.add(0x20_40e5, 0.54 * sky);
-            l.add(
-                0x91_71ff,
+            l.layer(c[0], 0.54 * sky);
+            l.layer(
+                c[1],
                 reach * (0.36 * g(d + 0.054, 0.083) * silk + 0.13 * g(r + 0.06, 0.09)),
             );
-            l.add(
-                0xd7_a2ff,
+            l.layer(
+                c[2],
                 near * (0.32 * g(d, 0.021) + 0.14 * g(d + 0.018, 0.048) + 0.085 * g(d, 0.004)),
             );
-            l.add(
-                0x00_c5fa,
+            l.layer(
+                c[3],
                 (0.31 * g(r, 0.024) + 0.14 * g(r + 0.044, 0.064) + 0.073 * g(r, 0.005))
                     * g(u - 0.82, 0.32)
                     * silk,
             );
-            l.add(0xec_e8ff, 0.045 * g(d, 0.009) * reach);
+            l.layer(c[4], 0.045 * g(d, 0.009) * reach);
         }
-        // 1: Polar glass — magnetic field lines along a gently rippled green curtain.
+        // 1: Polar glass — magnetic field lines along a gently rippled curtain.
         1 => {
             let s = x + 0.33 * y + 0.022 * (x * 13.0).sin();
             let a = y
@@ -139,52 +196,40 @@ pub(super) fn aurora(variant: u8, x: f32, y: f32, depth: f32) -> (f32, Rgb) {
                 + 0.16 * noise(s * 576.0, 2.0);
             let weight = g(s - 0.61, 0.29) * rays;
             let peak = 0.59 + 0.38 * (12.5 * s + 0.32).sin();
-            l.add(0x27_3bca, 0.40 * sky);
-            l.add(0x9c_5be9, 0.32 * g(r, 0.049) * g(u - 0.84, 0.20) * silk);
-            l.add(0x05_8dbd, 0.34 * g(a + 0.065, 0.067) * weight);
+            l.layer(c[0], 0.40 * sky);
+            l.layer(c[1], 0.32 * g(r, 0.049) * g(u - 0.84, 0.20) * silk);
+            l.layer(c[2], 0.34 * g(a + 0.065, 0.067) * weight);
             l.layer(
-                tint(0x1d_a7ed, 0x33_ffb0, peak),
+                mix_rgb(c[3], c[4], peak),
                 0.60 * weight * g(a + 0.015, blend(0.048, 0.025, smoothstep(-0.02, 0.015, a))),
             );
-            l.add(
-                0xc8_ffdd,
+            l.layer(
+                c[5],
                 weight * (0.16 * g(a, 0.0045) + 0.11 * g(a + 0.005, 0.012)) * peak,
             );
-            l.add(
-                0xa6_ecff,
-                0.25 * motes(x, y, 24.0) * g(y - 0.08, 0.07) * reach,
-            );
+            l.layer(c[5], 0.25 * motes(x, y, 24.0) * g(y - 0.08, 0.07) * reach);
         }
-        // 2: Afterglow — peach filaments and violet shadows.
+        // 2: Afterglow — warm shifted filaments and accent shadows.
         2 => {
             let a = y - 0.051 - q * 0.040 * ((u - 0.553) * 9.5).cos();
             let b = y - 0.057 + q * 0.045 * ((u - 0.46) * 10.1).cos();
             let lamp = g(u - 0.575, 0.17);
             let fire = 0.84 + 0.54 * clouds(u * 22.0, a * 70.0 + 12.0);
-            l.add(0x46_30b6, 0.44 * sky);
-            l.add(
-                0x8c_52fe,
-                0.45 * g(b + 0.01, 0.048) * g(u - 0.76, 0.245) * silk,
-            );
-            l.add(
-                0xff_3d91,
-                0.53 * g(a + 0.014, 0.04) * g(u - 0.55, 0.243) * fire,
-            );
-            l.layer(
-                tint(0xff_60ab, 0xff_ae63, lamp),
-                0.47 * g(a, 0.012) * reach * fire,
-            );
+            l.layer(c[0], 0.44 * sky);
+            l.layer(c[1], 0.45 * g(b + 0.01, 0.048) * g(u - 0.76, 0.245) * silk);
+            l.layer(c[2], 0.53 * g(a + 0.014, 0.04) * g(u - 0.55, 0.243) * fire);
+            l.layer(mix_rgb(c[2], c[3], lamp), 0.47 * g(a, 0.012) * reach * fire);
             for (shift, radius, energy) in [
                 (0.0, 0.0025, 0.32),
                 (-0.013, 0.0016, 0.13),
                 (0.019, 0.0038, 0.09),
             ] {
                 let drift = shift * (0.70 + 0.58 * (16.0 * u).sin() + 0.35 * noise(u * 18.0, 9.0));
-                l.add(0xff_e6bf, energy * g(a - drift, radius) * lamp * fire);
+                l.layer(c[4], energy * g(a - drift, radius) * lamp * fire);
             }
-            l.add(0xd8_a1ff, 0.14 * g(b, 0.005) * g(u - 0.78, 0.16));
+            l.layer(c[5], 0.14 * g(b, 0.005) * g(u - 0.78, 0.16));
         }
-        // 3: Iris — refracted violet and cyan across a flowing fold.
+        // 3: Iris — refracted colour across a flowing, translucent fold.
         3 => {
             let (j, k) = (x - 0.628, (y - 0.049) * 2.46);
             let (sn, cs) = (1.74 * q * g(j.hypot(k), 0.215) - 0.25).sin_cos();
@@ -192,20 +237,20 @@ pub(super) fn aurora(variant: u8, x: f32, y: f32, depth: f32) -> (f32, Rgb) {
             let fold = v + 0.056 + 0.012 * (p * 21.0).sin() + 0.014 * clouds(p * 15.0, v * 9.0);
             let s = g(p, 0.325);
             let f = 0.93 + 0.21 * noise(p * 114.0, v * 6.0);
-            l.add(0x34_24c8, 0.46 * sky);
-            l.add(0x28_5efd, 0.32 * g(v, 0.19) * s);
+            l.layer(c[0], 0.46 * sky);
+            l.layer(c[1], 0.32 * g(v, 0.19) * s);
             l.layer(
-                tint(0x71_38ff, 0xff_70de, 0.5 + 0.5 * (p * 13.0 + 1.0).cos()),
+                mix_rgb(c[2], c[3], 0.5 + 0.5 * (p * 13.0 + 1.0).cos()),
                 0.56 * g(fold, 0.071) * s * f,
             );
-            l.add(0x3c_edfc, 0.40 * g(v - 0.110, 0.051) * g(p + 0.01, 0.271));
-            l.add(0xa4_a3ff, 0.11 * g(v - 0.125, 0.013) * s);
-            l.add(
-                0xff_ccfb,
+            l.layer(c[4], 0.40 * g(v - 0.110, 0.051) * g(p + 0.01, 0.271));
+            l.layer(c[2], 0.11 * g(v - 0.125, 0.013) * s);
+            l.layer(
+                c[5],
                 (0.31 * g(fold, 0.009) + 0.15 * g(fold + 0.023, 0.006)) * s * f,
             );
         }
-        // 4: Noctilucent — icy edges along wisps of backlit cloud.
+        // 4: Noctilucent — fine icy edges along wisps of backlit cloud.
         _ => {
             let a = y - 0.056 + 0.043 * q * ((x - 0.595) * 10.1).sin();
             let drift = clouds(u * 8.2, 12.0 + a * 15.0);
@@ -213,130 +258,15 @@ pub(super) fn aurora(variant: u8, x: f32, y: f32, depth: f32) -> (f32, Rgb) {
             let fog = clouds(u * 26.0 + 2.0, f * 81.0);
             let w = g(u - 0.61, 0.29);
             let light = (0.44 + 1.05 * fog + 0.43 * drift).max(0.0);
-            l.add(0x19_40d4, 0.44 * sky);
-            l.add(0x5d_45de, 0.44 * g(r + 0.021, 0.047) * g(u - 0.84, 0.16));
-            l.add(0x08_76ee, (0.38 + fog) * w * g(a, 0.070));
-            l.add(0x3e_cafc, 0.90 * light * w * g(f, 0.032));
-            l.add(
-                0xda_ffff,
+            l.layer(c[0], 0.44 * sky);
+            l.layer(c[1], 0.44 * g(r + 0.021, 0.047) * g(u - 0.84, 0.16));
+            l.layer(c[2], (0.38 + fog) * w * g(a, 0.070));
+            l.layer(c[3], 0.90 * light * w * g(f, 0.032));
+            l.layer(
+                c[4],
                 light.powi(2) * w * (0.94 * g(f + 0.001, 0.010) + 0.32 * g(f - 0.016, 0.006)),
             );
-            l.add(0xe1_ffff, 0.50 * motes(x, y, 37.0) * reach * g(a, 0.071));
-        }
-    }
-    l.finish()
-}
-
-/// Paint one of the five Eclipse variations (`variant` in `0..5`).
-pub(super) fn eclipse(variant: u8, x: f32, y: f32, position: f32) -> (f32, Rgb) {
-    let mut l = Light::default();
-    if y > 0.49 {
-        return l.finish();
-    }
-    let (cx, cy, r, bias, range) = match variant {
-        0 => (0.672, -0.086, 0.151, -0.12, 1.9),
-        1 => (0.739, -0.122, 0.196, -0.49, 1.07),
-        2 => (0.602, -0.59, 0.653, 0.02, 0.73),
-        3 => (0.626, 0.054, 0.044, -0.61, 5.6),
-        _ => (0.64, -0.152, 0.219, 0.14, 1.44),
-    };
-    let (u, v) = (x - cx, y - cy);
-    let d = u.hypot(v) - r;
-    let (s, c) = (bias + (position - 0.5) * range).sin_cos();
-    let t = u * c - v * s;
-    let n = u * s + v * c - r;
-    let flare = |width, height| blob(t, n, 0.0, 0.0, width, height);
-    let sky = blob(x, y, cx, 0.0, 0.35, 0.21);
-    let outside = |width: f32| smoothstep(-width, width, d);
-    let surface = outside(0.0028);
-    let phase = u.atan2(v);
-    let ray = 1.0
-        + 0.73 * clouds(phase * 24.0 + 3.0, d * 9.0 + 5.0)
-        + 0.20 * noise(phase * 107.0, d * 16.0);
-    let dust = surface * motes(x, y, 31.0) * g(d - 0.016, 0.061) * sky;
-    match variant {
-        // 0: Opal — cool diffraction edge separating the dark disc from a violet corona.
-        0 => {
-            let f = flare(0.105, 0.065);
-            let col = tint(0x20_bcff, 0xd3_65ff, smoothstep(-0.15, 0.095, t));
-            l.add(0x49_30c7, 0.48 * sky * outside(0.016));
-            l.layer(col, (0.32 + 0.31 * f) * ray * g(d, 0.037) * outside(0.008));
-            l.add(0x59_67ff, 0.36 * g(d - 0.004, 0.008) * ray);
-            l.add(0xff_ddfe, (0.25 + 0.67 * f) * g(d, 0.0019));
-            l.add(0x66_e4ff, 0.20 * g(d + 0.003, 0.002) * flare(0.065, 0.05));
-            l.add(0xd0_d5ff, 0.28 * dust);
-        }
-        // 1: Prominence — amber inner lip with thin tongues of plasma.
-        1 => {
-            let f = flare(0.115, 0.059);
-            let plasma = clouds(t * 100.0 + 5.0, d * 175.0) + 0.45 * noise(t * 268.0, d * 235.0);
-            let p = g(d - 0.004 - 0.013 * plasma, 0.0036) * (0.58 + plasma);
-            l.add(0x71_2657, 0.42 * sky * outside(0.030));
-            l.add(
-                0xce_3d30,
-                (0.19 + 0.62 * f) * ray * g(d, 0.042) * outside(0.007),
-            );
-            l.add(0xff_701b, (0.17 + 0.50 * f) * g(d, 0.011) * ray * surface);
-            l.add(0xff_b13e, 1.19 * p * f);
-            l.add(0xff_ecd4, (0.19 + 1.6 * f) * g(d, 0.0018));
-            l.add(0xff_bb60, 0.63 * dust * f.sqrt());
-        }
-        // 2: Blue hour — warm sunrise peeking through a stratified blue horizon.
-        2 => {
-            let f = flare(0.093, 0.034);
-            let haze = clouds(u * 19.0, d * 136.0 + 15.0);
-            let upper = outside(0.005);
-            l.add(0x06_2b96, 0.49 * sky * upper);
-            l.add(0x19_7bf9, 0.47 * g(d, 0.038) * g(u, 0.306) * upper);
-            l.add(0x75_dfff, 0.40 * g(d - 0.003, 0.005) * g(u, 0.288));
-            l.add(0xb6_75b3, 0.42 * g(d - 0.001, 0.018) * g(t, 0.178));
-            l.add(0xff_924e, 0.87 * f * g(d, 0.012));
-            l.add(
-                0xff_efd5,
-                1.54 * g(d, 0.0022) * g(t, 0.088) + 1.2 * flare(0.018, 0.004),
-            );
-            l.add(
-                0x6d_a2ff,
-                0.55 * (0.29 + haze) * g(d + 0.011, 0.008) * g(u, 0.24),
-            );
-            l.add(0x86_b9ff, 0.25 * dust);
-        }
-        // 3: Totality — radial streamers, broken pink ring, cobalt sky.
-        3 => {
-            let f = flare(0.045, 0.053);
-            let beam = (ray * ray).min(2.0);
-            let mag = 0.53 + 0.42 * (phase * 2.0 - 0.8).cos();
-            let outer = outside(0.005);
-            l.add(0x39_2ab9, 0.36 * sky * outer);
-            l.layer(
-                tint(0x5c_30ff, 0xf1_4ebc, mag),
-                0.50 * g(d, 0.062) * beam * outer,
-            );
-            l.add(0xff_88a6, 0.52 * g(d, 0.015) * outer * ray * f);
-            l.add(0xff_9beb, 0.33 * g(d, 0.0034) * ray);
-            l.add(0xff_ebfe, (0.11 + 0.71 * f) * g(d, 0.0016) * ray);
-            l.add(0xea_d8ff, 0.44 * motes(x, y, 28.0) * outer * sky);
-        }
-        // 4: Thin film — green-to-rose iridescence with offset interference arcs.
-        _ => {
-            let a = 0.5 + 0.5 * (t * 19.0 + d * 49.0 + 1.6).cos();
-            let f = flare(0.083, 0.033);
-            let band = outside(0.008) * g(d, 0.043) * g(u, 0.238);
-            l.add(0x17_4c97, 0.38 * sky * outside(0.030));
-            l.layer(tint(0x21_e8c6, 0xff_85a6, a), 0.66 * band * ray);
-            l.layer(
-                tint(0xbc_fffa, 0xff_efa0, a),
-                (0.38 + 0.38 * f) * g(d, 0.0022),
-            );
-            l.add(0x7a_ffdb, 0.20 * g(d - 0.010, 0.0017) * g(t + 0.09, 0.063));
-            l.add(0xff_87c0, 0.14 * g(d + 0.007, 0.0022) * g(t - 0.042, 0.093));
-            l.add(0xff_e6c6, 0.26 * f + 0.36 * flare(0.035, 0.005));
-            l.add(
-                0xff_fffa,
-                0.81 * flare(0.007, 0.004)
-                    + 0.33 * flare(0.0012, 0.017)
-                    + 0.29 * flare(0.087, 0.0009),
-            );
+            l.layer(c[5], 0.50 * motes(x, y, 37.0) * reach * g(a, 0.071));
         }
     }
     l.finish()

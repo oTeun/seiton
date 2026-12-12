@@ -10,7 +10,7 @@
 mod stars;
 mod studies;
 
-pub use studies::{AURORA_VARIANTS, ECLIPSE_VARIANTS};
+pub use studies::AURORA_VARIANTS;
 
 use crate::theme::{Theme, hsla_to_rgb24, max_chroma, oklch, rgb_to_oklch};
 
@@ -27,8 +27,6 @@ pub enum GlowShape {
     DotGrid,
     /// A band of stardust with points of light and meteor trails.
     Stars,
-    /// A backlit disc with a crescent of light.
-    Eclipse,
 }
 
 impl GlowShape {
@@ -37,7 +35,6 @@ impl GlowShape {
     pub fn variants(self) -> &'static [&'static str] {
         match self {
             Self::Aurora => &AURORA_VARIANTS,
-            Self::Eclipse => &ECLIPSE_VARIANTS,
             Self::Leak | Self::Lamp | Self::DotGrid | Self::Stars => &[],
         }
     }
@@ -78,6 +75,12 @@ pub struct GlowStyle {
     pub glint: [f32; 3],
     /// Whether the page behind the glow is dark.
     pub dark: bool,
+    /// OKLCH hue (degrees) of the user's accent colour.
+    pub accent_hue: f32,
+    /// Accent chroma share (0..1); 0 keeps multi-layer backdrops achromatic for grey accents.
+    pub accent_share: f32,
+    /// OKLCH lightness of the page background (used to derive legible tints on light themes).
+    pub bg_lightness: f32,
 }
 
 impl GlowStyle {
@@ -91,6 +94,7 @@ impl GlowStyle {
         let (la, c, h) = rgb_to_oklch(theme.accent_pick);
         let share = (c / max_chroma(la, h).max(1e-4)).clamp(0.0, 1.0);
         let dark = theme.appearance.is_dark();
+        let (lb, _, _) = rgb_to_oklch(theme.background);
         // Light pages take the accent as a tint: at full chroma it fights a warm paper.
         let share = if dark { share } else { share * 0.7 };
         let tone = |l: f32, dh: f32| {
@@ -100,7 +104,6 @@ impl GlowStyle {
         let (hot, deep) = if dark {
             (tone(0.78, 14.0), tone(0.44, -26.0))
         } else {
-            let (lb, _, _) = rgb_to_oklch(theme.background);
             (tone(lb - 0.32, 12.0), tone(lb - 0.20, -14.0))
         };
         Self {
@@ -110,9 +113,28 @@ impl GlowStyle {
             variant: 0,
             glint: tone(if dark { 0.94 } else { 0.40 }, 4.0),
             dark,
+            accent_hue: h,
+            accent_share: share,
+            bg_lightness: lb,
             // On a light page Soft must still show: the curve lifts the lower strengths.
             strength: if dark { strength } else { strength.sqrt() },
         }
+    }
+
+    /// Derive a pigment tone from this style's accent via OKLCH hue shift `dh` (degrees),
+    /// dark-mode lightness `dark_l` (0..1), and chroma multiplier `chroma` (0..1).
+    pub(crate) fn tone(&self, dark_l: f32, dh: f32, chroma: f32) -> [f32; 3] {
+        let h = self.accent_hue + dh * self.accent_share;
+        let l = if self.dark {
+            dark_l
+        } else {
+            // Map brighter dark-mode highlights to richer, deeper watercolour tints over light
+            // paper so every Aurora layer stays visible and balanced.
+            let t = ((dark_l - 0.42) / 0.53).clamp(0.0, 1.0);
+            (self.bg_lightness - 0.14 - t * 0.28).clamp(0.30, (self.bg_lightness - 0.12).max(0.30))
+        };
+        let share = (self.accent_share * chroma).clamp(0.0, 1.0);
+        srgb(hsla_to_rgb24(oklch(l, share * max_chroma(l, h), h)))
     }
 }
 
@@ -130,20 +152,21 @@ pub fn paint(shape: GlowShape, style: &GlowStyle, width: u32) -> Vec<u8> {
     let hot = style.hot.map(to_linear);
     let deep = style.deep.map(to_linear);
     let amount = f32::from(style.tuning) * 0.01;
+    let aurora_pal =
+        (shape == GlowShape::Aurora).then(|| studies::AuroraPalette::of(style.variant, style));
     let mut seed = 0x9e37_79b9_u32;
     for y in 0..h {
         let fy = (y as f32 + 0.5) / w as f32;
         for x in 0..w {
             let fx = (x as f32 + 0.5) / w as f32;
             let (a, rgb) = match shape {
-                GlowShape::Aurora => {
-                    let (a, rgb) = studies::aurora(style.variant, fx, fy, amount);
-                    (a, adapt_study(rgb, style.dark))
-                }
-                GlowShape::Eclipse => {
-                    let (a, rgb) = studies::eclipse(style.variant, fx, fy, amount);
-                    (a, adapt_study(rgb, style.dark))
-                }
+                GlowShape::Aurora => studies::aurora(
+                    style.variant,
+                    aurora_pal.as_ref().expect("aurora palette"),
+                    fx,
+                    fy,
+                    amount,
+                ),
                 _ => {
                     let (a, t) = match shape {
                         GlowShape::Leak => leak(fx, fy, amount),
@@ -153,7 +176,7 @@ pub fn paint(shape: GlowShape, style: &GlowStyle, width: u32) -> Vec<u8> {
                             (light * 0.32, light * 0.5)
                         }
                         GlowShape::Stars => stars::haze(fx, fy),
-                        GlowShape::Aurora | GlowShape::Eclipse => unreachable!(),
+                        GlowShape::Aurora => unreachable!(),
                     };
                     (a, mix(&deep, &hot, t))
                 }
@@ -374,11 +397,6 @@ pub fn paint_ambient(
                     w_sec += refl_r * 0.15;
                     w_deep += smoothstep(0.68, 1.0, fy) * 0.10;
                 }
-                GlowShape::Eclipse => {
-                    let arc = blob(fx, fy, 0.70, 0.98, 0.44, 0.20);
-                    w_pri += arc * 0.15;
-                    w_sec += arc * 0.08;
-                }
                 GlowShape::Leak | GlowShape::Lamp | GlowShape::DotGrid => {}
             }
 
@@ -395,55 +413,6 @@ pub fn paint_ambient(
                 out[i + c] = dither(byte, &mut seed);
             }
             out[i + 3] = dither(a, &mut seed);
-        }
-    }
-
-    // Sparse faint lower-canvas motes for Stars and Eclipse.
-    if matches!(shape, GlowShape::Stars | GlowShape::Eclipse) {
-        let count = if shape == GlowShape::Stars { 32 } else { 18 };
-        let mut s = if shape == GlowShape::Stars {
-            0x243f_6a88_u32
-        } else {
-            0x85a3_08d3_u32
-        };
-        let mut next = || {
-            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (s >> 8) as f32 / ((1u32 << 24) as f32)
-        };
-        let mote_rgb = if shape == GlowShape::Stars {
-            style.glint
-        } else {
-            palette.primary
-        };
-        for _ in 0..count {
-            let cx = (0.04 + 0.92 * next()) * w as f32;
-            let cy = (0.44 + 0.52 * next()) * h as f32;
-            let rad = 0.75 + 0.75 * next();
-            let alpha = (0.18 + 0.34 * next()) * scale;
-            let x0 = (cx - rad * 2.5).floor().max(0.0) as usize;
-            let x1 = (cx + rad * 2.5).ceil().min((w - 1) as f32) as usize;
-            let y0 = (cy - rad * 2.5).floor().max(0.0) as usize;
-            let y1 = (cy + rad * 2.5).ceil().min((h - 1) as f32) as usize;
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    let dist = ((x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy)) / rad;
-                    let a = alpha * (-dist * dist * 1.4).exp();
-                    if a <= 1.0 / 255.0 {
-                        continue;
-                    }
-                    let i = (y * w + x) * 4;
-                    let dst_a = f32::from(out[i + 3]) / 255.0;
-                    let out_a = (dst_a + a * (1.0 - dst_a)).clamp(0.0, 1.0);
-                    if out_a > 1e-4 {
-                        for (c, &src_c) in mote_rgb.iter().enumerate() {
-                            let dst_c = f32::from(out[i + c]) / 255.0;
-                            let blended = (src_c * a + dst_c * dst_a * (1.0 - a)) / out_a;
-                            out[i + c] = (blended.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        }
-                        out[i + 3] = (out_a * 255.0).round() as u8;
-                    }
-                }
-            }
         }
     }
 
@@ -524,16 +493,6 @@ fn cover(shape: GlowShape, a: f32, fx: f32, fy: f32) -> f32 {
     };
     let a = a * sides * (1.0 - smoothstep(0.5, 1.0, fy / ASPECT));
     1.0 - (-a * 1.1).exp()
-}
-
-/// On a light page, bright highlights would disappear against paper; tone them down into a
-/// deeper pigment while preserving the hue.
-fn adapt_study(rgb: [f32; 3], dark: bool) -> [f32; 3] {
-    if dark {
-        rgb
-    } else {
-        rgb.map(|c| (c * 0.68).min(0.64))
-    }
 }
 
 /// The deep tone moved `t` of the way to the hot one, in linear light, as sRGB 0..1.
@@ -618,13 +577,12 @@ fn to_srgb(c: f32) -> f32 {
 mod tests {
     use super::*;
 
-    const SHAPES: [GlowShape; 6] = [
+    const SHAPES: [GlowShape; 5] = [
         GlowShape::Leak,
         GlowShape::Aurora,
         GlowShape::Lamp,
         GlowShape::DotGrid,
         GlowShape::Stars,
-        GlowShape::Eclipse,
     ];
 
     fn style() -> GlowStyle {
@@ -636,6 +594,9 @@ mod tests {
             tuning: 50,
             variant: 0,
             dark: true,
+            accent_hue: 287.0,
+            accent_share: 1.0,
+            bg_lightness: 0.15,
         }
     }
 
@@ -787,36 +748,43 @@ mod tests {
     }
 
     #[test]
-    fn every_aurora_and_eclipse_variant_renders_distinctly_and_fades_out() {
+    fn every_aurora_variant_renders_distinctly_fades_out_and_follows_accent() {
+        use crate::theme::{Surface, ThemePreset};
         let (w, h) = (180, (180.0 * ASPECT).round() as u32);
-        for shape in [GlowShape::Aurora, GlowShape::Eclipse] {
-            let count = shape.variants().len() as u8;
-            assert_eq!(count, 5);
-            let mut rendered = Vec::new();
-            for variant in 0..count {
-                let s = GlowStyle { variant, ..style() };
-                let px = paint(shape, &s, w);
-                for y in 0..h {
-                    assert!(alpha(&px, w, 0, y) <= 1, "{shape:?} v{variant} left at {y}");
-                }
-                for x in 0..w {
-                    assert!(
-                        alpha(&px, w, x, h - 1) <= 1,
-                        "{shape:?} v{variant} bottom at {x}"
-                    );
-                }
-                let low = paint(shape, &GlowStyle { tuning: 0, ..s }, w);
-                let high = paint(shape, &GlowStyle { tuning: 100, ..s }, w);
-                assert_ne!(low, high, "{shape:?} v{variant} ignores tuning");
-                rendered.push(px);
+        let count = GlowShape::Aurora.variants().len() as u8;
+        assert_eq!(count, 5);
+        let midnight = GlowStyle::of(&ThemePreset::DEFAULT.theme(Surface::Opaque), 1.0);
+        let crimson = GlowStyle::of(&ThemePreset::ALL[2].theme(Surface::Opaque), 1.0);
+        let mut rendered = Vec::new();
+        for variant in 0..count {
+            let s = GlowStyle {
+                variant,
+                ..midnight
+            };
+            let px = paint(GlowShape::Aurora, &s, w);
+            for y in 0..h {
+                assert!(alpha(&px, w, 0, y) <= 1, "Aurora v{variant} left at {y}");
             }
-            for i in 0..rendered.len() {
-                for j in (i + 1)..rendered.len() {
-                    assert_ne!(
-                        rendered[i], rendered[j],
-                        "{shape:?} variants {i} and {j} are identical"
-                    );
-                }
+            for x in 0..w {
+                assert!(
+                    alpha(&px, w, x, h - 1) <= 1,
+                    "Aurora v{variant} bottom at {x}"
+                );
+            }
+            let low = paint(GlowShape::Aurora, &GlowStyle { tuning: 0, ..s }, w);
+            let high = paint(GlowShape::Aurora, &GlowStyle { tuning: 100, ..s }, w);
+            assert_ne!(low, high, "Aurora v{variant} ignores tuning");
+
+            let alt = paint(GlowShape::Aurora, &GlowStyle { variant, ..crimson }, w);
+            assert_ne!(px, alt, "Aurora v{variant} ignores accent colour");
+            rendered.push(px);
+        }
+        for i in 0..rendered.len() {
+            for j in (i + 1)..rendered.len() {
+                assert_ne!(
+                    rendered[i], rendered[j],
+                    "Aurora variants {i} and {j} are identical"
+                );
             }
         }
     }

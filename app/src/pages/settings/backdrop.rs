@@ -5,29 +5,44 @@ use gpui::{
     ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
-use seiton_store::settings::{AppearanceSettings, BackgroundStyle};
+use seiton_store::settings::{AppearanceSettings, BackgroundStyle, GlowStrength};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::focus::control;
-use seiton_ui::glow::{AURORA_VARIANTS, ECLIPSE_VARIANTS};
-use seiton_ui::theme::{Theme, hairline, layout, wash};
+use seiton_ui::glow::AURORA_VARIANTS;
+use seiton_ui::theme::{Theme, ThemePreset, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::SettingsView;
 use super::slider::{Slot, drag_tracker, fraction};
 use crate::glow::GlowCache;
 
-const MODES: [(BackgroundStyle, &str); 7] = [
+const MODES: [(BackgroundStyle, &str); 6] = [
     (BackgroundStyle::None, "None"),
     (BackgroundStyle::LightLeak, "Light leak"),
     (BackgroundStyle::Aurora, "Aurora"),
     (BackgroundStyle::Lamp, "Lamp"),
     (BackgroundStyle::DotGrid, "Dot grid"),
     (BackgroundStyle::Stars, "Stars"),
-    (BackgroundStyle::Eclipse, "Eclipse"),
 ];
 
 /// Most variations any backdrop family currently defines.
 const MAX_VARIANTS: usize = 5;
+
+/// Curated backdrop pairing for each built-in [`ThemePreset`]. Picking a preset applies its
+/// colours and paired backdrop together; either can still be changed freely afterwards.
+pub(super) fn preset_backdrop(name: &str) -> (BackgroundStyle, Option<u8>, GlowStrength) {
+    match name {
+        "Midnight" => (BackgroundStyle::Stars, None, GlowStrength::Bright),
+        "Graphite" => (BackgroundStyle::Lamp, None, GlowStrength::Soft),
+        "Crimson" => (BackgroundStyle::Aurora, Some(2), GlowStrength::Bright),
+        "Forest" => (BackgroundStyle::Aurora, Some(1), GlowStrength::Bright),
+        "Ember" => (BackgroundStyle::LightLeak, None, GlowStrength::Bright),
+        "Paper" => (BackgroundStyle::LightLeak, None, GlowStrength::Soft),
+        "Sky" => (BackgroundStyle::Aurora, Some(4), GlowStrength::Soft),
+        "Rose" => (BackgroundStyle::Aurora, Some(0), GlowStrength::Soft),
+        _ => (BackgroundStyle::LightLeak, None, GlowStrength::Soft),
+    }
+}
 
 pub(super) fn adjustment(mode: BackgroundStyle) -> &'static str {
     match mode {
@@ -37,7 +52,6 @@ pub(super) fn adjustment(mode: BackgroundStyle) -> &'static str {
         BackgroundStyle::Aurora => "Fold depth",
         BackgroundStyle::DotGrid => "Dot density",
         BackgroundStyle::Stars => "Star density",
-        BackgroundStyle::Eclipse => "Flare position",
     }
 }
 
@@ -46,7 +60,6 @@ pub(super) fn adjustment(mode: BackgroundStyle) -> &'static str {
 pub(super) fn variants(mode: BackgroundStyle) -> &'static [&'static str] {
     match mode {
         BackgroundStyle::Aurora => &AURORA_VARIANTS,
-        BackgroundStyle::Eclipse => &ECLIPSE_VARIANTS,
         _ => &[],
     }
 }
@@ -60,6 +73,7 @@ pub(super) fn family_label(mode: BackgroundStyle) -> &'static str {
 
 #[derive(Default)]
 pub(super) struct BackdropPicker {
+    pub(super) presets: [GlowCache; ThemePreset::ALL.len()],
     tiles: [GlowCache; MODES.len()],
     variants: [GlowCache; MAX_VARIANTS],
     slider: Slot,

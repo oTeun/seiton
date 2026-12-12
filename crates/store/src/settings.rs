@@ -375,7 +375,6 @@ pub enum BackgroundStyle {
     Lamp,
     DotGrid,
     Stars,
-    Eclipse,
 }
 
 /// How strongly the [`BackgroundStyle`] shows (UI-27).
@@ -420,9 +419,9 @@ pub struct AppearanceSettings {
     /// Independent slider positions. An absent key means the original midpoint.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub backdrop_tuning: BTreeMap<BackgroundStyle, u8>,
-    /// Selected style variation per backdrop (e.g. Aurora's Silk..Noctilucent or Eclipse's
-    /// Opal..Thin film). Stored per [`BackgroundStyle`] so variations can be added to other
-    /// backdrop styles later without changing the schema.
+    /// Selected style variation per backdrop (e.g. Aurora's Silk..Noctilucent). Stored per
+    /// [`BackgroundStyle`] so variations can be added to other backdrop styles later without
+    /// changing the schema.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub backdrop_variant: BTreeMap<BackgroundStyle, u8>,
     /// UI font family; empty = bundled Geist, `Libron` = bundled Libron, `.SystemUIFont` = the OS UI font (UI-18).
@@ -907,12 +906,14 @@ mod appearance_tests {
         assert_eq!(a.tuning(a.background_style), 50);
         a.backdrop_tuning.insert(BackgroundStyle::Stars, 78);
         a.backdrop_tuning.insert(BackgroundStyle::Lamp, 255);
-        a.background_style = BackgroundStyle::Eclipse;
+        a.background_style = BackgroundStyle::Aurora;
+        a.backdrop_variant.insert(BackgroundStyle::Aurora, 3);
         let saved: AppearanceSettings =
             serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
         assert_eq!(saved.tuning(BackgroundStyle::Stars), 78);
         assert_eq!(saved.tuning(BackgroundStyle::Lamp), 100);
         assert_eq!(saved.tuning(saved.background_style), 50);
+        assert_eq!(saved.variant(BackgroundStyle::Aurora), 3);
     }
 
     #[test]

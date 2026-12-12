@@ -55,7 +55,6 @@ fn shape_of(style: BackgroundStyle) -> Option<GlowShape> {
         BackgroundStyle::Lamp => Some(GlowShape::Lamp),
         BackgroundStyle::DotGrid => Some(GlowShape::DotGrid),
         BackgroundStyle::Stars => Some(GlowShape::Stars),
-        BackgroundStyle::Eclipse => Some(GlowShape::Eclipse),
     }
 }
 

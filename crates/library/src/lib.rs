@@ -415,6 +415,13 @@ impl LibraryIndex {
         self.episodes(anime).to_vec()
     }
 
+    /// Whether `anime` has a folder [`Self::folder_of`] can find, without touching the disk
+    /// (context menus, #303).
+    pub fn has_folder(&self, anime: AnimeId) -> bool {
+        self.files.iter().any(|f| f.anime_id == anime)
+            || self.dirs.iter().any(|d| d.media_id == anime)
+    }
+
     /// Folder of `anime` (for "open folder", LIBR-03 findFolder): the folder its files are
     /// mostly in, else a folder identified by name (LIBR-10).
     pub fn folder_of(&self, anime: AnimeId) -> Option<PathBuf> {

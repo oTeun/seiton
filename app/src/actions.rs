@@ -45,6 +45,7 @@ actions!(
         NextListTab,
         PrevListTab,
         PlayRandom,
+        PlayLastWatched,
         RenameFile,
         ToggleCommandPalette,
         OpenHelp,

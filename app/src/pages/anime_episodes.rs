@@ -37,6 +37,7 @@ use seiton_ui::typography::ui_size;
 
 use super::anime::section_with;
 use super::anime::{AnimePage, AnimePageEvent};
+use super::menu_items::join_sections;
 use crate::state::AppState;
 use crate::stills::{EpisodeImage, episode_image};
 
@@ -111,6 +112,8 @@ struct CardMenu {
     progress: u32,
     has_file: bool,
     aired: bool,
+    /// The anime has a folder to open (#303).
+    has_folder: bool,
     /// Saved position to resume at (#146).
     resume_at: Option<f64>,
 }
@@ -620,13 +623,14 @@ impl AnimePage {
             progress: facts.progress,
             has_file: facts.has_file(n),
             aired: !matches!(facts.aired_at(n), Airing::Upcoming { .. }),
+            has_folder: self.state.read(cx).has_anime_folder(id),
             resume_at: self
                 .state
                 .read(cx)
                 .resume_position(id, n)
                 .and_then(resume_from),
         };
-        Some(self.episode_menu(theme, spec, position, cx))
+        self.episode_menu(theme, spec, position, cx)
     }
 
     /// The sync state of a card's watched mark (#144): an icon with the words in its tooltip.
@@ -732,7 +736,7 @@ impl AnimePage {
         spec: CardMenu,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let CardMenu {
             id,
             n,
@@ -740,6 +744,7 @@ impl AnimePage {
             progress,
             has_file,
             aired,
+            has_folder,
             resume_at,
         } = spec;
         let item = |key: &'static str, glyph: Icon, label: String| {
@@ -749,22 +754,22 @@ impl AnimePage {
                 .child(label)
         };
         let close = |this: &mut AnimePage| this.episode_menu = None;
-        let mut card = popover_card(theme).w(px(250.0));
+        let mut actions: Vec<AnyElement> = Vec::new();
         if has_file {
             let label = match resume_at {
                 Some(at) => format!("Resume episode {n} at {}", clock(at)),
                 None => format!("Play episode {n}"),
             };
-            card = card.child(
-                item("ep-menu-play", Icon::Play, label).on_click(cx.listener(
-                    move |this, _, _, cx| {
+            actions.push(
+                item("ep-menu-play", Icon::Play, label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
                         this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
-                    },
-                )),
+                    }))
+                    .into_any_element(),
             );
             if resume_at.is_some() {
-                card = card.child(
+                actions.push(
                     item(
                         "ep-menu-play-start",
                         Icon::Play,
@@ -774,7 +779,8 @@ impl AnimePage {
                         close(this);
                         this.state
                             .update(cx, |s, cx| s.play_episode_from(id, n, false, cx));
-                    })),
+                    }))
+                    .into_any_element(),
                 );
             }
         }
@@ -787,7 +793,7 @@ impl AnimePage {
         };
         if in_list {
             if n > progress {
-                card = card.child(
+                actions.push(
                     item(
                         "ep-menu-watched",
                         Icon::Check,
@@ -797,10 +803,11 @@ impl AnimePage {
                         close(this);
                         stay(this);
                         this.state.update(cx, |s, cx| s.set_episode(id, n, cx));
-                    })),
+                    }))
+                    .into_any_element(),
                 );
             } else {
-                card = card.child(
+                actions.push(
                     item(
                         "ep-menu-unwatched",
                         Icon::Minus,
@@ -810,48 +817,62 @@ impl AnimePage {
                         close(this);
                         stay(this);
                         this.state.update(cx, |s, cx| s.set_episode(id, n - 1, cx));
-                    })),
+                    }))
+                    .into_any_element(),
                 );
             }
         }
-        if aired {
-            card = card.child(
-                item("ep-menu-find", Icon::Download, "Find torrents".into()).on_click(cx.listener(
-                    move |this, _, _, cx| {
+        // #303: nothing to find for an episode that is already downloaded.
+        if aired && !has_file {
+            actions.push(
+                item("ep-menu-find", Icon::Download, "Find torrents".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
                         cx.emit(AnimePageEvent::FindTorrents {
                             id,
                             episode: Some(n),
                         });
-                    },
-                )),
+                    }))
+                    .into_any_element(),
             );
         }
-        card = card.child(menu_separator()).child(
-            item("ep-menu-folder", Icon::Folder, "Open folder".into()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    close(this);
-                    this.state.update(cx, |s, cx| s.open_folder(id, cx));
-                },
-            )),
-        );
-        deferred(
-            anchored()
-                .position(position)
-                .snap_to_window_with_margin(px(8.0))
-                .child(
-                    div()
-                        .id("episode-menu")
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.episode_menu = None;
-                            cx.notify();
-                        }))
-                        .child(frosted(layout::CARD_RADIUS, card)),
-                ),
+        let mut folder: Vec<AnyElement> = Vec::new();
+        if has_folder {
+            folder.push(
+                item("ep-menu-folder", Icon::Folder, "Open folder".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state.update(cx, |s, cx| s.open_folder(id, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let rows = join_sections(vec![actions, folder], || {
+            menu_separator().into_any_element()
+        });
+        if rows.is_empty() {
+            return None;
+        }
+        let card = popover_card(theme).w(px(250.0)).children(rows);
+        Some(
+            deferred(
+                anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(
+                        div()
+                            .id("episode-menu")
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.episode_menu = None;
+                                cx.notify();
+                            }))
+                            .child(frosted(layout::CARD_RADIUS, card)),
+                    ),
+            )
+            .priority(1)
+            .into_any_element(),
         )
-        .priority(1)
-        .into_any_element()
     }
 
     /// Short shows: a row of page ranges, each underlined by the share watched and dotted when

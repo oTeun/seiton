@@ -703,6 +703,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PlayRandom, _, cx| {
                 this.state.update(cx, |s, cx| s.play_random_anime(cx));
             }))
+            // LIBR-06: moved here from the context menu's Play submenu (#303).
+            .on_action(cx.listener(|this, _: &PlayLastWatched, _, cx| {
+                this.state
+                    .update(cx, |s, cx| s.play_next_of_last_watched(cx));
+            }))
             .on_action(cx.listener(|this, _: &RenameFile, window, cx| {
                 this.rename_selected_file(window, cx);
             }))

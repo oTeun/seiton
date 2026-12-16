@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ListOffset, MouseButton, NavigationDirection, ParentElement as _, Pixels, Point, Render,
-    ScrollHandle, SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ListOffset, MouseButton, NavigationDirection, ParentElement as _, Pixels, Point,
+    Render, ScrollHandle, SharedString, Stateful, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
@@ -461,48 +462,10 @@ impl Shell {
                 .into_any_element(),
         )
     }
-}
 
-fn list_target(expanded: bool) -> f32 {
-    if expanded { LIST_CHILDREN_HEIGHT } else { 0.0 }
-}
-
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx).clone();
-        // UI-18: the base size is the window's rem size; every `ui_size` follows it.
-        let typography = Typography::of(cx);
-        window.set_rem_size(px(typography.base_size));
-        if std::mem::take(&mut self.first_frame) {
-            window.on_next_frame(|_, _| crate::startup_mark("first frame"));
-        }
-        let frame = Frame::resolve(window);
-        let reduced = cx.reduce_motion();
-        // Edited numbers fade their accent out (MOTION.md 4.7).
-        if self.state.read(cx).flashing() {
-            window.request_animation_frame();
-        }
-        // Posters are decoded at the display's pixel density; re-decode when it changes.
-        let scale = window.scale_factor();
-        self.state.update(cx, |s, cx| {
-            if s.posters.set_scale(scale, cx) {
-                cx.notify();
-            }
-        });
-
-        // Drive the tweens from state; keep frames coming while any is moving.
-        let (collapsed, expanded, page) = {
-            let s = self.state.read(cx);
-            (s.sidebar_collapsed, s.list_expanded, s.page())
-        };
-        let rest = self.sidebar_rest_width(window, cx);
-        self.sidebar_rail = !collapsed && Self::narrow_window(window);
-        if self.sidebar_drag.is_none() {
-            self.sidebar_width.set_target(rest, reduced);
-        }
-        self.list_height.set_target(list_target(expanded), reduced);
-        // Toasts (UX.md 4.2): drop the ones that faded out, redraw when the next one is due
-        // to leave, and keep frames coming while one fades.
+    /// Toasts (UX.md 4.2): drop the ones that faded out, redraw when the next one is due
+    /// to leave, and keep frames coming while one fades.
+    fn tick_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next_due = self.state.update(cx, |s, _| {
             s.prune_toasts();
             s.toasts
@@ -528,6 +491,22 @@ impl Render for Shell {
             }
             _ => {}
         }
+    }
+
+    /// Drives the sidebar's tweens from state and keeps frames coming while any is moving.
+    /// Returns the sidebar's width for this frame.
+    fn tick_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let reduced = cx.reduce_motion();
+        let (collapsed, expanded, page) = {
+            let s = self.state.read(cx);
+            (s.sidebar_collapsed, s.list_expanded, s.page())
+        };
+        let rest = self.sidebar_rest_width(window, cx);
+        self.sidebar_rail = !collapsed && Self::narrow_window(window);
+        if self.sidebar_drag.is_none() {
+            self.sidebar_width.set_target(rest, reduced);
+        }
+        self.list_height.set_target(list_target(expanded), reduced);
         let (sidebar_w, sidebar_moving) = self.sidebar_width.value(reduced);
         let (list_h, list_moving) = self.list_height.value(reduced);
         let sel_moving = self.tick_sidebar_selection(page, list_h, reduced);
@@ -535,8 +514,12 @@ impl Render for Shell {
             window.request_animation_frame();
         }
         self.sidebar_list_height = list_h;
-        let sidebar_body = self
-            .sidebar_body
+        sidebar_w
+    }
+
+    /// The sidebar body as a cached view (#126), made on the first render.
+    fn sidebar_body_view(&mut self, cx: &mut Context<Self>) -> Entity<ChromeSlot> {
+        self.sidebar_body
             .get_or_insert_with(|| {
                 let shell = cx.entity();
                 cx.new(|cx| {
@@ -553,41 +536,48 @@ impl Render for Shell {
                     )
                 })
             })
-            .clone();
-        if Some(page) != self.last_page {
-            let prev = self.last_page.replace(page);
-            self.page_epoch += 1;
-            seiton_ui::scroll::stop_glides(cx);
-            if let Some(prev) = prev {
-                self.page_scroll.insert(prev, self.scroll.offset());
-                if let Some(top) = self.collection_scroll_top(prev, cx) {
-                    self.list_scroll.insert(prev, top);
-                }
+            .clone()
+    }
+
+    /// Another page than in the last render: remember where the old one was scrolled, restore
+    /// the new one, close what was open and run the page's load hook.
+    fn enter_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = self.last_page.replace(page);
+        self.page_epoch += 1;
+        seiton_ui::scroll::stop_glides(cx);
+        if let Some(prev) = prev {
+            self.page_scroll.insert(prev, self.scroll.offset());
+            if let Some(top) = self.collection_scroll_top(prev, cx) {
+                self.list_scroll.insert(prev, top);
             }
-            let restore = self.state.read(cx).nav_restore;
-            let offset = restore
-                .then(|| self.page_scroll.get(&page).copied())
-                .flatten()
-                .unwrap_or_else(|| point(px(0.0), px(0.0)));
-            self.scroll.set_offset(offset);
-            let list_restore = restore
-                .then(|| self.list_scroll.get(&page).map(|o| (page, *o)))
-                .flatten();
-            self.collections
-                .update(cx, |p, _| p.list_restore = list_restore);
-            self.select_open = None;
-            self.dates.close();
-            self.menu = None;
-            self.swap_search_text(prev, page, window, cx);
-            self.on_page_changed(page, window, cx);
         }
+        let restore = self.state.read(cx).nav_restore;
+        let offset = restore
+            .then(|| self.page_scroll.get(&page).copied())
+            .flatten()
+            .unwrap_or_else(|| point(px(0.0), px(0.0)));
+        self.scroll.set_offset(offset);
+        let list_restore = restore
+            .then(|| self.list_scroll.get(&page).map(|o| (page, *o)))
+            .flatten();
+        self.collections
+            .update(cx, |p, _| p.list_restore = list_restore);
+        self.select_open = None;
+        self.dates.close();
+        self.menu = None;
+        self.swap_search_text(prev, page, window, cx);
+        self.on_page_changed(page, window, cx);
+    }
 
-        let glow = self.glow.layer(&theme, &self.state, window, cx);
-        let sidebar_bleed = self.glow.sidebar_layer();
-
-        // Tab order (#14): titlebar, then sidebar, then the page; menus and dialogs keep
-        // Tab inside themselves.
-        let sidebar = div()
+    /// The animated sidebar, `width` wide this frame, over its part of the glow.
+    fn render_sidebar(
+        &self,
+        width: f32,
+        bleed: Option<AnyElement>,
+        body: Entity<ChromeSlot>,
+        cx: &gpui::App,
+    ) -> gpui::Div {
+        div()
             .relative()
             .tab_index(1)
             .tab_stop(false)
@@ -595,13 +585,13 @@ impl Render for Shell {
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .w(px(sidebar_w))
+            .w(px(width))
             .pt(px(layout::TITLEBAR_HEIGHT))
-            .when(sidebar_w > 0.0, |el| el.children(sidebar_bleed))
+            .when(width > 0.0, |el| el.children(bleed))
             // Not drawn while fully collapsed, so Tab skips its hidden rows (#14).
-            .when(sidebar_w > 0.0, |el| {
+            .when(width > 0.0, |el| {
                 el.child(
-                    sidebar_body.cached(
+                    body.cached(
                         gpui::StyleRefinement::default()
                             .w(px(if self.sidebar_rail {
                                 layout::RAIL_WIDTH
@@ -611,13 +601,19 @@ impl Render for Shell {
                             .h_full(),
                     ),
                 )
-            });
-        let handle = (!self.sidebar_rail && sidebar_w > 0.0)
-            .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
+            })
+    }
 
-        // The content card is inset from the window edge and floats over glass; frosted, the
-        // glass shows through it too (#137). The glow lies under the page (UI-27).
-        let card = div()
+    /// The content card is inset from the window edge and floats over glass; frosted, the
+    /// glass shows through it too (#137). The glow lies under the page (UI-27).
+    fn render_card(
+        &mut self,
+        theme: &Theme,
+        glow: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
             .relative()
             .flex_1()
             .min_h_0()
@@ -635,9 +631,20 @@ impl Render for Shell {
                     div().size_full().child(page),
                     dir,
                 )
-            });
+            })
+    }
 
-        let main = div()
+    /// Right of the sidebar: the content card, the now playing bar and the status strip.
+    fn render_main(
+        &mut self,
+        theme: &Theme,
+        glow: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let collapsed = self.state.read(cx).sidebar_collapsed;
+        let card = self.render_card(theme, glow, window, cx);
+        div()
             .tab_index(2)
             .tab_stop(false)
             .tab_group()
@@ -660,94 +667,94 @@ impl Render for Shell {
                     })
                     .into_any_element()
             }))
-            .child(crate::status::status_strip(&theme, self.state.read(cx)));
+            .child(crate::status::status_strip(theme, self.state.read(cx)))
+    }
 
-        div()
-            .id("shell-root")
-            .key_context(SHELL_CONTEXT)
-            .track_focus(&self.focus)
-            .relative()
-            .size_full()
-            .flex()
-            .flex_row()
-            .bg(theme.glass())
-            .text_color(theme.text)
-            .font_family(typography.family.clone())
-            .text_size(ui_size(layout::TEXT_BODY))
-            .when(frame.corner_radius() > 0.0, |el| {
-                el.rounded(px(frame.corner_radius())).overflow_hidden()
-            })
-            .on_scroll_wheel(cx.listener(|this, ev, window, cx| {
-                this.on_swipe_wheel(ev, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &GoBack, _, cx| {
-                this.state.update(cx, |s, cx| s.go_back(cx));
-            }))
-            .on_action(cx.listener(|this, _: &GoForward, _, cx| {
-                this.state.update(cx, |s, cx| s.go_forward(cx));
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
-            }))
-            .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
-                this.open_search(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Synchronize, _, cx| {
-                this.state.read(cx).services.sync.synchronize();
-            }))
-            .on_action(cx.listener(|this, _: &PlayNext, _, cx| {
-                if let Some(id) = this.page_selected(cx) {
-                    this.state.update(cx, |s, cx| s.play_next(id, cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PlayRandom, _, cx| {
-                this.state.update(cx, |s, cx| s.play_random_anime(cx));
-            }))
-            .on_action(cx.listener(|this, _: &RenameFile, window, cx| {
-                this.rename_selected_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
-            .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
-                if this.menu.take().is_some()
-                    || this.anime.update(cx, |a, cx| a.close_on_escape(cx))
-                    || this.pages.browser.file_menu.take().is_some()
-                    || std::mem::take(&mut this.about_open)
-                    || this.dates.close()
-                    || this.close_overlay_on_escape(cx)
-                {
-                    cx.notify();
-                    return;
-                }
-                // Esc closes the Find torrents drawer; an open select inside it goes first.
-                if this.torrents.update(cx, |t, cx| t.close_find_on_escape(cx)) {
-                    cx.notify();
-                    return;
-                }
-                // SRCH-02: Esc on an open filter menu only closes it. Clearing stays on the
-                // pill's x, so Esc never wipes several genre or tag picks (#238).
-                if this.select_open.take().is_some()
-                    || this.close_settings_select(cx)
-                    || this.collections.update(cx, |p, cx| p.close_select(cx))
-                {
-                    cx.notify();
-                    return;
-                }
-                // #104: Esc clears the selection before the search box.
-                if this.clear_selection(cx) {
-                    return;
-                }
-                // Esc leaves the anime page for where it was opened from (issue #2).
-                if matches!(this.state.read(cx).page(), Page::Anime(_))
-                    && this.search.read(cx).value().is_empty()
-                {
-                    this.state.update(cx, |s, cx| s.go_back(cx));
-                    return;
-                }
-                this.clear_search_box(window, cx);
-            }))
-            .map(|el| Self::with_nav_shortcuts(el, cx))
-            .map(|el| Self::with_menu_actions(el, cx))
-            .on_action(cx.listener(|this, _: &IncrementEpisode, _, cx| this.step_selected(1, cx)))
+    /// Actions that work on every page: navigation, search, playback, the palette and Esc.
+    fn with_app_actions(el: Stateful<gpui::Div>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        el.on_action(cx.listener(|this, _: &GoBack, _, cx| {
+            this.state.update(cx, |s, cx| s.go_back(cx));
+        }))
+        .on_action(cx.listener(|this, _: &GoForward, _, cx| {
+            this.state.update(cx, |s, cx| s.go_forward(cx));
+        }))
+        .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+            this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
+        }))
+        .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
+            this.open_search(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &Synchronize, _, cx| {
+            this.state.read(cx).services.sync.synchronize();
+        }))
+        .on_action(cx.listener(|this, _: &PlayNext, _, cx| {
+            if let Some(id) = this.page_selected(cx) {
+                this.state.update(cx, |s, cx| s.play_next(id, cx));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PlayRandom, _, cx| {
+            this.state.update(cx, |s, cx| s.play_random_anime(cx));
+        }))
+        .on_action(cx.listener(|this, _: &RenameFile, window, cx| {
+            this.rename_selected_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_page(cx)))
+        .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+            this.toggle_palette(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+            this.state
+                .update(cx, |s, cx| s.navigate(Page::Settings, cx));
+        }))
+        .on_action(
+            cx.listener(|this, _: &ClearSearch, window, cx| this.on_clear_search(window, cx)),
+        )
+    }
+
+    /// Esc: closes the topmost open thing, else clears the selection, leaves the anime page
+    /// or clears the search box.
+    fn on_clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some()
+            || self.anime.update(cx, |a, cx| a.close_on_escape(cx))
+            || self.pages.browser.file_menu.take().is_some()
+            || std::mem::take(&mut self.about_open)
+            || self.dates.close()
+            || self.close_overlay_on_escape(cx)
+        {
+            cx.notify();
+            return;
+        }
+        // Esc closes the Find torrents drawer; an open select inside it goes first.
+        if self.torrents.update(cx, |t, cx| t.close_find_on_escape(cx)) {
+            cx.notify();
+            return;
+        }
+        // SRCH-02: Esc on an open filter menu only closes it. Clearing stays on the
+        // pill's x, so Esc never wipes several genre or tag picks (#238).
+        if self.select_open.take().is_some()
+            || self.close_settings_select(cx)
+            || self.collections.update(cx, |p, cx| p.close_select(cx))
+        {
+            cx.notify();
+            return;
+        }
+        // #104: Esc clears the selection before the search box.
+        if self.clear_selection(cx) {
+            return;
+        }
+        // Esc leaves the anime page for where it was opened from (issue #2).
+        if matches!(self.state.read(cx).page(), Page::Anime(_))
+            && self.search.read(cx).value().is_empty()
+        {
+            self.state.update(cx, |s, cx| s.go_back(cx));
+            return;
+        }
+        self.clear_search_box(window, cx);
+    }
+
+    /// Actions on the focused or selected entries.
+    fn with_list_actions(el: Stateful<gpui::Div>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        el.on_action(cx.listener(|this, _: &IncrementEpisode, _, cx| this.step_selected(1, cx)))
             .on_action(cx.listener(|this, _: &DecrementEpisode, _, cx| this.step_selected(-1, cx)))
             .on_action(cx.listener(|this, _: &OpenDetails, _, cx| {
                 if let Some(id) = this.page_selected(cx) {
@@ -776,14 +783,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Score7, _, cx| this.score_selected(7, cx)))
             .on_action(cx.listener(|this, _: &Score8, _, cx| this.score_selected(8, cx)))
             .on_action(cx.listener(|this, _: &Score9, _, cx| this.score_selected(9, cx)))
-            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
-                this.toggle_palette(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                this.state
-                    .update(cx, |s, cx| s.navigate(Page::Settings, cx));
-            }))
-            .on_action(|_: &FocusNext, window, cx| seiton_ui::focus::tab(true, window, cx))
+    }
+
+    /// Keyboard focus: Tab, the arrow keys, extending the selection and the item menu.
+    fn with_focus_actions(el: Stateful<gpui::Div>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        el.on_action(|_: &FocusNext, window, cx| seiton_ui::focus::tab(true, window, cx))
             .on_action(|_: &FocusPrev, window, cx| seiton_ui::focus::tab(false, window, cx))
             .on_action(cx.listener(|this, _: &FocusUp, _, cx| this.step_focus(Step::Up, false, cx)))
             .on_action(
@@ -809,6 +813,75 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &OpenItemMenu, window, cx| this.focus_menu(window, cx)),
             )
+    }
+}
+
+fn list_target(expanded: bool) -> f32 {
+    if expanded { LIST_CHILDREN_HEIGHT } else { 0.0 }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx).clone();
+        // UI-18: the base size is the window's rem size; every `ui_size` follows it.
+        let typography = Typography::of(cx);
+        window.set_rem_size(px(typography.base_size));
+        if std::mem::take(&mut self.first_frame) {
+            window.on_next_frame(|_, _| crate::startup_mark("first frame"));
+        }
+        let frame = Frame::resolve(window);
+        // Edited numbers fade their accent out (MOTION.md 4.7).
+        if self.state.read(cx).flashing() {
+            window.request_animation_frame();
+        }
+        // Posters are decoded at the display's pixel density; re-decode when it changes.
+        let scale = window.scale_factor();
+        self.state.update(cx, |s, cx| {
+            if s.posters.set_scale(scale, cx) {
+                cx.notify();
+            }
+        });
+
+        self.tick_toasts(window, cx);
+        let sidebar_w = self.tick_sidebar(window, cx);
+        let sidebar_body = self.sidebar_body_view(cx);
+        let page = self.state.read(cx).page();
+        if Some(page) != self.last_page {
+            self.enter_page(page, window, cx);
+        }
+
+        let glow = self.glow.layer(&theme, &self.state, window, cx);
+        let sidebar_bleed = self.glow.sidebar_layer();
+        // Tab order (#14): titlebar, then sidebar, then the page; menus and dialogs keep
+        // Tab inside themselves.
+        let sidebar = self.render_sidebar(sidebar_w, sidebar_bleed, sidebar_body, cx);
+        let handle = (!self.sidebar_rail && sidebar_w > 0.0)
+            .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
+        let main = self.render_main(&theme, glow, window, cx);
+
+        div()
+            .id("shell-root")
+            .key_context(SHELL_CONTEXT)
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_row()
+            .bg(theme.glass())
+            .text_color(theme.text)
+            .font_family(typography.family.clone())
+            .text_size(ui_size(layout::TEXT_BODY))
+            .when(frame.corner_radius() > 0.0, |el| {
+                el.rounded(px(frame.corner_radius())).overflow_hidden()
+            })
+            .on_scroll_wheel(cx.listener(|this, ev, window, cx| {
+                this.on_swipe_wheel(ev, window, cx);
+            }))
+            .map(|el| Self::with_app_actions(el, cx))
+            .map(|el| Self::with_nav_shortcuts(el, cx))
+            .map(|el| Self::with_menu_actions(el, cx))
+            .map(|el| Self::with_list_actions(el, cx))
+            .map(|el| Self::with_focus_actions(el, cx))
             // Mouse back/forward buttons (XBUTTON1/2).
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),

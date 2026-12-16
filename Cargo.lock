@@ -6064,7 +6064,6 @@ dependencies = [
  "gpui",
  "gpui-base",
  "seiton-core",
- "serde_json",
  "tracing",
 ]
 

@@ -26,6 +26,7 @@ use seiton_ui::typography::{MONO_FONT, ui_size};
 use super::anime_item::ItemHost as _;
 use super::cards::CardHost as _;
 use super::play_menu::Confidence;
+use super::up_next::idle_queue;
 use super::{empty_state, section_title};
 use crate::playing::Recognized;
 use crate::shell::Shell;
@@ -142,7 +143,8 @@ impl Shell {
 
         if p.recognized.is_none() && !p.unrecognized {
             let next = self.continue_card(&theme, cx);
-            let shelf = self.idle_queue(&theme, cx);
+            let open = |this: &mut Self, id, cx: &mut Context<Self>| this.open_details(id, cx);
+            let shelf = idle_queue(&self.state, &theme, open, cx);
             return seiton_ui::scroll::scroll_column(
                 "np-idle-scroll",
                 &self.scroll,

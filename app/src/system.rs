@@ -148,9 +148,7 @@ fn route_click(state: &Entity<AppState>, action: Option<&str>, cx: &mut App) {
             if let Ok(id) = id.parse::<u32>() {
                 state.update(cx, |s, cx| {
                     let id = AnimeId(id);
-                    let title = s
-                        .row(id)
-                        .map_or_else(|| format!("#{id}"), |r| r.title.to_string());
+                    let title = s.display_title(id);
                     if s.services.sync.retry_now(id) {
                         s.flash(format!("Retrying the update for {title}..."), false);
                     } else {
@@ -206,9 +204,7 @@ pub fn on_update_failed(s: &mut AppState, id: AnimeId, error: &str, cx: &mut Con
     cx.update_global::<SystemState, _>(|g, _| {
         g.failed_notified.insert(id);
     });
-    let title = s
-        .row(id)
-        .map_or_else(|| format!("#{id}"), |r| r.title.to_string());
+    let title = s.display_title(id);
     seiton_platform::shell::notify_with_action(
         "Update failed",
         &format!("{title}: {error}"),

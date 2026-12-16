@@ -640,13 +640,20 @@ impl Shell {
             )
             // MEDIA-01: search AniList for the title; refetch the anime from AniList.
             .child(
-                item("search", Some(Icon::Search), "Search".into()).on_click(cx.listener(
-                    move |this, _, window, cx| {
+                item("search", Some(Icon::Search), "Search".into()).on_click({
+                    let anime = anime.clone();
+                    cx.listener(move |this, _, window, cx| {
                         this.menu = None;
-                        let title = this.state.read(cx).display_title(id);
+                        // A search result may be known to its page only (#308).
+                        let state = this.state.read(cx);
+                        let title = anime
+                            .as_ref()
+                            .map(|a| state.title_of(a).to_string())
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or_else(|| state.display_title(id));
                         this.search_for(title, false, window, cx);
-                    },
-                )),
+                    })
+                }),
             )
             .child(
                 item("refresh", Some(Icon::Sync), "Refresh".into()).on_click(cx.listener(

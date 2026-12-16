@@ -423,73 +423,22 @@ impl AnimePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = facts.anime.id;
-        let meta = facts.meta(n);
-        let aired = facts.aired_at(n);
-        let upcoming = matches!(aired, Airing::Upcoming { .. });
-        let watched = facts.watched(n);
+        let upcoming = matches!(facts.aired_at(n), Airing::Upcoming { .. });
         let file = facts.has_file(n);
         let resume = self.state.read(cx).resume_position(id, n);
-        let resume_at = resume.filter(|_| file).and_then(resume_from);
         let sync = if facts.in_list {
             episode_sync(facts.queued.as_ref(), n)
         } else {
             EpisodeSync::Synced
         };
-        let title = meta.and_then(|m| m.best_title());
-        let caption = episode_caption(aired, facts.air_date(n));
-        let still = episode_image(
-            &self.state,
-            EpisodeImage {
-                id,
-                n,
-                still_url: meta
-                    .and_then(|m| m.image.as_deref())
-                    .filter(|u| !u.is_empty()),
-                has_file: file,
-                blur: look.blur_unwatched && !watched,
-            },
-            cx,
-        );
         let key = SharedString::from(format!("anime-ep-card-{n}"));
-        let model = EpisodeCardModel {
-            number: n,
-            title: title
-                .map_or_else(|| format!("Episode {n}"), str::to_owned)
-                .into(),
-            // The same words as Home's shelves: which episodes you could play right now.
-            caption: if file {
-                format!("{caption} \u{b7} on disk").into()
-            } else {
-                caption.into()
-            },
-            art: episode_art(still, look, i),
-            watched,
-            up_next: facts.next_episode() == Some(n),
-            not_downloaded: not_downloaded(facts.in_list, watched, !upcoming, file),
-            action: if file {
-                EpisodeAction::Play
-            } else if upcoming {
-                EpisodeAction::NotAired
-            } else {
-                EpisodeAction::Download
-            },
-            progress: if watched {
-                Some(1.0)
-            } else {
-                resume.map(|p| p.fraction())
-            },
-            width: look.card_w,
-            hover: hover_amount(&key, window, cx),
-        };
+        let hover = hover_amount(&key, window, cx);
+        let model = self.episode_card_model(facts, look, i, n, resume, hover, cx);
         let slots = EpisodeCardSlots {
             sync: self.episode_sync_icon(theme, id, n, sync, cx),
             overlay: self.flash_overlay(theme, n, look.reduced),
         };
-        let tip = match title {
-            Some(t) => format!("Episode {n}: {t}"),
-            None => format!("Episode {n}"),
-        };
-        let tip = format!("{tip}\n{}", card_hint(file, upcoming, resume_at));
+        let tip = card_tip(facts, n, resume.filter(|_| file).and_then(resume_from));
         let card = div()
             .id(("anime-ep-card", n as usize))
             .min_w_0()
@@ -533,6 +482,71 @@ impl AnimePage {
                 })
                 .into_any_element(),
             _ => card.into_any_element(),
+        }
+    }
+
+    /// What the card of episode `n` shows: title, caption, image, action and progress.
+    #[allow(clippy::too_many_arguments)]
+    fn episode_card_model(
+        &self,
+        facts: &Facts,
+        look: &GridLook,
+        i: usize,
+        n: u32,
+        resume: Option<seiton_store::EpisodePosition>,
+        hover: f32,
+        cx: &mut Context<Self>,
+    ) -> EpisodeCardModel {
+        let id = facts.anime.id;
+        let meta = facts.meta(n);
+        let aired = facts.aired_at(n);
+        let upcoming = matches!(aired, Airing::Upcoming { .. });
+        let watched = facts.watched(n);
+        let file = facts.has_file(n);
+        let title = meta.and_then(|m| m.best_title());
+        let caption = episode_caption(aired, facts.air_date(n));
+        let still = episode_image(
+            &self.state,
+            EpisodeImage {
+                id,
+                n,
+                still_url: meta
+                    .and_then(|m| m.image.as_deref())
+                    .filter(|u| !u.is_empty()),
+                has_file: file,
+                blur: look.blur_unwatched && !watched,
+            },
+            cx,
+        );
+        EpisodeCardModel {
+            number: n,
+            title: title
+                .map_or_else(|| format!("Episode {n}"), str::to_owned)
+                .into(),
+            // The same words as Home's shelves: which episodes you could play right now.
+            caption: if file {
+                format!("{caption} \u{b7} on disk").into()
+            } else {
+                caption.into()
+            },
+            art: episode_art(still, look, i),
+            watched,
+            up_next: facts.next_episode() == Some(n),
+            not_downloaded: not_downloaded(facts.in_list, watched, !upcoming, file),
+            action: if file {
+                EpisodeAction::Play
+            } else if upcoming {
+                EpisodeAction::NotAired
+            } else {
+                EpisodeAction::Download
+            },
+            progress: if watched {
+                Some(1.0)
+            } else {
+                resume.map(|p| p.fraction())
+            },
+            width: look.card_w,
+            hover,
         }
     }
 
@@ -1165,6 +1179,19 @@ fn episode_summary(theme: &Theme, facts: &Facts, stats: &[PageStats]) -> Div {
         .text_size(ui_size(layout::TEXT_SMALL))
         .text_color(theme.text_faint)
         .child(summary.join(" · "))
+}
+
+/// The tooltip of episode `n`'s card: its title and what a click does.
+fn card_tip(facts: &Facts, n: u32, resume_at: Option<f64>) -> String {
+    let tip = match facts.meta(n).and_then(|m| m.best_title()) {
+        Some(t) => format!("Episode {n}: {t}"),
+        None => format!("Episode {n}"),
+    };
+    let upcoming = matches!(facts.aired_at(n), Airing::Upcoming { .. });
+    format!(
+        "{tip}\n{}",
+        card_hint(facts.has_file(n), upcoming, resume_at)
+    )
 }
 
 /// A card's caption: when it airs, or the date it aired.

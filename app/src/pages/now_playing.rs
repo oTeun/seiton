@@ -3,17 +3,21 @@
 //! bar), a panel with the list update it will cause and its actions, candidates when the
 //! media was not recognized (NP-12), and a folded Details card with the file, parse and match
 //! (#28). The bar under the content stays the compact view.
+//!
+//! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
+//! the search, off-list anime) through [`NowPlayingEvent`]s.
 
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, ImageSource, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder as _,
-    px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, ImageSource, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 use seiton_core::format::{format_name, list_status_name};
 use seiton_core::{Anime, AnimeId};
+use seiton_mapping::AnimeMapping;
 use seiton_player::{ConfirmReason, DenyReason, Phase};
 use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary};
@@ -23,12 +27,13 @@ use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
-use super::anime_item::ItemHost as _;
+use super::anime_item::{Collections, ItemHost};
 use super::cards::CardHost as _;
 use super::play_menu::Confidence;
+use super::up_next::idle_queue;
 use super::{empty_state, section_title};
 use crate::playing::Recognized;
-use crate::shell::Shell;
+use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
 
 /// How many matcher candidates the page lists (NP-12).
@@ -114,9 +119,168 @@ struct Playing {
     name: String,
 }
 
+/// What Now Playing asks of the [`Shell`] (#299). Emitted rather than called, so the page
+/// never updates the Shell while the Shell is updating it.
+#[derive(Clone, Debug)]
+pub enum NowPlayingEvent {
+    /// Open the anime page.
+    OpenDetails(AnimeId),
+    /// Open the anime context menu.
+    OpenMenu(ContextMenu),
+    /// Search AniList for the unrecognized media.
+    SearchForMore,
+    /// A candidate was picked: the bar's own picker closes (NP-12).
+    Picked,
+    /// Read these off-list anime into `AppState` (#125).
+    WantAnime(Vec<AnimeId>),
+}
+
+/// The Now Playing page as its own view (#299, like Torrents in #126).
+pub struct NowPlayingPage {
+    state: Entity<AppState>,
+    /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
+    /// this page.
+    scroll: ScrollHandle,
+    /// The Details section is expanded.
+    details_open: bool,
+    /// AniZip episode titles of the anime playing (`None` while loading or when there is no
+    /// mapping).
+    mapping: Option<(AnimeId, Option<Arc<AnimeMapping>>)>,
+    /// For the shared item helpers; a plain page never has a selection.
+    items: Collections,
+    /// The anime whose context menu the Shell shows, as it last handed it over.
+    menu_anime: Option<AnimeId>,
+}
+
+impl EventEmitter<NowPlayingEvent> for NowPlayingPage {}
+
+impl ItemHost for NowPlayingPage {
+    fn app_state(&self) -> &Entity<AppState> {
+        &self.state
+    }
+
+    fn items(&self) -> &Collections {
+        &self.items
+    }
+
+    fn items_mut(&mut self) -> &mut Collections {
+        &mut self.items
+    }
+
+    /// The menu's item is the Shell's; nothing here is focused by the keyboard.
+    fn focused_item(&self) -> Option<AnimeId> {
+        None
+    }
+
+    fn set_focused_item(&mut self, _: Option<AnimeId>) {}
+
+    fn menu_anime(&self) -> Option<AnimeId> {
+        self.menu_anime
+    }
+
+    fn previews_blocked(&self) -> bool {
+        self.menu_anime.is_some()
+    }
+
+    fn find_anime(&self, id: AnimeId, cx: &App) -> Option<Anime> {
+        self.state.read(cx).anime(id).cloned()
+    }
+
+    fn open_item(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        self.open_details(id, cx);
+    }
+
+    fn open_item_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
+        cx.emit(NowPlayingEvent::OpenMenu(menu));
+    }
+}
+
+impl Render for NowPlayingPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.page(cx)
+    }
+}
+
 impl Shell {
+    /// Now Playing, cached: it draws again only when notified or when what
+    /// [`NowPlayingPage::sync_from_shell`] hands over changed.
+    pub(super) fn now_playing_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let menu = self.menu.as_ref().map(|m| m.anime);
+        self.now_playing
+            .update(cx, |p, cx| p.sync_from_shell(menu, cx));
+        self.now_playing
+            .clone()
+            .cached(gpui::StyleRefinement::default().size_full())
+            .into_any_element()
+    }
+
+    /// Requests from Now Playing (#299).
+    pub(crate) fn on_now_playing_event(
+        &mut self,
+        ev: &NowPlayingEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            NowPlayingEvent::OpenDetails(id) => self.open_details(*id, cx),
+            NowPlayingEvent::OpenMenu(menu) => self.open_menu(menu.clone(), cx),
+            NowPlayingEvent::SearchForMore => self.search_for_unrecognized(window, cx),
+            NowPlayingEvent::Picked => {
+                self.pages.play.candidates_open = false;
+                cx.notify();
+            }
+            // Not a redraw: the page draws again when `AppState` has them.
+            NowPlayingEvent::WantAnime(ids) => self.want_anime(ids.iter().copied(), cx),
+        }
+    }
+
+    /// NP-12: search AniList for the media that was not recognized (the bar and the page).
+    pub(crate) fn search_for_unrecognized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(q) = self.state.read(cx).unrecognized_query() {
+            self.search.update(cx, |i, cx| i.set_value(q, window, cx));
+            self.on_search_enter(false, cx);
+        }
+    }
+}
+
+impl NowPlayingPage {
+    pub fn new(state: Entity<AppState>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
+        // The session, the list, posters and the player live in `AppState`; its ticker
+        // notifies once a second while something is tracked.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self {
+            state,
+            scroll,
+            details_open: false,
+            mapping: None,
+            items: Collections::default(),
+            menu_anime: None,
+        }
+    }
+
+    /// What the page reads from the Shell, set by the Shell before it draws the page. The
+    /// page draws again only when it changed.
+    fn sync_from_shell(&mut self, menu_anime: Option<AnimeId>, cx: &mut Context<Self>) {
+        if self.menu_anime != menu_anime {
+            self.menu_anime = menu_anime;
+            cx.notify();
+        }
+    }
+
+    fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        cx.emit(NowPlayingEvent::OpenDetails(id));
+    }
+
+    /// Ask for the off-list anime among `ids` that were not read yet (#125).
+    fn want_anime(&self, ids: impl IntoIterator<Item = AnimeId>, cx: &mut Context<Self>) {
+        let missing = self.state.read(cx).unknown_anime(ids);
+        if !missing.is_empty() {
+            cx.emit(NowPlayingEvent::WantAnime(missing));
+        }
+    }
+
     /// The whole page; drawn without the usual title header, like the anime page.
-    pub(crate) fn now_playing_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let now = &state.now;
@@ -142,7 +306,8 @@ impl Shell {
 
         if p.recognized.is_none() && !p.unrecognized {
             let next = self.continue_card(&theme, cx);
-            let shelf = self.idle_queue(&theme, cx);
+            let open = |this: &mut Self, id, cx: &mut Context<Self>| this.open_details(id, cx);
+            let shelf = idle_queue(&self.state, &theme, open, cx);
             return seiton_ui::scroll::scroll_column(
                 "np-idle-scroll",
                 &self.scroll,
@@ -184,7 +349,9 @@ impl Shell {
         let id = r.anime_id;
         self.want_anime([id], cx);
         let anime = self.state.read(cx).anime(id).cloned();
-        let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
+        let source = anime
+            .as_ref()
+            .and_then(|a| crate::posters::poster_for(&self.state, a, cx));
         let wash = anime.as_ref().and_then(|a| self.np_cover_wash(a, cx));
         let episode_title = self.np_episode_title(id, r.number, &p.name, cx);
         let paused = matches!(p.phase, Phase::Countdown { paused: true, .. });
@@ -277,11 +444,8 @@ impl Shell {
                 div().flex().flex_row().child(
                     outline(theme, "Search for more")
                         .id("np-page-search-more")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(q) = this.state.read(cx).unrecognized_query() {
-                                this.search.update(cx, |i, cx| i.set_value(q, window, cx));
-                                this.on_search_enter(false, cx);
-                            }
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(NowPlayingEvent::SearchForMore);
                         })),
                 ),
             );
@@ -582,7 +746,9 @@ impl Shell {
                 Some(f) => format!("{f} · {caption}"),
                 None => caption,
             };
-            let source = anime.as_ref().and_then(|a| self.poster_of(a, cx));
+            let source = anime
+                .as_ref()
+                .and_then(|a| crate::posters::poster_for(&self.state, a, cx));
             // The best guess is the filled button.
             let pick = if i == 0 {
                 btn_primary(theme, "This is it")
@@ -639,7 +805,7 @@ impl Shell {
                         pick.py(px(4.0))
                             .id(("np-page-cand", i))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages.play.candidates_open = false;
+                                cx.emit(NowPlayingEvent::Picked);
                                 this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
                             })),
                     ),
@@ -655,7 +821,7 @@ impl Shell {
 
     /// Details (#28): folded to one line; opened, the playback and the recognition.
     fn np_details(&mut self, theme: &Theme, p: &Playing, cx: &mut Context<Self>) -> Div {
-        let open = self.pages.play.details_open;
+        let open = self.details_open;
         let mpv = if p.connected {
             "mpv connected"
         } else {
@@ -701,7 +867,7 @@ impl Shell {
                 .text_color(theme.text_faint),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.pages.play.details_open = !this.pages.play.details_open;
+                this.details_open = !this.details_open;
                 cx.notify();
             }));
         let card = div()
@@ -789,8 +955,8 @@ impl Shell {
         file: &str,
         cx: &mut Context<Self>,
     ) -> Option<SharedString> {
-        if !matches!(self.pages.play.mapping, Some((shown, _)) if shown == id) {
-            self.pages.play.mapping = Some((id, None));
+        if !matches!(self.mapping, Some((shown, _)) if shown == id) {
+            self.mapping = Some((id, None));
             self.np_load_mapping(id, cx);
         }
         self.np_mapped_title(id, n)
@@ -803,7 +969,7 @@ impl Shell {
 
     /// Episode `n`'s title from the loaded AniZip mapping of `id`.
     fn np_mapped_title(&self, id: AnimeId, n: u32) -> Option<String> {
-        match &self.pages.play.mapping {
+        match &self.mapping {
             Some((shown, Some(m))) if *shown == id => m
                 .episode(n)
                 .and_then(|e| e.best_title())
@@ -819,8 +985,8 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(m))) = task.await {
                 let _ = this.update(cx, |this, cx| {
-                    if matches!(this.pages.play.mapping, Some((shown, _)) if shown == id) {
-                        this.pages.play.mapping = Some((id, Some(Arc::new(m))));
+                    if matches!(this.mapping, Some((shown, _)) if shown == id) {
+                        this.mapping = Some((id, Some(Arc::new(m))));
                         cx.notify();
                     }
                 });
@@ -828,9 +994,7 @@ impl Shell {
         })
         .detach();
     }
-}
 
-impl Shell {
     /// Idle Now Playing is not a dead end (UX.md N6): the episode Home would offer next,
     /// preferring one already on disk.
     fn continue_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {

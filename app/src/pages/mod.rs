@@ -12,7 +12,7 @@ mod library_browser;
 mod list;
 mod list_actions;
 mod list_library;
-mod now_playing;
+pub(crate) mod now_playing;
 mod play_menu;
 mod schedule;
 mod search;
@@ -24,6 +24,7 @@ mod torrent_find;
 mod torrent_prefs;
 pub(crate) mod torrents;
 pub(crate) mod torrents_filters;
+mod up_next;
 
 pub(crate) use anime_item::Step;
 pub(crate) use collection::CollectionPage;
@@ -303,7 +304,7 @@ impl Shell {
         }
         // Now Playing draws its own hero with the cover, playback and list update.
         if let Page::NowPlaying = page {
-            return self.now_playing_page(cx);
+            return self.now_playing_view(cx);
         }
         // The Torrents page is its own view (#126), cached: it draws again only when it is
         // notified (its timers, input, `AppState`), not for every Shell redraw.
@@ -415,12 +416,8 @@ impl Shell {
     ) {
         let state = self.state.read(cx);
         let loading = &mut self.pages.anime_loading;
-        let missing: Vec<AnimeId> = ids
-            .into_iter()
-            .filter(|&id| {
-                state.row(id).is_none() && !state.off_list.contains_key(&id) && loading.insert(id)
-            })
-            .collect();
+        let mut missing = state.unknown_anime(ids);
+        missing.retain(|&id| loading.insert(id));
         if missing.is_empty() {
             return;
         }

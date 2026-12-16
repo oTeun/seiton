@@ -2,15 +2,12 @@
 //! that expands in place with Play last episode, Play random episode, an episode picker and
 //! Start new rewatch. Also the global play commands (random anime, next of last watched).
 
-use std::sync::Arc;
-
 use gpui::{
     Context, Div, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
     px,
 };
 use seiton_core::{AnimeId, ListStatus};
-use seiton_mapping::AnimeMapping;
 use seiton_matching::THRESHOLD_MATCH;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
@@ -27,11 +24,6 @@ pub struct PlayMenuState {
     pub episodes: Option<AnimeId>,
     /// NP-12: the now-playing candidate picker is open.
     pub candidates_open: bool,
-    /// Now Playing page: the Details section is expanded.
-    pub details_open: bool,
-    /// Now Playing page: AniZip episode titles of the anime playing (`None` while loading
-    /// or when there is no mapping).
-    pub mapping: Option<(AnimeId, Option<Arc<AnimeMapping>>)>,
 }
 
 fn row(

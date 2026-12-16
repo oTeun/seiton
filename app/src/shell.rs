@@ -56,6 +56,8 @@ pub struct Shell {
     pub(crate) settings: Entity<crate::pages::settings::SettingsView>,
     /// The anime page, its own view (#301).
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
+    /// The Now Playing page, its own view (#299).
+    pub(crate) now_playing: Entity<crate::pages::now_playing::NowPlayingPage>,
     /// The Anime List, Search and Seasons pages, their own view (#302).
     pub(crate) collections: Entity<crate::pages::CollectionPage>,
     /// The sidebar body as a cached view (#126), made on the first render.
@@ -213,6 +215,13 @@ impl Shell {
             this.on_anime_page_event(ev, window, cx)
         })
         .detach();
+        let now_playing = cx.new(|cx| {
+            crate::pages::now_playing::NowPlayingPage::new(state.clone(), scroll.clone(), cx)
+        });
+        cx.subscribe_in(&now_playing, window, |this, _, ev, window, cx| {
+            this.on_now_playing_event(ev, window, cx)
+        })
+        .detach();
         let collections = {
             let (state, search) = (state.clone(), search.clone());
             cx.new(|cx| crate::pages::CollectionPage::new(state, search, window, cx))
@@ -246,6 +255,7 @@ impl Shell {
             torrents,
             settings,
             anime,
+            now_playing,
             collections,
             sidebar_body: None,
             sidebar_list_height: 0.0,

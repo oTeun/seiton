@@ -52,6 +52,10 @@ pub struct Shell {
     pub(crate) pages: crate::pages::PageState,
     /// The Torrents page, its own view (#126).
     pub(crate) torrents: Entity<crate::pages::torrents::TorrentsPage>,
+    /// The History page, its own view (#299).
+    pub(crate) history: Entity<crate::pages::history::HistoryPage>,
+    /// The Statistics page, its own view (#299).
+    pub(crate) statistics: Entity<crate::pages::statistics::StatisticsPage>,
     /// The Settings page, its own view (#300).
     pub(crate) settings: Entity<crate::pages::settings::SettingsView>,
     /// The anime page, its own view (#301).
@@ -197,6 +201,13 @@ impl Shell {
         })
         .detach();
         let scroll = ScrollHandle::new();
+        let history =
+            cx.new(|cx| crate::pages::history::HistoryPage::new(state.clone(), scroll.clone(), cx));
+        cx.subscribe(&history, |this, _, ev, cx| this.on_history_event(ev, cx))
+            .detach();
+        let statistics = cx.new(|cx| {
+            crate::pages::statistics::StatisticsPage::new(state.clone(), scroll.clone(), cx)
+        });
         let settings = {
             let (state, torrents, scroll) = (state.clone(), torrents.clone(), scroll.clone());
             cx.new(|cx| {
@@ -244,6 +255,8 @@ impl Shell {
             about_fx: Default::default(),
             pages: crate::pages::PageState::new(window, cx),
             torrents,
+            history,
+            statistics,
             settings,
             anime,
             collections,
@@ -726,6 +739,7 @@ impl Render for Shell {
                 // SRCH-02: Esc on an open filter menu only closes it. Clearing stays on the
                 // pill's x, so Esc never wipes several genre or tag picks (#238).
                 if this.select_open.take().is_some()
+                    || this.history.update(cx, |p, cx| p.close_select(cx))
                     || this.close_settings_select(cx)
                     || this.collections.update(cx, |p, cx| p.close_select(cx))
                 {

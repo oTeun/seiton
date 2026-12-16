@@ -87,7 +87,12 @@ impl Shell {
         }
         match self.shown_collection(cx) {
             Some(page) => page.update(cx, |p, cx| p.scroll_to_top(target, cx)),
-            None => seiton_ui::scroll::glide_to("page-scroll", &self.scroll, 0.0, cx),
+            None => {
+                seiton_ui::scroll::glide_to("page-scroll", &self.scroll, 0.0, cx);
+                // The page advances the glide as it draws, and a cached page (#299) draws only
+                // when notified: every page observes `AppState`.
+                self.state.update(cx, |_, cx| cx.notify());
+            }
         }
         cx.notify();
     }

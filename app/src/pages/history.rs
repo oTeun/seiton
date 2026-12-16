@@ -3,17 +3,21 @@
 //!
 //! Being offline is a normal state: queued changes show as a grey "Waiting". Only a change
 //! AniList refused while we were online is drawn as Rejected, in the warning colour.
+//!
+//! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
+//! the confirmation dialogs, off-list anime) through [`HistoryEvent`]s.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chrono::{Datelike as _, Local, NaiveDate};
 use gpui::{
-    Context, Div, Hsla, ImageSource, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    App, Context, Div, Entity, EventEmitter, Hsla, ImageSource, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_core::{Anime, AnimeId, EntryPatch, ScoreFormat};
-use seiton_store::{HistoryKind, HistoryRow, QueueAction};
+use seiton_store::{HistoryKind, HistoryRow, QueueAction, QueueItem};
 use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
@@ -24,8 +28,11 @@ use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use super::{empty_state, section_title};
+use super::{empty_state, scrolled_page, section_title};
+use crate::nav::Page;
+use crate::posters::poster_for;
 use crate::shell::{Confirm, Shell};
+use crate::state::AppState;
 
 /// History rows the page shows (of `AppState::history`); the footer says so when the log is
 /// cut there.
@@ -202,6 +209,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// Title and poster of an anime on a row.
+#[derive(Clone, Default)]
 struct Shown {
     title: SharedString,
     poster: Option<ImageSource>,
@@ -259,26 +267,219 @@ fn pill(theme: &Theme, glyph: Option<Icon>, label: &'static str, color: Hsla) ->
         .child(label)
 }
 
-impl Shell {
-    /// HIST-03 "Keep locally": keep the queued changes locally without sending them; refused
-    /// while an update is in flight.
-    pub(crate) fn merge_queue(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| {
-            match s.services.store.queue_merge() {
-                Ok(Some(n)) => {
-                    s.queue_len = 0;
-                    s.reload_list();
-                    s.flash(format!("{n} queued changes kept locally."), false);
-                }
-                Ok(None) => s.flash("Please wait until the current update is sent.", false),
-                Err(e) => s.flash(format!("Could not keep the queue: {e}"), true),
-            }
+/// What the History page asks of the [`Shell`] (#299). Emitted rather than called, so the
+/// page never updates the Shell while the Shell is updating it.
+#[derive(Clone, Debug)]
+pub enum HistoryEvent {
+    /// Open the anime page.
+    OpenDetails(AnimeId),
+    /// Ask before clearing the queue or the log, or keeping the queue locally. The dialog is
+    /// the Shell's.
+    Confirm(Confirm),
+    /// Read these off-list anime into `AppState` (#125).
+    WantAnime(Vec<AnimeId>),
+}
+
+/// The History page as its own view (#299, like Torrents in #126).
+pub struct HistoryPage {
+    state: Entity<AppState>,
+    /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
+    /// this page.
+    scroll: ScrollHandle,
+    /// Which menu is open ([`QUEUE_MENU`], [`LOG_MENU`]), if any.
+    select_open: Option<&'static str>,
+    /// HIST-02: row whose inline "Remove?" confirmation is showing.
+    pending_remove: Option<i64>,
+}
+
+impl EventEmitter<HistoryEvent> for HistoryPage {}
+
+/// What one frame of the page shows, read from the state before any element is built.
+struct Snapshot {
+    queue: Arc<Vec<QueueItem>>,
+    history: Arc<Vec<HistoryRow>>,
+    animes: HashMap<AnimeId, Shown>,
+    fmt: ScoreFormat,
+    now: i64,
+    online: bool,
+    signed_in: bool,
+    /// Changes left in the push that is running.
+    pushing: Option<usize>,
+}
+
+impl Snapshot {
+    fn shown(&self, id: AnimeId) -> Shown {
+        self.animes.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// HIST-03: no queue edits while an update is being sent.
+    fn busy(&self) -> bool {
+        self.pushing.is_some() || self.queue.iter().any(|q| q.in_flight)
+    }
+
+    /// Offline errors are not the change's fault; only count refusals made while online.
+    fn rejected(&self, q: &QueueItem) -> bool {
+        self.online && !q.in_flight && q.last_error.is_some()
+    }
+}
+
+/// The sync card's head: icon (none while sending, a spinner shows then), its tint, title and
+/// subtitle.
+fn sync_state(theme: &Theme, s: &Snapshot) -> (Option<Icon>, Hsla, String, String) {
+    let n = s.queue.len();
+    let n_rejected = s.queue.iter().filter(|q| s.rejected(q)).count();
+    let waiting = || format!("{} waiting to sync", plural(n, "change", "changes"));
+    if n == 0 {
+        (
+            Some(Icon::Check),
+            theme.success,
+            "Everything is on AniList".into(),
+            "Nothing is waiting to be sent.".into(),
+        )
+    } else if s.busy() {
+        let left = s.pushing.unwrap_or(n).max(1);
+        (
+            None,
+            theme.accent,
+            format!("Sending {}…", plural(n, "change", "changes")),
+            format!("{left} left. Keep using Seiton; the rest follow automatically."),
+        )
+    } else if !s.online {
+        (
+            Some(Icon::Offline),
+            theme.text_muted,
+            waiting(),
+            "You're offline. They'll be sent when AniList is reachable again.".into(),
+        )
+    } else if !s.signed_in {
+        (
+            Some(Icon::Cloud),
+            theme.text_muted,
+            waiting(),
+            "They're sent once you sign in to AniList.".into(),
+        )
+    } else if n_rejected > 0 {
+        (
+            Some(Icon::Cloud),
+            theme.text_muted,
+            waiting(),
+            format!("AniList rejected {n_rejected} of them. The others are sent as usual."),
+        )
+    } else {
+        (
+            Some(Icon::Cloud),
+            theme.text_muted,
+            waiting(),
+            "They're sent to AniList automatically.".into(),
+        )
+    }
+}
+
+/// One entry of the queue menu: icon, label and what it does. Dimmed while `busy`.
+fn queue_menu_item(
+    theme: &Theme,
+    id: &'static str,
+    glyph: Icon,
+    label: &'static str,
+    hint: &'static str,
+    busy: bool,
+) -> Stateful<Div> {
+    menu_row(theme, false)
+        .id(id)
+        .items_start()
+        .when(busy, |el| el.opacity(0.45))
+        .child(
+            icon(glyph)
+                .size(px(14.0))
+                .mt(px(2.0))
+                .text_color(theme.text_faint),
+        )
+        .child(
+            div().flex().flex_col().child(label).child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(hint),
+            ),
+        )
+}
+
+/// The log's rows of one period under its name and count.
+fn period_group(theme: &Theme, period: Period, rows: Vec<Stateful<Div>>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .child(period.label()),
+                )
+                .child(
+                    div()
+                        .text_color(theme.text_faint)
+                        .child(rows.len().to_string()),
+                ),
+        )
+        .child(div().flex().flex_col().children(rows))
+}
+
+impl HistoryPage {
+    pub fn new(state: Entity<AppState>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
+        // The queue, the log, the list and the sync state live in `AppState`.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self {
+            state,
+            scroll,
+            select_open: None,
+            pending_remove: None,
+        }
+    }
+
+    /// Esc, the palette or another page: close the open menu. True when one closed.
+    pub(crate) fn close_select(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.select_open.take().is_some();
+        if closed {
             cx.notify();
-        });
+        }
+        closed
+    }
+
+    /// Outside-press handler for a floated menu: closes whichever is open.
+    fn dismiss_select(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(|this, _, _, cx| {
+            this.close_select(cx);
+        })
+    }
+
+    fn toggle_menu(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        self.select_open = if self.select_open == Some(key) {
+            None
+        } else {
+            Some(key)
+        };
+        cx.notify();
+    }
+
+    /// A menu entry that asks first: close the menu, open the Shell's dialog.
+    fn ask(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
+        self.select_open = None;
+        cx.emit(HistoryEvent::Confirm(confirm));
+        cx.notify();
     }
 
     /// HIST-02: delete a history log line: one row, or every row of a merged run together.
-    fn remove_history_rows(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+    fn remove_rows(&mut self, ids: &[i64], cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             if let Err(e) = s.services.store.history_remove(ids) {
                 let what = if ids.len() > 1 { "entries" } else { "entry" };
@@ -290,46 +491,21 @@ impl Shell {
         });
     }
 
-    fn toggle_history_menu(&mut self, key: &'static str, cx: &mut Context<Self>) {
-        self.select_open = if self.select_open == Some(key) {
-            None
-        } else {
-            Some(key)
-        };
-        cx.notify();
-    }
-
-    pub(crate) fn history_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        // Anime that left the list still show their title and poster (#125: loaded once,
-        // not on every render).
-        let ids: Vec<AnimeId> = {
-            let state = self.state.read(cx);
-            state
-                .queue
-                .iter()
-                .map(|q| q.anime_id)
-                .chain(state.history.iter().take(HISTORY_LIMIT).map(|h| h.anime_id))
-                .collect()
-        };
-        self.want_anime(ids, cx);
-        // Read everything first: the rows below need `cx` for their click handlers.
+    /// Read everything first: the rows need `cx` for their click handlers.
+    fn snapshot(&mut self, cx: &mut Context<Self>) -> Snapshot {
         let state = self.state.read(cx);
-        let fmt = state.score_format();
-        let now = crate::state::AppState::now();
-        let online = state.connectivity != Connectivity::Offline;
-        let signed_in = matches!(state.auth, AuthState::LoggedIn);
-        let pushing = match state.activity {
-            Activity::Pushing { remaining } => Some(remaining),
-            _ => None,
-        };
         let queue = state.queue.clone();
         let history = state.history.clone();
-        let mut animes: HashMap<AnimeId, (SharedString, Option<Anime>)> = HashMap::new();
-        for id in queue
+        let ids: Vec<AnimeId> = queue
             .iter()
             .map(|q| q.anime_id)
             .chain(history.iter().take(HISTORY_LIMIT).map(|h| h.anime_id))
-        {
+            .collect();
+        // Anime that left the list still show their title and poster (#125: loaded once,
+        // not on every render).
+        let missing = state.unknown_anime(ids.iter().copied());
+        let mut animes: HashMap<AnimeId, (SharedString, Option<Anime>)> = HashMap::new();
+        for id in ids {
             animes.entry(id).or_insert_with(|| match state.row(id) {
                 Some(r) => (r.title.clone(), Some(r.anime.clone())),
                 None => match state.anime(id) {
@@ -338,72 +514,78 @@ impl Shell {
                 },
             });
         }
-        let shown: HashMap<AnimeId, Shown> = animes
+        let fmt = state.score_format();
+        let online = state.connectivity != Connectivity::Offline;
+        let signed_in = matches!(state.auth, AuthState::LoggedIn);
+        let pushing = match state.activity {
+            Activity::Pushing { remaining } => Some(remaining),
+            _ => None,
+        };
+        if !missing.is_empty() {
+            cx.emit(HistoryEvent::WantAnime(missing));
+        }
+        let animes = animes
             .into_iter()
             .map(|(id, (title, anime))| {
-                let poster = anime.and_then(|a| self.poster_of(&a, cx));
+                let poster = anime.and_then(|a| poster_for(&self.state, &a, cx));
                 (id, Shown { title, poster })
             })
             .collect();
-        let blank = Shown {
-            title: SharedString::default(),
-            poster: None,
-        };
-        let shown_of = |id: AnimeId| shown.get(&id).unwrap_or(&blank);
+        Snapshot {
+            queue,
+            history,
+            animes,
+            fmt,
+            now: AppState::now(),
+            online,
+            signed_in,
+            pushing,
+        }
+    }
 
-        // HIST-03: no queue edits while an update is being sent.
-        let busy = pushing.is_some() || queue.iter().any(|q| q.in_flight);
-        // Offline errors are not the change's fault; only count refusals made while online.
-        let rejected =
-            |q: &seiton_store::QueueItem| online && !q.in_flight && q.last_error.is_some();
-        let n_rejected = queue.iter().filter(|&q| rejected(q)).count();
+    /// Everything under the page title: the sync card, then the log.
+    fn body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let s = self.snapshot(cx);
+        let groups = self.log_groups(theme, &s, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(32.0))
+            .pt(px(4.0))
+            .child(self.sync_card(theme, &s, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(self.log_head(theme, !groups.is_empty(), cx))
+                    .child(Self::log(theme, groups, s.history.len())),
+            )
+    }
 
-        // ---- sync card -----------------------------------------------------------------------
-        let n = queue.len();
-        let (glyph, tint, title, subtitle): (Option<Icon>, Hsla, String, String) = if n == 0 {
-            (
-                Some(Icon::Check),
-                theme.success,
-                "Everything is on AniList".into(),
-                "Nothing is waiting to be sent.".into(),
-            )
-        } else if busy {
-            let left = pushing.unwrap_or(n).max(1);
-            (
-                None,
-                theme.accent,
-                format!("Sending {}…", plural(n, "change", "changes")),
-                format!("{left} left. Keep using Seiton; the rest follow automatically."),
-            )
-        } else if !online {
-            (
-                Some(Icon::Offline),
-                theme.text_muted,
-                format!("{} waiting to sync", plural(n, "change", "changes")),
-                "You're offline. They'll be sent when AniList is reachable again.".into(),
-            )
-        } else if !signed_in {
-            (
-                Some(Icon::Cloud),
-                theme.text_muted,
-                format!("{} waiting to sync", plural(n, "change", "changes")),
-                "They're sent once you sign in to AniList.".into(),
-            )
-        } else if n_rejected > 0 {
-            (
-                Some(Icon::Cloud),
-                theme.text_muted,
-                format!("{} waiting to sync", plural(n, "change", "changes")),
-                format!("AniList rejected {n_rejected} of them. The others are sent as usual."),
-            )
-        } else {
-            (
-                Some(Icon::Cloud),
-                theme.text_muted,
-                format!("{} waiting to sync", plural(n, "change", "changes")),
-                "They're sent to AniList automatically.".into(),
-            )
-        };
+    // ---- sync card ---------------------------------------------------------------------------
+
+    /// HIST-03: the sync state with its actions, then one row per queued change.
+    fn sync_card(&self, theme: &Theme, s: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let rows: Vec<_> = s
+            .queue
+            .iter()
+            .map(|q| self.queue_row(theme, s, q, cx))
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
+            .overflow_hidden()
+            .child(self.sync_head(theme, s, cx))
+            .children(rows)
+    }
+
+    fn sync_head(&self, theme: &Theme, s: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let (glyph, tint, title, subtitle) = sync_state(theme, s);
         let state_icon = div()
             .flex_none()
             .size(px(34.0))
@@ -411,7 +593,7 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .bg(if busy && n > 0 {
+            .bg(if s.busy() && !s.queue.is_empty() {
                 theme.accent.opacity(0.14)
             } else {
                 wash(0.06)
@@ -420,110 +602,7 @@ impl Shell {
                 Some(g) => el.child(icon(g).text_color(tint)),
                 None => el.child(spinner("history-sending", 16.0, tint)),
             });
-        let queue_menu_open = self.select_open == Some(QUEUE_MENU);
-        let menu_item = |id: &'static str, glyph: Icon, label: &'static str, hint: &'static str| {
-            menu_row(theme, false)
-                .id(id)
-                .items_start()
-                .when(busy, |el| el.opacity(0.45))
-                .child(
-                    icon(glyph)
-                        .size(px(14.0))
-                        .mt(px(2.0))
-                        .text_color(theme.text_faint),
-                )
-                .child(
-                    div().flex().flex_col().child(label).child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(hint),
-                    ),
-                )
-        };
-        let queue_menu = popover_card(theme)
-            .w(px(250.0))
-            .child(
-                menu_item(
-                    "history-keep-locally",
-                    Icon::Check,
-                    "Keep locally",
-                    "Apply to your list without sending",
-                )
-                .when(!busy, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.select_open = None;
-                        this.confirm = Some(Confirm::MergeQueue);
-                        cx.notify();
-                    }))
-                }),
-            )
-            .child(menu_separator())
-            .child(
-                menu_item(
-                    "history-clear-queue",
-                    Icon::Close,
-                    "Clear queue…",
-                    if busy {
-                        "Wait until the current update is sent"
-                    } else {
-                        "Throw away unsent changes"
-                    },
-                )
-                .text_color(theme.danger)
-                .when(!busy, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.select_open = None;
-                        this.confirm = Some(Confirm::ClearQueue);
-                        cx.notify();
-                    }))
-                }),
-            );
-        let actions = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .child(
-                btn_ghost(theme, "Sync now")
-                    .text_color(theme.text)
-                    .when(busy, |el| el.opacity(0.45))
-                    .id("sync-now")
-                    .when(!busy, |el| {
-                        el.on_click(cx.listener(|this, _, _, cx| {
-                            this.state.read(cx).services.sync.synchronize();
-                        }))
-                    }),
-            )
-            .when(n > 0, |el| {
-                el.child(
-                    div()
-                        .relative()
-                        .child(
-                            icon_button(theme, Icon::More, true)
-                                .size(px(28.0))
-                                .id("history-queue-more")
-                                .when(!queue_menu_open, |el| {
-                                    el.tooltip(text_tooltip("More queue actions"))
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_history_menu(QUEUE_MENU, cx)
-                                })),
-                        )
-                        .when(queue_menu_open, |el| {
-                            // Right-align the menu under the trigger: `float` anchors at
-                            // its parent's top-left, so that parent starts one menu width left
-                            // of the trigger's right edge.
-                            el.child(right_anchor(250.0).child(float(
-                                "history-queue-float",
-                                queue_menu,
-                                32.0,
-                                Shell::dismiss_select(cx),
-                            )))
-                        }),
-                )
-            });
-        let head = div()
+        div()
             .flex()
             .flex_row()
             .items_center()
@@ -550,376 +629,499 @@ impl Shell {
                             .child(subtitle),
                     ),
             )
-            .child(actions);
+            .child(self.queue_actions(theme, s, cx))
+    }
 
-        let queue_rows: Vec<_> = queue
-            .iter()
-            .map(|q| {
-                let anime_id = q.anime_id;
-                let s = shown_of(anime_id);
-                let failed = rejected(q);
-                let (lead, rest) = match q.action {
-                    QueueAction::Delete => {
-                        (Some(("Remove from list", theme.danger)), String::new())
-                    }
-                    QueueAction::Add => (
-                        Some(("Add to list", theme.success)),
-                        describe_queued(&q.patch, q.base_progress, fmt),
-                    ),
-                    QueueAction::Update => (None, describe_queued(&q.patch, q.base_progress, fmt)),
-                };
-                let status = if q.in_flight {
-                    pill(theme, None, "Sending", theme.accent).child(spinner(
-                        ("history-q-spin", q.id as usize),
-                        11.0,
-                        theme.accent,
-                    ))
-                } else if failed {
-                    pill(theme, Some(Icon::Warning), "Rejected", theme.warning)
-                } else {
-                    pill(theme, Some(Icon::History), "Waiting", theme.text_muted)
-                };
-                let when = if q.in_flight {
-                    "now".to_string()
-                } else {
-                    seiton_core::format::format_relative_time(q.updated_at, now, "")
-                };
-                div()
-                    .id(("history-q", q.id as usize))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(14.0))
-                    .px(px(20.0))
-                    .py(px(10.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .when(failed, |el| el.bg(theme.warning.opacity(0.08)))
-                    .when(!failed, |el| el.hover(|s| s.bg(wash(0.03))))
-                    .child(poster(
-                        theme,
-                        ("history-q-poster", q.id as usize),
-                        s.poster.clone(),
-                        QUEUE_POSTER_W,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .id(("history-q-title", q.id as usize))
-                                    .truncate()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.8))
-                                    .child(s.title.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_details(anime_id, cx)
-                                    })),
-                            )
-                            .child(change_line(theme, lead, rest))
-                            .when_some(q.last_error.clone().filter(|_| failed), |el, e| {
-                                el.child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .text_size(ui_size(layout::TEXT_SMALL))
-                                        .text_color(theme.warning)
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(format!("AniList: {e}")),
-                                        )
-                                        .child(
-                                            btn_ghost(theme, "Retry")
-                                                .px(px(6.0))
-                                                .py(px(1.0))
-                                                .text_color(theme.text)
-                                                .id(("history-q-retry", q.id as usize))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.state
-                                                        .read(cx)
-                                                        .services
-                                                        .sync
-                                                        .retry_now(anime_id);
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(status)
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(px(56.0))
-                            .flex()
-                            .justify_end()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(when),
-                    )
-            })
-            .collect();
-        let sync_card = div()
+    /// "Sync now", and the menu with the queue's other actions while something is queued.
+    fn queue_actions(&self, theme: &Theme, s: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let busy = s.busy();
+        div()
             .flex()
-            .flex_col()
-            .rounded(px(layout::CARD_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card)
-            .overflow_hidden()
-            .child(head)
-            .children(queue_rows);
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                btn_ghost(theme, "Sync now")
+                    .text_color(theme.text)
+                    .when(busy, |el| el.opacity(0.45))
+                    .id("sync-now")
+                    .when(!busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.state.read(cx).services.sync.synchronize();
+                        }))
+                    }),
+            )
+            .when(!s.queue.is_empty(), |el| {
+                el.child(self.more_menu(
+                    theme,
+                    QUEUE_MENU,
+                    "history-queue-more",
+                    "More queue actions",
+                    "history-queue-float",
+                    250.0,
+                    |cx| Self::queue_menu(theme, busy, cx),
+                    cx,
+                ))
+            })
+    }
 
-        // ---- history log ---------------------------------------------------------------------
+    fn queue_menu(theme: &Theme, busy: bool, cx: &mut Context<Self>) -> Div {
+        popover_card(theme)
+            .child(
+                queue_menu_item(
+                    theme,
+                    "history-keep-locally",
+                    Icon::Check,
+                    "Keep locally",
+                    "Apply to your list without sending",
+                    busy,
+                )
+                .when(!busy, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| this.ask(Confirm::MergeQueue, cx)))
+                }),
+            )
+            .child(menu_separator())
+            .child(
+                queue_menu_item(
+                    theme,
+                    "history-clear-queue",
+                    Icon::Close,
+                    "Clear queue…",
+                    if busy {
+                        "Wait until the current update is sent"
+                    } else {
+                        "Throw away unsent changes"
+                    },
+                    busy,
+                )
+                .text_color(theme.danger)
+                .when(!busy, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| this.ask(Confirm::ClearQueue, cx)))
+                }),
+            )
+    }
+
+    /// A "..." button with the menu `key` floating under it while that is open, `width` wide.
+    #[allow(clippy::too_many_arguments)]
+    fn more_menu(
+        &self,
+        theme: &Theme,
+        key: &'static str,
+        button: &'static str,
+        tip: &'static str,
+        float_id: &'static str,
+        width: f32,
+        menu: impl FnOnce(&mut Context<Self>) -> Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.select_open == Some(key);
+        div()
+            .relative()
+            .child(
+                icon_button(theme, Icon::More, true)
+                    .size(px(28.0))
+                    .id(button)
+                    .when(!open, |el| el.tooltip(text_tooltip(tip)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(key, cx))),
+            )
+            .when(open, |el| {
+                // Right-align the menu under the trigger: `float` anchors at its parent's
+                // top-left, so that parent starts one menu width left of the trigger's right
+                // edge.
+                el.child(right_anchor(width).child(float(
+                    float_id,
+                    menu(cx).w(px(width)),
+                    32.0,
+                    Self::dismiss_select(cx),
+                )))
+            })
+    }
+
+    /// One queued change: the anime, what changes, and how its sending stands.
+    fn queue_row(
+        &self,
+        theme: &Theme,
+        s: &Snapshot,
+        q: &QueueItem,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let anime_id = q.anime_id;
+        let shown = s.shown(anime_id);
+        let failed = s.rejected(q);
+        let queued = || describe_queued(&q.patch, q.base_progress, s.fmt);
+        let (lead, rest) = match q.action {
+            QueueAction::Delete => (Some(("Remove from list", theme.danger)), String::new()),
+            QueueAction::Add => (Some(("Add to list", theme.success)), queued()),
+            QueueAction::Update => (None, queued()),
+        };
+        let status = if q.in_flight {
+            pill(theme, None, "Sending", theme.accent).child(spinner(
+                ("history-q-spin", q.id as usize),
+                11.0,
+                theme.accent,
+            ))
+        } else if failed {
+            pill(theme, Some(Icon::Warning), "Rejected", theme.warning)
+        } else {
+            pill(theme, Some(Icon::History), "Waiting", theme.text_muted)
+        };
+        let when = if q.in_flight {
+            "now".to_string()
+        } else {
+            seiton_core::format::format_relative_time(q.updated_at, s.now, "")
+        };
+        let error = q.last_error.clone().filter(|_| failed);
+        div()
+            .id(("history-q", q.id as usize))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(14.0))
+            .px(px(20.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .when(failed, |el| el.bg(theme.warning.opacity(0.08)))
+            .when(!failed, |el| el.hover(|s| s.bg(wash(0.03))))
+            .child(poster(
+                theme,
+                ("history-q-poster", q.id as usize),
+                shown.poster,
+                QUEUE_POSTER_W,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .id(("history-q-title", q.id as usize))
+                            .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .child(shown.title)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(HistoryEvent::OpenDetails(anime_id))
+                            })),
+                    )
+                    .child(change_line(theme, lead, rest))
+                    .when_some(error, |el, e| {
+                        el.child(Self::queue_error(theme, q.id, anime_id, e, cx))
+                    }),
+            )
+            .child(status)
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(px(56.0))
+                    .flex()
+                    .justify_end()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(when),
+            )
+    }
+
+    /// Why AniList refused the change, and "Retry".
+    fn queue_error(
+        theme: &Theme,
+        row: i64,
+        anime_id: AnimeId,
+        error: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(theme.warning)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("AniList: {error}")),
+            )
+            .child(
+                btn_ghost(theme, "Retry")
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .text_color(theme.text)
+                    .id(("history-q-retry", row as usize))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.read(cx).services.sync.retry_now(anime_id);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    // ---- history log -------------------------------------------------------------------------
+
+    /// HIST-01: the log's rows by period, newest first, merged episode runs as one row.
+    fn log_groups(
+        &self,
+        theme: &Theme,
+        s: &Snapshot,
+        cx: &mut Context<Self>,
+    ) -> Vec<(Period, Vec<Stateful<Div>>)> {
         let today = Local::now().date_naive();
-        let pending_remove = self.pages.history_remove;
-        let mut groups: Vec<(Period, Vec<gpui::Stateful<Div>>)> = Vec::new();
-        let shown_rows = &history[..history.len().min(HISTORY_LIMIT)];
-        let steps: Vec<EpisodeStep> = shown_rows
+        let rows = &s.history[..s.history.len().min(HISTORY_LIMIT)];
+        let steps: Vec<EpisodeStep> = rows
             .iter()
             .map(|h| EpisodeStep {
                 anime: h.anime_id.0,
                 period: Period::of((today - local_date(h.time, today)).num_days()),
                 episode: (h.kind == HistoryKind::Update
-                    && only_progress(&describe_patch(&h.details, fmt), h.episode))
+                    && only_progress(&describe_patch(&h.details, s.fmt), h.episode))
                 .then_some(h.episode)
                 .flatten(),
             })
             .collect();
+        let mut groups: Vec<(Period, Vec<Stateful<Div>>)> = Vec::new();
         for run in episode_runs(&steps) {
-            let h = &shown_rows[run.start];
-            let hid = h.id;
-            let ids: Vec<i64> = shown_rows[run.clone()].iter().map(|h| h.id).collect();
-            let anime_id = h.anime_id;
-            let s = shown_of(anime_id);
             let period = steps[run.start].period;
-            let (lead, rest) = match h.kind {
-                HistoryKind::Add => (
-                    Some(("Added", theme.success)),
-                    describe_patch(&h.details, fmt),
-                ),
-                HistoryKind::Remove => (Some(("Removed from list", theme.danger)), String::new()),
-                HistoryKind::Update => (None, update_text(h, &shown_rows[run.clone()], fmt)),
-            };
-            // HIST-02: each log row can be removed, behind an inline confirmation.
-            let remove = if pending_remove == Some(hid) {
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .child(if ids.len() > 1 {
-                                "Remove these entries?"
-                            } else {
-                                "Remove this entry?"
-                            }),
-                    )
-                    .child(
-                        btn_ghost(theme, "Remove")
-                            .text_color(theme.danger)
-                            .py(px(2.0))
-                            .id(("hist-remove-yes", hid as usize))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages.history_remove = None;
-                                this.remove_history_rows(&ids, cx);
-                            })),
-                    )
-                    .child(
-                        btn_ghost(theme, "Cancel")
-                            .py(px(2.0))
-                            .id(("hist-remove-no", hid as usize))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.history_remove = None;
-                                cx.notify();
-                            })),
-                    )
-            } else {
-                div()
-                    .opacity(0.0)
-                    .group_hover("history-line", |s| s.opacity(1.0))
-                    .child(
-                        icon_button(theme, Icon::Trash, true)
-                            .id(("hist-remove", hid as usize))
-                            .tooltip(text_tooltip("Remove from history"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages.history_remove = Some(hid);
-                                cx.notify();
-                            })),
-                    )
-            };
-            let row = div()
-                .id(("history-h", hid as usize))
-                .group("history-line")
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .px(px(2.0))
-                .py(px(4.0))
-                .min_h(px(38.0))
-                .border_t_1()
-                .border_color(hairline(0.05))
-                .hover(|s| s.bg(wash(0.03)))
-                // The date first: the log reads down this column, like a journal.
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(LOG_WHEN_W))
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_faint)
-                        .child(when_label(h.time, period, today)),
-                )
-                .child(poster(
-                    theme,
-                    ("history-h-poster", hid as usize),
-                    s.poster.clone(),
-                    LOG_POSTER_W,
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .id(("history-h-title", hid as usize))
-                                .flex_none()
-                                .max_w(gpui::relative(0.6))
-                                .truncate()
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.8))
-                                .child(s.title.clone())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_details(anime_id, cx)
-                                })),
-                        )
-                        .child(change_line(theme, lead, rest).flex_1()),
-                )
-                .child(remove);
+            let row = self.log_row(theme, s, &rows[run], period, today, cx);
             // `history_list` is newest first, so periods arrive in order.
             match groups.last_mut() {
                 Some((p, rows)) if *p == period => rows.push(row),
                 Some(_) | None => groups.push((period, vec![row])),
             }
         }
-        let has_history = !groups.is_empty();
-        let log_menu_open = self.select_open == Some(LOG_MENU);
-        let log_head = div()
+        groups
+    }
+
+    /// One log line for `run` (never empty): its date, the anime and what changed.
+    fn log_row(
+        &self,
+        theme: &Theme,
+        s: &Snapshot,
+        run: &[HistoryRow],
+        period: Period,
+        today: NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let h = &run[0];
+        let hid = h.id;
+        let anime_id = h.anime_id;
+        let shown = s.shown(anime_id);
+        let (lead, rest) = match h.kind {
+            HistoryKind::Add => (
+                Some(("Added", theme.success)),
+                describe_patch(&h.details, s.fmt),
+            ),
+            HistoryKind::Remove => (Some(("Removed from list", theme.danger)), String::new()),
+            HistoryKind::Update => (None, update_text(h, run, s.fmt)),
+        };
+        div()
+            .id(("history-h", hid as usize))
+            .group("history-line")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(2.0))
+            .py(px(4.0))
+            .min_h(px(38.0))
+            .border_t_1()
+            .border_color(hairline(0.05))
+            .hover(|s| s.bg(wash(0.03)))
+            // The date first: the log reads down this column, like a journal.
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(LOG_WHEN_W))
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(when_label(h.time, period, today)),
+            )
+            .child(poster(
+                theme,
+                ("history-h-poster", hid as usize),
+                shown.poster,
+                LOG_POSTER_W,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .id(("history-h-title", hid as usize))
+                            .flex_none()
+                            .max_w(gpui::relative(0.6))
+                            .truncate()
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .child(shown.title)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(HistoryEvent::OpenDetails(anime_id))
+                            })),
+                    )
+                    .child(change_line(theme, lead, rest).flex_1()),
+            )
+            .child(self.remove_control(theme, run, cx))
+    }
+
+    /// HIST-02: each log row can be removed, behind an inline confirmation.
+    fn remove_control(&self, theme: &Theme, run: &[HistoryRow], cx: &mut Context<Self>) -> Div {
+        let hid = run[0].id;
+        if self.pending_remove != Some(hid) {
+            return div()
+                .opacity(0.0)
+                .group_hover("history-line", |s| s.opacity(1.0))
+                .child(
+                    icon_button(theme, Icon::Trash, true)
+                        .id(("hist-remove", hid as usize))
+                        .tooltip(text_tooltip("Remove from history"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pending_remove = Some(hid);
+                            cx.notify();
+                        })),
+                );
+        }
+        let ids: Vec<i64> = run.iter().map(|h| h.id).collect();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(if ids.len() > 1 {
+                        "Remove these entries?"
+                    } else {
+                        "Remove this entry?"
+                    }),
+            )
+            .child(
+                btn_ghost(theme, "Remove")
+                    .text_color(theme.danger)
+                    .py(px(2.0))
+                    .id(("hist-remove-yes", hid as usize))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pending_remove = None;
+                        this.remove_rows(&ids, cx);
+                    })),
+            )
+            .child(
+                btn_ghost(theme, "Cancel")
+                    .py(px(2.0))
+                    .id(("hist-remove-no", hid as usize))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_remove = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// "Log" and, when there is one, its menu.
+    fn log_head(&self, theme: &Theme, has_history: bool, cx: &mut Context<Self>) -> Div {
+        div()
             .flex()
             .flex_row()
             .items_center()
             .child(section_title(theme, "Log"))
             .child(div().flex_1())
             .when(has_history, |el| {
-                let menu = popover_card(theme).w(px(230.0)).child(
-                    menu_row(theme, false)
-                        .id("clear-history")
-                        .text_color(theme.danger)
-                        .child(icon(Icon::Trash).size(px(14.0)).text_color(theme.danger))
-                        .child("Clear history…")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.select_open = None;
-                            this.confirm = Some(Confirm::ClearHistory);
-                            cx.notify();
-                        })),
-                );
-                el.child(
-                    div()
-                        .relative()
-                        .child(
-                            icon_button(theme, Icon::More, true)
-                                .size(px(28.0))
-                                .id("history-log-more")
-                                .when(!log_menu_open, |el| el.tooltip(text_tooltip("More")))
+                el.child(self.more_menu(
+                    theme,
+                    LOG_MENU,
+                    "history-log-more",
+                    "More",
+                    "history-log-float",
+                    230.0,
+                    |cx| {
+                        popover_card(theme).child(
+                            menu_row(theme, false)
+                                .id("clear-history")
+                                .text_color(theme.danger)
+                                .child(icon(Icon::Trash).size(px(14.0)).text_color(theme.danger))
+                                .child("Clear history…")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_history_menu(LOG_MENU, cx)
+                                    this.ask(Confirm::ClearHistory, cx)
                                 })),
                         )
-                        .when(log_menu_open, |el| {
-                            // Right-align the menu under the trigger: `float` anchors at
-                            // its parent's top-left, so that parent starts one menu width left
-                            // of the trigger's right edge.
-                            el.child(right_anchor(230.0).child(float(
-                                "history-log-float",
-                                menu,
-                                32.0,
-                                Shell::dismiss_select(cx),
-                            )))
-                        }),
-                )
-            });
-        let log = if has_history {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(20.0))
-                .children(groups.into_iter().map(|(period, rows)| {
-                    let count = rows.len();
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .child(
-                                    div()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(theme.text_muted)
-                                        .child(period.label()),
-                                )
-                                .child(div().text_color(theme.text_faint).child(count.to_string())),
-                        )
-                        .child(div().flex().flex_col().children(rows))
-                }))
-                .when(history.len() >= HISTORY_LIMIT, |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .justify_center()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(format!("Showing the latest {HISTORY_LIMIT} changes.")),
-                    )
-                })
-        } else {
-            empty_state(theme, Icon::History, "No history yet", "")
-        };
+                    },
+                    cx,
+                ))
+            })
+    }
 
+    /// The groups of the log, of `total` rows in the history.
+    fn log(theme: &Theme, groups: Vec<(Period, Vec<Stateful<Div>>)>, total: usize) -> Div {
+        if groups.is_empty() {
+            return empty_state(theme, Icon::History, "No history yet", "");
+        }
         div()
             .flex()
             .flex_col()
-            .gap(px(32.0))
-            .pt(px(4.0))
-            .child(sync_card)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(log_head)
-                    .child(log),
+            .gap(px(20.0))
+            .children(
+                groups
+                    .into_iter()
+                    .map(|(period, rows)| period_group(theme, period, rows)),
             )
+            .when(total >= HISTORY_LIMIT, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .child(format!("Showing the latest {HISTORY_LIMIT} changes.")),
+                )
+            })
+    }
+}
+
+impl Render for HistoryPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx).clone();
+        let body = self.body(&theme, cx);
+        scrolled_page(&theme, Page::History.title(), &self.scroll, body)
+    }
+}
+
+impl Shell {
+    /// HIST-03 "Keep locally": keep the queued changes locally without sending them; refused
+    /// while an update is in flight.
+    pub(crate) fn merge_queue(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            match s.services.store.queue_merge() {
+                Ok(Some(n)) => {
+                    s.queue_len = 0;
+                    s.reload_list();
+                    s.flash(format!("{n} queued changes kept locally."), false);
+                }
+                Ok(None) => s.flash("Please wait until the current update is sent.", false),
+                Err(e) => s.flash(format!("Could not keep the queue: {e}"), true),
+            }
+            cx.notify();
+        });
+    }
+
+    /// Requests from the History page (#299).
+    pub(crate) fn on_history_event(&mut self, ev: &HistoryEvent, cx: &mut Context<Self>) {
+        match ev {
+            HistoryEvent::OpenDetails(id) => self.open_details(*id, cx),
+            HistoryEvent::Confirm(confirm) => {
+                self.confirm = Some(confirm.clone());
+                cx.notify();
+            }
+            // Not a redraw: the page draws again when `AppState` has them.
+            HistoryEvent::WantAnime(ids) => self.want_anime(ids.iter().copied(), cx),
+        }
     }
 }
 

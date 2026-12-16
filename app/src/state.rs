@@ -690,6 +690,14 @@ impl AppState {
             .or_else(|| self.off_list.get(&id)?.as_ref())
     }
 
+    /// The ones of `ids` that [`Self::anime`] knows nothing about yet: neither on the list nor
+    /// looked up in the cache (see `Shell::want_anime`).
+    pub fn unknown_anime(&self, ids: impl IntoIterator<Item = AnimeId>) -> Vec<AnimeId> {
+        ids.into_iter()
+            .filter(|id| self.row(*id).is_none() && !self.off_list.contains_key(id))
+            .collect()
+    }
+
     /// Re-read the cached airing schedule (AIR-01).
     pub fn reload_airing(&mut self) {
         let store = &self.services.store;

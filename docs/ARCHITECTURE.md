@@ -98,6 +98,10 @@ everything. No crate below `app` depends on gpui.
 - **Store** is accessed through a single `Store` handle (connection pool of 1 writer + N readers,
   WAL). Every user edit goes: UI action -> `Store::apply_edit` (updates entry, appends history,
   merges into queue) -> event -> UI refresh, then `SyncService` drains the queue when online.
+  An edit, and `EntryChanged` after its push, re-reads only its own rows (`AppState::reload_rows`
+  patches them in, #247); the queue and history are re-read once, on the `QueueChanged` event
+  that follows. `AppState::reload_list` reads everything, for a pull (`ListReplaced`) and for
+  changes that touch every row.
 
 ## Offline and caching (DATA-09/10/11, SYNC-03)
 

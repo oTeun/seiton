@@ -427,7 +427,7 @@ impl AnimePage {
             };
             match s.services.store.set_anime_user(id, &settings) {
                 Ok(()) => {
-                    s.reload_list();
+                    s.reload_rows(&[id]);
                     s.flash("Saved.", false);
                 }
                 Err(e) => s.flash(format!("Could not save: {e}"), true),

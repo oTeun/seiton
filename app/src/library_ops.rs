@@ -476,7 +476,7 @@ impl AppState {
         let p = path.to_string_lossy().into_owned();
         match self.services.store.local_file_action(&p, action) {
             Ok(true) => {
-                self.reload_library_index();
+                self.library_rows_changed();
                 if matches!(action, FileAction::Unmatch | FileAction::Unignore) {
                     self.scan_library(false, cx);
                 }
@@ -485,6 +485,51 @@ impl AppState {
             Err(e) => self.flash(format!("Could not update the file: {e}"), true),
         }
         cx.notify();
+    }
+
+    /// #241 "Match to anime...": the file at `path` is episode `episode` of `id` (`title`, for
+    /// the message). The match is locked, so scans keep it; Unmatch hands the file back to the
+    /// matcher.
+    pub fn match_file(
+        &mut self,
+        path: &Path,
+        id: AnimeId,
+        episode: u32,
+        title: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let p = path.to_string_lossy();
+        let saved = self
+            .services
+            .store
+            .local_file_set_match(&p, Some(id), Some(episode));
+        match saved {
+            Ok(true) => {
+                self.library_rows_changed();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.flash(format!("{name} is now {title}, episode {episode}"), false);
+                self.recognize_again(&p, cx);
+            }
+            Ok(false) => self.flash(
+                "This file is no longer in the library. Scan the library again.",
+                false,
+            ),
+            Err(e) => self.flash(format!("Could not match the file: {e}"), true),
+        }
+        cx.notify();
+    }
+
+    /// The user changed stored files: show them now. A scan that is running read the files
+    /// before the change (the store keeps it, but the scan's index will not have it), so it is
+    /// followed by another one.
+    fn library_rows_changed(&mut self) {
+        self.reload_library_index();
+        if self.library_busy {
+            self.library_rescan = true;
+        }
     }
 
     /// LIBR-08 rename (F2). Returns the new path.

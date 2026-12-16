@@ -1180,7 +1180,7 @@ impl Shell {
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
             .child(icon(Icon::Info).size(px(14.0)).text_color(theme.text_faint))
-            .child("Seiton could not tie these files to an anime. Rename a file so its title is clearer, or add a rule in")
+            .child("Seiton could not tie these files to an anime. Match a file by hand, rename it so its title is clearer, or add a rule in")
             .child(
                 div()
                     .id("library-rules-link")
@@ -1243,7 +1243,8 @@ impl Shell {
                     .child(name)
                     .into_any_element(),
             };
-            let (ignore, rename, reveal) = (path.clone(), path.clone(), path.clone());
+            let (matching, ignore, rename, reveal) =
+                (path.clone(), path.clone(), path.clone(), path.clone());
             let actions = div()
                 .flex()
                 .flex_row()
@@ -1251,6 +1252,13 @@ impl Shell {
                 .gap(px(2.0))
                 .opacity(0.0)
                 .group_hover("library-unrec", |s| s.opacity(1.0))
+                .child(
+                    btn_ghost(theme, "Match to anime...")
+                        .id(("library-unrec-match", i))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_match_dialog(matching.clone(), window, cx);
+                        })),
+                )
                 .child(
                     btn_ghost(theme, "Ignore")
                         .id(("library-unrec-ignore", i))

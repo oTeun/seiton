@@ -690,4 +690,96 @@ mod tests {
         assert!(off.remove.is_empty());
         assert!(off.index.files().is_empty());
     }
+
+    /// #241: a match made by hand survives incremental and full scans, a restart and a rename;
+    /// Unmatch hands the file back to the matcher.
+    #[test]
+    fn manual_match_survives_scans_until_unmatched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let frieren = root.join("Sousou no Frieren/[SubsPlease] Sousou no Frieren - 03.mkv");
+        let unknown = root.join("Other/Completely Unknown - 01.mkv");
+        write(&frieren);
+        write(&unknown);
+        let media = |id: u32, romaji: &str, episodes: u32| MatchMedia {
+            id: AnimeId(id),
+            romaji: romaji.into(),
+            episodes: Some(episodes),
+            format: Some(MediaFormat::Tv),
+            ..Default::default()
+        };
+        let container = MediaContainer::new([
+            media(154587, "Sousou no Frieren", 28),
+            media(99, "Something Else", 12),
+        ]);
+        let rules = CompiledRules::default();
+        let opts = ScanOptions { min_file_size: 1 };
+        let folders = vec![root.clone()];
+        let store = seiton_store::Store::open_in_memory().unwrap();
+        let scan = |force: bool| {
+            let prep = prepare_scan(
+                store.local_files().unwrap(),
+                &folders,
+                &opts,
+                &container,
+                &rules,
+                force,
+                &mut |_| {},
+            );
+            let out = finish_scan(prep, &container, &NoEpisodeData, &rules, Vec::new());
+            store.local_files_apply(&out.put, &out.remove).unwrap();
+            out.index
+        };
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+
+        let idx = scan(false);
+        assert_eq!(idx.available(AnimeId(154587)), [3]);
+        assert_eq!(idx.unmatched(), std::slice::from_ref(&unknown));
+
+        // An unrecognized file, and one the matcher placed elsewhere.
+        for (p, episode) in [(&unknown, 7), (&frieren, 2)] {
+            assert!(
+                store
+                    .local_file_set_match(&text(p), Some(AnimeId(99)), Some(episode))
+                    .unwrap()
+            );
+        }
+        for force in [false, true] {
+            let idx = scan(force);
+            assert_eq!(idx.available(AnimeId(99)), [2, 7], "full scan: {force}");
+            assert!(idx.available(AnimeId(154587)).is_empty());
+            assert!(idx.unmatched().is_empty());
+        }
+        let restarted = LibraryIndex::from_rows(store.local_files().unwrap(), Vec::new());
+        assert_eq!(
+            restarted.find_episode(AnimeId(99), 7),
+            Some(unknown.as_path())
+        );
+        assert_eq!(restarted.pinned(&frieren), Some((AnimeId(99), 2)));
+
+        // Renaming the folder, then the file, as the Library page does.
+        let folder = root.join("Renamed");
+        std::fs::rename(root.join("Other"), &folder).unwrap();
+        store
+            .local_file_rename(&text(&root.join("Other")), &text(&folder))
+            .unwrap();
+        let renamed = folder.join("Sousou no Frieren - 05.mkv");
+        std::fs::rename(folder.join("Completely Unknown - 01.mkv"), &renamed).unwrap();
+        store
+            .local_file_rename(
+                &text(&folder.join("Completely Unknown - 01.mkv")),
+                &text(&renamed),
+            )
+            .unwrap();
+        assert_eq!(scan(true).pinned(&renamed), Some((AnimeId(99), 7)));
+
+        for p in [&frieren, &renamed] {
+            store
+                .local_file_action(&text(p), seiton_store::FileAction::Unmatch)
+                .unwrap();
+        }
+        let idx = scan(false);
+        assert_eq!(idx.available(AnimeId(154587)), [3, 5]);
+        assert!(idx.available(AnimeId(99)).is_empty());
+    }
 }

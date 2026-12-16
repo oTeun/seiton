@@ -95,7 +95,7 @@ impl Confidence {
 }
 
 /// Three-bar confidence meter and its label, shown next to a candidate.
-fn confidence_meter(theme: &Theme, score: f64) -> Div {
+pub(super) fn confidence_meter(theme: &Theme, score: f64) -> Div {
     let c = Confidence::of(score);
     div()
         .flex_none()

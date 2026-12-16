@@ -136,7 +136,9 @@ MediaContainer(user list + one-hop relations) -> media id -> Hydrator(episode, t
 MediaTreeAnalysis + MappingProvider for absolute numbering -> (media id, relative episode)`.
 Constants, thresholds and tie-breaks follow Seanime's scanner exactly; the 218
 habari golden cases and Seanime's table tests are ported as Rust tests. User synonyms and manual
-matches (MATCH-11) take priority.
+matches (MATCH-11) take priority: a file matched by hand is a locked `local_file` row, which scans
+keep and Now Playing takes as stored (`LibraryIndex::pinned`). A scan never overwrites a file action
+made while it ran (`Store::local_files_apply`).
 
 ## Player (mpv only)
 

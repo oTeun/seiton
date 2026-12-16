@@ -1,7 +1,8 @@
 //! Library page file browser (LIBR-08, MATCH-16): the tree of one library folder (or of every
 //! folder) with Anime / Episode / Size columns, and an inspector for the selected entry: play,
-//! the anime page, lock / unmatch / ignore, rename (F2), move to the recycle bin and show in
-//! the file manager. Executables are listed but never renamed or deleted.
+//! the anime page, match by hand (#241) / lock / unmatch / ignore, rename (F2), move to the
+//! recycle bin and show in the file manager. Executables are listed but never renamed or
+//! deleted.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,6 +66,8 @@ pub(crate) struct FileMenu {
     editable: bool,
     /// Ignored state when the file is in the index.
     ignored: Option<bool>,
+    /// The match is locked (by hand or with Lock match).
+    locked: bool,
 }
 
 #[derive(Default)]
@@ -80,6 +83,8 @@ pub struct LibraryBrowser {
     confirm_delete: Option<PathBuf>,
     /// The right-click menu of a tree row (#104).
     pub(crate) file_menu: Option<FileMenu>,
+    /// The open "Match to anime..." dialog (#241).
+    pub(super) matching: Option<super::library_match::FileMatch>,
     /// `AppState::data_version` the listings were read at.
     version: u64,
 }
@@ -621,6 +626,7 @@ impl Shell {
                 .and_then(|row| row.episode),
             editable: !is_dir || !r.root,
             ignored: stored.as_ref().map(|row| row.ignored),
+            locked,
         };
         let menu = FileMenu {
             editable: menu.editable && !exe && !r.root,
@@ -776,6 +782,30 @@ impl Shell {
                 },
             )),
         );
+        // #241: match by hand, and give a locked file back to the matcher.
+        if menu.ignored == Some(false) {
+            let p = menu.path.clone();
+            card = card.child(menu_separator()).child(
+                item("lib-menu-match", Icon::Link, "Match to anime...".into()).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        close(this);
+                        this.open_match_dialog(p.clone(), window, cx);
+                    }),
+                ),
+            );
+        }
+        if menu.locked {
+            let p = menu.path.clone();
+            card = card.child(
+                item("lib-menu-unmatch", Icon::Sync, "Unmatch".into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        close(this);
+                        this.state
+                            .update(cx, |s, cx| s.file_action(&p, FileAction::Unmatch, cx));
+                    },
+                )),
+            );
+        }
         if let Some(ignored) = menu.ignored {
             let (action, label, glyph) = if ignored {
                 (FileAction::Unignore, "Unignore", Icon::Check)
@@ -960,7 +990,8 @@ impl Shell {
                     let hint = if row.ignored {
                         "Ignored. Scans skip this file and it is never matched."
                     } else {
-                        "Not recognized. Rename the file or add a matching rule, then scan again."
+                        "Not recognized. Match it to an anime by hand, or rename the file or add \
+                         a matching rule and scan again."
                     };
                     panel = panel.child(
                         div()
@@ -994,7 +1025,16 @@ impl Shell {
             facts.push(("Size", human_size(entry.size)));
             panel = panel.child(fact_list(theme, facts));
 
-            // Match actions (MATCH-16).
+            // Match actions (MATCH-16): by hand (#241), lock, unmatch, ignore.
+            let match_by_hand = (!row.ignored).then(|| {
+                let p = path.clone();
+                button("Match to anime...", "lib-match").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_match_dialog(p.clone(), window, cx);
+                    },
+                ))
+            });
             let p = path.clone();
             let action = |a: FileAction, label: &'static str, key: &'static str| {
                 let p = p.clone();
@@ -1003,7 +1043,12 @@ impl Shell {
                     this.state.update(cx, |s, cx| s.file_action(&p, a, cx));
                 }))
             };
-            let mut actions = div().flex().flex_row().flex_wrap().gap(px(6.0));
+            let mut actions = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(match_by_hand);
             if row.media_id.is_some() && !row.ignored {
                 actions = actions.child(if row.locked {
                     action(FileAction::Unlock, "Unlock", "lib-unlock")

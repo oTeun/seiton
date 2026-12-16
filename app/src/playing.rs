@@ -9,7 +9,7 @@ use gpui::{Context, SharedString};
 use seiton_core::{AnimeId, ListStatus};
 use seiton_library::StoreEpisodeData;
 use seiton_matching::{
-    FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify,
+    FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify, identify_pinned,
 };
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
@@ -286,13 +286,23 @@ impl AppState {
     ) {
         let rec = self.recognition();
         let roots = self.roots();
-        match identify(
-            path.as_deref(),
-            title.as_deref(),
-            &roots,
-            &rec.container,
-            &*rec.data,
-        ) {
+        // MATCH-11/16 (#241): a file matched by hand or locked in the library is what the user
+        // said it is. The matcher only runs for the others.
+        let pinned = path.as_deref().and_then(|p| {
+            let (media, episode) = self.library.as_ref()?.pinned(std::path::Path::new(p))?;
+            Some(identify_pinned(p, &roots, media, episode))
+        });
+        let found = match pinned {
+            Some(id) => Ok(id),
+            None => identify(
+                path.as_deref(),
+                title.as_deref(),
+                &roots,
+                &rec.container,
+                &*rec.data,
+            ),
+        };
+        match found {
             Ok(id) => {
                 self.now.unrecognized = None;
                 let anime = self
@@ -557,6 +567,17 @@ impl AppState {
         self.reload_list();
         self.recognize(path, title, cx);
         cx.notify();
+    }
+
+    /// The library file at `path` was matched by hand (#241): when it is playing, recognize it
+    /// anew.
+    pub(crate) fn recognize_again(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some((Some(playing), title)) = self.now.media.clone() else {
+            return;
+        };
+        if seiton_matching::normalize_path(&playing) == seiton_matching::normalize_path(path) {
+            self.recognize(Some(playing), title, cx);
+        }
     }
 
     // ---- library ------------------------------------------------------------------------------

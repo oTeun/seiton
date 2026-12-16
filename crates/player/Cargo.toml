@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "mpv IPC, launcher and the now-playing update session"
 
+[lints]
+workspace = true
+
 [dependencies]
 seiton-core.workspace = true
 serde_json.workspace = true

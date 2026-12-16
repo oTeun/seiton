@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Offline-first sync engine: update queue, list pull, caches, connectivity"
 
+[lints]
+workspace = true
+
 [dependencies]
 seiton-core.workspace = true
 seiton-store.workspace = true

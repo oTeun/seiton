@@ -219,14 +219,7 @@ impl CollectionPage {
 
     /// The sidebar's width at rest, for the content width (see `Shell::sidebar_rest_width`).
     pub(crate) fn sidebar_rest_width(&self, window: &Window, cx: &App) -> f32 {
-        let s = self.state.read(cx);
-        if s.sidebar_collapsed {
-            0.0
-        } else if Shell::narrow_window(window) {
-            seiton_ui::theme::layout::RAIL_WIDTH
-        } else {
-            s.sidebar_width
-        }
+        Shell::sidebar_width_at_rest(self.state.read(cx), window)
     }
 
     /// The sidebar lists the statuses with their counts, so the Anime List needs no tabs

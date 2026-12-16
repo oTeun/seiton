@@ -1000,7 +1000,7 @@ impl Shell {
             .collections
             .read(cx)
             .page_anime(id)
-            .or_else(|| self.pages.schedule.anime(id));
+            .or_else(|| self.schedule.read(cx).anime(id));
         if let Some(a) = hint {
             self.anime.update(cx, |page, _| page.hint(a));
         }

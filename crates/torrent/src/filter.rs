@@ -557,6 +557,12 @@ pub fn condition_text(c: &Condition, lookup: &dyn AnimeLookup) -> String {
         Element::MetaType => enum_label(&c.value, |n| {
             crate::model::SeriesType::ALL.get(n).map(|s| s.label())
         }),
+        Element::LocalEpisodeAvailable => match c.value.as_str() {
+            "True" | "true" => "Yes".into(),
+            "False" | "false" => "No".into(),
+            _ if c.value.is_empty() => "(empty)".into(),
+            _ => c.value.clone(),
+        },
         _ if c.value.is_empty() => "(empty)".into(),
         _ => c.value.clone(),
     };
@@ -977,7 +983,7 @@ pub fn presets() -> Vec<FilterPreset> {
     vec![
         preset(
             "[Show] Anime",
-            "Lets you choose the release group of an anime (Torrent preferences do the same)",
+            "Choose a preferred release group for an anime.",
             A::Prefer,
             M::All,
             O::Default,
@@ -985,8 +991,8 @@ pub fn presets() -> Vec<FilterPreset> {
             vec![c(E::EpisodeGroup, Op::Equals, "SubsPlease (change this)")],
         ),
         preset(
-            "Discard bad video keywords",
-            "Discards everything that is AVI, DIVX, LQ, RMVB, SD, WMV or XVID",
+            "Skip bad video formats",
+            "AVI, DIVX, LQ, RMVB, SD, WMV, or XVID.",
             A::Discard,
             M::Any,
             O::Default,
@@ -994,8 +1000,8 @@ pub fn presets() -> Vec<FilterPreset> {
             bad,
         ),
         preset(
-            "Prefer new versions",
-            "Prefers v2 files and above when there are earlier releases of the same episode as well",
+            "Prefer newer versions",
+            "Prefers v2+ releases when earlier versions exist.",
             A::Prefer,
             M::Any,
             O::Default,
@@ -1003,8 +1009,8 @@ pub fn presets() -> Vec<FilterPreset> {
             vec![c(E::EpisodeVersion, Op::IsGreaterThan, "1")],
         ),
         preset(
-            "Select currently watching",
-            "Selects files that belong to anime that you're currently watching",
+            "Select watching",
+            "Selects anime you're watching.",
             A::Select,
             M::Any,
             O::Default,
@@ -1012,8 +1018,8 @@ pub fn presets() -> Vec<FilterPreset> {
             vec![c(E::UserStatus, Op::Equals, "1")],
         ),
         preset(
-            "Select airing anime in plan to watch",
-            "Selects files that belong to an airing anime that you're planning to watch",
+            "Select airing in Planning",
+            "Selects airing anime on your Planning list.",
             A::Select,
             M::All,
             O::Default,
@@ -1024,8 +1030,8 @@ pub fn presets() -> Vec<FilterPreset> {
             ],
         ),
         preset(
-            "Discard dropped",
-            "Discards files that belong to anime that you've dropped watching",
+            "Skip dropped",
+            "Skips anime you've dropped.",
             A::Discard,
             M::All,
             O::Default,
@@ -1033,8 +1039,8 @@ pub fn presets() -> Vec<FilterPreset> {
             vec![c(E::UserStatus, Op::Equals, "4")],
         ),
         preset(
-            "Discard and deactivate not-in-list anime",
-            "Discards files that do not belong to any anime in your list",
+            "Skip and dim anime not in list",
+            "Skips anime not on your list.",
             A::Discard,
             M::Any,
             O::Deactivate,
@@ -1042,8 +1048,8 @@ pub fn presets() -> Vec<FilterPreset> {
             vec![c(E::UserStatus, Op::Equals, "0")],
         ),
         preset(
-            "Discard watched and available episodes",
-            "Discards episodes you've already watched or downloaded",
+            "Skip watched and downloaded",
+            "Skips episodes already watched or in your library.",
             A::Discard,
             M::Any,
             O::Default,
@@ -1056,7 +1062,7 @@ pub fn presets() -> Vec<FilterPreset> {
         ranked(
             preset(
                 "Prefer high-resolution files",
-                "Picks the highest resolution when there are several releases of the same episode",
+                "Picks the highest resolution when multiple releases exist.",
                 A::Rank,
                 M::All,
                 O::Default,
@@ -1068,7 +1074,7 @@ pub fn presets() -> Vec<FilterPreset> {
         ranked(
             preset(
                 "Prefer well-seeded files",
-                "Picks the release with the most seeders when the filters above leave a tie",
+                "Picks the release with the most seeders when filters tie.",
                 A::Rank,
                 M::All,
                 O::Default,
@@ -1213,7 +1219,7 @@ pub fn add_discard_filter(
         return false;
     };
     let f = Filter {
-        name: format!("Discard \"{}\"", anime.preferred_title),
+        name: format!("Skip \"{}\"", anime.preferred_title),
         conditions: vec![Condition::new(
             Element::MetaId,
             Operator::Equals,

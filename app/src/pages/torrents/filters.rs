@@ -35,14 +35,11 @@ pub(super) struct FilterUi {
 
 /// Scope page groups (10.5): watching first, then the other list statuses.
 const SCOPE_GROUPS: [(&str, &[ListStatus]); 5] = [
-    (
-        "Currently watching",
-        &[ListStatus::Current, ListStatus::Repeating],
-    ),
+    ("Watching", &[ListStatus::Current, ListStatus::Repeating]),
     ("Completed", &[ListStatus::Completed]),
-    ("On hold", &[ListStatus::Paused]),
+    ("Paused", &[ListStatus::Paused]),
     ("Dropped", &[ListStatus::Dropped]),
-    ("Plan to watch", &[ListStatus::Planning]),
+    ("Planning", &[ListStatus::Planning]),
 ];
 
 struct FilterEditor {
@@ -101,14 +98,13 @@ fn matches_text(
             })
             .collect();
         return match episodes.len() {
-            0 => "Decides no episodes now".into(),
-            1 => "Decides 1 episode now".into(),
-            n => format!("Decides {n} episodes now"),
+            1 => "Ranks 1 episode".into(),
+            n => format!("Ranks {n} episodes"),
         };
     }
     // The anime views are still being read (#254).
     let Some(lookup) = lookup else {
-        return "Counting matches...".into();
+        return "Counting matches\u{2026}".into();
     };
     let ctx = filter::EvalCtx { lookup, user };
     let n = feed
@@ -117,8 +113,9 @@ fn matches_text(
         .filter(|i| filter::filter_matches(f, i, &ctx))
         .count();
     match n {
-        0 => "No matches now".into(),
-        n => format!("Matches {n} now"),
+        0 => "No matches".into(),
+        1 => "1 match".into(),
+        n => format!("{n} matches"),
     }
 }
 
@@ -142,10 +139,9 @@ fn value_choices(e: Element) -> Option<Vec<(String, String)>> {
             .iter()
             .map(|s| v(*s as usize, s.label()))
             .collect(),
-        Element::LocalEpisodeAvailable => vec![
-            ("False".into(), "False".into()),
-            ("True".into(), "True".into()),
-        ],
+        Element::LocalEpisodeAvailable => {
+            vec![("False".into(), "No".into()), ("True".into(), "Yes".into())]
+        }
         _ => return None,
     })
 }
@@ -267,7 +263,7 @@ impl TorrentsPage {
             .iter()
             .map(|c| value_input(window, cx, &c.value))
             .collect();
-        let anime_filter = new_input(window, cx, "");
+        let anime_filter = crate::pages::text_field(window, cx, "Filter anime");
         self.ui.filters.editor = Some(FilterEditor {
             page: if index.is_some() { 1 } else { 0 },
             index,
@@ -429,14 +425,14 @@ impl TorrentsPage {
                 .px(px(12.0))
                 .py(px(8.0))
                 .child(
-                    btn_primary(theme, "Add new filter...")
+                    btn_primary(theme, "Add filter\u{2026}")
                         .id("tf-add")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_filter_editor(None, window, cx)
                         })),
                 )
                 .child(
-                    btn_ghost(theme, "Reset filters")
+                    btn_ghost(theme, "Reset filters\u{2026}")
                         .id("tf-reset")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.ui.confirm = Some(TorConfirm::ResetFilters);
@@ -460,13 +456,13 @@ impl TorrentsPage {
             .child(setting_row(
                 theme,
                 "Enable torrent filters",
-                "Filters allow you to download the files you want and ignore the others.",
+                "",
                 toggle("tf-enabled", enabled, |t, v| t.filter.enabled = v, cx),
             ))
             .child(setting_row(
                 theme,
-                "Record decision traces",
-                "Keep the \"Why?\" trace for every item (slower).",
+                "Record filter traces",
+                "Save \"Why?\" details for every feed item (slower).",
                 toggle(
                     "tf-trace",
                     settings.filter.debug_trace,
@@ -491,14 +487,13 @@ impl TorrentsPage {
         // Editing starts at the options page; going back to the presets would replace it.
         let first_page = if ed.index.is_some() { 1 } else { 0 };
         let title = if ed.index.is_some() {
-            "Edit Filter"
+            "Edit filter"
         } else {
-            "Add New Filter"
+            "New filter"
         };
         let header = match page {
-            0 => "Choose one of the preset filters, or create a custom one",
-            1 => "Change filter options and add conditions",
-            _ => "Optional: limit to specific anime (unchecked applies to all).",
+            0 | 1 => None,
+            _ => Some("Optional: limit to specific anime (unchecked applies to all)."),
         };
         let body: AnyElement = match page {
             0 => self.filter_presets_page(&theme, cx).into_any_element(),
@@ -540,7 +535,7 @@ impl TorrentsPage {
                 )
             })
             .child(
-                btn_primary(&theme, if page == 2 { "Finish" } else { "Next >" })
+                btn_primary(&theme, if page == 2 { "Finish" } else { "Next" })
                     .id("fe-next")
                     .on_click(cx.listener(|this, _, window, cx| this.filter_next(window, cx))),
             );
@@ -548,7 +543,7 @@ impl TorrentsPage {
             .w(px(720.0))
             .id("fe-card")
             .child(dialog_title(&theme, title))
-            .child(caption(&theme, header))
+            .children(header.map(|h| caption(&theme, h)))
             .child(
                 div()
                     .id("fe-scroll")
@@ -579,7 +574,7 @@ impl TorrentsPage {
             )
         });
         let sentence = if f.conditions.is_empty() && f.action != FilterAction::Rank {
-            "Add a condition to say which torrents this filter is about.".to_string()
+            "Add at least one condition.".to_string()
         } else {
             filter_sentence(&f, lookup.clone().unwrap_or_default().as_ref())
         };
@@ -739,13 +734,12 @@ impl TorrentsPage {
             )
             .child(caption(
                 theme,
-                "Values may use variables like %watched% and %total%. Sizes: KB/MB/GB are \
-                 decimal, KiB/MiB/GiB are binary.",
+                "Supports %watched%, %total%, and MB (decimal) / MiB (binary) sizes.",
             ))
     }
 
     /// The anime a condition on the anime id can pick: the list except finished and dropped
-    /// entries, after "(Unknown)".
+    /// entries, after "Unknown".
     fn condition_anime(&self, cx: &gpui::App) -> Vec<(String, SharedString)> {
         let s = self.state.read(cx);
         let mut v: Vec<(String, SharedString)> = s
@@ -762,7 +756,7 @@ impl TorrentsPage {
             })
             .map(|r| (r.anime.id.0.to_string(), r.title.clone()))
             .collect();
-        v.insert(0, ("0".into(), "(Unknown)".into()));
+        v.insert(0, ("0".into(), "Unknown".into()));
         v
     }
 
@@ -1015,13 +1009,11 @@ fn filter_rule_row(
 fn action_help(action: FilterAction) -> Option<&'static str> {
     match action {
         FilterAction::Prefer => Some(
-            "Scoped to specific anime this skips non-matching releases; unscoped it only \
-             removes lower-preference duplicates of the same episode.",
+            "When scoped to specific anime, skips non-matching releases; otherwise drops \
+             lower-ranked duplicates of the same episode.",
         ),
         FilterAction::Rank => Some(
-            "Rank filters never select or skip. Of the selected releases of one episode, the \
-             best value wins; releases without a value, or that the conditions leave out, come \
-             last. Rank filters count after Prefer filters, in list order.",
+            "Orders selected releases of the same episode (after Prefer filters, in list order).",
         ),
         _ => None,
     }
@@ -1068,25 +1060,16 @@ fn rank_by_row(
         },
         cx,
     );
-    let how = match f.rank.order {
-        RankOrder::Higher => "Higher first: the release with the highest value wins.",
-        RankOrder::Lower => "Lower first: the release with the lowest value wins.",
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(labeled(
-            theme,
-            "Rank by",
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(12.0))
-                .child(element_sel)
-                .child(order_sel),
-        ))
-        .child(caption(theme, how))
+    labeled(
+        theme,
+        "Rank by",
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(12.0))
+            .child(element_sel)
+            .child(order_sel),
+    )
 }
 
 /// The values condition `element` can be picked from; `None` when it is typed.
@@ -1101,7 +1084,7 @@ fn condition_choices(
             // D-27: keep a stored id that is not in the pick list.
             v.push((
                 current_value.to_string(),
-                format!("{current_value} (?)").into(),
+                format!("#{current_value}").into(),
             ));
         }
         Some(v)
@@ -1271,7 +1254,7 @@ fn condition_buttons(
 
 /// Adds an empty condition of the first kind.
 fn add_condition_button(theme: &Theme, cx: &mut Context<TorrentsPage>) -> gpui::Stateful<Div> {
-    btn_ghost(theme, "Add new condition...")
+    btn_ghost(theme, "Add condition")
         .id("fe-add-cond")
         .on_click(cx.listener(|this, _, window, cx| {
             this.collect_editor(cx);

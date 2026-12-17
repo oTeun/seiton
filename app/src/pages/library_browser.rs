@@ -72,6 +72,7 @@ pub(crate) struct FileMenu {
     ignored: Option<bool>,
     /// The match is locked (by hand or with Lock match).
     locked: bool,
+    is_dir: bool,
 }
 
 #[derive(Default)]
@@ -321,8 +322,8 @@ impl ParsedName {
     /// `Read as "Title" · episode 3 · SubsPlease`.
     pub fn summary(&self) -> String {
         let mut parts = vec![match &self.title {
-            Some(t) => format!("Read as \u{201C}{t}\u{201D}"),
-            None => "No title found in the name".to_string(),
+            Some(t) => format!("Title: \u{201C}{t}\u{201D}"),
+            None => "No title found".to_string(),
         }];
         if let Some(e) = &self.episode {
             parts.push(format!("episode {e}"));
@@ -370,7 +371,7 @@ impl Shell {
     ) {
         if is_executable(&path) {
             self.state.update(cx, |s, cx| {
-                s.flash("Programs cannot be renamed here.", true);
+                s.flash("Programs cannot be renamed", true);
                 cx.notify();
             });
             return;
@@ -577,9 +578,9 @@ impl Shell {
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
                     .child(if tree.reading {
-                        "Reading the folder..."
+                        "Loading\u{2026}"
                     } else {
-                        "This folder is empty."
+                        "Empty folder"
                     }),
             );
         }
@@ -649,15 +650,13 @@ impl Shell {
                     .flex_none()
                     .child(inspector.unwrap_or_else(|| {
                         div()
-                        .rounded(px(layout::CARD_RADIUS))
-                        .border_1()
-                        .border_color(theme.border)
-                        .p(px(20.0))
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .text_color(theme.text_muted)
-                        .child(
-                            "Select a file to see how it was matched and what you can do with it.",
-                        )
+                            .rounded(px(layout::CARD_RADIUS))
+                            .border_1()
+                            .border_color(theme.border)
+                            .p(px(20.0))
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .text_color(theme.text_muted)
+                            .child("Select a file or folder")
                     })),
             );
         }
@@ -690,7 +689,7 @@ impl Shell {
                     let title = title_for(state, id).to_string();
                     let ep = match (row.kind.as_str(), row.episode) {
                         ("main", Some(e)) => e.to_string(),
-                        ("special", Some(e)) => format!("S{e}"),
+                        ("special", Some(e)) => format!("SP{e}"),
                         ("nc", _) => "OP/ED".into(),
                         _ => String::new(),
                     };
@@ -786,6 +785,7 @@ impl Shell {
             editable: !is_dir || !r.root,
             ignored: stored.as_ref().map(|row| row.ignored),
             locked,
+            is_dir,
         };
         let menu = FileMenu {
             editable: menu.editable && !exe && !r.root,
@@ -905,34 +905,39 @@ impl Shell {
             }
             card = card
                 .child(
-                    item("lib-menu-anime", Icon::Info, "Open anime page".into()).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    item("lib-menu-anime", Icon::Info, "Open anime".into()).on_click(cx.listener(
+                        move |this, _, _, cx| {
                             close(this);
                             this.open_details(id, cx);
-                        }),
-                    ),
+                        },
+                    )),
                 )
                 .child(menu_separator());
         }
         if menu.editable {
             let p = menu.path.clone();
             card = card.child(
-                item("lib-menu-rename", Icon::List, "Rename (F2)".into()).on_click(cx.listener(
-                    move |this, _, window, cx| {
+                item("lib-menu-rename", Icon::List, "Rename".into())
+                    .tooltip(seiton_ui::dialog::text_tooltip("F2"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         close(this);
                         this.start_rename(p.clone(), window, cx);
-                    },
-                )),
+                    })),
             );
         }
         let p = menu.path.clone();
+        let open_label = if menu.is_dir {
+            "Open folder"
+        } else {
+            "Show in folder"
+        };
         card = card.child(
-            item("lib-menu-reveal", Icon::Folder, "Show in folder".into()).on_click(cx.listener(
+            item("lib-menu-reveal", Icon::Folder, open_label.into()).on_click(cx.listener(
                 move |this, _, _, cx| {
                     close(this);
                     if let Err(e) = seiton_platform::shell::open_path(&p) {
                         this.state.update(cx, |s, _| {
-                            s.flash(format!("Could not open the folder: {e}"), true);
+                            s.flash(format!("Could not open folder: {e}"), true);
                         });
                     }
                     cx.notify();
@@ -946,7 +951,7 @@ impl Shell {
         if menu.ignored == Some(false) {
             let p = menu.path.clone();
             card = card.child(
-                item("lib-menu-match", Icon::Link, "Match...".into()).on_click(cx.listener(
+                item("lib-menu-match", Icon::Link, "Match\u{2026}".into()).on_click(cx.listener(
                     move |this, _, window, cx| {
                         close(this);
                         this.open_match_dialog(p.clone(), window, cx);
@@ -985,7 +990,7 @@ impl Shell {
         if menu.editable {
             let p = menu.path.clone();
             card = card.child(menu_separator()).child(
-                item("lib-menu-delete", Icon::Trash, "Delete...".into())
+                item("lib-menu-delete", Icon::Trash, "Delete\u{2026}".into())
                     .text_color(theme.danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
@@ -1091,7 +1096,7 @@ impl Shell {
                         _ => "Extra".to_string(),
                     };
                     let what = if row.locked {
-                        format!("{what} \u{B7} match locked")
+                        format!("{what} \u{B7} Locked")
                     } else {
                         what
                     };
@@ -1148,7 +1153,7 @@ impl Shell {
                 }
                 None => {
                     let hint = if row.ignored {
-                        "Ignored. Scans skip this file and it is never matched."
+                        "Ignored"
                     } else {
                         "Not recognized"
                     };
@@ -1170,7 +1175,7 @@ impl Shell {
             // What the parser read from the name.
             let mut facts: Vec<(&'static str, String)> = Vec::new();
             if let Some(t) = parsed.title.clone() {
-                facts.push(("Read as", t));
+                facts.push(("Parsed title", t));
             }
             if let Some(e) = parsed.episode.clone() {
                 facts.push(("Episode", e));
@@ -1187,10 +1192,12 @@ impl Shell {
             // Match actions (MATCH-16): by hand (#241), lock, unmatch, ignore.
             let match_by_hand = (!row.ignored).then(|| {
                 let p = path.clone();
-                button("Match...", "lib-match").on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.open_match_dialog(p.clone(), window, cx);
-                }))
+                button("Match\u{2026}", "lib-match").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_match_dialog(p.clone(), window, cx);
+                    },
+                ))
             });
             let p = path.clone();
             let action = |a: FileAction, label: &'static str, key: &'static str| {
@@ -1210,7 +1217,7 @@ impl Shell {
                 actions = actions.child(if row.locked {
                     action(FileAction::Unlock, "Unlock", "lib-unlock")
                 } else {
-                    action(FileAction::Lock, "Lock match", "lib-lock")
+                    action(FileAction::Lock, "Lock", "lib-lock")
                 });
                 actions = actions.child(action(FileAction::Unmatch, "Unmatch", "lib-unmatch"));
             }
@@ -1233,12 +1240,17 @@ impl Shell {
 
         // File actions.
         let op = path.clone();
+        let open_label = if is_dir {
+            "Open folder"
+        } else {
+            "Show in folder"
+        };
         let reveal =
-            button("Show in folder", "lib-reveal").on_click(cx.listener(move |this, _, _, cx| {
+            button(open_label, "lib-reveal").on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 if let Err(e) = seiton_platform::shell::open_path(&op) {
                     this.state.update(cx, |s, cx| {
-                        s.flash(format!("Could not open the folder: {e}"), true);
+                        s.flash(format!("Could not open folder: {e}"), true);
                         cx.notify();
                     });
                 }
@@ -1247,37 +1259,32 @@ impl Shell {
         let mut hint = None;
         if root {
             file = file.child(reveal);
-            hint = Some("Remove the folder from the library in its card's menu.");
+            hint = Some("Remove from the folder menu above.");
         } else if exe {
             file = file.child(reveal);
-            hint = Some("Programs are listed but never renamed or deleted here.");
+            hint = Some("Programs cannot be renamed or deleted.");
         } else {
             let (rp, dp) = (path.clone(), path.clone());
             file = file
-                .child(button("Rename (F2)", "lib-rename").on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.start_rename(rp.clone(), window, cx);
-                    },
-                )))
+                .child(
+                    button("Rename", "lib-rename")
+                        .tooltip(seiton_ui::dialog::text_tooltip("F2"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_rename(rp.clone(), window, cx);
+                        })),
+                )
                 .child(reveal)
                 .child(
-                    btn_ghost(
-                        theme,
-                        if is_dir {
-                            "Delete folder..."
-                        } else {
-                            "Delete..."
-                        },
-                    )
-                    .text_color(theme.danger)
-                    .id("lib-delete")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.pages.browser.confirm_delete = Some(dp.clone());
-                        this.pages.browser.renaming = None;
-                        cx.notify();
-                    })),
+                    btn_ghost(theme, "Delete\u{2026}")
+                        .text_color(theme.danger)
+                        .id("lib-delete")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.pages.browser.confirm_delete = Some(dp.clone());
+                            this.pages.browser.renaming = None;
+                            cx.notify();
+                        })),
                 );
         }
         let mut file_group = div()
@@ -1296,6 +1303,24 @@ impl Shell {
         }
         if confirm {
             let p = path.clone();
+            let (prompt, confirm_btn) = match (is_dir, cfg!(windows)) {
+                (true, true) => (
+                    "Delete this folder and its contents? Files can be restored from the Recycle Bin.",
+                    "Move to Recycle Bin",
+                ),
+                (false, true) => (
+                    "Delete this file? It can be restored from the Recycle Bin.",
+                    "Move to Recycle Bin",
+                ),
+                (true, false) => (
+                    "Delete this folder and its contents? Files can be restored from Trash.",
+                    "Move to Trash",
+                ),
+                (false, false) => (
+                    "Delete this file? It can be restored from Trash.",
+                    "Move to Trash",
+                ),
+            };
             file_group = file_group.child(
                 div()
                     .flex()
@@ -1305,30 +1330,24 @@ impl Shell {
                     .rounded(px(layout::CONTROL_RADIUS))
                     .bg(theme.danger.opacity(0.10))
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .child(if is_dir {
-                        "Move this folder and everything in it to the recycle bin?"
-                    } else {
-                        "Move this file to the recycle bin?"
-                    })
+                    .child(prompt)
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .flex_wrap()
                             .gap(px(6.0))
-                            .child(
-                                btn_danger(theme, "Move to recycle bin")
-                                    .id("lib-trash-ok")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.pages.browser.confirm_delete = None;
-                                        if this.state.update(cx, |s, cx| s.trash_file(&p, cx)) {
-                                            this.pages.browser.selected = None;
-                                            this.pages.browser.invalidate();
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
+                            .child(btn_danger(theme, confirm_btn).id("lib-trash-ok").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.pages.browser.confirm_delete = None;
+                                    if this.state.update(cx, |s, cx| s.trash_file(&p, cx)) {
+                                        this.pages.browser.selected = None;
+                                        this.pages.browser.invalidate();
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
                             .child(btn_ghost(theme, "Cancel").id("lib-trash-cancel").on_click(
                                 cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1494,7 +1513,7 @@ mod tests {
         };
         assert_eq!(
             p.summary(),
-            "Read as \u{201C}Dandadan\u{201D} \u{B7} episode 3 \u{B7} SubsPlease"
+            "Title: \u{201C}Dandadan\u{201D} \u{B7} episode 3 \u{B7} SubsPlease"
         );
         let none = ParsedName {
             title: None,
@@ -1502,6 +1521,6 @@ mod tests {
             group: None,
             folder: None,
         };
-        assert_eq!(none.summary(), "No title found in the name");
+        assert_eq!(none.summary(), "No title found");
     }
 }

@@ -36,7 +36,7 @@ impl NewEpisodes {
 
     pub fn label(self) -> &'static str {
         match self {
-            NewEpisodes::LikeOthers => "Like my other anime",
+            NewEpisodes::LikeOthers => "Default",
             NewEpisodes::Always => "Always",
             NewEpisodes::Never => "Never",
         }

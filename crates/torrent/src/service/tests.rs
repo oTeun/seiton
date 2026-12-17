@@ -428,7 +428,7 @@ async fn quick_filters_and_marks() {
     assert!(
         svc.filters()
             .iter()
-            .any(|f| f.name == "Discard \"Sousou no Frieren\"")
+            .any(|f| f.name == "Skip \"Sousou no Frieren\"")
     );
     assert!(!svc.explain(&svc.feed(), &key).unwrap().is_empty());
     // The preferences saved first are still there (#254: one edit at a time).

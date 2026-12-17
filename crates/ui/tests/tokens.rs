@@ -11,12 +11,12 @@ use seiton_ui::theme::layout;
 
 /// Raw `px(..)` spacing literals equal to a spacing token. Lower it when you move call sites
 /// onto the tokens; never raise it.
-const RAW_SPACING_BASELINE: usize = 600;
+const RAW_SPACING_BASELINE: usize = 596;
 
 /// Raw `px(..)` spacing literals that are not on the spacing scale (5, 7, 14, ...; zero is
 /// not spacing and is left out). UX.md 4.1 sends these to the nearest step. Never raise it:
 /// without this count, changing `px(8.0)` to `px(7.0)` would look like progress.
-const OFF_SCALE_SPACING_BASELINE: usize = 194;
+const OFF_SCALE_SPACING_BASELINE: usize = 193;
 
 /// `wash(..)`, `ink(..)` and `hairline(..)` calls with a literal alpha. Never raise it: use
 /// a `theme::wash_level` strength, or name the alpha in `seiton_ui::theme`.

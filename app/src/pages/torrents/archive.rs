@@ -21,7 +21,7 @@ fn archive_reason_label(theme: &Theme, reason: &str) -> (String, Option<gpui::Hs
     match reason {
         "downloaded" => ("Downloaded".into(), Some(theme.success)),
         "discarded" => ("Skipped".into(), None),
-        "discard_all" => ("Skipped with anime".into(), None),
+        "discard_all" => ("Anime skipped".into(), None),
         "rule" => ("Auto-downloaded".into(), Some(theme.accent)),
         other => (other.to_string(), None),
     }
@@ -107,9 +107,7 @@ impl TorrentsPage {
                                     .id(ElementId::from(SharedString::from(format!(
                                         "arch-rm-{id}"
                                     ))))
-                                    .tooltip(text_tooltip(
-                                        "Remove from the archive; it may show up in the feed again",
-                                    ))
+                                    .tooltip(text_tooltip("Remove from archive"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.tor_svc(cx).archive_remove(&[id]);
                                     })),
@@ -189,7 +187,7 @@ impl TorrentsPage {
                     )
                     .when(total > 0, |el| {
                         el.child(
-                            btn_ghost(theme, "Clear all...")
+                            btn_ghost(theme, "Clear all\u{2026}")
                                 .id("arch-clear")
                                 .text_color(theme.danger)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -204,7 +202,7 @@ impl TorrentsPage {
                     theme,
                     Icon::History,
                     if total == 0 {
-                        "The archive is empty"
+                        "Archive is empty"
                     } else {
                         "Nothing matches"
                     },
@@ -214,12 +212,9 @@ impl TorrentsPage {
                 list
             })
             .when(total > 0, |el| {
-                let word = if total == 1 { "torrent" } else { "torrents" };
                 el.child(caption(
                     theme,
-                    format!(
-                        "{total} handled {word}. Archived torrents stay discarded in the feed."
-                    ),
+                    format!("{total} archived \u{B7} Skipped in feed"),
                 ))
             })
     }

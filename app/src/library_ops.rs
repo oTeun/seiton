@@ -34,6 +34,8 @@ pub struct LibraryRuntime {
     pub rule_errors: Vec<String>,
     /// A full rescan was requested while a scan was running.
     full_pending: bool,
+    /// Whether the queued scan was triggered by the user.
+    manual_pending: bool,
     watcher: Option<FolderWatcher>,
     periodic: bool,
     /// Anime picked for unrecognized media that are not on the list (NP-12).
@@ -72,7 +74,7 @@ impl AppState {
                     s.set_library(Some(Arc::new(index)));
                 }
                 if s.settings.library.scan_at_startup || s.library().is_none() {
-                    s.scan_library(false, cx);
+                    s.scan_library(false, false, cx);
                 }
                 s.restart_watcher(cx);
                 s.start_periodic_scan(cx);
@@ -95,13 +97,13 @@ impl AppState {
 
     /// Scan the library: changed files only, or every file with `full` (LIBR-05). Locked
     /// and ignored files are kept; files of unavailable folders are shelved.
-    pub fn scan_library(&mut self, full: bool, cx: &mut Context<Self>) {
+    pub fn scan_library(&mut self, full: bool, manual: bool, cx: &mut Context<Self>) {
         let folders: Vec<PathBuf> = self.settings.library.folders.clone();
         if folders.is_empty() {
             self.set_library(None);
             self.lib.progress = None;
             let cleared = self.services.store.local_files_retain_roots(&[]);
-            self.report(cleared, "clear the library index", cx);
+            self.report(cleared, "clear the library", cx);
             return;
         }
         // Folders may have been added, and a new scan may shelve or bring back files.
@@ -109,6 +111,7 @@ impl AppState {
         if self.library_busy {
             self.library_rescan = true;
             self.lib.full_pending |= full;
+            self.lib.manual_pending |= manual;
             return;
         }
         self.library_busy = true;
@@ -159,7 +162,7 @@ impl AppState {
                     // Without the stored files the scan would keep rows of deleted files.
                     let existing = store
                         .local_files()
-                        .map_err(|e| format!("could not read the library files: {e}"))?;
+                        .map_err(|e| format!("Could not read library files: {e}"))?;
                     let mut progress = |s| {
                         let _ = ptx.try_send(s);
                     };
@@ -174,7 +177,7 @@ impl AppState {
                     ))
                 })
                 .await
-                .map_err(|e| e.to_string())??
+                .map_err(|e| format!("Library scan failed: {e}"))??
             };
             let mut data = rec.data.clone();
             if online {
@@ -195,12 +198,12 @@ impl AppState {
             tokio::task::spawn_blocking(move || {
                 let other_dirs = store
                     .local_dirs()
-                    .map_err(|e| format!("could not read the library folders: {e}"))?;
+                    .map_err(|e| format!("Could not read library folders: {e}"))?;
                 let out = scan::finish_scan(prepared, &container, &*data, &rules, other_dirs);
                 let _ = ptx.try_send(ScanStage::Saving);
                 store
                     .local_files_apply(&out.put, &out.remove)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| format!("Could not save library scan: {e}"))?;
                 // The files are saved: keep the new index even if the cleanup below fails.
                 let saved = store
                     .local_dirs_replace(&out.scanned_roots, &out.dirs)
@@ -208,7 +211,7 @@ impl AppState {
                 Ok::<_, String>((out.index, out.summary, saved))
             })
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Library scan failed: {e}"))?
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -218,8 +221,10 @@ impl AppState {
                 s.check_library_folders(cx);
                 match result {
                     Ok(Ok((index, summary, saved))) => {
-                        s.flash(summary.message(), false);
-                        s.report(saved, "save the library folders", cx);
+                        if manual {
+                            s.flash(summary.message(), false);
+                        }
+                        s.report(saved, "save library folders", cx);
                         s.lib.summary = Some(summary);
                         s.set_library(Some(Arc::new(index)));
                         // Files may have moved or changed: look their thumbnails up again.
@@ -227,7 +232,7 @@ impl AppState {
                         s.recognition_cache = None;
                         s.data_version += 1;
                     }
-                    Ok(Err(e)) => s.flash(format!("Library scan failed: {e}"), true),
+                    Ok(Err(e)) => s.flash(e, true),
                     Err(e) => {
                         tracing::warn!(%e, "Library scan task failed");
                         s.flash("Library scan failed", true);
@@ -235,7 +240,8 @@ impl AppState {
                 }
                 if std::mem::take(&mut s.library_rescan) {
                     let full = std::mem::take(&mut s.lib.full_pending);
-                    s.scan_library(full, cx);
+                    let manual = std::mem::take(&mut s.lib.manual_pending);
+                    s.scan_library(full, manual, cx);
                 }
                 cx.notify();
             });
@@ -263,7 +269,10 @@ impl AppState {
         // Ends when the watcher (and with it the sender) is dropped.
         cx.spawn(async move |this, cx| {
             while rx.recv().await.is_ok() {
-                if this.update(cx, |s, cx| s.scan_library(false, cx)).is_err() {
+                if this
+                    .update(cx, |s, cx| s.scan_library(false, false, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -287,7 +296,7 @@ impl AppState {
                     .await;
                 let ok = this.update(cx, |s, cx| {
                     if s.settings.library.rescan_minutes > 0 {
-                        s.scan_library(false, cx);
+                        s.scan_library(false, false, cx);
                     }
                 });
                 if ok.is_err() {
@@ -307,8 +316,8 @@ impl AppState {
         if self.settings.library.folders.is_empty() {
             self.flash("Add a library folder to play episodes.", false);
         } else {
-            self.flash("Scanning the library...", false);
-            self.scan_library(false, cx);
+            self.flash("Scanning library\u{2026}", false);
+            self.scan_library(false, false, cx);
         }
         cx.notify();
         None
@@ -354,7 +363,7 @@ impl AppState {
                     Err(e) => self.flash(format!("Could not start mpv: {e}"), true),
                 }
             }
-            None => self.flash(format!("Could not find episode #{n}"), true),
+            None => self.flash(format!("Episode {n} not found"), true),
         }
         cx.notify();
     }
@@ -402,10 +411,7 @@ impl AppState {
             .collect();
         match pick::random_anime(&candidates, &mut Rng::from_time()) {
             Some(id) => self.play_next(id, cx),
-            None => self.flash(
-                "No anime on your list has its next episode available.",
-                false,
-            ),
+            None => self.flash("No playable next episodes", false),
         }
         cx.notify();
     }
@@ -423,7 +429,7 @@ impl AppState {
         }) {
             Some(id) => self.play_next(id, cx),
             None => {
-                self.flash("Nothing watched yet.", false);
+                self.flash("No recently watched anime", false);
                 cx.notify();
             }
         }
@@ -437,11 +443,11 @@ impl AppState {
             Ok(true) => {
                 self.library_rows_changed();
                 if matches!(action, FileAction::Unmatch | FileAction::Unignore) {
-                    self.scan_library(false, cx);
+                    self.scan_library(false, false, cx);
                 }
             }
-            Ok(false) => self.flash("This file cannot be changed that way.", false),
-            Err(e) => self.flash(format!("Could not update the file: {e}"), true),
+            Ok(false) => self.flash("Action unavailable for this file", false),
+            Err(e) => self.flash(format!("Could not update file: {e}"), true),
         }
         cx.notify();
     }
@@ -465,11 +471,11 @@ impl AppState {
         match saved {
             Ok(true) => {
                 self.library_rows_changed();
-                self.flash(format!("Matched to {title} #{episode}"), false);
+                self.flash(format!("Matched to {title} \u{b7} Ep {episode}"), false);
                 self.recognize_again(&p, cx);
             }
-            Ok(false) => self.flash("File is no longer in the library", false),
-            Err(e) => self.flash(format!("Could not match the file: {e}"), true),
+            Ok(false) => self.flash("File is no longer in library", false),
+            Err(e) => self.flash(format!("Could not match file: {e}"), true),
         }
         cx.notify();
     }
@@ -500,7 +506,7 @@ impl AppState {
                     .local_file_rename(&path.to_string_lossy(), &to.to_string_lossy());
                 self.reload_library_index();
                 // The new name may match differently.
-                self.scan_library(false, cx);
+                self.scan_library(false, false, cx);
                 Some(to)
             }
             Err(e) => {
@@ -524,8 +530,14 @@ impl AppState {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.flash(format!("Moved {name} to the recycle bin"), false);
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| path.display().to_string());
+                let bin = if cfg!(windows) {
+                    "the Recycle Bin"
+                } else {
+                    "Trash"
+                };
+                self.flash(format!("Moved {name} to {bin}"), false);
                 true
             }
             Err(e) => {

@@ -49,64 +49,39 @@ pub(super) struct Explain {
 fn explain_text(v: Option<&Verdict>, now: i64) -> (&'static str, String) {
     use seiton_torrent::automatic::Held;
     match v {
-        None => (
-            "Why?",
-            "Seiton has not decided about this torrent yet.".into(),
-        ),
+        None => ("Why?", "Not evaluated yet.".into()),
         Some(Verdict::WillDownload) => (
             "Why will this download?",
-            "A filter selected it, you have not watched or downloaded this episode, and \
-             automatic downloads are on. The next check downloads it, or holds it first if you \
-             wait for a better release."
+            "Matched your filters and not watched or in library; queued for automatic download."
                 .into(),
         ),
         Some(Verdict::Selected) => (
             "Why is this selected?",
-            "A filter selected it. Automatic downloads are off, so it waits for you: download it \
-             from the row or the bar below the feed."
-                .into(),
+            "Matched your filters; automatic downloads are off.".into(),
         ),
         Some(Verdict::Waiting(at)) => (
             "Why is this waiting?",
             format!(
-                "It is the best release of this episode so far. Seiton waits until {} for a \
-                 better one your filters prefer, then downloads the best.",
+                "Best release so far; downloads at {} unless a preferred one appears.",
                 clock_time(*at, now)
             ),
         ),
         Some(Verdict::Held(h)) => (
             "Why won't this download?",
             match h {
-                Held::Watched => "A filter selected it, but you have already watched this episode.",
-                Held::InLibrary => {
-                    "A filter selected it, but this episode is already in your library."
-                }
-                Held::Downloading => {
-                    "A filter selected it, but this episode is already downloading."
-                }
-                Held::InClient => "Your torrent client already has this torrent.",
-                Held::Duplicate => {
-                    "Another release of this episode was picked: only one release per episode \
-                     downloads."
-                }
+                Held::Watched => "Selected by filters, but already watched.",
+                Held::InLibrary => "Selected by filters, but already in library.",
+                Held::Downloading => "Selected by filters, but already downloading.",
+                Held::InClient => "Already in your torrent client.",
+                Held::Duplicate => "Another release for this episode was picked.",
             }
             .into(),
         ),
         Some(Verdict::Outranked(reason)) => (
             "Why wasn't this picked?",
-            format!(
-                "{reason}. Only one release per episode is picked: the one matching the most \
-                 Prefer filters, then the best by your Rank filters in list order, then the one \
-                 with the most seeders."
-            ),
+            format!("{reason}. Outranked by another release for this episode."),
         ),
-        Some(Verdict::Skipped(reason)) => (
-            "Why was this skipped?",
-            format!(
-                "Skipped: {reason}. A Skip filter wins over Select; the list below shows each \
-                 filter in order."
-            ),
-        ),
+        Some(Verdict::Skipped(reason)) => ("Why was this skipped?", format!("Skipped: {reason}.")),
     }
 }
 
@@ -205,7 +180,7 @@ impl TorrentsPage {
         let close = |this: &mut TorrentsPage| this.ui.menu = None;
         let k = key.clone();
         let mut card = popover_card(&theme).w(px(280.0)).child(
-            item("download", Some(Icon::Download), "Download torrent", true)
+            item("download", Some(Icon::Download), "Download", true)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     close(this);
@@ -215,24 +190,22 @@ impl TorrentsPage {
         );
         if let Some(id) = row.media_id {
             card = card.child(
-                item("info", Some(Icon::Info), "View anime information", true).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        close(this);
-                        cx.emit(PageEvent::OpenDetails(id));
-                    }),
-                ),
-            );
-        }
-        if let Some(link) = row.info_link.clone() {
-            card = card.child(
-                item("tinfo", None, "View torrent information", true).on_click(cx.listener(
+                item("info", Some(Icon::Info), "Anime details", true).on_click(cx.listener(
                     move |this, _, _, cx| {
                         close(this);
-                        cx.open_url(&link);
-                        cx.notify();
+                        cx.emit(PageEvent::OpenDetails(id));
                     },
                 )),
             );
+        }
+        if let Some(link) = row.info_link.clone() {
+            card = card.child(item("tinfo", None, "Open torrent page", true).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    close(this);
+                    cx.open_url(&link);
+                    cx.notify();
+                }),
+            ));
         }
         let k = key.clone();
         card = card.child(menu_separator()).child(
@@ -251,7 +224,7 @@ impl TorrentsPage {
                     item(
                         "discard-all",
                         Some(Icon::Filter),
-                        "Skip all torrents for this anime",
+                        "Skip all for this anime",
                         true,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -266,7 +239,7 @@ impl TorrentsPage {
                     item(
                         "fansub",
                         Some(Icon::Filter),
-                        "Prefer this group for this anime",
+                        "Prefer this group",
                         !row.release_group.is_empty(),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -315,7 +288,7 @@ impl TorrentsPage {
                 item(
                     "more",
                     Some(Icon::Search),
-                    "Search for more torrents with this title",
+                    "Search feed for this title",
                     !title.is_empty(),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -330,7 +303,7 @@ impl TorrentsPage {
                 item(
                     "anilist",
                     Some(Icon::Search),
-                    "Search for anime with this title",
+                    "Search on AniList",
                     !title2.is_empty(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -466,8 +439,8 @@ impl TorrentsPage {
         let (heading, answer) = explain_text(verdict.as_ref(), AppState::now());
         let mut rows = div().flex().flex_col().gap(px(4.0));
         let (note, trace) = match trace {
-            Trace::Loading => (Some("Checking the filters..."), Vec::new()),
-            Trace::Failed => (Some("Could not check the filters."), Vec::new()),
+            Trace::Loading => (Some("Checking filters\u{2026}"), Vec::new()),
+            Trace::Failed => (Some("Could not check filters."), Vec::new()),
             Trace::Ready(t) if t.is_empty() => (Some("No filter matched this item."), t),
             Trace::Ready(t) => (None, t),
         };
@@ -514,7 +487,7 @@ impl TorrentsPage {
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Filters, top to bottom"),
+                    .child("Filters"),
             )
             .child(
                 div()
@@ -531,7 +504,7 @@ impl TorrentsPage {
                     .gap(px(layout::SPACE_SM))
                     .when_some(media_id, |el, id| {
                         el.child(
-                            btn_ghost(&theme, "Torrent preferences...")
+                            btn_ghost(&theme, "Torrent preferences\u{2026}")
                                 .id("tor-explain-prefs")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.ui.explain = None;
@@ -569,13 +542,13 @@ impl TorrentsPage {
         let theme = Theme::of(cx).clone();
         let (title, body, action) = match &confirm {
             TorConfirm::ClearArchive => (
-                "Clear the torrent archive?",
-                "Downloaded and discarded torrents may show up again in the feed.",
+                "Clear torrent archive?",
+                "Cleared torrents may reappear in the feed.",
                 "Clear",
             ),
             TorConfirm::ResetFilters => (
-                "Reset Torrent Filters",
-                "Are you sure you want to reset the filters? All custom filters will be lost.",
+                "Reset torrent filters?",
+                "All custom filters will be lost.",
                 "Reset",
             ),
             TorConfirm::RemoveTransfer(_) => (

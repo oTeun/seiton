@@ -174,7 +174,7 @@ fn check_episode(text: &str, total: Option<u32>) -> Result<u32, String> {
     let n: u32 = text
         .trim()
         .parse()
-        .map_err(|_| "Enter an episode".to_string())?;
+        .map_err(|_| "Enter an episode number".to_string())?;
     match total {
         Some(t) if n > t => Err(format!("Only {t} episode{}", if t == 1 { "" } else { "s" })),
         _ => Ok(n),
@@ -261,7 +261,7 @@ impl Shell {
             }
         })
         .detach();
-        let field = super::text_field(window, cx, "Episode");
+        let field = super::text_field(window, cx, "");
         field.update(cx, |e, cx| e.set_value(episode.to_string(), window, cx));
         cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
@@ -334,7 +334,7 @@ impl Shell {
         let text = m.episode.read(cx).value();
         let checked = match &m.chosen {
             Some(c) => check_episode(&text, c.total).map(|n| (c.clone(), n)),
-            None => Err("Pick an anime".into()),
+            None => Err("Select an anime".into()),
         };
         match checked {
             Ok((c, episode)) => {

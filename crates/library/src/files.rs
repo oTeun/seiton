@@ -39,12 +39,12 @@ pub fn validate_file_name(name: &str) -> Result<(), String> {
 /// Rename `path` to `new_name` in the same folder; returns the new path.
 pub fn rename_file(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if is_executable(path) {
-        return Err("Programs cannot be renamed here.".into());
+        return Err("Executable files cannot be renamed.".into());
     }
     validate_file_name(new_name)?;
     let target = path.with_file_name(new_name);
     if is_executable(&target) {
-        return Err("A file cannot be renamed to a program.".into());
+        return Err("Cannot rename to an executable file.".into());
     }
     if target == path {
         return Ok(target);
@@ -54,19 +54,45 @@ pub fn rename_file(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if target.exists() && !same_ignoring_case {
         return Err(format!("{new_name} already exists."));
     }
-    std::fs::rename(path, &target).map_err(|e| e.to_string())?;
+    std::fs::rename(path, &target).map_err(|e| format_io_error("rename file", &e))?;
     Ok(target)
 }
 
-/// Move a file or folder to the recycle bin (never deletes permanently).
+/// Move a file or folder to the trash / recycle bin (never deletes permanently).
 pub fn trash_path(path: &Path) -> Result<(), String> {
     if path.is_file() && is_executable(path) {
-        return Err("Programs cannot be deleted here.".into());
+        return Err("Executable files cannot be deleted.".into());
     }
     if path.is_dir() && contains_executable(path) {
-        return Err("This folder contains programs; delete it in the file manager.".into());
+        return Err("Folder contains executable files; delete it in your file manager.".into());
     }
-    trash::delete(path).map_err(|e| e.to_string())
+    trash::delete(path).map_err(|e| format_trash_error(&e))
+}
+
+fn format_io_error(action: &str, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => format!("Could not {action}: file not found."),
+        std::io::ErrorKind::PermissionDenied => format!("Could not {action}: permission denied."),
+        std::io::ErrorKind::AlreadyExists => format!("Could not {action}: file already exists."),
+        _ => format!("Could not {action}: {e}"),
+    }
+}
+
+fn format_trash_error(e: &trash::Error) -> String {
+    let bin = if cfg!(windows) {
+        "the Recycle Bin"
+    } else {
+        "Trash"
+    };
+    match e {
+        trash::Error::CouldNotAccess { .. } => {
+            format!("Could not move to {bin}: permission denied.")
+        }
+        trash::Error::FileSystem { source, .. } => {
+            format_io_error(&format!("move to {bin}"), source)
+        }
+        _ => format!("Could not move to {bin}: {e}"),
+    }
 }
 
 fn contains_executable(dir: &Path) -> bool {

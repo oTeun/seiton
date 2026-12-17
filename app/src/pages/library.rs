@@ -175,7 +175,7 @@ impl Shell {
                     .collect();
                 if dirs.is_empty() {
                     this.state.update(cx, |s, cx| {
-                        s.flash("Drop folders, not files, to add them to the library.", true);
+                        s.flash("Drop folders, not files", true);
                         cx.notify();
                     });
                 } else {
@@ -283,14 +283,15 @@ impl Shell {
                         seiton_ui::badge::notice_chip(
                             &theme,
                             true,
-                            format!(
-                                "{rule_errors} matching rule{} invalid and skipped in the last scan.",
-                                if rule_errors == 1 { " is" } else { "s are" }
-                            ),
+                            if rule_errors == 1 {
+                                "1 invalid matching rule skipped".to_string()
+                            } else {
+                                format!("{rule_errors} invalid matching rules skipped")
+                            },
                         )
                         .child(div().flex_1())
                         .child(
-                            btn_ghost(&theme, "Open matching rules")
+                            btn_ghost(&theme, "Edit rules")
                                 .id("library-rules")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_settings_at(SettingsPage::Library, cx);
@@ -314,42 +315,17 @@ impl Shell {
 
     /// No folders yet: a drop zone that says what the library is for.
     fn library_empty(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let point = |label: &'static str| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    icon(Icon::Check)
-                        .size(px(12.0))
-                        .text_color(theme.text_faint),
-                )
-                .child(label)
-        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(
-                div()
-                    .px(px(GUTTER))
-                    .pt(px(32.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Library"),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .text_color(theme.text_muted)
-                            .child("No folders yet"),
-                    ),
+                div().px(px(GUTTER)).pt(px(32.0)).child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Library"),
+                ),
             )
             .child(
                 div()
@@ -390,37 +366,21 @@ impl Shell {
                                 div()
                                     .text_size(ui_size(layout::TEXT_TITLE))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Add the folders where your episodes are"),
+                                    .child("Add library folders"),
                             )
                             .child(
                                 div()
                                     .text_center()
                                     .text_size(ui_size(layout::TEXT_BODY))
                                     .text_color(theme.text_muted)
-                                    .child(
-                                        "Drop folders anywhere on this page or pick them. External drives are fine; their files are kept while the drive is unplugged.",
-                                    ),
+                                    .child("Drop folders here."),
                             )
                             .child(
-                                btn_primary(theme, "Add folder...")
+                                btn_primary(theme, "Add folder\u{2026}")
                                     .id("library-add-empty")
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.add_library_folder(cx)),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .justify_center()
-                                    .gap(px(18.0))
-                                    .pt(px(4.0))
-                                    .text_size(ui_size(layout::TEXT_SMALL))
-                                    .text_color(theme.text_faint)
-                                    .child(point("Matches files to your list"))
-                                    .child(point("Plays the next episode"))
-                                    .child(point("Updates your progress")),
                             ),
                     ),
             )
@@ -481,16 +441,13 @@ impl Shell {
                                     .size(px(12.0))
                                     .text_color(theme.text_faint),
                             )
-                            .child(format!(
-                                "{} on drives that are not connected",
-                                thousands(kept)
-                            )),
+                            .child(format!("{} offline", thousands(kept))),
                     );
                 }
             }
             None => {
                 stats = stats.child(if busy {
-                    "Scanning..."
+                    "Scanning\u{2026}"
                 } else {
                     "Not scanned yet"
                 })
@@ -540,26 +497,22 @@ impl Shell {
             let card = popover_card(theme)
                 .w(px(250.0))
                 .child(
-                    item(
-                        "library-scan-changes",
-                        "Scan for changes",
-                        "Only new, moved or changed files",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.browser.menu = None;
-                        this.state.update(cx, |s, cx| s.scan_library(false, cx));
-                    })),
+                    item("library-scan-changes", "Scan", "New and changed files").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.pages.browser.menu = None;
+                            this.state
+                                .update(cx, |s, cx| s.scan_library(false, true, cx));
+                        }),
+                    ),
                 )
                 .child(
-                    item(
-                        "library-rescan-all",
-                        "Full rescan",
-                        "Read and match every file again",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.browser.menu = None;
-                        this.state.update(cx, |s, cx| s.scan_library(true, cx));
-                    })),
+                    item("library-rescan-all", "Full rescan", "Rematch all files").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.pages.browser.menu = None;
+                            this.state
+                                .update(cx, |s, cx| s.scan_library(true, true, cx));
+                        }),
+                    ),
                 );
             caret = caret.child(float(
                 "library-scan-float",
@@ -577,7 +530,7 @@ impl Shell {
             .items_center()
             .gap(px(8.0))
             .child(
-                btn_outline(theme, "Add folder...")
+                btn_outline(theme, "Add folder\u{2026}")
                     .id("library-add")
                     .on_click(cx.listener(|this, _, _, cx| this.add_library_folder(cx))),
             )
@@ -587,21 +540,15 @@ impl Shell {
                     .flex_row()
                     .items_stretch()
                     .child(
-                        btn_primary(
-                            theme,
-                            if busy {
-                                "Scanning..."
-                            } else {
-                                "Scan for changes"
-                            },
-                        )
-                        .rounded_l(px(8.0))
-                        .rounded_r(px(0.0))
-                        .when(busy, |el| el.opacity(0.6))
-                        .id("library-scan")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.update(cx, |s, cx| s.scan_library(false, cx))
-                        })),
+                        btn_primary(theme, if busy { "Scanning\u{2026}" } else { "Scan" })
+                            .rounded_l(px(8.0))
+                            .rounded_r(px(0.0))
+                            .when(busy, |el| el.opacity(0.6))
+                            .id("library-scan")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state
+                                    .update(cx, |s, cx| s.scan_library(false, true, cx))
+                            })),
                     )
                     .child(caret),
             );
@@ -619,7 +566,7 @@ impl Shell {
                         12.0,
                         theme.text_faint,
                     ))
-                    .child(format!("{}... {}%", stage.label(), stage.percent()))
+                    .child(format!("{}\u{2026} {}%", stage.label(), stage.percent()))
                     .child(div().w(px(140.0)).flex().child(super::progress_bar(
                         theme,
                         u32::from(stage.percent()),
@@ -627,15 +574,20 @@ impl Shell {
                     ))),
             ),
             (None, Some(s)) => {
-                let mut t = format!(
-                    "Last scan: {} new or changed, {} kept",
-                    thousands(s.parsed),
-                    thousands(s.unchanged)
-                );
-                if s.removed > 0 {
-                    t.push_str(&format!(", {} removed", thousands(s.removed)));
-                }
-                t.push_str(&format!(" \u{B7} {:.1} s", s.millis as f64 / 1000.0));
+                let mut t = if s.parsed == 0 && s.removed == 0 {
+                    "Last scan: no changes".to_string()
+                } else {
+                    let mut text = format!(
+                        "Last scan: {} changed, {} unchanged",
+                        thousands(s.parsed),
+                        thousands(s.unchanged)
+                    );
+                    if s.removed > 0 {
+                        text.push_str(&format!(", {} removed", thousands(s.removed)));
+                    }
+                    text
+                };
+                t.push_str(&format!(" \u{B7} {:.1}s", s.millis as f64 / 1000.0));
                 Some(
                     div()
                         .flex()
@@ -734,11 +686,6 @@ impl Shell {
                             .child(icon(Icon::Grid).size(px(16.0)).text_color(theme.text_muted))
                             .child(name("All folders".to_string(), false)),
                     )
-                    .child(sub().child(format!(
-                        "{} folder{}",
-                        folders.len(),
-                        if folders.len() == 1 { "" } else { "s" }
-                    )))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.browser.scope = None;
                         cx.notify();
@@ -753,10 +700,10 @@ impl Shell {
                 _ if offline => {
                     let kept = stats.map_or(0, |s| s.kept);
                     if kept == 0 {
-                        "Not connected".to_string()
+                        "Offline".to_string()
                     } else {
                         let word = if kept == 1 { "file" } else { "files" };
-                        format!("Not connected \u{B7} {} {word} kept", thousands(kept))
+                        format!("Offline \u{B7} {} {word}", thousands(kept))
                     }
                 }
                 Some(s) => {
@@ -794,12 +741,12 @@ impl Shell {
                                     .size(px(14.0))
                                     .text_color(theme.text_faint),
                             )
-                            .child("Open in file manager")
+                            .child("Open folder")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages.browser.menu = None;
                                 if let Err(e) = seiton_platform::shell::open_path(&open) {
                                     this.state.update(cx, |s, cx| {
-                                        s.flash(format!("Could not open the folder: {e}"), true);
+                                        s.flash(format!("Could not open folder: {e}"), true);
                                         cx.notify();
                                     });
                                 }
@@ -929,7 +876,7 @@ impl Shell {
                 .child(if self.state.read(cx).library_busy {
                     "Scanning..."
                 } else {
-                    "Not scanned yet."
+                    "Not scanned yet"
                 });
         };
         let scope = self.pages.browser.scope.and_then(|i| folders.get(i));
@@ -972,7 +919,7 @@ impl Shell {
                     .bg(theme.accent_strong.opacity(0.25)),
             ))
             .child(swatch(
-                "File here",
+                "On disk",
                 div().border_1().border_color(theme.accent.opacity(0.45)),
             ))
             .child(swatch("No file", div().bg(ink(0.06))));
@@ -1135,7 +1082,7 @@ impl Shell {
                 .child(if on_list {
                     match total {
                         Some(t) => format!("{progress} / {t}"),
-                        None => progress.to_string(),
+                        None => format!("{progress} / ?"),
                     }
                 } else {
                     "\u{2013}".to_string()
@@ -1161,7 +1108,9 @@ impl Shell {
                         .border_color(theme.border_strong)
                         .text_color(muted)
                         .hover(move |s| s.bg(solid).border_color(solid).text_color(on_solid))
-                        .tooltip(seiton_ui::dialog::text_tooltip("Play the next episode"))
+                        .tooltip(seiton_ui::dialog::text_tooltip(format!(
+                            "Play episode {next}"
+                        )))
                         .child(
                             icon(Icon::Play)
                                 .size(px(11.0))
@@ -1247,7 +1196,7 @@ impl Shell {
             } else if busy {
                 "Scanning\u{2026}"
             } else {
-                "Not scanned yet."
+                "Not scanned yet"
             };
             return div().flex().flex_col().gap(px(16.0)).child(
                 div()
@@ -1308,7 +1257,7 @@ impl Shell {
                 .opacity(0.0)
                 .group_hover("library-unrec", |s| s.opacity(1.0))
                 .child(
-                    btn_ghost(theme, "Match...")
+                    btn_ghost(theme, "Match\u{2026}")
                         .id(("library-unrec-match", i))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_match_dialog(matching.clone(), window, cx);
@@ -1335,7 +1284,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Err(e) = seiton_platform::shell::open_path(&reveal) {
                                 this.state.update(cx, |s, cx| {
-                                    s.flash(format!("Could not open the folder: {e}"), true);
+                                    s.flash(format!("Could not open folder: {e}"), true);
                                     cx.notify();
                                 });
                             }
@@ -1381,7 +1330,10 @@ impl Shell {
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
-                    .child(format!("Showing {MAX_UNRECOGNIZED} of {total}.")),
+                    .child(format!(
+                        "Showing {MAX_UNRECOGNIZED} of {}.",
+                        thousands(total)
+                    )),
             );
         }
         out

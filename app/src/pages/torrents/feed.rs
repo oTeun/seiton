@@ -111,14 +111,14 @@ impl Col {
     }
     fn label(self) -> &'static str {
         match self {
-            Col::Title => "Anime title",
+            Col::Title => "Title",
             Col::Episode => "Ep",
             Col::Group => "Group",
             Col::Size => "Size",
             Col::Video => "Video",
             Col::Seeders => "Seeds",
-            Col::Leechers => "L",
-            Col::Downloads => "D",
+            Col::Leechers => "Leech",
+            Col::Downloads => "DL",
             Col::Description => "Description",
             Col::Filename => "Filename",
             Col::Date => "Released",
@@ -127,6 +127,7 @@ impl Col {
     /// Name in the show/hide menu.
     pub(super) fn menu_label(self) -> &'static str {
         match self {
+            Col::Episode => "Episode",
             Col::Seeders => "Seeders",
             Col::Leechers => "Leechers",
             Col::Downloads => "Downloads",
@@ -277,11 +278,11 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
     let (text, el) = match v {
         None => (String::new(), div()),
         Some(Verdict::WillDownload) => (
-            "Will download".to_string(),
+            String::new(),
             state_pill(theme, "Will download", Some(theme.accent)),
         ),
         Some(Verdict::Selected) => (
-            "Selected".to_string(),
+            String::new(),
             state_pill(theme, "Selected", Some(theme.success)),
         ),
         Some(Verdict::Waiting(at)) => (
@@ -291,11 +292,11 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
             ),
             state_pill(
                 theme,
-                format!("Waiting · {}", clock_time(*at, now)),
+                format!("Waiting \u{b7} {}", clock_time(*at, now)),
                 Some(theme.accent),
             ),
         ),
-        Some(Verdict::Held(h)) => (h.label().to_string(), caption(theme, h.label())),
+        Some(Verdict::Held(h)) => (String::new(), caption(theme, h.label())),
         Some(Verdict::Skipped(reason) | Verdict::Outranked(reason)) => (
             match v {
                 Some(Verdict::Skipped(_)) => format!("Skipped: {reason}"),
@@ -437,7 +438,7 @@ impl TorrentsPage {
                 theme,
                 Icon::Cloud,
                 match feed.fetched_at {
-                    Some(at) => format!("Offline · showing the feed from {}", clock_time(at, now)),
+                    Some(at) => format!("Offline \u{b7} cached {}", clock_time(at, now)),
                     None => "Offline".to_string(),
                 },
             )
@@ -447,15 +448,13 @@ impl TorrentsPage {
                 parts.push(source_name.clone());
             }
             if checking {
-                parts.push("checking for new torrents...".into());
+                parts.push("checking\u{2026}".into());
             } else if let Some(at) = feed.fetched_at {
                 parts.push(if feed.from_cache {
-                    format!("updated {} (saved)", clock_time(at, now))
+                    format!("cached {}", clock_time(at, now))
                 } else {
                     format!("updated {}", clock_time(at, now))
                 });
-            } else {
-                parts.push("not updated yet".into());
             }
             caption(theme, parts.join(" · "))
         }
@@ -551,7 +550,7 @@ impl TorrentsPage {
                                 icon_button(theme, Icon::Close, true)
                                     .size(px(20.0))
                                     .id("tor-search-clear")
-                                    .tooltip(text_tooltip("Back to the latest feed"))
+                                    .tooltip(text_tooltip("Clear search"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.end_feed_search(window, cx);
                                     })),
@@ -649,18 +648,13 @@ impl TorrentsPage {
             let (title, body) = match view {
                 _ if no_feed => (
                     "Choose a feed",
-                    "Seiton contacts no torrent site until you choose a feed in the menu above, \
-                     or add your own in Settings > Torrents.",
+                    "Choose a feed above, or add one in Settings \u{203a} Torrents.",
                 ),
                 _ if checking => ("Checking\u{2026}", ""),
-                FeedView::Download if automatic => (
-                    "Nothing to download",
-                    "No new episode in this feed passes your filters. Skipped shows why.",
-                ),
-                FeedView::Download => (
-                    "Nothing selected",
-                    "No new episode in this feed passes your filters. Skipped shows why.",
-                ),
+                FeedView::Download if automatic => {
+                    ("Nothing to download", "No torrents match your filters.")
+                }
+                FeedView::Download => ("Nothing selected", "No torrents match your filters."),
                 FeedView::Skipped => ("Nothing skipped", ""),
                 FeedView::All => (
                     "No torrents",
@@ -690,7 +684,7 @@ impl TorrentsPage {
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.accent)
                 .child(SharedString::from(if show_hidden {
-                    format!("Hide hidden items ({hidden})")
+                    format!("Hide hidden ({hidden})")
                 } else {
                     format!("Show hidden ({hidden})")
                 }))
@@ -739,15 +733,12 @@ impl TorrentsPage {
             (c, Some((false, _, _))) if c != seiton_torrent::ClientKind::External
         );
         let would_line = match would {
-            0 => "Nothing in the feed right now would download.".to_string(),
-            1 => "1 torrent in the feed right now would download.".to_string(),
-            n => format!("{n} torrents in the feed right now would download."),
+            0 => "Nothing in the feed matches now.".to_string(),
+            1 => "1 match in the feed now.".to_string(),
+            n => format!("{n} matches in the feed now."),
         };
         let detail = if client_down {
-            format!(
-                "{} is not reachable yet, so nothing can download.",
-                client.label()
-            )
+            format!("{} is not reachable.", client.label())
         } else {
             would_line
         };
@@ -842,9 +833,7 @@ impl TorrentsPage {
             }));
         let discard = btn_ghost(theme, "Skip")
             .id("tor-discard-marked")
-            .tooltip(text_tooltip(
-                "Skip the marked torrents: they are archived and not downloaded later",
-            ))
+            .tooltip(text_tooltip("Archive as skipped"))
             .when(checking, |el| el.opacity(0.4))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !checking {
@@ -875,7 +864,7 @@ impl TorrentsPage {
                     div()
                         .mr(px(8.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(SharedString::from(format!("{n} marked"))),
+                        .child(SharedString::from(format!("{n} selected"))),
                 )
                 .child(download)
                 .child(discard)
@@ -940,6 +929,14 @@ impl TorrentsPage {
                 )
                 .cursor_pointer()
                 .truncate()
+                .when_some(
+                    match col {
+                        Col::Leechers => Some("Leechers"),
+                        Col::Downloads => Some("Downloads"),
+                        _ => None,
+                    },
+                    |el, tip| el.tooltip(text_tooltip(tip)),
+                )
                 .hover(|s| s.text_color(theme.text))
                 .child(SharedString::from(format!("{}{caret}", col.label())))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1238,7 +1235,7 @@ impl TorrentsPage {
             .child(
                 icon_button(theme, Icon::Download, true)
                     .id(ElementId::from(SharedString::from(format!("tor-dl-{key}"))))
-                    .tooltip(text_tooltip("Download torrent (Enter)"))
+                    .tooltip(text_tooltip("Download (Enter)"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.download_feed(std::slice::from_ref(&k_dl), cx);

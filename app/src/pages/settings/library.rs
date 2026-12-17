@@ -70,7 +70,7 @@ impl LibraryForm {
                     if s.settings.library.min_file_size_mb != v {
                         s.settings.library.min_file_size_mb = v;
                         s.save_settings();
-                        s.scan_library(false, cx);
+                        s.scan_library(false, false, cx);
                         cx.notify();
                     }
                 })
@@ -234,7 +234,7 @@ impl SettingsView {
         self.state.update(cx, |s, cx| {
             f(&mut s.settings);
             s.save_settings();
-            s.scan_library(true, cx);
+            s.scan_library(true, false, cx);
             cx.notify();
         });
     }

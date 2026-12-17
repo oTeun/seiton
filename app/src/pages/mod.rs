@@ -476,7 +476,8 @@ impl Shell {
             Page::Statistics => self.statistics.update(cx, |p, cx| p.measure(cx)),
             // NAV-07: F5 on the list and the library scans for episodes (LIBR-05).
             Page::AnimeList(_) | Page::Library => {
-                self.state.update(cx, |s, cx| s.scan_library(false, cx));
+                self.state
+                    .update(cx, |s, cx| s.scan_library(false, true, cx));
             }
             // TOR-06: F5 checks the feed.
             Page::Torrents => self.state.read(cx).services.torrents.check_now(),

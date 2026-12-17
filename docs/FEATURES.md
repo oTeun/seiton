@@ -20,8 +20,8 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-04 [CORE] [done] Native OS notifications (replace v1 balloons/Qt tray balloon): confirm-update, unrecognized media, update failed, new torrents; click focuses window/page.
 - SHELL-05 [CORE] [done] File logging to daily log in data dir; warn threshold, debug with `--debug`.
 - SHELL-06 [LATER] [done] CLI flags `--debug`, `--verbose` (v1 also `allowmultipleinstances`) — diagnostics only, not MVP.
-- SHELL-07 [CORE] [done] Tray icon: Open / Settings / Exit menu, click restores window, green/red recognized badge (Qt), tooltip "Watching: title #ep" (v1) -> repl: tray-icon crate (Windows first; Linux SNI varies, later). Promoted by decision. Audit: Linux tray is a no-op (SNI later); app icon: #18, PR #90.
-- SHELL-08 [CORE] [done] Close-to-tray, minimize-to-tray, start minimized — depends on SHELL-07; promoted by decision.
+- SHELL-07 [CORE] [done] Tray icon: Open / Settings / Exit menu, click restores window, green/red recognized badge (Qt), tooltip "Watching: title #ep" (v1) -> repl: `tray-icon` (Windows/macOS) and `zbus` StatusNotifierItem + DBusMenu (Linux, host-checked so stock GNOME stays safe). Promoted by decision. App icon: #18, PR #90.
+- SHELL-08 [CORE] [done] Close-to-tray, minimize-to-tray, start minimized — depends on SHELL-07; promoted by decision. On Linux X11 uses native unmap/remap (`x11rb`); on Wayland closes and reopens the window (compositor-triggered minimize cannot be detected over `xdg-shell`).
 - SHELL-09 [LATER] [done] Autostart at login (v1 registry) -> repl: XDG autostart / LaunchAgent / Run key — polish.
 - SHELL-10 [LATER] [done] Window title shows playing anime "#ep (out of range)" (v1) — polish.
 - SHELL-11 [LATER] [done] About dialog: version, links, author, contributors, third-party licenses (Seiton-specific credits + required OFL/CC BY/Apache notices).
@@ -37,7 +37,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-21 [SKIP] Windows taskbar progress/list, `WM_TASKBARCREATED`, TaskDialog/Rebar/SysLink/RichEdit controls — Win32 widget toolkit.
 - SHELL-22 [SKIP] Taiga-specific Donate and Support links (taiga.moe) — replace with Seiton links in About.
 - SHELL-23 [SKIP] v1 housekeeping timers (60 s list redraw, 10 min image-cache free, 10 s stats) — reactive GPUI state replaces.
-- SHELL-24 [CORE] [done] Platform layering: MVP target Windows; Windows-only APIs (pipes, tray, registry) only inside platform modules behind traits so Linux/macOS follow; Linux opaque window accepted, macOS later. Audit: Linux/macOS packages: #20, PR #93.
+- SHELL-24 [CORE] [done] Platform layering: MVP target Windows; Windows-only APIs (pipes, tray, registry) only inside platform modules behind traits so Linux/macOS follow; Linux opaque window accepted, macOS later (until then an experimental, unsigned `.dmg`, opt-in per release, #263). Audit: Linux/macOS packages: #20, PR #93.
 
 ## UI: Zeron design system and visual shell
 
@@ -236,8 +236,8 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - MATCH-08 [CORE] [done] Helper library: ExtractSeasonNumber/PartNumber/Year, ValueContains{Season,Special,NC,Batch,IgnoredKeywords}, ExtractNCType, resolution normalize, EfficientDice, `strsim`.
 - MATCH-09 [CORE] [done] File format type detection (NC, OVA, Special, Movie, Extras/Specials folder) feeding format score.
 - MATCH-10 [CORE] [done] Hydrator: episode/AniDB-episode assignment for main, NC (OP/ED), special (S-numbering), movie, unnumbered, episode 0 (progress = Episode+1), batch ranges (a "01-02" file is a main file for its last episode; the whole range is marked watched).
-- MATCH-11 [CORE] [done] Manual match/unmatch on unrecognized files and playing media; user synonyms saved (highest priority, non-main titles), display-title override, service synonyms.
-- MATCH-12 [CORE] [done] Now-playing matching: run habari + matcher against collection on the detected file/title (no prior scan needed); falls back to scanned local-file lookup by path.
+- MATCH-11 [CORE] [done] Manual match/unmatch on unrecognized files and playing media; user synonyms saved (highest priority, non-main titles), display-title override, service synonyms. "Match..." in Library > Files (inspector and right-click menu) and Library > Not recognized says which anime and episode a file is (#241): the matcher's best guesses, a search over the list and the anime saved on this computer (works offline), and an episode field. The match is locked, so scans, restarts and renames keep it (a rename outside Seiton is followed by the file's size and modified time); Unmatch hands the file back to the matcher.
+- MATCH-12 [CORE] [done] Now-playing matching: run habari + matcher against collection on the detected file/title (no prior scan needed); a library file matched by hand or locked (MATCH-11/16) is taken as stored, without the matcher (#241).
 - MATCH-13 [CORE] [done] Episode validation vs episode count: unknown count passes; batch/no-episode rules; number 0 handling; AniList airing count used for currently-airing shows.
 - MATCH-14 [CORE] [done] Absolute -> relative episode numbering via media tree (prequel/sequel walk) and mapping data from the MappingProvider (MATCH-23; offset = first absolute number - 1, part-relative normalization), cached offline (DATA-11). An unknown absolute number (0) gives no range and falls back to air-date order (#245). Without mapping: prequel-chain sums, else special `S{diff}`.
 - MATCH-15 [SKIP] Taiga anime-relations.txt redirection — outdated; MappingProvider replaces.

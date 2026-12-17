@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 seiton-core.workspace = true
 serde.workspace = true
@@ -11,9 +14,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 getrandom = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "socks"] }
-tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util", "sync"] }
+reqwest = { workspace = true, features = ["json", "gzip", "socks"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "net", "io-util", "sync"] }
 url = "2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "test-util"] }

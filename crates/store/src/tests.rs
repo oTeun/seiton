@@ -415,6 +415,23 @@ fn anime_roundtrip_and_ttl() {
 }
 
 #[test]
+fn get_animes_keeps_the_order_asked_for() {
+    let s = store();
+    // More than SQLite allows as separate query variables (32766).
+    let all: Vec<Anime> = (1..=40_000).map(|id| Anime::new(AnimeId(id))).collect();
+    s.upsert_animes(&all[..3], 7).unwrap();
+    let ids = |ids: &[AnimeId]| -> Vec<u32> {
+        let found = s.get_animes(ids).unwrap();
+        assert!(found.iter().all(|a| a.fetched_at == 7));
+        found.iter().map(|a| a.id.0).collect()
+    };
+    let many: Vec<AnimeId> = all.iter().rev().map(|a| a.id).collect();
+    assert_eq!(ids(&many), [3, 2, 1]);
+    assert_eq!(ids(&[AnimeId(2), AnimeId(1), AnimeId(2)]), [2, 1]);
+    assert!(ids(&[]).is_empty());
+}
+
+#[test]
 fn card_media_never_overwrite_cached_metadata() {
     // #242: the "show all" schedule stores card-sized media; a full row must survive it.
     let s = store();
@@ -549,6 +566,33 @@ fn local_files() {
     assert!(g.locked);
     assert_eq!(g.media_id, Some(A));
     assert_eq!(s.local_files_for_media(A).unwrap().len(), 1);
+    // #241: a file read as an opening that the user calls episode 2 is a main episode; an
+    // unknown path changes nothing, and clearing the match clears the lock and the kind.
+    s.local_file_put(&LocalFileRow {
+        path: "/a/op.mkv".into(),
+        kind: "nc".into(),
+        media_id: Some(A),
+        ignored: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        s.local_file_set_match("/a/op.mkv", Some(A), Some(2))
+            .unwrap()
+    );
+    let op = s.local_file_get("/a/op.mkv").unwrap().unwrap();
+    assert_eq!(
+        (op.kind.as_str(), op.episode, op.locked, op.ignored),
+        ("main", Some(2), true, false)
+    );
+    assert!(
+        !s.local_file_set_match("/a/none.mkv", Some(A), Some(1))
+            .unwrap()
+    );
+    s.local_file_set_match("/a/op.mkv", None, None).unwrap();
+    let op = s.local_file_get("/a/op.mkv").unwrap().unwrap();
+    assert!(op.media_id.is_none() && op.kind.is_empty() && !op.locked);
+    s.local_file_delete("/a/op.mkv").unwrap();
     s.local_file_set_ignored("/a/b.mkv", true).unwrap();
     assert!(s.local_file_get("/a/b.mkv").unwrap().unwrap().ignored);
     s.local_file_delete("/a/b.mkv").unwrap();
@@ -816,6 +860,106 @@ fn local_file_scan_apply_and_actions() {
     assert_eq!(s.local_files_retain_roots(&["/q".into()]).unwrap(), 1);
     assert!(s.local_dirs().unwrap().is_empty());
     assert_eq!(s.local_files().unwrap().len(), 1);
+}
+
+/// #241: a scan writes back the rows it read when it started; what the user did to a file in
+/// the meantime wins.
+#[test]
+fn scans_keep_file_actions_made_while_they_ran() {
+    let s = store();
+    let path = "/r/a.mkv";
+    let unmatched = LocalFileRow {
+        path: path.into(),
+        mtime: 5,
+        size: 10,
+        root: "/r".into(),
+        ..Default::default()
+    };
+    s.local_file_put(&unmatched).unwrap();
+    let get = || s.local_file_get(path).unwrap().unwrap();
+    let scan = |row: &LocalFileRow| {
+        let row = LocalFileRow {
+            mtime: 9,
+            ..row.clone()
+        };
+        s.local_files_apply(&[row], &[]).unwrap();
+    };
+
+    // Matched by hand during a scan that read the file as unmatched.
+    s.local_file_set_match(path, Some(A), Some(3)).unwrap();
+    scan(&unmatched);
+    let matched = get();
+    assert_eq!(
+        (matched.media_id, matched.episode, matched.locked),
+        (Some(A), Some(3), true)
+    );
+    // The facts from the disk are still taken over.
+    assert_eq!(matched.mtime, 9);
+
+    // Matched again: the scan still holds the first match.
+    s.local_file_set_match(path, Some(A), Some(4)).unwrap();
+    scan(&matched);
+    assert_eq!(get().episode, Some(4));
+
+    // Unmatched: the scan does not bring the locked match back.
+    let locked = get();
+    s.local_file_action(path, FileAction::Unmatch).unwrap();
+    scan(&locked);
+    assert!(get().media_id.is_none() && !get().locked);
+
+    // Ignored.
+    s.local_file_action(path, FileAction::Ignore).unwrap();
+    scan(&LocalFileRow {
+        media_id: Some(A),
+        episode: Some(1),
+        kind: "main".into(),
+        ..unmatched.clone()
+    });
+    assert!(get().ignored && get().media_id.is_none());
+    s.local_file_action(path, FileAction::Unignore).unwrap();
+
+    // A plain row is replaced as before.
+    scan(&LocalFileRow {
+        media_id: Some(A),
+        episode: Some(1),
+        kind: "main".into(),
+        ..unmatched
+    });
+    assert_eq!((get().media_id, get().episode), (Some(A), Some(1)));
+}
+
+/// #241: renaming a folder keeps the matches of the files in it.
+#[test]
+fn folder_renames_move_the_rows_inside() {
+    let s = store();
+    for p in [
+        "/r/Show/01.mkv",
+        "/r/Show/Extra/02.mkv",
+        "/r/Show 2/01.mkv",
+        "E:\\r\\Show\\01.mkv",
+    ] {
+        s.local_file_put(&LocalFileRow {
+            path: p.into(),
+            ..Default::default()
+        })
+        .unwrap();
+        s.local_file_set_match(p, Some(A), Some(1)).unwrap();
+    }
+    assert!(s.local_file_rename("/r/Show", "/r/Été").unwrap());
+    assert!(s.local_file_rename("E:\\r\\Show", "E:\\r\\New").unwrap());
+    assert!(!s.local_file_rename("/r/None", "/r/New").unwrap());
+    let rows = s.local_files().unwrap();
+    let paths: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/r/Show 2/01.mkv",
+            "/r/Été/01.mkv",
+            "/r/Été/Extra/02.mkv",
+            "E:\\r\\New\\01.mkv",
+        ]
+    );
+    assert!(rows.iter().all(|r| r.locked && r.media_id == Some(A)));
 }
 
 #[test]

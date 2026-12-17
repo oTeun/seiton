@@ -97,6 +97,12 @@ everything. No crate below `app` depends on gpui.
   the Esc chain. The sidebar body is a cached `ChromeSlot` that redraws only when the `Shell`
   notifies. gpui always renders the root view, and the titlebar stays uncached: a reused
   subtree does not carry its window-control hitboxes (drag strip, caption buttons).
+- **No IO or whole-list work in render** (#125, #258). Pages draw what is in memory and ask for the
+  rest off the UI thread. On the Library page the folder listings and the "is this folder
+  connected" checks (`AppState::check_library_folders`) run on blocking threads and late answers
+  are dropped by a token; counts and sort orders are kept per library index. Lists that scroll by
+  themselves use gpui's `list`; rows inside a page that scrolls as a whole use
+  `seiton_ui::windowed`.
 - **Services** run on tokio and own IO: `SyncService` (list sync, metadata, schedule and mapping
   caches) and `TorrentService` (feeds, automatic downloads, clients). They talk to the UI through
   `async_channel` event streams that the app pumps into `AppState` with `cx.spawn`, and receive

@@ -28,6 +28,8 @@ pub struct LibraryRuntime {
     /// Stage of the running scan (status line and Library page).
     pub progress: Option<ScanStage>,
     pub summary: Option<ScanSummary>,
+    /// Which library folders are connected, as last checked (#258).
+    pub folders: crate::library_folders::FolderChecks,
     /// Invalid matching/episode rules of the last scan (MATCH-17).
     pub rule_errors: Vec<String>,
     /// A full rescan was requested while a scan was running.
@@ -102,6 +104,8 @@ impl AppState {
             self.report(cleared, "clear the library index", cx);
             return;
         }
+        // Folders may have been added, and a new scan may shelve or bring back files.
+        self.check_library_folders(cx);
         if self.library_busy {
             self.library_rescan = true;
             self.lib.full_pending |= full;
@@ -211,6 +215,7 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 s.library_busy = false;
                 s.lib.progress = None;
+                s.check_library_folders(cx);
                 match result {
                     Ok(Ok((index, summary, saved))) => {
                         s.flash(summary.message(), false);

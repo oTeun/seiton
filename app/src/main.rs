@@ -14,6 +14,7 @@ mod desktop;
 mod geometry;
 mod glow;
 mod keymap;
+mod library_folders;
 mod library_ops;
 mod list_rows;
 mod nav;

@@ -390,7 +390,10 @@ impl Shell {
                 .update(cx, |t, cx| t.release_feed_focus(window, cx));
         }
         // Episode stills and thumbnails not started yet are for a page no longer shown.
-        self.state.update(cx, |s, _| s.cancel_episode_images());
+        self.state.update(cx, |s, cx| {
+            s.cancel_episode_images();
+            s.recheck_shown_folders(cx);
+        });
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
@@ -449,6 +452,7 @@ impl Shell {
                     for a in found {
                         s.off_list.insert(a.id, Some(a));
                     }
+                    s.titles_version += 1;
                     cx.notify();
                 });
             });

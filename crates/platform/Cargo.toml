@@ -5,14 +5,17 @@ edition.workspace = true
 license.workspace = true
 description = "OS integration: secrets, tray, notifications, single instance, open folder"
 
+[lints]
+workspace = true
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-async-channel = "2"
-tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "time"] }
-raw-window-handle = "0.6"
+async-channel.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "io-util", "macros", "time"] }
+raw-window-handle.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
@@ -28,12 +31,15 @@ keyring = { version = "3", features = ["apple-native"] }
 tray-icon = "0.21"
 
 # Linux: the kernel keyutils store (no D-Bus dependency). It does not persist across reboots;
-# Linux is not an MVP target, so re-login after a reboot is accepted for now. No tray yet.
+# Linux is not an MVP target, so re-login after a reboot is accepted for now.
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["linux-native"] }
-# DATA-09 network hint from NetworkManager. Already in the tree through notify-rust (same
-# async-io backend); blocking-api adds no crates.
+# DATA-09 network hint from NetworkManager, and SHELL-07 StatusNotifierItem tray. Already in the
+# tree through notify-rust (same async-io backend); blocking-api adds no crates.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+futures-util.workspace = true
+# SHELL-08 X11 window hide/show for close/minimize-to-tray. Already in the tree via gpui_linux.
+x11rb = { version = "0.13", default-features = false }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }

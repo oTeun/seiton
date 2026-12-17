@@ -61,6 +61,21 @@ pub fn window_title(playing: Option<(&str, u32, Option<u32>)>) -> String {
     }
 }
 
+/// Apply the current playing title to the main window (used after reopening from tray on Wayland).
+pub fn sync_window_title(state: &Entity<AppState>, cx: &mut App) {
+    let title = {
+        let s = state.read(cx);
+        window_title(
+            s.now
+                .playing()
+                .map(|r| (r.title.as_ref(), r.number, r.total)),
+        )
+    };
+    if let Some(h) = cx.windows().first().copied() {
+        let _ = h.update(cx, |_, window, _| window.set_window_title(&title));
+    }
+}
+
 /// SHELL-06 helper for autostart: the arguments worth forwarding (`--data-dir <dir>`).
 pub fn autostart_args(args: &[String]) -> Vec<String> {
     args.iter()

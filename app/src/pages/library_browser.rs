@@ -1,15 +1,18 @@
 //! Library page file browser (LIBR-08, MATCH-16): the tree of one library folder (or of every
 //! folder) with Anime / Episode / Size columns, and an inspector for the selected entry: play,
-//! the anime page, lock / unmatch / ignore, rename (F2), move to the recycle bin and show in
-//! the file manager. Executables are listed but never renamed or deleted.
+//! the anime page, match by hand (#241) / lock / unmatch / ignore, rename (F2), move to the
+//! recycle bin and show in the file manager. Executables are listed but never renamed or
+//! deleted.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
     IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
@@ -25,12 +28,14 @@ use seiton_ui::menu::{menu_row, menu_separator, popover_card};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
+use seiton_ui::windowed::windowed_rows;
 
+use super::library::{AnimeLines, LibraryStats, title_for};
 use crate::nav::Page;
 use crate::shell::Shell;
 
-/// Most rows drawn at once (huge folders stay responsive).
-const MAX_ROWS: usize = 1500;
+/// Height of a tree row at the default text size: a line of body text with its padding.
+const FILE_ROW_H: f32 = 42.0;
 
 /// Below this window width the inspector opens under the selected row instead of beside
 /// the tree.
@@ -65,6 +70,8 @@ pub(crate) struct FileMenu {
     editable: bool,
     /// Ignored state when the file is in the index.
     ignored: Option<bool>,
+    /// The match is locked (by hand or with Lock match).
+    locked: bool,
 }
 
 #[derive(Default)]
@@ -74,35 +81,200 @@ pub struct LibraryBrowser {
     pub view: LibraryView,
     pub menu: Option<LibraryMenu>,
     expanded: HashSet<PathBuf>,
-    listings: HashMap<PathBuf, Vec<DirEntryInfo>>,
+    listings: Listings,
+    /// The rows of the tree; `None` once a listing or an open folder changed.
+    tree: Option<Rc<Tree>>,
+    /// Counts and the Anime view's order, see `library`.
+    pub(super) stats: Option<Rc<LibraryStats>>,
+    pub(super) anime: Option<Rc<AnimeLines>>,
     pub selected: Option<PathBuf>,
     pub(super) renaming: Option<(PathBuf, Entity<InputState>)>,
     confirm_delete: Option<PathBuf>,
     /// The right-click menu of a tree row (#104).
     pub(crate) file_menu: Option<FileMenu>,
-    /// `AppState::data_version` the listings were read at.
-    version: u64,
+    /// The open "Match..." dialog (#241).
+    pub(super) matching: Option<super::library_match::FileMatch>,
+    /// `AppState::data_version` and `FolderChecks::version` the listings were read at.
+    version: (u64, u64),
 }
 
 impl LibraryBrowser {
-    fn listing(&mut self, dir: &Path) -> &[DirEntryInfo] {
-        self.listings
-            .entry(dir.to_path_buf())
-            .or_insert_with(|| list_dir(dir))
+    /// The files on disk changed: read the open folders again.
+    fn invalidate(&mut self) {
+        self.listings.invalidate();
+        self.tree = None;
     }
 
-    fn invalidate(&mut self) {
-        self.listings.clear();
+    /// Open or close a folder of the tree.
+    fn toggle(&mut self, dir: &Path) {
+        if !self.expanded.remove(dir) {
+            self.expanded.insert(dir.to_path_buf());
+        }
+        self.tree = None;
+    }
+
+    /// The tree for `key`. Built again only after a change; the folders to read for it are
+    /// in the second value, each with the token for [`Listings::finish`].
+    fn tree(&mut self, key: TreeKey) -> (Rc<Tree>, Vec<(PathBuf, u64)>) {
+        if let Some(t) = self.tree.as_ref().filter(|t| t.key == key) {
+            return (t.clone(), Vec::new());
+        }
+        let (rows, shown) = tree_rows(&key, &self.expanded, &self.listings);
+        let tree = Rc::new(Tree {
+            key,
+            reading: shown
+                .first()
+                .is_some_and(|dir| self.listings.entries(dir).is_none()),
+            rows,
+        });
+        let read = shown
+            .into_iter()
+            .filter_map(|dir| self.listings.ask(&dir).map(|token| (dir, token)))
+            .collect();
+        self.tree = Some(tree.clone());
+        (tree, read)
     }
 }
 
+/// One folder of the tree as last read.
+#[derive(Default)]
+struct Listing {
+    /// `None` until the first read is back.
+    entries: Option<Vec<DirEntryInfo>>,
+    /// The generation `entries` were read in.
+    read: Option<u64>,
+    /// A read is under way.
+    running: bool,
+}
+
+/// Folder contents, read off the UI thread (#258). A change on disk starts a new generation:
+/// the old entries stay on screen until the new ones are in, and a read from before the
+/// change is dropped when it comes back late.
+#[derive(Default)]
+struct Listings {
+    generation: u64,
+    dirs: HashMap<PathBuf, Listing>,
+}
+
+impl Listings {
+    fn entries(&self, dir: &Path) -> Option<&[DirEntryInfo]> {
+        self.dirs.get(dir)?.entries.as_deref()
+    }
+
+    /// The token to read `dir` with when its entries are missing or old; `None` when they
+    /// are current or a read is still running (a hanging share keeps one thread busy).
+    fn ask(&mut self, dir: &Path) -> Option<u64> {
+        let l = self.dirs.entry(dir.to_path_buf()).or_default();
+        if l.running || l.read == Some(self.generation) {
+            return None;
+        }
+        l.running = true;
+        Some(self.generation)
+    }
+
+    fn finish(&mut self, dir: &Path, token: u64, entries: Vec<DirEntryInfo>) {
+        let Some(l) = self.dirs.get_mut(dir) else {
+            return;
+        };
+        l.running = false;
+        if token == self.generation {
+            l.entries = Some(entries);
+            l.read = Some(token);
+        }
+    }
+
+    fn invalidate(&mut self) {
+        // Folders that were not needed since the last change are forgotten.
+        let current = self.generation;
+        self.dirs
+            .retain(|_, l| l.running || l.read == Some(current));
+        self.generation += 1;
+    }
+}
+
+/// What the tree starts from.
+#[derive(Debug, PartialEq, Eq)]
+struct TreeKey {
+    /// The library folders shown, with whether each one is connected.
+    roots: Vec<(PathBuf, bool)>,
+    /// One folder was picked: its contents are the top level. Else the folders are.
+    scoped: bool,
+}
+
+/// The rows of the Files view.
+struct Tree {
+    key: TreeKey,
+    rows: Vec<TreeRow>,
+    /// The picked folder has not been read yet.
+    reading: bool,
+}
+
 /// One visible row of the tree.
+#[derive(Debug, PartialEq, Eq)]
 struct TreeRow {
     entry: DirEntryInfo,
     depth: usize,
     expanded: bool,
     /// A library folder itself (the top level of the "All folders" tree).
     root: bool,
+    /// A library folder whose drive is not connected.
+    offline: bool,
+}
+
+/// The rows of the tree, depth first over the open folders, and every folder whose contents
+/// they show.
+fn tree_rows(
+    key: &TreeKey,
+    expanded: &HashSet<PathBuf>,
+    listings: &Listings,
+) -> (Vec<TreeRow>, Vec<PathBuf>) {
+    fn walk(
+        dir: &Path,
+        depth: usize,
+        expanded: &HashSet<PathBuf>,
+        listings: &Listings,
+        rows: &mut Vec<TreeRow>,
+        shown: &mut Vec<PathBuf>,
+    ) {
+        shown.push(dir.to_path_buf());
+        for e in listings.entries(dir).unwrap_or_default() {
+            let open = e.is_dir && expanded.contains(&e.path);
+            rows.push(TreeRow {
+                entry: e.clone(),
+                depth,
+                expanded: open,
+                root: false,
+                offline: false,
+            });
+            if open {
+                walk(&e.path, depth + 1, expanded, listings, rows, shown);
+            }
+        }
+    }
+    let (mut rows, mut shown) = (Vec::new(), Vec::new());
+    for (root, connected) in &key.roots {
+        if key.scoped {
+            walk(root, 0, expanded, listings, &mut rows, &mut shown);
+            continue;
+        }
+        let open = *connected && expanded.contains(root);
+        rows.push(TreeRow {
+            entry: DirEntryInfo {
+                path: root.clone(),
+                name: root.display().to_string(),
+                is_dir: true,
+                size: 0,
+            },
+            depth: 0,
+            expanded: open,
+            root: true,
+            offline: !connected,
+        });
+        if open {
+            walk(root, 1, expanded, listings, &mut rows, &mut shown);
+        }
+    }
+    (rows, shown)
 }
 
 /// "1.4 GB", "212 MB": file sizes for the tree and the inspector.
@@ -283,93 +455,70 @@ impl Shell {
             )
     }
 
-    /// The rows of the tree: one folder's contents, or every folder as a top-level node.
-    fn browser_rows(&mut self, folders: &[PathBuf]) -> Vec<TreeRow> {
-        let mut out = Vec::new();
-        match self.pages.browser.scope.filter(|i| *i < folders.len()) {
-            Some(i) => {
-                let root = folders[i].clone();
-                self.walk_tree(&root, 0, &mut out);
-            }
-            None => {
-                for f in folders {
-                    if out.len() >= MAX_ROWS {
-                        break;
-                    }
-                    let expanded = f.is_dir() && self.pages.browser.expanded.contains(f);
-                    out.push(TreeRow {
-                        entry: DirEntryInfo {
-                            path: f.clone(),
-                            name: f.display().to_string(),
-                            is_dir: true,
-                            size: 0,
-                        },
-                        depth: 0,
-                        expanded,
-                        root: true,
-                    });
-                    if expanded {
-                        self.walk_tree(f, 1, &mut out);
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// Depth-first over expanded folders, in listing order.
-    fn walk_tree(&mut self, dir: &Path, depth: usize, out: &mut Vec<TreeRow>) {
-        let entries = self.pages.browser.listing(dir).to_vec();
-        for e in entries {
-            if out.len() >= MAX_ROWS {
-                return;
-            }
-            let expanded = e.is_dir && self.pages.browser.expanded.contains(&e.path);
-            let path = e.path.clone();
-            out.push(TreeRow {
-                entry: e,
-                depth,
-                expanded,
-                root: false,
+    /// Read folders of the tree off the UI thread, then draw it again.
+    fn read_folders(&mut self, dirs: Vec<(PathBuf, u64)>, cx: &mut Context<Self>) {
+        for (dir, token) in dirs {
+            let path = dir.clone();
+            let read = gpui_tokio::Tokio::spawn(cx, async move {
+                tokio::task::spawn_blocking(move || list_dir(&path)).await
             });
-            if expanded {
-                self.walk_tree(&path, depth + 1, out);
-            }
+            cx.spawn(async move |this, cx| {
+                let entries = read.await.ok().and_then(Result::ok).unwrap_or_default();
+                let _ = this.update(cx, |this, cx| {
+                    let b = &mut this.pages.browser;
+                    b.listings.finish(&dir, token, entries);
+                    b.tree = None;
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
     /// The Files view: the tree, plus the inspector beside it on wide windows.
-    pub(crate) fn library_files(
+    pub(super) fn library_files(
         &mut self,
         theme: &Theme,
+        folders: &[PathBuf],
+        stats: Option<&LibraryStats>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (folders, index, version) = {
+        let scope = self.pages.browser.scope.filter(|i| *i < folders.len());
+        let (index, version, key) = {
             let s = self.state.read(cx);
+            let checks = &s.lib.folders;
+            let shown = match scope {
+                Some(i) => &folders[i..=i],
+                None => folders,
+            };
+            let key = TreeKey {
+                roots: shown
+                    .iter()
+                    .map(|f| (f.clone(), checks.available(f)))
+                    .collect(),
+                scoped: scope.is_some(),
+            };
             (
-                s.settings.library.folders.clone(),
-                s.library.clone(),
-                s.data_version,
+                s.library().cloned(),
+                (s.data_version, checks.version()),
+                key,
             )
         };
         if self.pages.browser.version != version {
             self.pages.browser.version = version;
             self.pages.browser.invalidate();
         }
-        if let Some(i) = self.pages.browser.scope.filter(|i| *i < folders.len())
-            && !folders[i].is_dir()
+        if let Some(i) = scope
+            && !key.roots[0].1
         {
-            let kept = index.as_deref().map_or(0, |ix| {
-                ix.rows()
-                    .iter()
-                    .filter(|r| r.shelved && Path::new(&r.root) == folders[i])
-                    .count()
-            });
+            let kept = stats.map_or(0, |s| s.kept_in(i));
             return super::library::not_connected_notice(theme, &folders[i], kept);
         }
         let wide = window.viewport_size().width >= px(SIDE_INSPECTOR_MIN_WIDTH);
-        let rows = self.browser_rows(&folders);
+        let (tree, read) = self.pages.browser.tree(key);
+        self.read_folders(read, cx);
+        let rows = &tree.rows;
         let header = div()
             .flex()
             .flex_row()
@@ -427,44 +576,63 @@ impl Shell {
                     .p(px(16.0))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child("This folder is empty."),
+                    .child(if tree.reading {
+                        "Reading the folder..."
+                    } else {
+                        "This folder is empty."
+                    }),
             );
         }
-        let truncated = rows.len() >= MAX_ROWS;
-        let mut inspector = None;
-        for (i, r) in rows.into_iter().enumerate() {
-            let selected = self.pages.browser.selected.as_deref() == Some(r.entry.path.as_path());
-            if selected {
-                let panel = self.browser_inspector(theme, &r.entry, r.root, index.as_deref(), cx);
-                if wide {
-                    inspector = Some(panel);
-                    list = list.child(self.browser_row(theme, i, r, index.as_deref(), cx));
-                } else {
-                    list = list
-                        .child(self.browser_row(theme, i, r, index.as_deref(), cx))
-                        .child(div().px(px(12.0)).pb(px(12.0)).child(panel));
-                }
-            } else {
-                list = list.child(self.browser_row(theme, i, r, index.as_deref(), cx));
+        let at = |path: &Path| rows.iter().position(|r| r.entry.path == path);
+        let b = &self.pages.browser;
+        let selected = b.selected.as_deref().and_then(at);
+        let renaming = b.renaming.as_ref().and_then(|(p, _)| at(p));
+        let mut inspector = selected.map(|i| {
+            let r = &rows[i];
+            self.browser_inspector(theme, &r.entry, r.root, index.as_deref(), cx)
+        });
+        // Rows of one height are built as they come into view. A rename field is taller and
+        // the inline inspector opens under its row, so those rows are drawn on their own.
+        let alone: BTreeSet<usize> = renaming
+            .into_iter()
+            .chain(selected.filter(|_| !wide))
+            .collect();
+        let row_h = ui_size(FILE_ROW_H).to_pixels(window.rem_size()).round();
+        let stretch = |rows: Range<usize>, cx: &mut Context<Self>| {
+            let (tree, index, start) = (tree.clone(), index.clone(), rows.start);
+            windowed_rows(
+                rows.len(),
+                row_h,
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    let theme = Theme::of(cx).clone();
+                    range
+                        .map(|i| {
+                            let i = start + i;
+                            this.browser_row(&theme, i, &tree.rows[i], index.as_deref(), cx)
+                                .size_full()
+                                .into_any_element()
+                        })
+                        .collect()
+                }),
+            )
+        };
+        let mut next = 0;
+        for i in alone {
+            if next < i {
+                list = list.child(stretch(next..i, cx));
             }
+            let row = self.browser_row(theme, i, &rows[i], index.as_deref(), cx);
+            list = list.child(row.min_h(row_h));
+            if !wide && selected == Some(i) {
+                let panel = inspector.take();
+                list = list.child(div().px(px(12.0)).pb(px(12.0)).children(panel));
+            }
+            next = i + 1;
         }
-        let mut tree = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(list);
-        if truncated {
-            tree = tree.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(format!(
-                        "Showing the first {MAX_ROWS} entries; collapse folders to see more."
-                    )),
-            );
+        if next < rows.len() {
+            list = list.child(stretch(next..rows.len(), cx));
         }
+        let tree = div().flex_1().min_w_0().child(list);
         let mut out = div()
             .flex()
             .flex_row()
@@ -500,16 +668,16 @@ impl Shell {
         &mut self,
         theme: &Theme,
         i: usize,
-        r: TreeRow,
+        r: &TreeRow,
         index: Option<&LibraryIndex>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let path = r.entry.path.clone();
         let selected = self.pages.browser.selected.as_deref() == Some(path.as_path());
         let stored = index.and_then(|ix| ix.row(&path)).cloned();
         let is_dir = r.entry.is_dir;
         let exe = !is_dir && is_executable(&path);
-        let offline = r.root && !path.is_dir();
+        let offline = r.offline;
         if let Some(id) = stored.as_ref().and_then(|s| s.media_id) {
             self.want_anime([id], cx);
         }
@@ -519,11 +687,7 @@ impl Shell {
             Some(row) if row.ignored => ("Ignored".to_string(), false, String::new(), None, true),
             Some(row) => match row.media_id {
                 Some(id) => {
-                    let title = state
-                        .row(id)
-                        .map(|r| r.title.to_string())
-                        .or_else(|| state.anime(id).map(|a| state.title_of(a).to_string()))
-                        .unwrap_or_else(|| format!("#{id}"));
+                    let title = title_for(state, id).to_string();
                     let ep = match (row.kind.as_str(), row.episode) {
                         ("main", Some(e)) => e.to_string(),
                         ("special", Some(e)) => format!("S{e}"),
@@ -621,12 +785,13 @@ impl Shell {
                 .and_then(|row| row.episode),
             editable: !is_dir || !r.root,
             ignored: stored.as_ref().map(|row| row.ignored),
+            locked,
         };
         let menu = FileMenu {
             editable: menu.editable && !exe && !r.root,
             ..menu
         };
-        let el = div()
+        div()
             .id(("lib-row", i))
             .flex()
             .flex_row()
@@ -690,9 +855,8 @@ impl Shell {
             // A click selects (and folds a folder); double clicks mean nothing (#104): the
             // inspector and the right-click menu hold the actions.
             .on_click(cx.listener(move |this, _, _, cx| {
-                let b = &mut this.pages.browser;
-                if is_dir && !offline && !b.expanded.remove(&toggle_path) {
-                    b.expanded.insert(toggle_path.clone());
+                if is_dir && !offline {
+                    this.pages.browser.toggle(&toggle_path);
                 }
                 if this.pages.browser.selected.as_ref() != Some(&toggle_path) {
                     this.pages.browser.confirm_delete = None;
@@ -715,8 +879,7 @@ impl Shell {
                     cx.stop_propagation();
                     cx.notify();
                 }),
-            );
-        el.into_any_element()
+            )
     }
 
     /// The right-click menu of a tree row (#104): the inspector's actions at the pointer.
@@ -776,6 +939,33 @@ impl Shell {
                 },
             )),
         );
+        // #241: match by hand, and give a locked file back to the matcher.
+        if menu.ignored.is_some() || menu.locked {
+            card = card.child(menu_separator());
+        }
+        if menu.ignored == Some(false) {
+            let p = menu.path.clone();
+            card = card.child(
+                item("lib-menu-match", Icon::Link, "Match...".into()).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        close(this);
+                        this.open_match_dialog(p.clone(), window, cx);
+                    },
+                )),
+            );
+        }
+        if menu.locked {
+            let p = menu.path.clone();
+            card = card.child(
+                item("lib-menu-unmatch", Icon::Sync, "Unmatch".into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        close(this);
+                        this.state
+                            .update(cx, |s, cx| s.file_action(&p, FileAction::Unmatch, cx));
+                    },
+                )),
+            );
+        }
         if let Some(ignored) = menu.ignored {
             let (action, label, glyph) = if ignored {
                 (FileAction::Unignore, "Unignore", Icon::Check)
@@ -960,7 +1150,7 @@ impl Shell {
                     let hint = if row.ignored {
                         "Ignored. Scans skip this file and it is never matched."
                     } else {
-                        "Not recognized. Rename the file or add a matching rule, then scan again."
+                        "Not recognized"
                     };
                     panel = panel.child(
                         div()
@@ -994,7 +1184,14 @@ impl Shell {
             facts.push(("Size", human_size(entry.size)));
             panel = panel.child(fact_list(theme, facts));
 
-            // Match actions (MATCH-16).
+            // Match actions (MATCH-16): by hand (#241), lock, unmatch, ignore.
+            let match_by_hand = (!row.ignored).then(|| {
+                let p = path.clone();
+                button("Match...", "lib-match").on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_match_dialog(p.clone(), window, cx);
+                }))
+            });
             let p = path.clone();
             let action = |a: FileAction, label: &'static str, key: &'static str| {
                 let p = p.clone();
@@ -1003,7 +1200,12 @@ impl Shell {
                     this.state.update(cx, |s, cx| s.file_action(&p, a, cx));
                 }))
             };
-            let mut actions = div().flex().flex_row().flex_wrap().gap(px(6.0));
+            let mut actions = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(match_by_hand);
             if row.media_id.is_some() && !row.ignored {
                 actions = actions.child(if row.locked {
                     action(FileAction::Unlock, "Unlock", "lib-unlock")
@@ -1167,6 +1369,113 @@ fn fact_list(theme: &Theme, facts: Vec<(&'static str, String)>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(path: &str, is_dir: bool) -> DirEntryInfo {
+        let path = PathBuf::from(path);
+        DirEntryInfo {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            path,
+            is_dir,
+            size: 1,
+        }
+    }
+
+    /// Read every folder the browser asks for, as `read_folders` does in the background.
+    fn read(b: &mut LibraryBrowser, dirs: Vec<(PathBuf, u64)>, disk: &[DirEntryInfo]) {
+        for (dir, token) in dirs {
+            let entries = disk
+                .iter()
+                .filter(|e| e.path.parent() == Some(dir.as_path()))
+                .cloned()
+                .collect();
+            b.listings.finish(&dir, token, entries);
+            b.tree = None;
+        }
+    }
+
+    fn key(roots: &[(&str, bool)], scoped: bool) -> TreeKey {
+        TreeKey {
+            roots: roots.iter().map(|(p, c)| (p.into(), *c)).collect(),
+            scoped,
+        }
+    }
+
+    fn names(t: &Tree) -> Vec<(usize, &str)> {
+        t.rows
+            .iter()
+            .map(|r| (r.depth, r.entry.name.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn the_tree_reads_open_folders_once() {
+        let disk = [
+            entry("/m/Show", true),
+            entry("/m/b.mkv", false),
+            entry("/m/Show/a.mkv", false),
+        ];
+        let mut b = LibraryBrowser::default();
+        let one = || key(&[("/m", true)], true);
+        let (t, dirs) = b.tree(one());
+        assert!(t.reading && t.rows.is_empty());
+        assert_eq!(dirs, [(PathBuf::from("/m"), 0)]);
+        // Drawn again before the read is back: the folder is not read twice.
+        assert_eq!(b.tree(one()).1, []);
+        read(&mut b, dirs, &disk);
+        let (t, dirs) = b.tree(one());
+        assert!(!t.reading && dirs.is_empty());
+        assert_eq!(names(&t), [(0, "Show"), (0, "b.mkv")]);
+        assert!(Rc::ptr_eq(&t, &b.tree(one()).0), "kept between frames");
+
+        b.toggle(Path::new("/m/Show"));
+        let (_, dirs) = b.tree(one());
+        assert_eq!(dirs, [(PathBuf::from("/m/Show"), 0)]);
+        read(&mut b, dirs, &disk);
+        let t = b.tree(one()).0;
+        assert_eq!(names(&t), [(0, "Show"), (1, "a.mkv"), (0, "b.mkv")]);
+    }
+
+    #[test]
+    fn a_listing_from_before_a_change_is_dropped() {
+        let mut b = LibraryBrowser::default();
+        let one = || key(&[("/m", true)], true);
+        let (_, dirs) = b.tree(one());
+        read(&mut b, dirs, &[entry("/m/old.mkv", false)]);
+
+        // A rename: the old rows stay until the folder is read again.
+        b.invalidate();
+        let (t, first) = b.tree(one());
+        assert_eq!(names(&t), [(0, "old.mkv")]);
+        assert_eq!(first, [(PathBuf::from("/m"), 1)]);
+        // Another change while that read runs: one read at a time, and its answer is old.
+        b.invalidate();
+        assert_eq!(b.tree(one()).1, []);
+        read(&mut b, first, &[entry("/m/stale.mkv", false)]);
+        let (t, again) = b.tree(one());
+        assert_eq!(names(&t), [(0, "old.mkv")]);
+        assert_eq!(again, [(PathBuf::from("/m"), 2)]);
+        read(&mut b, again, &[entry("/m/new.mkv", false)]);
+        assert_eq!(names(&b.tree(one()).0), [(0, "new.mkv")]);
+    }
+
+    #[test]
+    fn library_folders_are_the_top_level_of_all_folders() {
+        let mut b = LibraryBrowser::default();
+        b.toggle(Path::new("/m"));
+        b.toggle(Path::new("/usb"));
+        let all = |usb| key(&[("/m", true), ("/usb", usb)], false);
+        let (_, dirs) = b.tree(all(false));
+        // A folder that is not connected stays closed and is never read.
+        assert_eq!(dirs, [(PathBuf::from("/m"), 0)]);
+        read(&mut b, dirs, &[entry("/m/a.mkv", false)]);
+        let t = b.tree(all(false)).0;
+        assert_eq!(names(&t), [(0, "/m"), (1, "a.mkv"), (0, "/usb")]);
+        assert!(t.rows[0].root && !t.rows[0].offline);
+        assert!(t.rows[2].offline && !t.rows[2].expanded);
+        // Connected again: it opens and is read.
+        let dirs = b.tree(all(true)).1;
+        assert_eq!(dirs, [(PathBuf::from("/usb"), 0)]);
+    }
 
     #[test]
     fn sizes_read_like_a_file_manager() {

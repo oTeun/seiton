@@ -100,7 +100,7 @@ fn hidden_action(name: &str) -> bool {
 fn action_glyph(name: &str) -> Icon {
     match name.strip_prefix(keymap::NAMESPACE).unwrap_or(name) {
         "Synchronize" | "Refresh" => Icon::Sync,
-        "PlayNext" => Icon::Play,
+        "PlayNext" | "PlayRandom" | "PlayLastWatched" => Icon::Play,
         "OpenSettings" => Icon::Settings,
         "OpenSearch" => Icon::Search,
         "GoBack" => Icon::ArrowLeft,

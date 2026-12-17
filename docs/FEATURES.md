@@ -20,8 +20,8 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-04 [CORE] [done] Native OS notifications (replace v1 balloons/Qt tray balloon): confirm-update, unrecognized media, update failed, new torrents; click focuses window/page.
 - SHELL-05 [CORE] [done] File logging to daily log in data dir; warn threshold, debug with `--debug`.
 - SHELL-06 [LATER] [done] CLI flags `--debug`, `--verbose` (v1 also `allowmultipleinstances`) — diagnostics only, not MVP.
-- SHELL-07 [CORE] [done] Tray icon: Open / Settings / Exit menu, click restores window, green/red recognized badge (Qt), tooltip "Watching: title #ep" (v1) -> repl: tray-icon crate (Windows first; Linux SNI varies, later). Promoted by decision. Audit: Linux tray is a no-op (SNI later); app icon: #18, PR #90.
-- SHELL-08 [CORE] [done] Close-to-tray, minimize-to-tray, start minimized — depends on SHELL-07; promoted by decision.
+- SHELL-07 [CORE] [done] Tray icon: Open / Settings / Exit menu, click restores window, green/red recognized badge (Qt), tooltip "Watching: title #ep" (v1) -> repl: `tray-icon` (Windows/macOS) and `zbus` StatusNotifierItem + DBusMenu (Linux, host-checked so stock GNOME stays safe). Promoted by decision. App icon: #18, PR #90.
+- SHELL-08 [CORE] [done] Close-to-tray, minimize-to-tray, start minimized — depends on SHELL-07; promoted by decision. On Linux X11 uses native unmap/remap (`x11rb`); on Wayland closes and reopens the window (compositor-triggered minimize cannot be detected over `xdg-shell`).
 - SHELL-09 [LATER] [done] Autostart at login (v1 registry) -> repl: XDG autostart / LaunchAgent / Run key — polish.
 - SHELL-10 [LATER] [done] Window title shows playing anime "#ep (out of range)" (v1) — polish.
 - SHELL-11 [LATER] [done] About dialog: version, links, author, contributors, third-party licenses (Seiton-specific credits + required OFL/CC BY/Apache notices).
@@ -37,7 +37,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-21 [SKIP] Windows taskbar progress/list, `WM_TASKBARCREATED`, TaskDialog/Rebar/SysLink/RichEdit controls — Win32 widget toolkit.
 - SHELL-22 [SKIP] Taiga-specific Donate and Support links (taiga.moe) — replace with Seiton links in About.
 - SHELL-23 [SKIP] v1 housekeeping timers (60 s list redraw, 10 min image-cache free, 10 s stats) — reactive GPUI state replaces.
-- SHELL-24 [CORE] [done] Platform layering: MVP target Windows; Windows-only APIs (pipes, tray, registry) only inside platform modules behind traits so Linux/macOS follow; Linux opaque window accepted, macOS later. Audit: Linux/macOS packages: #20, PR #93.
+- SHELL-24 [CORE] [done] Platform layering: MVP target Windows; Windows-only APIs (pipes, tray, registry) only inside platform modules behind traits so Linux/macOS follow; Linux opaque window accepted, macOS later (until then an experimental, unsigned `.dmg`, opt-in per release, #263). Audit: Linux/macOS packages: #20, PR #93.
 
 ## UI: Zeron design system and visual shell
 
@@ -52,7 +52,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - UI-09 [CORE] [done] Loaders: spinner, poster-loading spinner, skeleton rows/bars.
 - UI-10 [CORE] [done] Inline notice chips (error/warning) and status strip (ZER 24 px) hosting sync/playback messages.
 - UI-11 [CORE] [done] Client-side window controls: Linux self-drawn caption buttons, Windows 36 px caption buttons, macOS traffic lights. Audit: GNOME button layout: #21, PR #86.
-- UI-12 [CORE] [done] Confirmation dialogs (remove entries, clear history/queue, delete file, cancel update, start rewatch) in ZER dialog style; input dialogs (episode, notes). Following UX.md 4.2, edits that can be taken back get an Undo toast instead of a dialog: Start new rewatch (#213) and single removes; a cancelled Now Playing update can be resumed with Update. Dialogs stay for bulk removes, clearing history/queue, merging the queue and deleting files.
+- UI-12 [CORE] [done] Confirmation dialogs (remove entries, clear history/queue, delete file, cancel update) in ZER dialog style; input dialogs (episode, notes). Following UX.md 4.2, edits that can be taken back get an Undo toast instead of a dialog: single removes; a cancelled Now Playing update can be resumed with Update. Dialogs stay for bulk removes, clearing history/queue, merging the queue and deleting files.
 - UI-13 [CORE] [done] Poster image element: 2:3 cover crop, rounded mask, spinner while loading, progress overlay (Qt cards).
 - UI-14 [CORE] [done] Formatting rules: list status names, airing status, type, "Winter 2024", durations "Nm", relative times, episode ranges, HTML synopsis stripping.
 - UI-15 [CORE] [done] Third-party notices: Geist OFL, Solar CC BY attribution, Apache (gpui), MIT (Symbols) — licence compliance.
@@ -77,7 +77,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NAV-04 [CORE] [done] Titlebar/toolbar actions: main menu button (toggle detection/sync, Help, Exit), Synchronize (Ctrl+S, disables window while syncing), Settings; ZER titlebar cluster hosts them.
 - NAV-05 [CORE] [done] Search: the titlebar's "Search or jump" box opens the command palette, which also searches AniList or this computer; the List, Seasons, Schedule and Search pages filter in their own toolbar field with per-page remembered text, a clear button, Ctrl+F / F3 focus, Esc clears and Enter searching AniList (Decisions 19).
 - NAV-06 [CORE] [done] Status bar messages by priority (Sync, Export, Playback, Selection) + spinner: "Logged in as", "Synchronizing... (45%)", "Authenticating...", "Updating list entry...", queued-for-update, "Anime removed from database", export result, "Could not find episode #N", selection summary "N selected · N episodes · avg" (in the Anime List's batch bar, #95).
-- NAV-07 [CORE] [done] Core global shortcuts: Ctrl+S sync, Ctrl+N play next, Ctrl+R play random, F5 refresh per page (list=scan episodes, history, search, seasons, torrents, info), F1 help/support.
+- NAV-07 [CORE] [done] Core global shortcuts: Ctrl+S sync, Ctrl+N play next, Ctrl+R play random, Ctrl+Shift+R play next of last watched, F5 refresh per page (list=scan episodes, history, search, seasons, torrents, info), F1 help/support.
 - NAV-08 [LATER] [done] Alt+1..9 opens library folder N; Ctrl+Tab / Ctrl+Shift+Tab cycles status tabs — power-user shortcuts.
 - NAV-09 [LATER] [open] Toolbar "Library folders" and "External links" dropdowns (whole-button menus) — duplicate of menus/settings. Audit: no toolbar dropdowns; folders open with Alt+1..9 and on the Library page, external links sit in the context menu.
 - NAV-10 [CORE] [done] Home page as dashboard (Qt stub "TODO"), see NP-11; promoted by decision.
@@ -121,8 +121,8 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## MEDIA: anime context menu and anime page
 
-- MEDIA-01 [CORE] [done] Context menu core: Details (Enter), Search, Refresh, Open on AniList (adult flag honoured), Open folder, Play submenu, Copy. Search opens the Search page with the title and searches AniList; Refresh refetches the anime from AniList (a toast reports the result away from the anime page), like F5 on the anime page (#215).
-- MEDIA-02 [CORE] [done] Add to list submenu (Watching, Planning; change the status after adding) for not-in-list anime; list-status change for entries.
+- MEDIA-01 [CORE] [done] Context menu core: Details (Enter), Play, Open on AniList (adult flag honoured), Search on, Open folder, Copy. Each item shows only when it applies (#303): Details not on the anime's own page; Play only when the next episode is in the library; Watched next episode only on the list, before the last episode and once airing; Undo last episode only with progress; Open folder only when a folder is known; Find torrents not when every episode is downloaded or the anime has not aired. Separators sit only between non-empty sections. Refreshing the anime is F5 on its page (#215).
+- MEDIA-02 [CORE] [done] Add to list submenu (Watching, Planning; change the status after adding) for not-in-list anime (with several selected and none on the list, Add to list offers every status, #303); list-status change for entries.
 - MEDIA-03 [CORE] [done] Edit... (single) opens the anime page; Remove (Del, menu, batch menu) for one entry or the whole selection: up to ten at once with Undo, more after a confirmation listing the titles (#95).
 - MEDIA-04 [CORE] [done] Set as now playing... (manual match of unidentified playing media; adds detected title as user synonym) — see MATCH-11.
 - MEDIA-05 [LATER] [done] External search links: AniDB, Anime News Network, Reddit episode discussion, Wikipedia, YouTube (trailer id else search) — convenience.
@@ -175,9 +175,9 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - LIBR-01 [CORE] [done] Multiple library folders: add (picker) / remove / dedupe, case-insensitive prefix check, tolerate missing (unmounted) folders. #202: one folder shows as a slim line with its menu; "All folders" appears from two folders; Add folder lives in the header only.
 - LIBR-02 [CORE] [done] Recursive video discovery (`walkdir`): extension list, skip `._*`, follow symlinks with visited set, skip hidden, min file size (default 10 MiB).
 - LIBR-03 [CORE] [done] On-demand `findEpisode` / `findFolder` via matcher (Qt scanner); per-anime folder assigned when identified/played, cleared when missing.
-- LIBR-04 [CORE] [done] Play next episode (watched+1, wraps to 1 when complete) by launching mpv with `--input-ipc-server` (DET-17); "Could not find episode" message; open folder (`explorer`/`xdg-open`/`open`).
+- LIBR-04 [CORE] [done] Play next episode (watched+1, wraps to 1 when complete; the context menu's "Play", shown only when that episode is downloaded, #303) by launching mpv with `--input-ipc-server` (DET-17); "Could not find episode" message; open folder (`explorer`/`xdg-open`/`open`).
 - LIBR-05 [LATER] [done] Persistent available-episodes index (per-anime bitmap, next-episode path cache), scan menu, startup scan, periodic 30 min rescan.
-- LIBR-06 [LATER] [done] Play last episode, random episode (no spoilers: <= watched+1 unless completed), episode picker submenu, random anime (list, next available, not completed/dropped), next of last watched, Start new rewatch.
+- LIBR-06 [LATER] [done] Random anime (list, next available, not completed/dropped; Ctrl+R) and next of last watched (Ctrl+Shift+R), both in the command palette, Settings > Shortcuts and the macOS Anime menu. The context menu's Play submenu (last episode, random episode, episode picker, Start new rewatch) was removed in #303: episodes are picked on the anime page's Episodes grid.
 - LIBR-07 [LATER] [done] Folder watching for library changes (v1 `ReadDirectoryChangesW`) -> repl: `notify` crate with debounce; assign/clear folders, update index.
 - LIBR-08 [LATER] [done] Library page (Qt): location combo, file tree with Anime/Episode columns, rename (F2), delete to trash, refuse executables, Details — Library folders + list cover MVP.
 - LIBR-09 [CORE] [done] Launch mpv from configured path with extra args instead of OS default (`recognition/mediaplayers/launchpath` in Taiga) — see SET-MPV-01.
@@ -236,8 +236,8 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - MATCH-08 [CORE] [done] Helper library: ExtractSeasonNumber/PartNumber/Year, ValueContains{Season,Special,NC,Batch,IgnoredKeywords}, ExtractNCType, resolution normalize, EfficientDice, `strsim`.
 - MATCH-09 [CORE] [done] File format type detection (NC, OVA, Special, Movie, Extras/Specials folder) feeding format score.
 - MATCH-10 [CORE] [done] Hydrator: episode/AniDB-episode assignment for main, NC (OP/ED), special (S-numbering), movie, unnumbered, episode 0 (progress = Episode+1), batch ranges (a "01-02" file is a main file for its last episode; the whole range is marked watched).
-- MATCH-11 [CORE] [done] Manual match/unmatch on unrecognized files and playing media; user synonyms saved (highest priority, non-main titles), display-title override, service synonyms.
-- MATCH-12 [CORE] [done] Now-playing matching: run habari + matcher against collection on the detected file/title (no prior scan needed); falls back to scanned local-file lookup by path.
+- MATCH-11 [CORE] [done] Manual match/unmatch on unrecognized files and playing media; user synonyms saved (highest priority, non-main titles), display-title override, service synonyms. "Match..." in Library > Files (inspector and right-click menu) and Library > Not recognized says which anime and episode a file is (#241): the matcher's best guesses, a search over the list and the anime saved on this computer (works offline), and an episode field. The match is locked, so scans, restarts and renames keep it (a rename outside Seiton is followed by the file's size and modified time); Unmatch hands the file back to the matcher.
+- MATCH-12 [CORE] [done] Now-playing matching: run habari + matcher against collection on the detected file/title (no prior scan needed); a library file matched by hand or locked (MATCH-11/16) is taken as stored, without the matcher (#241).
 - MATCH-13 [CORE] [done] Episode validation vs episode count: unknown count passes; batch/no-episode rules; number 0 handling; AniList airing count used for currently-airing shows.
 - MATCH-14 [CORE] [done] Absolute -> relative episode numbering via media tree (prequel/sequel walk) and mapping data from the MappingProvider (MATCH-23; offset = first absolute number - 1, part-relative normalization), cached offline (DATA-11). An unknown absolute number (0) gives no range and falls back to air-date order (#245). Without mapping: prequel-chain sums, else special `S{diff}`.
 - MATCH-15 [SKIP] Taiga anime-relations.txt redirection — outdated; MappingProvider replaces.

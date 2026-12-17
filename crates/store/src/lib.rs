@@ -21,7 +21,7 @@ pub use cache::{CacheKind, CacheSize, CacheTtls, is_stale};
 pub use caches::{
     AiringRow, CachedMapping, CachedSearch, FileAction, ImageMeta, LocalDirRow, LocalFileRow,
 };
-pub use db::{Store, backup_path};
+pub use db::{Store, backup_path, backup_path_for};
 pub use error::{Result, StoreError};
 pub use history::{HistoryKind, HistoryRow};
 pub use list::{EditOutcome, ServerMergeStats};

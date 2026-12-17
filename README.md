@@ -91,7 +91,7 @@ source: no ads, no tracking.
 |---|---|
 | **Windows 10/11** (x64) | [Installer (`setup.exe`) or portable `.zip`](https://github.com/oTeun/seiton/releases/latest) |
 | **Linux** | [Build from source](#build-from-source) |
-| **macOS** | Planned |
+| **macOS** | Not supported yet. Some releases may include an experimental, unsigned `.dmg` (Apple silicon) |
 
 For automatic progress updates, install [mpv](https://mpv.io/installation/) and set its path in
 Settings > Playback if it is not on your `PATH`. To sync, sign in with AniList in
@@ -164,7 +164,7 @@ is tested headlessly.
 |---|---|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Crates, runtime model, offline behaviour |
 | [`docs/FEATURES.md`](docs/FEATURES.md) | Feature index with IDs and status |
-| [`docs/PLAN.md`](docs/PLAN.md) | Milestones |
+| [`docs/PLAN.md`](docs/PLAN.md) | The original build plan (historical) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Workflow, checks, releases |
 
 ## Contributing

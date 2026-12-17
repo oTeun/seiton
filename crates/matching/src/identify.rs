@@ -61,19 +61,11 @@ pub fn identify<S: AsRef<str>>(
     let path = path.map(str::trim).filter(|p| !p.is_empty() && !is_url(p));
     let mut lf = match (path, media_title.map(str::trim).filter(|t| !t.is_empty())) {
         (Some(p), _) => {
-            let sp = separate_file_path(p, library_roots);
-            if !is_video_file(&sp.filename) {
+            let lf = playing_file(p, library_roots);
+            if !is_video_file(&lf.name) {
                 return Err(NotIdentified::NotVideo);
             }
-            if sp.root.is_some() {
-                LocalFile::from_parts(p, &sp.filename, &sp.dirnames)
-            } else {
-                LocalFile::from_parts(
-                    p,
-                    &sp.filename,
-                    &sp.dirnames[sp.dirnames.len().saturating_sub(1)..],
-                )
-            }
+            lf
         }
         (None, Some(t)) => LocalFile::from_parts(t, t, &[] as &[&str]),
         (None, None) => return Err(NotIdentified::Empty),
@@ -97,6 +89,53 @@ pub fn identify<S: AsRef<str>>(
         score: outcome.score,
         file: lf,
     })
+}
+
+/// The playing file parsed: the folders below a library root are extra titles, elsewhere only
+/// the parent folder is.
+fn playing_file<S: AsRef<str>>(path: &str, library_roots: &[S]) -> LocalFile {
+    let sp = separate_file_path(path, library_roots);
+    let dirs = match sp.root {
+        Some(_) => &sp.dirnames[..],
+        None => &sp.dirnames[sp.dirnames.len().saturating_sub(1)..],
+    };
+    LocalFile::from_parts(path, &sp.filename, dirs)
+}
+
+/// A playing file the user matched by hand or locked in the library (MATCH-11/16, #241): main
+/// episode `episode` of `media_id`, whatever the matcher would say. The name is still parsed
+/// for what is shown. A batch file ("01-02") stored as its last episode holds the whole range,
+/// as when it is recognized (MATCH-10).
+pub fn identify_pinned<S: AsRef<str>>(
+    path: &str,
+    library_roots: &[S],
+    media_id: AnimeId,
+    episode: u32,
+) -> Identified {
+    let mut file = playing_file(path, library_roots);
+    let episode = episode as i32;
+    file.media_id = Some(media_id);
+    file.metadata.episode = episode;
+    file.metadata.kind = Some(FileKind::Main);
+    let batch = file
+        .parsed
+        .episode_range
+        .last()
+        .and_then(|n| crate::text::string_to_int(n))
+        .is_some_and(|last| i64::from(last) == i64::from(episode));
+    Identified {
+        media_id,
+        episode,
+        kind: FileKind::Main,
+        hydration: if batch {
+            Hydration::Main
+        } else {
+            Hydration::Skipped
+        },
+        // The user's word beats any score.
+        score: f64::INFINITY,
+        file,
+    }
 }
 
 fn is_url(s: &str) -> bool {
@@ -171,6 +210,35 @@ mod tests {
             identify(None, None, &["E:/Anime"], &c, &NoEpisodeData),
             Err(NotIdentified::Empty)
         );
+    }
+
+    /// #241: a file matched by hand is what the user said, even when the matcher would place it
+    /// nowhere; a batch file keeps its range only when the stored episode is its last.
+    #[test]
+    fn pinned_match_skips_the_matcher() {
+        let path = "E:/Anime/Other/[Group] Completely Different Show - 01.mkv";
+        assert!(matches!(
+            identify(
+                Some(path),
+                None,
+                &["E:/Anime"],
+                &container(),
+                &NoEpisodeData
+            ),
+            Err(NotIdentified::NoMatch(_))
+        ));
+        let r = identify_pinned(path, &["E:/Anime"], AnimeId(154587), 5);
+        assert_eq!(
+            (r.media_id, r.episode, r.kind, r.hydration),
+            (AnimeId(154587), 5, FileKind::Main, Hydration::Skipped)
+        );
+        assert_eq!(r.file.name, "[Group] Completely Different Show - 01.mkv");
+
+        let batch = "E:/Anime/[Group] Completely Different Show - 01-02.mkv";
+        let hydration =
+            |episode| identify_pinned(batch, &["E:/Anime"], AnimeId(1), episode).hydration;
+        assert_eq!(hydration(2), Hydration::Main);
+        assert_eq!(hydration(7), Hydration::Skipped);
     }
 
     #[test]

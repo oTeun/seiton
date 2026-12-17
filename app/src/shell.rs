@@ -139,7 +139,13 @@ impl Shell {
         // Track focus for notifications (NP-07) and minimize-to-tray (SHELL-08).
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
-            this.state.update(cx, |s, _| s.window_active = active);
+            this.state.update(cx, |s, cx| {
+                s.window_active = active;
+                // A drive may have been plugged in or out meanwhile.
+                if active {
+                    s.recheck_shown_folders(cx);
+                }
+            });
             crate::desktop::after_activation_change(&this.state, window, cx);
             crate::appearance::window_activation_changed(active, cx);
         })
@@ -702,6 +708,11 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &PlayRandom, _, cx| {
                 this.state.update(cx, |s, cx| s.play_random_anime(cx));
+            }))
+            // LIBR-06: moved here from the context menu's Play submenu (#303).
+            .on_action(cx.listener(|this, _: &PlayLastWatched, _, cx| {
+                this.state
+                    .update(cx, |s, cx| s.play_next_of_last_watched(cx));
             }))
             .on_action(cx.listener(|this, _: &RenameFile, window, cx| {
                 this.rename_selected_file(window, cx);

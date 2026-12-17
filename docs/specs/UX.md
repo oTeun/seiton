@@ -128,7 +128,7 @@ collapsibles jump.
 
 1. **Tokens**, enforced by a CI grep test in `seiton-ui` that fails on new raw values in
    `app/src` (existing ones on an allow-list that only shrinks):
-   - Spacing: `SPACE_2XS 2`, `XS 4`, `SM 8`, `MD 12`, `LG 16`, `XL 24`, `2XL 32`, `3XL 48`.
+   - Spacing: `SPACE_2XS 2`, `XS 4`, `XS_SM 6`, `SM 8`, `SM_MD 10`, `MD 12`, `LG 16`, `XL 24`, `2XL 32`, `3XL 48`.
      Off-grid values go to the nearest step.
    - Radius: `RADIUS_SM 4` (badges, chips), `MD 6` (controls), `LG 8` (art), `CARD 12`,
      `DIALOG 16`, `FULL`.

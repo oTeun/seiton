@@ -47,7 +47,11 @@ pub mod layout {
     /// Spacing scale (UX.md 4.1): padding, margins and gaps come from these steps.
     pub const SPACE_2XS: f32 = 2.0;
     pub const SPACE_XS: f32 = 4.0;
+    /// Between XS and SM.
+    pub const SPACE_XS_SM: f32 = 6.0;
     pub const SPACE_SM: f32 = 8.0;
+    /// Between SM and MD.
+    pub const SPACE_SM_MD: f32 = 10.0;
     pub const SPACE_MD: f32 = 12.0;
     pub const SPACE_LG: f32 = 16.0;
     pub const SPACE_XL: f32 = 24.0;

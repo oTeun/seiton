@@ -349,7 +349,7 @@ impl Shell {
             let s = self.state.read(cx);
             (
                 s.settings.library.folders.clone(),
-                s.library.clone(),
+                s.library().cloned(),
                 s.data_version,
             )
         };

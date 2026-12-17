@@ -1,5 +1,5 @@
-//! The Now Playing candidate picker for unrecognized media (NP-12) with its confidence meter. The context menu's single Play entry is in
-//! `pages/mod.rs` (#303).
+//! The Now Playing candidate picker for unrecognized media (NP-12) with its confidence meter.
+//! The context menu's single Play entry is in `pages/mod.rs` (#303).
 
 use gpui::{
     Context, Div, InteractiveElement as _, ParentElement as _, SharedString,

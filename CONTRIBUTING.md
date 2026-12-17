@@ -45,12 +45,16 @@ runs entirely on GitHub-hosted runners, from a clean checkout; each build job re
 previous release's compiled dependencies from the Actions cache (GitHub drops a cache unused for
 7 days, so a release after a longer gap builds everything again). On `windows-2025` one job runs
 fmt, clippy and the tests while another builds the installer and the portable zip. It also builds
-the Linux packages (`ubuntu-22.04`: AppImage, `.deb` and tarball, x86_64) and the macOS `.dmg`
-(`macos-14`, Apple silicon); untick **linux** or **macos** when starting the run to skip them. The
-checks run alongside the builds, not before them. Once the checks passed and every enabled build
-succeeded it publishes release `v<version>` with all packages,
-marked latest (Seiton's update check reads it). The version is stamped into the binary at
-build time; the workspace `Cargo.toml` version is not used for releases.
+the Linux packages (`ubuntu-22.04`: AppImage, `.deb` and tarball, x86_64); untick **linux** when
+starting the run to skip them. The checks run alongside the builds, not before them. Once the
+checks passed and every enabled build succeeded it publishes release `v<version>` with all
+packages, marked latest (Seiton's update check reads it). The version is stamped into the binary
+at build time; the workspace `Cargo.toml` version is not used for releases.
+
+The macOS `.dmg` (`macos-14`, Apple silicon) is experimental, unsigned (unless the signing secrets
+below exist) and off by default: macOS is not supported yet and no CI compiles it. Tick **macos**
+(`-f macos=true`) to include it. GitHub bills macOS minutes at 10x on a private repository, and
+once ticked, a macOS job that fails or gets no runner blocks the whole release.
 
 Packaging scripts, runnable locally on the matching OS after `cargo build --release -p seiton`:
 

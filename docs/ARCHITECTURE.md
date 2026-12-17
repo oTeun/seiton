@@ -20,7 +20,9 @@ Companion docs: `docs/FEATURES.md` (feature index, IDs referenced below), `docs/
    headlessly. IO lives in service crates; gpui only in `seiton-ui` and the app binary.
 4. **Windows first, portable always.** OS-specific code (named pipes, tray, notifications,
    autostart, keyring, single instance) lives only in `seiton-platform` behind traits, with
-   Windows and Linux implementations from day one (CI checks both). macOS comes later.
+   Windows and Linux implementations from day one (CI checks both). macOS comes later: until
+   then its build is experimental and unsigned, and the release workflow only makes it on
+   request.
 5. **One way to do things.** No plugin runtimes, no multi-service abstraction, no theme library.
 
 ## Workspace

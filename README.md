@@ -164,7 +164,7 @@ is tested headlessly.
 |---|---|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Crates, runtime model, offline behaviour |
 | [`docs/FEATURES.md`](docs/FEATURES.md) | Feature index with IDs and status |
-| [`docs/PLAN.md`](docs/PLAN.md) | Milestones |
+| [`docs/PLAN.md`](docs/PLAN.md) | The original build plan (historical) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Workflow, checks, releases |
 
 ## Contributing

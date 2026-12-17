@@ -31,7 +31,7 @@ use seiton_core::preview::episodes_label;
 use seiton_core::query::{
     AnimeQuery, Capabilities, GroupBy, ListScope, QueryField, QueryItem, Sort, SortKey, group_items,
 };
-use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, MediaFormat};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, MediaFormat, ScoreFormat, TitleLanguage};
 use seiton_store::settings::{ColumnState, Session, ViewMode};
 use seiton_ui::anime::{CARD_W, DETAILS_W, anime_details, card_height};
 use seiton_ui::button::btn_ghost;
@@ -181,8 +181,8 @@ struct Shape {
     query: AnimeQuery,
 }
 
-/// What [`ShownItems`] were built from. The list, library and results are not in it: a
-/// change to them drops every cache instead ([`Views::invalidate`]).
+/// What [`ShownItems`] were built from. Search's results and the season's anime are not in
+/// it: loading them drops every cache instead ([`Views::invalidate`]).
 #[derive(Clone, PartialEq)]
 struct ItemsKey {
     query: AnimeQuery,
@@ -191,6 +191,32 @@ struct ItemsKey {
     group_by: Option<GroupBy>,
     /// Airing-status groups depend on the date.
     today: FuzzyDate,
+    state: StateInputs,
+}
+
+/// What the items read from `AppState` (#246). Any other change to it (a toast, navigation,
+/// the playback position) keeps the items.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StateInputs {
+    /// The list rows, per-anime settings and library index ([`AppState::list_version`]).
+    list_version: u64,
+    /// Titles of anime not on the list (list rows carry theirs).
+    title_language: TitleLanguage,
+    /// The minimum score filter and the score sort.
+    score_format: ScoreFormat,
+    /// LIST-12: the list puts anime with the next episode on disk first.
+    float_available: bool,
+}
+
+impl StateInputs {
+    fn of(state: &AppState) -> Self {
+        Self {
+            list_version: state.list_version(),
+            title_language: state.title_language(),
+            score_format: state.score_format(),
+            float_available: state.settings.library.float_available,
+        }
+    }
 }
 
 /// A collection's items after its query and group-by, as last built (#117).
@@ -239,7 +265,8 @@ impl Views {
         &mut self.0[c.index()]
     }
 
-    /// The list, library, settings or results changed: build every collection's items again.
+    /// Search's results or the season's anime changed: build every collection's items again.
+    /// Changes in `AppState` need no call: [`ItemsKey`] carries what the items read there.
     pub fn invalidate(&mut self) {
         for v in &mut self.0 {
             v.items = None;
@@ -844,6 +871,7 @@ impl CollectionPage {
             page,
             group_by,
             today: seiton_core::jst_today(AppState::now()),
+            state: StateInputs::of(self.state.read(cx)),
         };
         if let Some(cached) = &self.views.get(c).items
             && cached.key == key
@@ -1609,16 +1637,22 @@ impl CollectionPage {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Vec<ColumnLayout>) -> bool,
     ) {
-        self.state.update(cx, |s, cx| {
+        let changed = self.state.update(cx, |s, _| {
             let mut layout = column_layout(s, c);
-            if f(&mut layout) {
+            let changed = f(&mut layout);
+            if changed {
                 *saved_columns_mut(s, c) = columns::to_state(&layout);
                 if save {
                     s.save_session();
                 }
-                cx.notify();
             }
+            changed
         });
+        // Only this page draws the columns: a resize changes them on every pointer move, so
+        // the other `AppState` observers are left alone (#246).
+        if changed {
+            cx.notify();
+        }
     }
 }
 
@@ -1808,6 +1842,52 @@ mod tests {
         );
     }
     use seiton_core::SeasonName;
+
+    /// #246: the items are kept across `AppState` notifies (toasts, navigation, playback)
+    /// and built again for each change that reaches what they read.
+    #[test]
+    fn items_are_built_again_for_every_state_input() {
+        let base = StateInputs {
+            list_version: 7,
+            title_language: TitleLanguage::Romaji,
+            score_format: ScoreFormat::Point100,
+            float_available: false,
+        };
+        let key = |state| ItemsKey {
+            query: AnimeQuery::default(),
+            page: Page::AnimeList(ListTab::All),
+            group_by: None,
+            today: FuzzyDate::default(),
+            state,
+        };
+        assert!(key(base) == key(base), "nothing the items read changed");
+        let changes = [
+            // A list edit, Undo, a sync pull, refreshed metadata, an account switch, a
+            // library scan or file action: `list_changed` bumps the version.
+            StateInputs {
+                list_version: 8,
+                ..base
+            },
+            // Settings > General > Title language.
+            StateInputs {
+                title_language: TitleLanguage::English,
+                ..base
+            },
+            // Another account's score format, or logging out (100-point scores).
+            StateInputs {
+                score_format: ScoreFormat::Point5,
+                ..base
+            },
+            // Settings > List > Highlight available episodes > List them first.
+            StateInputs {
+                float_available: true,
+                ..base
+            },
+        ];
+        for state in changes {
+            assert!(key(state) != key(base), "{state:?}");
+        }
+    }
 
     fn layout(view: ViewMode, per_line: usize, top_scrolls: bool) -> Layout {
         Layout {

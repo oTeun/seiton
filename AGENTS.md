@@ -37,7 +37,9 @@ GitHub flow; see CONTRIBUTING.md for the full version.
   `seiton-platform`. No crate below `app` may depend on gpui.
 - Offline-first: SQLite is the source of truth. Every user edit goes through the store
   (`Store::apply_edit`) and the sync queue. A missing network is a normal state, not an error.
-- Schema changes are new migrations in `seiton-store`. Never edit an existing migration.
+- Schema changes are new migrations: in `seiton-store` (`crates/store/src/sql/`), or in
+  `seiton-torrent` (`crates/torrent/src/sql/`) for the torrent tables. Never edit an existing
+  migration.
 - Secrets: the AniList token lives in the OS keyring, never on disk or in logs. Never commit the
   AniList client secret (CI injects it as `SEITON_ANILIST_CLIENT_SECRET`).
 - UI: use the theme tokens from `seiton_ui::theme`. Text sizes via

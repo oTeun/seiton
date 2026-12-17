@@ -181,6 +181,9 @@ cargo test --workspace
 ```
 
 CI uses the same pinned toolchain, so fmt and clippy give the same results locally and in CI.
+Lint levels for the whole workspace are in `[workspace.lints]` in the root `Cargo.toml`; a new crate
+opts in with `[lints] workspace = true`. A plain `cargo clippy` fails on clippy lints, and CI's
+`-- -D warnings` also turns rustc warnings into errors.
 To move to a newer Rust, bump `channel` in `rust-toolchain.toml` in its own pull request and fix
 any new lints there.
 
@@ -198,6 +201,28 @@ Useful dev tools:
   `SEITON_LIVE_TRANSMISSION=host:port`, plus `..._USER` / `..._PASS`. A client without its
   variable is skipped. The test torrents are made up and have no peers; everything added is
   removed again.
+
+### Checking dependencies
+
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny) checks the dependencies in `Cargo.lock`
+for the released platforms against `deny.toml`. Run it after changing dependencies; install it
+from its release page or with `cargo install --locked cargo-deny`:
+
+```sh
+cargo deny --locked check --hide-inclusion-graph
+```
+
+- **advisories**: a known vulnerability, unsound or unmaintained crate (RustSec) fails. First try
+  `cargo update -p <crate>`. Only when no compatible fixed version exists, add the advisory id
+  with a reason to `ignore` in `deny.toml`. Yanked versions only warn.
+- **licenses**: a licence outside the allow-list fails. Add one only if it is compatible with
+  GPL-3.0-or-later.
+- **sources**: only crates.io and the listed git repositories (the `zeronsh` gpui forks and two
+  `zed-industries` crates those pull in), pinned to a `rev`.
+- **bans**: duplicate versions of a crate only warn.
+
+New advisories are published all the time, so this check can start failing without a change in
+this repository.
 
 ## Installer
 
@@ -227,9 +252,10 @@ uv pip install --python ~/.cache/seiton-icon-venv resvg-py pillow
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`, and can be
 started by hand (**Actions > CI > Run workflow**). It has two jobs on GitHub-hosted runners:
-`Linux (fmt, clippy, test)` on `ubuntu-latest` and `Windows (fmt, clippy, build, test)` on
+`Linux (fmt, clippy, test)` on `ubuntu-latest` and `Windows (fmt, clippy, test)` on
 `windows-2025`, the same image the Release workflow builds on. Both are required to merge into
-`main`.
+`main`. The Linux job also runs `cargo deny` (see "Checking dependencies"), with a pinned
+cargo-deny release checked against its sha256.
 
 ## PR reviews
 

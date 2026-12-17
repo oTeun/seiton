@@ -179,9 +179,10 @@ fn main() {
         keymap::init(&settings.shortcuts, cx);
         app_menu::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        // Closing the last window ends the process (close-to-tray keeps the window alive).
+        // Closing the last window ends the process unless it was hidden into the tray (Wayland
+        // close-to-tray closes the surface and reopens it from the tray).
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            if cx.windows().is_empty() && !desktop::is_hidden_in_tray(cx) {
                 cx.quit();
             }
         })
@@ -235,7 +236,7 @@ fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
     None
 }
 
-fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
+pub(crate) fn open_main_window(state: gpui::Entity<AppState>, cx: &mut App) {
     startup_mark("opening window");
     let window_bounds = geometry::initial_bounds(&state.read(cx).session.window, cx);
     let (min_w, min_h) = layout::WINDOW_MIN_SIZE;

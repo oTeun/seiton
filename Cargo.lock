@@ -5971,6 +5971,7 @@ name = "seiton-platform"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "futures-util",
  "keyring",
  "notify-rust",
  "raw-window-handle",
@@ -5982,6 +5983,7 @@ dependencies = [
  "tracing",
  "tray-icon",
  "windows-sys 0.59.0",
+ "x11rb",
  "zbus",
 ]
 

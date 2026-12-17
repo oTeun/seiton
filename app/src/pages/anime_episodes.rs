@@ -87,14 +87,24 @@ fn shake_offset(t: f32) -> f32 {
 }
 
 /// What clicking an episode card does, for its tooltip (#108, #146).
-fn card_hint(has_file: bool, upcoming: bool, resume_at: Option<f64>) -> String {
+fn card_hint(has_file: bool, upcoming: bool, resume_at: Option<f64>, has_menu: bool) -> String {
     let click = match (has_file, upcoming, resume_at) {
         (true, _, Some(at)) => format!("Click to resume at {}", clock(at)),
         (true, _, None) => "Click to play".into(),
         (false, true, _) => "Not aired yet".into(),
         (false, false, _) => "Click to find torrents".into(),
     };
-    format!("{click} · right click for more")
+    if has_menu {
+        format!("{click} · right click for more")
+    } else {
+        click
+    }
+}
+
+/// Whether the episode menu has anything to offer (#303), so right-click opens no empty one:
+/// play, the watched mark, Find torrents or Open folder.
+fn has_card_menu(has_file: bool, in_list: bool, aired: bool, has_folder: bool) -> bool {
+    has_file || in_list || aired || has_folder
 }
 
 /// The episode needs downloading: in the list, aired, not watched and no file (#144). Kept
@@ -213,6 +223,8 @@ struct Facts<'a> {
     progress: u32,
     /// Episodes in the library, sorted.
     available: Vec<u32>,
+    /// The anime has a folder to open (#303).
+    has_folder: bool,
     queued: Option<QueueItem>,
     mapping: Option<Arc<AnimeMapping>>,
     today: FuzzyDate,
@@ -357,6 +369,7 @@ impl AnimePage {
             in_list,
             progress,
             available,
+            has_folder: state.has_anime_folder(id),
             queued,
             mapping,
             today: AppState::today(),
@@ -492,7 +505,8 @@ impl AnimePage {
             Some(t) => format!("Episode {n}: {t}"),
             None => format!("Episode {n}"),
         };
-        let tip = format!("{tip}\n{}", card_hint(file, upcoming, resume_at));
+        let has_menu = has_card_menu(file, facts.in_list, !upcoming, facts.has_folder);
+        let tip = format!("{tip}\n{}", card_hint(file, upcoming, resume_at, has_menu));
         let card = div()
             .id(("anime-ep-card", n as usize))
             .min_w_0()
@@ -521,7 +535,7 @@ impl AnimePage {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.episode_menu = Some((n, ev.position));
+                    this.episode_menu = has_menu.then_some((n, ev.position));
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -623,7 +637,7 @@ impl AnimePage {
             progress: facts.progress,
             has_file: facts.has_file(n),
             aired: !matches!(facts.aired_at(n), Airing::Upcoming { .. }),
-            has_folder: self.state.read(cx).has_anime_folder(id),
+            has_folder: facts.has_folder,
             resume_at: self
                 .state
                 .read(cx)
@@ -1319,21 +1333,31 @@ mod tests {
     #[test]
     fn the_hint_says_what_a_click_does() {
         assert_eq!(
-            card_hint(true, false, None),
+            card_hint(true, false, None, true),
             "Click to play · right click for more"
         );
         assert_eq!(
-            card_hint(true, false, Some(755.0)),
+            card_hint(true, false, Some(755.0), true),
             "Click to resume at 12:35 · right click for more"
         );
         assert_eq!(
-            card_hint(false, false, None),
+            card_hint(false, false, None, true),
             "Click to find torrents · right click for more"
         );
         assert_eq!(
-            card_hint(false, true, None),
+            card_hint(false, true, None, true),
             "Not aired yet · right click for more"
         );
+        assert_eq!(card_hint(false, true, None, false), "Not aired yet");
+    }
+
+    #[test]
+    fn an_upcoming_episode_of_an_unlisted_anime_has_no_menu() {
+        assert!(!has_card_menu(false, false, false, false));
+        assert!(has_card_menu(true, false, false, false));
+        assert!(has_card_menu(false, true, false, false));
+        assert!(has_card_menu(false, false, true, false));
+        assert!(has_card_menu(false, false, false, true));
     }
 
     #[test]

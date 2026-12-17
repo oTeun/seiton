@@ -574,6 +574,26 @@ mod tests {
     }
 
     #[test]
+    fn has_folder_from_files_or_a_named_folder() {
+        let file = LocalFileRow {
+            path: "A/Show - 01.mkv".into(),
+            media_id: Some(AnimeId(1)),
+            episode: Some(1),
+            kind: "main".into(),
+            ..Default::default()
+        };
+        let named = LocalDirRow {
+            path: "A/Other".into(),
+            media_id: AnimeId(2),
+            root: "A".into(),
+        };
+        let idx = LibraryIndex::from_rows(vec![file], vec![named]);
+        assert!(idx.has_folder(AnimeId(1)), "from its files");
+        assert!(idx.has_folder(AnimeId(2)), "a named folder without files");
+        assert!(!idx.has_folder(AnimeId(3)));
+    }
+
+    #[test]
     fn largest_copy_of_an_episode_wins() {
         let row = |path: &str, episode: u32, size: u64| LocalFileRow {
             path: path.into(),

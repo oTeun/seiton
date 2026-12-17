@@ -446,38 +446,37 @@ impl Shell {
             ids.iter().any(|id| state.row(*id).is_some())
         };
         let (a, b, d, e) = (ids.clone(), ids.clone(), ids.clone(), ids);
-        // #303: Edit and Remove only when something selected is on the list.
-        let mut edit: Vec<AnyElement> = Vec::new();
-        if any_listed {
-            edit.push(
-                menu_row(theme, false)
-                    .id("batch-edit")
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                icon(Icon::Settings)
-                                    .size(px(14.0))
-                                    .text_color(theme.text_muted),
-                            )
-                            .child("Edit"),
-                    )
-                    .child(
-                        icon(Icon::ChevronRight)
-                            .size(px(14.0))
-                            .text_color(theme.text_muted),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.list.menu_sub = Some(MenuSub::BatchEdit);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
+        // #303: Edit and Remove only when something selected is on the list. Otherwise the
+        // status list adds the anime, as "Add to list" does for a single one.
+        let (key, glyph, label, sub) = if any_listed {
+            ("batch-edit", Icon::Settings, "Edit", MenuSub::BatchEdit)
+        } else {
+            ("batch-add", Icon::Plus, "Add to list", MenuSub::BatchStatus)
+        };
+        let edit = vec![
+            menu_row(theme, false)
+                .id(key)
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+                        .child(label),
+                )
+                .child(
+                    icon(Icon::ChevronRight)
+                        .size(px(14.0))
+                        .text_color(theme.text_muted),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pages.list.menu_sub = Some(sub);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
         let copy = vec![
             Self::row(theme, "batch-copy-titles".into(), "Copy titles")
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -533,7 +532,19 @@ impl Shell {
     }
 
     fn submenu(&self, theme: &Theme, sub: MenuSub, anime: AnimeId, cx: &mut Context<Self>) -> Div {
-        let parent = sub.parent();
+        let ids = if self.batch_menu(anime, cx) {
+            self.selected_ids(cx)
+        } else {
+            vec![anime]
+        };
+        let rows: Vec<_> = {
+            let state = self.state.read(cx);
+            ids.iter()
+                .filter_map(|&id| state.row(id).cloned())
+                .collect()
+        };
+        // Without a listed anime the root menu has no Edit to go back to (#303).
+        let parent = sub.parent().filter(|_| !rows.is_empty());
         let mut card = popover_card(theme).w(px(240.0)).child(
             menu_row(theme, false)
                 .id("menu-back")
@@ -549,16 +560,7 @@ impl Shell {
                 })),
         );
         card = card.child(menu_separator());
-        let ids = if self.batch_menu(anime, cx) {
-            self.selected_ids(cx)
-        } else {
-            vec![anime]
-        };
         let state = self.state.read(cx);
-        let rows: Vec<_> = ids
-            .iter()
-            .filter_map(|&id| state.row(id).cloned())
-            .collect();
         match sub {
             MenuSub::Search => {
                 card = card.child(menu_heading(theme, "Search on"));
@@ -774,7 +776,12 @@ impl Shell {
             }
             MenuSub::BatchStatus => {
                 let common = common_value(rows.iter().map(|r| r.entry.status.group()));
-                card = card.child(menu_heading(theme, "Status"));
+                let heading = if rows.is_empty() {
+                    "Add to list"
+                } else {
+                    "Status"
+                };
+                card = card.child(menu_heading(theme, heading));
                 for group in ListGroup::ALL {
                     let ids = ids.clone();
                     card = card.child(

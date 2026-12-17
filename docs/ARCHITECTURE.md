@@ -64,7 +64,7 @@ everything. No crate below `app` depends on gpui.
 | Config | serde_json files in the per-OS data dir (`directories`) | settings.json, session.json |
 | Secrets | `keyring` crate | AniList token never on disk in plain text |
 | Logging | `tracing` + `tracing-appender` daily file | SHELL-05 |
-| Tray | `tray-icon` + `muda` | Windows/macOS (no tray on Linux yet: needs a StatusNotifierItem and window hide) |
+| Tray | `tray-icon` + `muda` (Windows/macOS), `zbus` StatusNotifierItem + DBusMenu (Linux) | Pure Rust; Linux checks live watcher/host presence (`IsStatusNotifierHostRegistered`) and restores hidden windows if the host disappears. X11 hides via `x11rb` unmap/withdraw; Wayland closes and reopens the window |
 | Notifications | `notify-rust` (Linux/macOS), `winrt-notification`/`tauri-winrt-notification` (Windows) | SHELL-04 |
 | Strings | `strsim` for Levenshtein; own Sorensen-Dice as in Seanime | parity with Seanime |
 | Images | gpui image loading from our disk cache; `image` for downscaling thumbnails | DATA-04 |

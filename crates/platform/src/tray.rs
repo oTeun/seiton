@@ -1,17 +1,21 @@
 //! Tray icon with Open / Settings / Exit and a recognized/unrecognized badge (SHELL-07,
-//! NP-14). Windows and macOS use `tray-icon`; on Linux (SNI support varies, LATER) the tray
-//! is a no-op and the app keeps a normal window.
+//! NP-14). Windows and macOS use `tray-icon`; Linux implements `org.kde.StatusNotifierItem` +
+//! `com.canonical.dbusmenu` over `zbus` and reports host availability so a window is never
+//! hidden when no tray host is present.
 //!
 //! Create it on the main thread after the UI event loop runs; events arrive on the channel
 //! returned by [`Tray::new`].
 
-/// What the user did in the tray.
+/// What the user did in the tray, or a tray-host lifecycle change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
     /// Left click on the icon or "Open Seiton".
     Open,
     Settings,
     Exit,
+    /// The tray host disappeared (Linux StatusNotifierWatcher/host gone): any hidden window
+    /// must be shown again so the user is never stranded without a way back.
+    HostLost,
 }
 
 /// Badge on the icon (Qt Taiga: green when the playing media is recognized, red when not).
@@ -116,8 +120,13 @@ mod imp {
             ))
         }
 
+        /// Whether a tray host is currently available to show the icon and restore the window.
+        pub fn is_available(&self) -> bool {
+            true
+        }
+
         /// Tooltip text, e.g. "Watching: Frieren #14" (v1).
-        pub fn set_tooltip(&self, text: &str) {
+        pub fn set_tooltip(&mut self, text: &str) {
             let _ = self.icon.set_tooltip(Some(text));
         }
 
@@ -130,7 +139,11 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+#[path = "tray_linux.rs"]
+mod imp;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     use super::{TrayBadge, TrayEvent};
 
@@ -141,7 +154,10 @@ mod imp {
         pub fn new() -> Result<(Tray, async_channel::Receiver<TrayEvent>), String> {
             Err("tray icons are not supported on this platform yet".into())
         }
-        pub fn set_tooltip(&self, _text: &str) {}
+        pub fn is_available(&self) -> bool {
+            false
+        }
+        pub fn set_tooltip(&mut self, _text: &str) {}
         pub fn set_badge(&mut self, _badge: TrayBadge) {}
     }
 }

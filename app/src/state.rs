@@ -86,6 +86,18 @@ impl Undo {
     }
 }
 
+/// The title of `id` in the store, if it is there and has one.
+fn stored_title(
+    store: &seiton_store::Store,
+    id: AnimeId,
+    lang: TitleLanguage,
+    user: Option<&AnimeUserSettings>,
+) -> Option<String> {
+    let anime = store.get_anime(id).or_log("the anime")?;
+    let title = anime.preferred_title(lang, user);
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
 /// Drop the Undo of every toast that covers `id`: Undo writes back whole entries, so after a
 /// newer edit of `id` it would also throw that edit away (#162 review).
 fn drop_undo_of(toasts: &mut [Toast], id: AnimeId) {
@@ -759,16 +771,12 @@ impl AppState {
             }
             SyncEvent::UpdateFailed { anime_id, error } => {
                 self.failed.insert(anime_id);
-                let title = self
-                    .row(anime_id)
-                    .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());
+                let title = self.display_title(anime_id);
                 self.flash(format!("Update failed for {title}: {error}"), true);
                 crate::system::on_update_failed(self, anime_id, &error, cx);
             }
             SyncEvent::QueuedWhileUnauthenticated(id) => {
-                let title = self
-                    .row(id)
-                    .map_or_else(|| format!("#{id}"), |r| r.title.to_string());
+                let title = self.display_title(id);
                 self.flash(format!("{title} is queued for update."), false);
             }
             SyncEvent::Error(e) => self.flash(e, true),
@@ -908,15 +916,21 @@ impl AppState {
         cx.notify();
     }
 
-    /// The display title of `id` for messages.
+    /// The display title of `id` for messages. An anime just added or removed is in neither
+    /// the rows nor `off_list`, so its title comes from the store (#308). Not for render paths:
+    /// it may read the store (#125).
     pub(crate) fn display_title(&self, id: AnimeId) -> String {
-        self.row(id).map_or_else(
-            || {
-                self.anime(id)
-                    .map_or_else(|| format!("#{id}"), |a| self.title_of(a).to_string())
-            },
-            |r| r.title.to_string(),
-        )
+        if let Some(r) = self.row(id) {
+            return r.title.to_string();
+        }
+        self.anime(id)
+            .map(|a| self.title_of(a).to_string())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                let lang = self.title_language();
+                stored_title(&self.services.store, id, lang, self.user.get(&id))
+            })
+            .unwrap_or_else(|| format!("#{id}"))
     }
 
     /// The stored entry of `id` before an edit, for Undo (`None`: not on the list).
@@ -1191,9 +1205,9 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
 mod tests {
     use super::{
         ListSnapshot, OrLog, Toast, Undo, UndoKind, drop_undo_of, failure_text,
-        keep_last_queue_change,
+        keep_last_queue_change, stored_title,
     };
-    use seiton_core::AnimeId;
+    use seiton_core::{Anime, AnimeId, AnimeUserSettings, TitleLanguage};
     use seiton_store::Store;
     use seiton_sync::SyncEvent;
 
@@ -1246,6 +1260,31 @@ mod tests {
         drop_undo_of(&mut toasts, AnimeId(1));
         let undoable: Vec<bool> = toasts.iter().map(|t| t.undo.is_some()).collect();
         assert_eq!(undoable, [false, false, true]);
+    }
+
+    #[test]
+    fn stored_title_names_an_anime_that_is_not_on_the_list() {
+        let store = Store::open_in_memory().unwrap();
+        let id = AnimeId(177937);
+        let title = |user: Option<&AnimeUserSettings>| {
+            stored_title(&store, id, TitleLanguage::English, user)
+        };
+        assert_eq!(title(None), None);
+
+        // Known by id only: no title to show.
+        let mut anime = Anime::new(id);
+        store.upsert_anime(&anime, 1).unwrap();
+        assert_eq!(title(None), None);
+
+        anime.titles.romaji = "Romaji".into();
+        anime.titles.english = "English".into();
+        store.upsert_anime(&anime, 1).unwrap();
+        assert_eq!(title(None).as_deref(), Some("English"));
+        let user = AnimeUserSettings {
+            display_title: "Mine".into(),
+            ..Default::default()
+        };
+        assert_eq!(title(Some(&user)).as_deref(), Some("Mine"));
     }
 
     #[test]

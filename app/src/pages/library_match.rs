@@ -1,4 +1,4 @@
-//! "Match to anime..." (MATCH-11, #241): tell Seiton which anime and episode a library file
+//! "Match..." (MATCH-11, #241): tell Seiton which anime and episode a library file
 //! is. A dialog over the Library page with the matcher's best guesses for the file, a search
 //! over the list and the anime saved on this computer (no network needed), and an episode
 //! field. The match is locked (`AppState::match_file`), so scans keep it; Unmatch gives the
@@ -15,7 +15,7 @@ use gpui_base::input::{InputEvent, InputState};
 use seiton_core::{Anime, AnimeId};
 use seiton_matching::{LocalFile, Matcher};
 use seiton_ui::button::{btn_ghost, btn_primary_enabled};
-use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal_dismissable};
+use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable};
 use seiton_ui::input::{search_field, text_input};
 use seiton_ui::menu::{menu_list, menu_row};
 use seiton_ui::theme::{Theme, layout};
@@ -61,7 +61,7 @@ impl Choice {
             total: anime.total_episodes(),
             title,
             names,
-            caption: "Not on your list".into(),
+            caption: "Not on list".into(),
             on_list: false,
         }
     }
@@ -88,9 +88,7 @@ impl From<&Choice> for Chosen {
 /// The open dialog (lives in `LibraryBrowser`).
 pub(super) struct FileMatch {
     path: PathBuf,
-    /// The file name and what the parser read from it.
     name: SharedString,
-    read_as: SharedString,
     query: Entity<InputState>,
     episode: Entity<InputState>,
     pool: Vec<Choice>,
@@ -162,22 +160,19 @@ fn rank_choices(
 
 /// The episode typed into the dialog: a whole number, at most `total` when the anime's
 /// episode count is known.
-fn check_episode(text: &str, title: &str, total: Option<u32>) -> Result<u32, String> {
+fn check_episode(text: &str, total: Option<u32>) -> Result<u32, String> {
     let n: u32 = text
         .trim()
         .parse()
-        .map_err(|_| "Enter the episode number.".to_string())?;
+        .map_err(|_| "Enter an episode".to_string())?;
     match total {
-        Some(t) if n > t => Err(format!(
-            "{title} has {t} episode{}.",
-            if t == 1 { "" } else { "s" }
-        )),
+        Some(t) if n > t => Err(format!("Only {t} episode{}", if t == 1 { "" } else { "s" })),
         _ => Ok(n),
     }
 }
 
 impl Shell {
-    /// Open "Match to anime..." for the library file at `path` (#241).
+    /// Open "Match..." for the library file at `path` (#241).
     pub(crate) fn open_match_dialog(
         &mut self,
         path: PathBuf,
@@ -236,7 +231,7 @@ impl Shell {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
 
-        let query = super::text_field(window, cx, "Search your list and saved anime");
+        let query = super::text_field(window, cx, "Search");
         cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| {
             let Some(m) = this.pages.browser.matching.as_mut() else {
                 return;
@@ -270,7 +265,6 @@ impl Shell {
         self.pages.browser.matching = Some(FileMatch {
             path: path.clone(),
             name: name.into(),
-            read_as: parsed.summary().into(),
             query,
             episode: field,
             pool,
@@ -328,8 +322,8 @@ impl Shell {
         };
         let text = m.episode.read(cx).value();
         let checked = match &m.chosen {
-            Some(c) => check_episode(&text, &c.title, c.total).map(|n| (c.clone(), n)),
-            None => Err("Pick the anime first.".into()),
+            Some(c) => check_episode(&text, c.total).map(|n| (c.clone(), n)),
+            None => Err("Pick an anime".into()),
         };
         match checked {
             Ok((c, episode)) => {
@@ -343,7 +337,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The "Match to anime..." dialog, when open.
+    /// The "Match..." dialog, when open.
     pub(crate) fn render_match_dialog(
         &mut self,
         window: &mut Window,
@@ -375,46 +369,25 @@ impl Shell {
                     })),
             );
         }
-        if m.shown.is_empty() {
-            let note = if m.loading {
-                "Looking for likely anime..."
-            } else if m.query.read(cx).value().trim().is_empty() {
-                "No likely anime found. Type a title to search."
-            } else {
-                "No anime on your list or saved on this computer has that title. Anime you find \
-                 on the Search page are saved and show up here."
-            };
+        if m.shown.is_empty() && !m.loading {
             list = list.child(
                 div()
                     .p(px(layout::SPACE_SM))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child(note),
+                    .child("No matches"),
             );
         }
-        let small = |text: SharedString| {
-            div()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_faint)
-                .child(text)
-        };
         let can_match = chosen.is_some();
         let card = dialog_card(&theme)
             .w(px(440.0))
             .child(dialog_title(&theme, "Match to anime"))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(layout::SPACE_2XS))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(m.name.clone()),
-                    )
-                    .child(small(m.read_as.clone()).truncate()),
+                    .truncate()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_muted)
+                    .child(m.name.clone()),
             )
             .child(search_field(&theme, &m.query))
             .child(list)
@@ -433,26 +406,16 @@ impl Shell {
                             .flex_none()
                             .child(text_input(&theme, &m.episode)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(chosen.map_or_else(
-                                || SharedString::from("No anime picked yet"),
-                                |c| format!("of {}", c.title).into(),
-                            )),
+                    .children(
+                        chosen.map(|c| div().flex_1().min_w_0().truncate().child(c.title.clone())),
                     ),
             )
-            .children(m.error.clone().map(|e| small(e).text_color(theme.danger)))
-            .child(
-                dialog_body(
-                    &theme,
-                    "Scans keep this match until you choose Unmatch. To have every file with \
-                     this title recognized, add the title to Extra names on the anime page.",
-                )
-                .text_size(ui_size(layout::TEXT_SMALL)),
-            )
+            .children(m.error.clone().map(|e| {
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.danger)
+                    .child(e)
+            }))
             .child(
                 div()
                     .flex()
@@ -554,18 +517,15 @@ mod tests {
 
     #[test]
     fn episode_must_be_a_number_within_the_count() {
-        assert_eq!(check_episode(" 7 ", "Frieren", Some(28)), Ok(7));
-        assert_eq!(check_episode("0", "Frieren", Some(28)), Ok(0));
-        assert_eq!(check_episode("40", "Frieren", None), Ok(40));
+        assert_eq!(check_episode(" 7 ", Some(28)), Ok(7));
+        assert_eq!(check_episode("0", Some(28)), Ok(0));
+        assert_eq!(check_episode("40", None), Ok(40));
         assert_eq!(
-            check_episode("29", "Frieren", Some(28)),
-            Err("Frieren has 28 episodes.".into())
+            check_episode("29", Some(28)),
+            Err("Only 28 episodes".into())
         );
-        assert_eq!(
-            check_episode("2", "Movie", Some(1)),
-            Err("Movie has 1 episode.".into())
-        );
-        assert!(check_episode("seven", "Frieren", None).is_err());
-        assert!(check_episode("-1", "Frieren", None).is_err());
+        assert_eq!(check_episode("2", Some(1)), Err("Only 1 episode".into()));
+        assert!(check_episode("seven", None).is_err());
+        assert!(check_episode("-1", None).is_err());
     }
 }

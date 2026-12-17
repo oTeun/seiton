@@ -83,7 +83,7 @@ pub struct LibraryBrowser {
     confirm_delete: Option<PathBuf>,
     /// The right-click menu of a tree row (#104).
     pub(crate) file_menu: Option<FileMenu>,
-    /// The open "Match to anime..." dialog (#241).
+    /// The open "Match..." dialog (#241).
     pub(super) matching: Option<super::library_match::FileMatch>,
     /// `AppState::data_version` the listings were read at.
     version: u64,
@@ -786,12 +786,12 @@ impl Shell {
         if menu.ignored == Some(false) {
             let p = menu.path.clone();
             card = card.child(menu_separator()).child(
-                item("lib-menu-match", Icon::Link, "Match to anime...".into()).on_click(
-                    cx.listener(move |this, _, window, cx| {
+                item("lib-menu-match", Icon::Link, "Match...".into()).on_click(cx.listener(
+                    move |this, _, window, cx| {
                         close(this);
                         this.open_match_dialog(p.clone(), window, cx);
-                    }),
-                ),
+                    },
+                )),
             );
         }
         if menu.locked {
@@ -990,8 +990,7 @@ impl Shell {
                     let hint = if row.ignored {
                         "Ignored. Scans skip this file and it is never matched."
                     } else {
-                        "Not recognized. Match it to an anime by hand, or rename the file or add \
-                         a matching rule and scan again."
+                        "Not recognized"
                     };
                     panel = panel.child(
                         div()
@@ -1028,12 +1027,10 @@ impl Shell {
             // Match actions (MATCH-16): by hand (#241), lock, unmatch, ignore.
             let match_by_hand = (!row.ignored).then(|| {
                 let p = path.clone();
-                button("Match to anime...", "lib-match").on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_match_dialog(p.clone(), window, cx);
-                    },
-                ))
+                button("Match...", "lib-match").on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_match_dialog(p.clone(), window, cx);
+                }))
             });
             let p = path.clone();
             let action = |a: FileAction, label: &'static str, key: &'static str| {

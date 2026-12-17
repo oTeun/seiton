@@ -1180,7 +1180,7 @@ impl Shell {
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
             .child(icon(Icon::Info).size(px(14.0)).text_color(theme.text_faint))
-            .child("Seiton could not tie these files to an anime. Match a file by hand, rename it so its title is clearer, or add a rule in")
+            .child("Match, rename, or add a rule in")
             .child(
                 div()
                     .id("library-rules-link")
@@ -1191,8 +1191,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_settings_at(SettingsPage::Library, cx);
                     })),
-            )
-            .child("then scan again. Ignore hides a file for good.");
+            );
         if paths.is_empty() {
             return div().flex().flex_col().gap(px(16.0)).child(
                 div()
@@ -1253,7 +1252,7 @@ impl Shell {
                 .opacity(0.0)
                 .group_hover("library-unrec", |s| s.opacity(1.0))
                 .child(
-                    btn_ghost(theme, "Match to anime...")
+                    btn_ghost(theme, "Match...")
                         .id(("library-unrec-match", i))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_match_dialog(matching.clone(), window, cx);

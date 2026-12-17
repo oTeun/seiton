@@ -487,7 +487,7 @@ impl AppState {
         cx.notify();
     }
 
-    /// #241 "Match to anime...": the file at `path` is episode `episode` of `id` (`title`, for
+    /// #241 "Match...": the file at `path` is episode `episode` of `id` (`title`, for
     /// the message). The match is locked, so scans keep it; Unmatch hands the file back to the
     /// matcher.
     pub fn match_file(
@@ -506,17 +506,10 @@ impl AppState {
         match saved {
             Ok(true) => {
                 self.library_rows_changed();
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.flash(format!("{name} is now {title}, episode {episode}"), false);
+                self.flash(format!("Matched to {title} #{episode}"), false);
                 self.recognize_again(&p, cx);
             }
-            Ok(false) => self.flash(
-                "This file is no longer in the library. Scan the library again.",
-                false,
-            ),
+            Ok(false) => self.flash("File is no longer in the library", false),
             Err(e) => self.flash(format!("Could not match the file: {e}"), true),
         }
         cx.notify();

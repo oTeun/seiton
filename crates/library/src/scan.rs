@@ -100,6 +100,47 @@ fn key(p: &str) -> String {
     normalize_path(p).trim_end_matches('/').to_string()
 }
 
+/// Locked and ignored files that were renamed or moved outside Seiton (#241): stored key by
+/// the key of the new path. A rename keeps the size and the mtime, so nothing is read from the
+/// files. Only a pair that is unique on both sides counts; rows of an unavailable folder stay
+/// shelved.
+fn moved_files(
+    stored: &HashMap<String, LocalFileRow>,
+    discovered: &[DiscoveredFile],
+    root_state: &HashMap<String, bool>,
+) -> HashMap<String, String> {
+    let on_disk: HashSet<String> = discovered
+        .iter()
+        .map(|d| key(&d.path.to_string_lossy()))
+        .collect();
+    let mut gone: HashMap<(u64, i64), Vec<&String>> = HashMap::new();
+    for (k, r) in stored {
+        if (r.locked || r.ignored)
+            && r.mtime != 0
+            && !on_disk.contains(k)
+            && root_state.get(&key(&r.root)) != Some(&false)
+        {
+            gone.entry((r.size, r.mtime)).or_default().push(k);
+        }
+    }
+    if gone.is_empty() {
+        return HashMap::new();
+    }
+    let mut new: HashMap<(u64, i64), Vec<String>> = HashMap::new();
+    for d in discovered {
+        let k = key(&d.path.to_string_lossy());
+        if gone.contains_key(&(d.size, d.mtime)) && !stored.contains_key(&k) {
+            new.entry((d.size, d.mtime)).or_default().push(k);
+        }
+    }
+    new.into_iter()
+        .filter_map(|(id, to)| match (to.as_slice(), gone[&id].as_slice()) {
+            ([to], [from]) => Some((to.clone(), (*from).clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Compare stored rows with the files on disk. `roots` are the configured library folders
 /// with whether each is available now. `force` parses every file that is not locked or
 /// ignored (a full rescan).
@@ -111,11 +152,17 @@ pub fn plan_scan(
 ) -> ScanPlan {
     let mut stored: HashMap<String, LocalFileRow> =
         existing.into_iter().map(|r| (key(&r.path), r)).collect();
+    let root_state: HashMap<String, bool> = roots
+        .iter()
+        .map(|(p, available)| (key(&p.to_string_lossy()), *available))
+        .collect();
+    let moved = moved_files(&stored, &discovered, &root_state);
     let mut plan = ScanPlan::default();
     for d in discovered {
         let path = d.path.to_string_lossy().into_owned();
         let root = d.root.to_string_lossy().into_owned();
-        match stored.remove(&key(&path)) {
+        let at = key(&path);
+        match stored.remove(moved.get(&at).unwrap_or(&at)) {
             Some(row) => {
                 let unchanged = row.size == d.size && row.mtime == d.mtime;
                 if row.path != path {
@@ -140,10 +187,6 @@ pub fn plan_scan(
             None => plan.parse.push(d),
         }
     }
-    let root_state: HashMap<String, bool> = roots
-        .iter()
-        .map(|(p, available)| (key(&p.to_string_lossy()), *available))
-        .collect();
     let mut rest: Vec<LocalFileRow> = stored.into_values().collect();
     rest.sort_by(|a, b| a.path.cmp(&b.path));
     for row in rest {
@@ -691,6 +734,74 @@ mod tests {
         assert!(off.index.files().is_empty());
     }
 
+    /// #241: a locked or ignored file renamed outside Seiton keeps its row, by size and mtime.
+    #[test]
+    fn plan_follows_files_renamed_outside_seiton() {
+        let file = |path: &str, size: u64, mtime: i64| DiscoveredFile {
+            path: path.into(),
+            root: "/lib".into(),
+            size,
+            mtime,
+        };
+        let row = |path: &str, size: u64, mtime: i64, locked: bool| LocalFileRow {
+            path: path.into(),
+            root: "/lib".into(),
+            media_id: locked.then_some(AnimeId(99)),
+            episode: locked.then_some(7),
+            kind: if locked { "main" } else { "" }.into(),
+            locked,
+            ignored: !locked,
+            size,
+            mtime,
+            ..Default::default()
+        };
+        let plan = |rows: &[LocalFileRow], files: &[DiscoveredFile], online: bool| {
+            plan_scan(
+                rows.to_vec(),
+                files.to_vec(),
+                &[("/lib".into(), online)],
+                true,
+            )
+        };
+
+        let rows = [
+            row("/lib/a.mkv", 50, 5, true),
+            row("/lib/b.mkv", 60, 6, false),
+        ];
+        let files = [file("/lib/new/x.mkv", 50, 5), file("/lib/y.mkv", 60, 6)];
+        let p = plan(&rows, &files, true);
+        assert!(p.parse.is_empty());
+        assert_eq!(p.remove, ["/lib/a.mkv", "/lib/b.mkv"]);
+        assert_eq!(p.keep[0].path, "/lib/new/x.mkv");
+        assert_eq!(
+            (p.keep[0].media_id, p.keep[0].episode),
+            (Some(AnimeId(99)), Some(7))
+        );
+        assert!(p.keep[0].locked && p.keep[1].ignored);
+
+        let a = &rows[..1];
+        // Another size or mtime is another file.
+        assert!(plan(a, &[file("/lib/x.mkv", 51, 5)], true).keep.is_empty());
+        assert!(plan(a, &[file("/lib/x.mkv", 50, 4)], true).keep.is_empty());
+        // Two candidates on either side: no guess.
+        let two = [file("/lib/x.mkv", 50, 5), file("/lib/y.mkv", 50, 5)];
+        assert!(plan(a, &two, true).keep.is_empty());
+        let twins = [a[0].clone(), row("/lib/c.mkv", 50, 5, true)];
+        assert!(plan(&twins, &two[..1], true).keep.is_empty());
+        // A copy next to the original is a new file.
+        let p = plan(
+            a,
+            &[file("/lib/a.mkv", 50, 5), file("/lib/x.mkv", 50, 5)],
+            true,
+        );
+        assert_eq!((p.keep.len(), p.parse.len()), (1, 1));
+        assert_eq!(p.keep[0].path, "/lib/a.mkv");
+        // The old folder is offline: its file is shelved, not moved.
+        let p = plan(a, &two[..1], false);
+        assert!(p.keep.is_empty());
+        assert_eq!(p.shelve.len(), 1);
+    }
+
     /// #241: a match made by hand survives incremental and full scans, a restart and a rename;
     /// Unmatch hands the file back to the matcher.
     #[test]
@@ -772,6 +883,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(scan(true).pinned(&renamed), Some((AnimeId(99), 7)));
+
+        // Renamed and moved outside Seiton: the size and mtime still tell which file it is.
+        // Every test file has the same size, so give this one its own mtime first.
+        let file = std::fs::File::options().write(true).open(&renamed).unwrap();
+        let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        file.set_modified(then).unwrap();
+        drop(file);
+        scan(false);
+        let moved = root.join("Sousou no Frieren - 06.mkv");
+        std::fs::rename(&renamed, &moved).unwrap();
+        for force in [false, true] {
+            assert_eq!(scan(force).pinned(&moved), Some((AnimeId(99), 7)));
+        }
+        assert!(store.local_file_get(&text(&renamed)).unwrap().is_none());
+        std::fs::rename(&moved, &renamed).unwrap();
+        scan(false);
 
         for p in [&frieren, &renamed] {
             store

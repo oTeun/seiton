@@ -501,15 +501,7 @@ impl TorrentService {
     }
 
     fn startup(&self) {
-        let mut s = self.settings_snapshot();
-        if !s.filter.filters_initialized {
-            if self.filters().is_empty() {
-                self.report(self.inner.db.replace_filters(&filter::default_filters()));
-            }
-            s.filter.filters_initialized = true;
-            self.report(self.inner.db.save_settings(&s));
-            self.state().settings = s.clone();
-        }
+        let mut s = self.seed_filters();
         if !s.automatic.rules_migrated {
             s = self.migrate_rules(s);
         }
@@ -530,6 +522,24 @@ impl TorrentService {
         st.pending.reexamine = true;
     }
 
+    /// The default filters for a new install. Returns the settings to go on with.
+    fn seed_filters(&self) -> TorrentSettings {
+        // The settings are read under the lock too: an edit just before it sets the flag.
+        let _edit = self.filter_edit();
+        let mut s = self.settings_snapshot();
+        if !s.filter.filters_initialized
+            && let Some(filters) = self.report(self.inner.db.filters())
+        {
+            if filters.is_empty() {
+                self.report(self.inner.db.replace_filters(&filter::default_filters()));
+            }
+            s.filter.filters_initialized = true;
+            self.report(self.inner.db.save_settings(&s));
+            self.state().settings = s.clone();
+        }
+        s
+    }
+
     /// #165: turn the removed auto-downloader's rules into Torrent preferences, once. Its
     /// switch carries over to automatic downloads (unless it only queued for approval), the
     /// longest profile delay to "Wait for a better release", and a notice says what happened.
@@ -544,7 +554,11 @@ impl TorrentService {
         if !rules.is_empty() {
             let lookup = self.anime_lookup();
             let m = crate::prefs::migrate_rules(&rules, &profiles, &lookup);
-            let mut filters = self.filters();
+            let edit = self.filter_edit();
+            // Not migrated without the saved filters: the next start tries again.
+            let Some(mut filters) = self.report(db.filters()) else {
+                return s;
+            };
             let mut converted = Vec::new();
             for (id, p) in &m.prefs {
                 crate::prefs::save(&mut filters, *id, p, &lookup);
@@ -554,6 +568,7 @@ impl TorrentService {
                 );
             }
             self.report(db.replace_filters(&filters));
+            drop(edit);
             let turned_on = s.autodl.enabled
                 && s.autodl.download_automatically
                 && !m.prefs.is_empty()

@@ -430,7 +430,7 @@ async fn quick_filters_and_marks() {
             .iter()
             .any(|f| f.name == "Discard \"Sousou no Frieren\"")
     );
-    assert!(!svc.explain(&svc.feed(), &key).is_empty());
+    assert!(!svc.explain(&svc.feed(), &key).unwrap().is_empty());
     // The preferences saved first are still there (#254: one edit at a time).
     assert_eq!(svc.torrent_prefs(id).prefs.group, "Erai-raws");
 }
@@ -493,6 +493,93 @@ fn filter_edits_from_two_threads_are_all_kept() {
         }
     });
     assert_eq!(svc.filters().len(), 40);
+}
+
+/// A filter list that cannot be read is left alone, not replaced by the edit, the defaults or
+/// the migrated rules.
+#[tokio::test(start_paused = true)]
+async fn unreadable_filters_are_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store();
+    let (svc, rx) = service(
+        store.clone(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    svc.check_feed(true).await;
+    let feed = svc.feed();
+    let key = &feed.items[0].item.key;
+    store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO autodl_rule(media_id, destination, release_groups, resolutions,
+                   comparison_title, created_at, updated_at)
+                 VALUES (154587, '', '[\"Erai-raws\"]', '[\"1080p\"]', 'x', 1, 1)",
+                [],
+            )?;
+            // A name that is not text fails the read.
+            tx.execute(
+                "INSERT INTO torrent_filter(position, name, action, match_mode, option)
+                 VALUES (0, x'ff', 'discard', 'all', 'default')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(svc.db().filters().is_err());
+    let saved = || {
+        store
+            .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM torrent_filter", [], |r| r.get(0))?))
+            .unwrap()
+    };
+    let prefs = crate::prefs::TorrentPrefs {
+        group: "Erai-raws".into(),
+        ..Default::default()
+    };
+    drain(&rx);
+    assert!(!svc.set_torrent_prefs(AnimeId(154587), &prefs));
+    assert!(matches!(drain(&rx)[..], [TorrentEvent::Error(_)]));
+    assert!(svc.explain(&feed, key).is_none());
+    svc.startup();
+    let count: i64 = saved();
+    assert_eq!(count, 1);
+    let s = svc.settings();
+    assert!(!s.filter.filters_initialized && !s.automatic.rules_migrated);
+
+    // Readable again: the next start seeds nothing over it and converts the rules.
+    store
+        .write(|tx| Ok(tx.execute("UPDATE torrent_filter SET name = 'Mine'", [])?))
+        .unwrap();
+    svc.startup();
+    let names: Vec<String> = svc.filters().into_iter().map(|f| f.name).collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"Mine".to_string()));
+    let s = svc.settings();
+    assert!(s.filter.filters_initialized && s.automatic.rules_migrated);
+}
+
+/// Startup's filter writes wait for a running edit, and see what it saved.
+#[test]
+fn startup_waits_for_a_running_filter_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let edit = svc.filter_edit();
+    std::thread::scope(|s| {
+        let starting = s.spawn(|| svc.startup());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!starting.is_finished());
+        assert!(svc.filters().is_empty());
+        // What the edit does under the lock: the user's list is empty on purpose.
+        svc.replace_filters(Vec::new());
+        drop(edit);
+    });
+    assert!(svc.filters().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

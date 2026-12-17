@@ -667,14 +667,21 @@ impl TorrentsUi {
     }
 }
 
+/// The "Why?" dialog's filter trace, worked out off the UI thread (#254).
+#[derive(Clone)]
+enum Trace {
+    Loading,
+    Failed,
+    Ready(Vec<FilterTrace>),
+}
+
 /// What the "Why?" dialog shows.
 #[derive(Clone)]
 struct Explain {
     /// Request id so an older trace never overwrites a newer dialog (#254).
     seq: u64,
     title: String,
-    /// `None` while the filters run (#254).
-    trace: Option<Vec<FilterTrace>>,
+    trace: Trace,
     verdict: Option<Verdict>,
     media_id: Option<seiton_core::AnimeId>,
     /// The release's group and resolution, to fill in Torrent preferences.
@@ -3033,7 +3040,7 @@ impl TorrentsPage {
                         this.ui.explain = Some(Explain {
                             seq,
                             title: row.map(|r| r.raw_title.to_string()).unwrap_or_default(),
-                            trace: None,
+                            trace: Trace::Loading,
                             verdict: s.torrent.verdicts.get(&k).cloned(),
                             media_id: row.and_then(|r| r.media_id),
                             group: row.map(|r| r.release_group.to_string()).unwrap_or_default(),
@@ -3146,10 +3153,14 @@ impl TorrentsPage {
         let feed = state.torrent.feed.clone();
         let trace = state.torrent_job(move |svc| svc.explain(&feed, &key));
         cx.spawn(async move |this, cx| {
-            let trace = trace.recv().await.unwrap_or_default();
+            // A dropped job (closed channel) failed as well; only an empty trace means no match.
+            let trace = match trace.recv().await {
+                Ok(Some(t)) => Trace::Ready(t),
+                _ => Trace::Failed,
+            };
             let _ = this.update(cx, |this, cx| {
                 if let Some(e) = this.ui.explain.as_mut().filter(|e| e.seq == seq) {
-                    e.trace = Some(trace);
+                    e.trace = trace;
                     cx.notify();
                 }
             });
@@ -4056,14 +4067,14 @@ impl TorrentsPage {
         let theme = Theme::of(cx).clone();
         let (heading, answer) = explain_text(verdict.as_ref(), AppState::now());
         let mut rows = div().flex().flex_col().gap(px(4.0));
-        match &trace {
-            None => rows = rows.child(dialog_body(&theme, "Checking the filters...")),
-            Some(t) if t.is_empty() => {
-                rows = rows.child(dialog_body(&theme, "No filter matched this item."));
-            }
-            Some(_) => {}
-        }
-        for t in trace.unwrap_or_default() {
+        let (note, trace) = match trace {
+            Trace::Loading => (Some("Checking the filters..."), Vec::new()),
+            Trace::Failed => (Some("Could not check the filters."), Vec::new()),
+            Trace::Ready(t) if t.is_empty() => (Some("No filter matched this item."), t),
+            Trace::Ready(t) => (None, t),
+        };
+        rows = rows.children(note.map(|n| dialog_body(&theme, n)));
+        for t in trace {
             rows = rows.child(
                 div()
                     .flex()

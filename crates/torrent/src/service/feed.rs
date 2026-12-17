@@ -220,11 +220,14 @@ impl TorrentService {
     }
 
     /// Change the saved filter list with `f`, which returns whether it changed anything.
-    /// Returns the same. The quick filters run off the UI thread (#254), so no other save may
-    /// land between the read and the write.
+    /// Returns the same, or false without a save when the list could not be read. The quick
+    /// filters run off the UI thread (#254), so no other save may land between the read and the
+    /// write.
     fn edit_filters(&self, f: impl FnOnce(&mut Vec<Filter>) -> bool) -> bool {
         let _edit = self.filter_edit();
-        let mut filters = self.filters();
+        let Some(mut filters) = self.report(self.inner.db.filters()) else {
+            return false;
+        };
         let changed = f(&mut filters);
         if changed {
             self.replace_filters(filters);
@@ -232,12 +235,13 @@ impl TorrentService {
         changed
     }
 
-    fn filter_edit(&self) -> std::sync::MutexGuard<'_, ()> {
+    /// Not re-entrant: `set_filters` and `edit_filters` take it themselves.
+    pub(super) fn filter_edit(&self) -> std::sync::MutexGuard<'_, ()> {
         let lock = &self.inner.filter_edit;
         lock.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn replace_filters(&self, filters: Vec<Filter>) {
+    pub(super) fn replace_filters(&self, filters: Vec<Filter>) {
         let filters: Vec<Filter> = filters.into_iter().map(Filter::normalized).collect();
         self.report(self.inner.db.replace_filters(&filters));
         let mut st = self.state();
@@ -272,13 +276,18 @@ impl TorrentService {
     }
 
     /// Decision trace for one item of `feed` ("Why is this item selected?"). Reads the store
-    /// and filters the whole feed again: not for the UI thread (#254).
-    pub fn explain(&self, feed: &ExaminedFeed, key: &str) -> Vec<crate::model::FilterTrace> {
+    /// and filters the whole feed again: not for the UI thread (#254). `None` when the filters
+    /// could not be read.
+    pub fn explain(
+        &self,
+        feed: &ExaminedFeed,
+        key: &str,
+    ) -> Option<Vec<crate::model::FilterTrace>> {
         let Some(item) = feed.find(key) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let lookup = self.anime_lookup();
-        let filters = self.filters();
+        let filters = self.report(self.inner.db.filters())?;
         let archive = self.archive_set();
         let s = self.settings_snapshot();
         let user = self.state().config.username.clone();
@@ -295,11 +304,12 @@ impl TorrentService {
         // Re-run the whole feed so preferences see their siblings.
         let mut items = feed.items.clone();
         refilter(&mut items, &ctx);
-        items
+        let trace = items
             .into_iter()
             .find(|i| i.item.key == key)
             .map(|i| i.trace)
-            .unwrap_or_else(|| item.trace.clone())
+            .unwrap_or_else(|| item.trace.clone());
+        Some(trace)
     }
 
     // ---- archive ---------------------------------------------------------------------------

@@ -23,11 +23,21 @@ use super::widgets::{caption, checkbox, clock_time};
 use super::{PageEvent, TorConfirm, TorrentsPage};
 use crate::state::AppState;
 
+/// The "Why?" dialog's filter trace, worked out off the UI thread (#254).
+#[derive(Clone)]
+enum Trace {
+    Loading,
+    Failed,
+    Ready(Vec<FilterTrace>),
+}
+
 /// What the "Why?" dialog shows.
 #[derive(Clone)]
 pub(super) struct Explain {
+    /// Request id so an older trace never overwrites a newer dialog (#254).
+    seq: u64,
     title: String,
-    trace: Vec<FilterTrace>,
+    trace: Trace,
     verdict: Option<Verdict>,
     media_id: Option<seiton_core::AnimeId>,
     /// The release's group and resolution, to fill in Torrent preferences.
@@ -179,7 +189,6 @@ impl TorrentsPage {
             .iter()
             .find(|r| r.key == key)
             .cloned()?;
-        let identified = row.media_id.is_some();
         let item = |id: &str, glyph: Option<Icon>, label: &str, enabled: bool| {
             menu_row(&theme, false)
                 .id(ElementId::from(SharedString::from(format!("tor-m-{id}"))))
@@ -235,9 +244,8 @@ impl TorrentsPage {
                 },
             )),
         );
-        if identified {
-            let k = key.clone();
-            let k2 = key.clone();
+        if let Some(anime) = row.media_id {
+            let (group, resolution) = (row.release_group.to_string(), row.resolution.clone());
             card = card
                 .child(
                     item(
@@ -248,7 +256,9 @@ impl TorrentsPage {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
-                        this.tor_svc(cx).discard_all_for_anime(&k);
+                        this.state
+                            .read(cx)
+                            .torrent_job(move |svc| svc.discard_all_for_anime(anime));
                         cx.notify();
                     })),
                 )
@@ -261,7 +271,10 @@ impl TorrentsPage {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
-                        this.tor_svc(cx).select_fansub(&k2);
+                        let (group, resolution) = (group.clone(), resolution.clone());
+                        this.state.read(cx).torrent_job(move |svc| {
+                            svc.select_fansub(anime, &group, &resolution);
+                        });
                         cx.notify();
                     })),
                 );
@@ -279,26 +292,20 @@ impl TorrentsPage {
                 item("why", Some(Icon::Info), why_label, true).on_click(cx.listener(
                     move |this, _, _, cx| {
                         close(this);
-                        let trace = this.tor_svc(cx).explain(&k);
-                        let title = this
-                            .state
-                            .read(cx)
-                            .torrent
-                            .rows
-                            .iter()
-                            .find(|r| r.key == k)
-                            .map(|r| r.raw_title.to_string())
-                            .unwrap_or_default();
+                        this.ui.explain_seq += 1;
+                        let seq = this.ui.explain_seq;
                         let s = this.state.read(cx);
                         let row = s.torrent.rows.iter().find(|r| r.key == k);
                         this.ui.explain = Some(Explain {
-                            title,
-                            trace,
+                            seq,
+                            title: row.map(|r| r.raw_title.to_string()).unwrap_or_default(),
+                            trace: Trace::Loading,
                             verdict: s.torrent.verdicts.get(&k).cloned(),
                             media_id: row.and_then(|r| r.media_id),
                             group: row.map(|r| r.release_group.to_string()).unwrap_or_default(),
                             resolution: row.map(|r| r.resolution.clone()).unwrap_or_default(),
                         });
+                        this.load_trace(seq, k.clone(), cx);
                         cx.notify();
                     },
                 )),
@@ -398,6 +405,28 @@ impl TorrentsPage {
         )
     }
 
+    /// Work out the "Why?" dialog's filter trace off the UI thread (#254). It is dropped when
+    /// the dialog closed or another one opened by then.
+    fn load_trace(&mut self, seq: u64, key: String, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let feed = state.torrent.feed.clone();
+        let trace = state.torrent_job(move |svc| svc.explain(&feed, &key));
+        cx.spawn(async move |this, cx| {
+            // A dropped job (closed channel) failed as well; only an empty trace means no match.
+            let trace = match trace.recv().await {
+                Ok(Some(t)) => Trace::Ready(t),
+                _ => Trace::Failed,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(e) = this.ui.explain.as_mut().filter(|e| e.seq == seq) {
+                    e.trace = trace;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Menus and dialogs of the torrent pages, plus the "Find torrents" drawer.
     pub(crate) fn render_torrent_overlays(
         &mut self,
@@ -431,13 +460,18 @@ impl TorrentsPage {
             media_id,
             group,
             resolution,
+            ..
         } = self.ui.explain.clone()?;
         let theme = Theme::of(cx).clone();
         let (heading, answer) = explain_text(verdict.as_ref(), AppState::now());
         let mut rows = div().flex().flex_col().gap(px(4.0));
-        if trace.is_empty() {
-            rows = rows.child(dialog_body(&theme, "No filter matched this item."));
-        }
+        let (note, trace) = match trace {
+            Trace::Loading => (Some("Checking the filters..."), Vec::new()),
+            Trace::Failed => (Some("Could not check the filters."), Vec::new()),
+            Trace::Ready(t) if t.is_empty() => (Some("No filter matched this item."), t),
+            Trace::Ready(t) => (None, t),
+        };
+        rows = rows.children(note.map(|n| dialog_body(&theme, n)));
         for t in trace {
             rows = rows.child(
                 div()

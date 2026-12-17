@@ -150,8 +150,8 @@ pub fn step_index(
 }
 
 /// A view that draws anime items with the shared click and keyboard rules (#104): the
-/// [`Shell`] (Library, Home, Schedule, Now Playing, History) and the collection page entity
-/// (Anime List, Search, Seasons, #302). Each keeps its own [`Collections`] and focused item;
+/// [`Shell`] (for the pages it draws itself, like the Library) and the page entities
+/// (#299, #302). Each keeps its own [`Collections`] and focused item;
 /// the rules below are written once against these accessors.
 pub(crate) trait ItemHost: 'static + Sized {
     fn app_state(&self) -> &Entity<AppState>;

@@ -89,6 +89,8 @@ pub(crate) struct TorrentsUi {
     transfers_polling: bool,
     /// The "Why?" dialog: raw title, filter trace, the row's verdict (8.11.4) and its anime.
     explain: Option<Explain>,
+    /// Bumped each time the "Why?" dialog opens so an older trace never overwrites a newer one.
+    explain_seq: u64,
     confirm: Option<TorConfirm>,
     archive_filter: Entity<InputState>,
     /// The Feed tab's search field (9.6, #103 item 6): shows the active feed search; Enter
@@ -120,6 +122,7 @@ impl TorrentsUi {
             row_h: Rc::default(),
             transfers_polling: false,
             explain: None,
+            explain_seq: 0,
             confirm: None,
             archive_filter: text_field(window, cx, "Filter the archive"),
             feed_search: feed_search_field(window, cx),

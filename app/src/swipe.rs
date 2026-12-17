@@ -74,7 +74,7 @@ impl Shell {
         };
         // The Home shelf scrolls sideways itself.
         if self.state.read(cx).page() == crate::nav::Page::Home
-            && self.pages.home_shelf.bounds().contains(&ev.position)
+            && self.home.read(cx).shelf_contains(&ev.position)
         {
             self.swipe = None;
             return;

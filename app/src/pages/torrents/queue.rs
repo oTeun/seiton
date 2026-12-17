@@ -668,6 +668,8 @@ impl TorrentsPage {
         if waiting.is_empty() {
             return None;
         }
+        // Until the anime views are read the releases' own titles show.
+        let lookup = lookup.unwrap_or_default();
         let mut list = list_card(theme);
         for w in waiting {
             let id = w.id;

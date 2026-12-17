@@ -241,6 +241,7 @@ impl Shell {
         self.select_open = None;
         self.history.update(cx, |p, cx| p.close_select(cx));
         self.collections.update(cx, |p, cx| p.close_select(cx));
+        self.schedule.update(cx, |p, cx| p.close_select(cx));
         let input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Jump to anime, pages and actions"));
         cx.subscribe(&input, |this, _, ev: &gpui_base::input::InputEvent, cx| {

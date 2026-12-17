@@ -16,7 +16,7 @@ mod list_library;
 mod menu_items;
 mod now_playing;
 mod play_menu;
-mod schedule;
+pub(crate) mod schedule;
 mod search;
 mod seasons;
 mod selection;
@@ -57,8 +57,6 @@ const REMOVE_TITLES_SHOWN: usize = 5;
 
 /// Per-page UI state that is not shared through `AppState`.
 pub struct PageState {
-    /// The Schedule's week and All airing rows (AIR-01/02).
-    pub schedule: schedule::ScheduleState,
     /// Context menu submenus, the batch dialog and the external links editor (MEDIA-05..07,
     /// SET-APP-06).
     pub list: list_actions::ListUi,
@@ -81,7 +79,6 @@ pub struct PageState {
 impl PageState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
-            schedule: schedule::ScheduleState::default(),
             list: list_actions::ListUi::new(window, cx),
             browser: Default::default(),
             play: Default::default(),
@@ -284,7 +281,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = Theme::of(cx).clone();
         let page = self.state.read(cx).page();
         // The anime page is its own view (#301) with its own banner header, cached like
         // Torrents: hover and episode image loads redraw only the page.
@@ -313,9 +309,10 @@ impl Shell {
         if self.shown_collection(cx).is_some() {
             return self.collection_view(cx);
         }
-        // The schedule's title is the week it shows (AIR-01).
+        // The schedule's title is the week it shows (AIR-01). Its own view (#299), cached like
+        // Torrents.
         if page == Page::Schedule {
-            return self.schedule_page(&theme, window, cx);
+            return self.schedule_view(cx);
         }
         // Now Playing draws its own hero with the cover, playback and list update.
         if let Page::NowPlaying = page {
@@ -367,6 +364,7 @@ impl Shell {
         self.pages.browser.menu = None;
         self.pages.browser.matching = None;
         self.close_settings_overlays(cx);
+        self.schedule.update(cx, |p, cx| p.close_overlays(cx));
         self.pages.list.batch = None;
         self.history.update(cx, |p, cx| p.close_select(cx));
         self.torrents.update(cx, |t, cx| {
@@ -392,7 +390,7 @@ impl Shell {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
             Page::Home => self.load_home(cx),
-            Page::Schedule => self.load_schedule(cx),
+            Page::Schedule => self.schedule.update(cx, |p, cx| p.opened(cx)),
             Page::Seasons => self.load_season(false, cx),
             Page::Statistics => self.statistics.update(cx, |p, cx| p.measure(cx)),
             Page::History => {}
@@ -475,10 +473,12 @@ impl Shell {
     pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
         match self.state.read(cx).page() {
             Page::Schedule => {
-                self.refresh_schedule(true, cx);
-                // All airing reloads the shown week as well, also after it failed (#250).
-                self.reload_all_airing();
-                cx.notify();
+                self.schedule.update(cx, |p, cx| {
+                    p.refresh(true, cx);
+                    // All airing reloads the shown week as well, also after it failed (#250).
+                    p.reload_all_airing();
+                    cx.notify();
+                });
             }
             Page::Search => self.search_filters_changed(cx),
             Page::Seasons => self.load_season(true, cx),

@@ -58,6 +58,8 @@ pub struct Shell {
     pub(crate) statistics: Entity<crate::pages::statistics::StatisticsPage>,
     /// The Settings page, its own view (#300).
     pub(crate) settings: Entity<crate::pages::settings::SettingsView>,
+    /// The Schedule page, its own view (#299).
+    pub(crate) schedule: Entity<crate::pages::schedule::SchedulePage>,
     /// The anime page, its own view (#301).
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The Anime List, Search and Seasons pages, their own view (#302).
@@ -222,6 +224,14 @@ impl Shell {
         };
         cx.subscribe(&settings, |this, _, ev, cx| this.on_settings_event(ev, cx))
             .detach();
+        let schedule = {
+            let (state, search, scroll) = (state.clone(), search.clone(), scroll.clone());
+            cx.new(|cx| crate::pages::schedule::SchedulePage::new(state, search, scroll, cx))
+        };
+        cx.subscribe_in(&schedule, window, |this, _, ev, window, cx| {
+            this.on_schedule_event(ev, window, cx)
+        })
+        .detach();
         let anime = {
             let (state, scroll) = (state.clone(), scroll.clone());
             cx.new(|cx| crate::pages::anime::AnimePage::new(state, scroll, window, cx))
@@ -264,6 +274,7 @@ impl Shell {
             history,
             statistics,
             settings,
+            schedule,
             anime,
             collections,
             sidebar_body: None,
@@ -381,7 +392,11 @@ impl Shell {
     /// The sidebar's width at rest: 0 collapsed, the rail on a narrow window, else the
     /// width the user gave it.
     pub(crate) fn sidebar_rest_width(&self, window: &Window, cx: &gpui::App) -> f32 {
-        let s = self.state.read(cx);
+        Self::sidebar_width_at_rest(self.state.read(cx), window)
+    }
+
+    /// [`Self::sidebar_rest_width`] for the page entities, which have no Shell at hand.
+    pub(crate) fn sidebar_width_at_rest(s: &AppState, window: &Window) -> f32 {
         if s.sidebar_collapsed {
             0.0
         } else if Self::narrow_window(window) {
@@ -737,6 +752,7 @@ impl Render for Shell {
                     || this.pages.browser.file_menu.take().is_some()
                     || std::mem::take(&mut this.about_open)
                     || this.dates.close()
+                    || this.schedule.update(cx, |p, cx| p.close_dates(cx))
                     || this.close_overlay_on_escape(cx)
                 {
                     cx.notify();
@@ -752,6 +768,7 @@ impl Render for Shell {
                 if this.select_open.take().is_some()
                     || this.history.update(cx, |p, cx| p.close_select(cx))
                     || this.close_settings_select(cx)
+                    || this.schedule.update(cx, |p, cx| p.close_select(cx))
                     || this.collections.update(cx, |p, cx| p.close_select(cx))
                 {
                     cx.notify();

@@ -154,7 +154,7 @@ impl Shell {
             s.reload_airing();
         });
         // Fetches only when the cached schedule is stale and Seiton is online.
-        self.refresh_schedule(false, cx);
+        self.schedule.update(cx, |p, cx| p.refresh(false, cx));
     }
 
     /// Home draws its own greeting instead of the shared title row.

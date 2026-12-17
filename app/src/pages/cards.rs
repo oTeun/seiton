@@ -126,7 +126,7 @@ impl Shell {
             .row(id)
             .map(|r| r.anime.clone())
             .or_else(|| self.collections.read(cx).page_anime(id))
-            .or_else(|| self.pages.schedule.anime(id))
+            .or_else(|| self.schedule.read(cx).anime(id))
             .or_else(|| self.anime.read(cx).anime(id))
     }
 }

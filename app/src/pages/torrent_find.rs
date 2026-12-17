@@ -15,7 +15,6 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use seiton_core::AnimeId;
-use seiton_torrent::AnimeLookup as _;
 use seiton_torrent::download::FileSelection;
 use seiton_torrent::magnet::TorrentFileEntry;
 use seiton_torrent::search::{
@@ -287,13 +286,12 @@ impl TorrentsPage {
             // The source cache is otherwise only filled by the Torrents page and Settings, so
             // opening this from an anime page first left the provider menu empty (#103).
             s.refresh_torrent_settings();
-            let lookup = s.torrent_lookup();
             let discovery = &s.torrent.settings.discovery;
             let feed_chosen =
                 !discovery.source_id.is_empty() || !discovery.search_source_id.is_empty();
             let searchable = searchable_ids(&s.torrent.sources, feed_chosen);
             (
-                lookup.anime(id).cloned(),
+                s.services.torrents.anime_view(id),
                 initial_provider(&s.torrent.settings.discovery.search_source_id, &searchable),
                 s.available_episodes(id),
             )

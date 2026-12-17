@@ -58,9 +58,8 @@ impl TorrentService {
 
     /// Feed search with the anime's search title (6.3, MEDIA-13).
     pub fn search_anime(&self, id: MediaId) {
-        let title = self.anime_lookup().anime(id).map(|a| a.search_title());
-        if let Some(t) = title {
-            self.search(&t);
+        if let Some(a) = self.anime_view(id) {
+            self.search(&a.search_title());
         }
     }
 
@@ -125,36 +124,27 @@ impl TorrentService {
     }
 
     /// Quick filter "Discard all torrents for this anime" (D-17: the clicked row's anime).
-    pub fn discard_all_for_anime(&self, key: &str) {
-        let Some(id) = self.feed().find(key).and_then(|i| i.media_id) else {
-            return;
-        };
-        let mut filters = self.filters();
-        let lookup = self.anime_lookup();
-        if filter::add_discard_filter(&mut filters, id, &lookup) {
-            self.set_filters(filters);
-        }
+    pub fn discard_all_for_anime(&self, id: MediaId) {
+        let lookup = self.anime_views(&[id]);
+        self.edit_filters(|filters| filter::add_discard_filter(filters, id, &lookup));
     }
 
-    /// Quick filter "Select this fansub group for this anime".
-    pub fn select_fansub(&self, key: &str) {
-        let Some(item) = self.feed().find(key).cloned() else {
-            return;
-        };
-        let (Some(id), group) = (item.media_id, item.parsed.release_group.clone()) else {
-            return;
-        };
+    /// Quick filter "Select this fansub group for this anime": its Torrent preferences take the
+    /// clicked release's group and resolution (8.12).
+    pub fn select_fansub(&self, id: MediaId, group: &str, resolution: &str) {
         if group.is_empty() {
             return;
         }
-        // The anime's Torrent preferences take this release's group and resolution (8.12).
-        let mut p = self.torrent_prefs(id).prefs;
-        p.group = group;
-        p.resolution = item.parsed.video_resolution.clone();
-        if p.new_episodes == crate::prefs::NewEpisodes::Never {
-            p.new_episodes = crate::prefs::NewEpisodes::LikeOthers;
-        }
-        self.set_torrent_prefs(id, &p);
+        let lookup = self.anime_views(&[id]);
+        self.edit_filters(|filters| {
+            let mut p = crate::prefs::find(filters, id).prefs;
+            p.group = group.to_string();
+            p.resolution = resolution.to_string();
+            if p.new_episodes == crate::prefs::NewEpisodes::Never {
+                p.new_episodes = crate::prefs::NewEpisodes::LikeOthers;
+            }
+            crate::prefs::save(filters, id, &p, &lookup)
+        });
     }
 
     /// Download items by key (Enter / double-click / context menu), whatever their state.
@@ -183,7 +173,10 @@ impl TorrentService {
         items: &[&crate::model::ExaminedItem],
         origin: DownloadOrigin,
     ) {
-        self.enqueue_examined_with(items, origin, &self.anime_lookup());
+        let mut ids: Vec<MediaId> = items.iter().filter_map(|i| i.media_id).collect();
+        ids.sort();
+        ids.dedup();
+        self.enqueue_examined_with(items, origin, &self.anime_views(&ids));
     }
 
     /// [`Self::enqueue_examined`] against anime views the caller already has (#255).
@@ -222,6 +215,33 @@ impl TorrentService {
 
     /// Replace the filter list (settings OK, import). Re-examines.
     pub fn set_filters(&self, filters: Vec<Filter>) {
+        let _edit = self.filter_edit();
+        self.replace_filters(filters);
+    }
+
+    /// Change the saved filter list with `f`, which returns whether it changed anything.
+    /// Returns the same, or false without a save when the list could not be read. The quick
+    /// filters run off the UI thread (#254), so no other save may land between the read and the
+    /// write.
+    fn edit_filters(&self, f: impl FnOnce(&mut Vec<Filter>) -> bool) -> bool {
+        let _edit = self.filter_edit();
+        let Some(mut filters) = self.report(self.inner.db.filters()) else {
+            return false;
+        };
+        let changed = f(&mut filters);
+        if changed {
+            self.replace_filters(filters);
+        }
+        changed
+    }
+
+    /// Not re-entrant: `set_filters` and `edit_filters` take it themselves.
+    pub(super) fn filter_edit(&self) -> std::sync::MutexGuard<'_, ()> {
+        let lock = &self.inner.filter_edit;
+        lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn replace_filters(&self, filters: Vec<Filter>) {
         let filters: Vec<Filter> = filters.into_iter().map(Filter::normalized).collect();
         self.report(self.inner.db.replace_filters(&filters));
         let mut st = self.state();
@@ -251,23 +271,23 @@ impl TorrentService {
     /// Save an anime's Torrent preferences as its "[Show]" filter. Returns whether the filter
     /// list changed.
     pub fn set_torrent_prefs(&self, id: MediaId, prefs: &crate::prefs::TorrentPrefs) -> bool {
-        let mut filters = self.filters();
-        let lookup = self.anime_lookup();
-        let changed = crate::prefs::save(&mut filters, id, prefs, &lookup);
-        if changed {
-            self.set_filters(filters);
-        }
-        changed
+        let lookup = self.anime_views(&[id]);
+        self.edit_filters(|filters| crate::prefs::save(filters, id, prefs, &lookup))
     }
 
-    /// Decision trace for one item ("Why is this item selected?").
-    pub fn explain(&self, key: &str) -> Vec<crate::model::FilterTrace> {
-        let feed = self.feed();
+    /// Decision trace for one item of `feed` ("Why is this item selected?"). Reads the store
+    /// and filters the whole feed again: not for the UI thread (#254). `None` when the filters
+    /// could not be read.
+    pub fn explain(
+        &self,
+        feed: &ExaminedFeed,
+        key: &str,
+    ) -> Option<Vec<crate::model::FilterTrace>> {
         let Some(item) = feed.find(key) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let lookup = self.anime_lookup();
-        let filters = self.filters();
+        let filters = self.report(self.inner.db.filters())?;
         let archive = self.archive_set();
         let s = self.settings_snapshot();
         let user = self.state().config.username.clone();
@@ -284,11 +304,12 @@ impl TorrentService {
         // Re-run the whole feed so preferences see their siblings.
         let mut items = feed.items.clone();
         refilter(&mut items, &ctx);
-        items
+        let trace = items
             .into_iter()
             .find(|i| i.item.key == key)
             .map(|i| i.trace)
-            .unwrap_or_else(|| item.trace.clone())
+            .unwrap_or_else(|| item.trace.clone());
+        Some(trace)
     }
 
     // ---- archive ---------------------------------------------------------------------------

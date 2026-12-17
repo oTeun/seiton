@@ -111,13 +111,11 @@ impl TorrentsPage {
                 };
             }
         }
-        let title = self.state.update(cx, |s, _| {
-            s.torrent_lookup()
-                .anime
-                .get(&id)
-                .map(|a| a.preferred_title.clone())
-                .unwrap_or_default()
-        });
+        let title = self
+            .tor_svc(cx)
+            .anime_view(id)
+            .map(|a| a.preferred_title)
+            .unwrap_or_default();
         self.ui.prefs = Some(PrefsDialog {
             id,
             title: title.into(),
@@ -149,10 +147,19 @@ impl TorrentsPage {
             return;
         };
         self.ui.prefs = None;
-        if self.tor_svc(cx).set_torrent_prefs(id, &p) {
-            self.state
-                .update(cx, |s, _| s.flash("Torrent preferences saved.", false));
-        }
+        let state = self.state.clone();
+        let saved = state
+            .read(cx)
+            .torrent_job(move |svc| svc.set_torrent_prefs(id, &p));
+        cx.spawn(async move |_, cx| {
+            if saved.recv().await == Ok(true) {
+                state.update(cx, |s, cx| {
+                    s.flash("Torrent preferences saved.", false);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -169,11 +176,11 @@ impl TorrentsPage {
                 s.torrent_config().username,
             )
         });
-        let title = lookup
-            .anime
-            .get(&id)
-            .map(|a| a.preferred_title.clone())
-            .unwrap_or_default();
+        // The releases are counted once the anime views are read (#254).
+        let counting = lookup.is_none();
+        let lookup = lookup.unwrap_or_default();
+        let title = self.ui.prefs.as_ref().map(|d| d.title.clone());
+        let title = title.unwrap_or_default();
         let Some(f) = p.to_filter(id, &title) else {
             return caption(
                 theme,
@@ -202,6 +209,7 @@ impl TorrentsPage {
             })
             .count();
         let feed_line = match releases.len() {
+            _ if counting => "Counting the releases in the feed...".to_string(),
             0 => "No release of this anime is in the feed right now.".to_string(),
             n => format!("{fit} of {n} releases of this anime in the feed fit now."),
         };

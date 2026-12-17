@@ -77,7 +77,13 @@ everything. No crate below `app` depends on gpui.
   Pages render from memory only, because a hover redraws the whole page: data from the store
   (queue, history, airing schedule, off-list anime) is read into `AppState` or `PageState` when
   a page opens or an event says it changed, never in a render function (#125). Off-list anime go
-  through `Shell::want_anime`, which reads missing ones off the UI thread. `AppState` notifies
+  through `Shell::want_anime`, which reads missing ones off the UI thread. The torrent pages'
+  anime views (`AppState::torrent_lookup`) are a snapshot of the whole cache: one background
+  reader in `app/src/torrents.rs` reads them again when the list, titles or library folders
+  change, and the pages draw with the old ones until then. Clicks that need more than a few
+  rows (the "Why?" trace, quick filters, saving Torrent preferences) go through
+  `AppState::torrent_job`, which runs them in order off the UI thread (#254).
+  `AppState` notifies
   for small things too (a toast, navigation, the playback clock), so what is built from it
   is kept until its own inputs change, never dropped on every notify (#246): the collection
   pages' filtered and sorted items are keyed by `AppState::list_version` (list rows,

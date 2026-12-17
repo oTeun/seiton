@@ -92,6 +92,8 @@ pub struct ScanPlan {
     pub parse: Vec<DiscoveredFile>,
     /// Stored paths to delete (gone from disk, or their library folder was removed).
     pub remove: Vec<String>,
+    /// How many of `remove` are files kept under another path.
+    pub moved: usize,
     /// Rows kept while their library folder is unavailable.
     pub shelve: Vec<LocalFileRow>,
 }
@@ -167,6 +169,7 @@ pub fn plan_scan(
                 let unchanged = row.size == d.size && row.mtime == d.mtime;
                 if row.path != path {
                     plan.remove.push(row.path.clone());
+                    plan.moved += 1;
                 }
                 let keep = row.locked
                     || row.ignored
@@ -497,6 +500,7 @@ pub fn finish_scan(
     let ScanPlan {
         keep,
         remove,
+        moved,
         shelve,
         ..
     } = plan;
@@ -514,7 +518,7 @@ pub fn finish_scan(
         found,
         parsed,
         unchanged,
-        removed: remove.len(),
+        removed: remove.len() - moved,
         shelved,
         recognized: index.files().len(),
         unrecognized: index.unmatched().len(),
@@ -772,6 +776,7 @@ mod tests {
         let p = plan(&rows, &files, true);
         assert!(p.parse.is_empty());
         assert_eq!(p.remove, ["/lib/a.mkv", "/lib/b.mkv"]);
+        assert_eq!(p.moved, 2);
         assert_eq!(p.keep[0].path, "/lib/new/x.mkv");
         assert_eq!(
             (p.keep[0].media_id, p.keep[0].episode),

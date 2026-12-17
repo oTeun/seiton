@@ -397,11 +397,7 @@ impl SettingsView {
 
     /// Ask the Shell to read off-list anime that `AppState` does not know yet (#125).
     fn want_anime(&mut self, ids: Vec<AnimeId>, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let missing: Vec<AnimeId> = ids
-            .into_iter()
-            .filter(|&id| state.row(id).is_none() && !state.off_list.contains_key(&id))
-            .collect();
+        let missing = self.state.read(cx).unknown_anime(ids);
         if !missing.is_empty() {
             cx.emit(SettingsEvent::WantAnime(missing));
         }

@@ -239,6 +239,7 @@ impl Shell {
         }
         self.menu = None;
         self.select_open = None;
+        self.history.update(cx, |p, cx| p.close_select(cx));
         self.collections.update(cx, |p, cx| p.close_select(cx));
         let input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Jump to anime, pages and actions"));

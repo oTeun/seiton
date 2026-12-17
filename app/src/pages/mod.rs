@@ -5,7 +5,7 @@ mod anime_episodes;
 mod anime_item;
 mod cards;
 mod collection;
-mod history;
+pub(crate) mod history;
 mod home;
 mod library;
 mod library_browser;
@@ -21,7 +21,7 @@ mod search;
 mod seasons;
 mod selection;
 pub(crate) mod settings;
-mod statistics;
+pub(crate) mod statistics;
 mod torrent_find;
 mod torrent_prefs;
 pub(crate) mod torrents;
@@ -59,7 +59,6 @@ const REMOVE_TITLES_SHOWN: usize = 5;
 pub struct PageState {
     /// The Schedule's week and All airing rows (AIR-01/02).
     pub schedule: schedule::ScheduleState,
-    pub stats: statistics::StatsState,
     /// Context menu submenus, the batch dialog and the external links editor (MEDIA-05..07,
     /// SET-APP-06).
     pub list: list_actions::ListUi,
@@ -67,8 +66,6 @@ pub struct PageState {
     pub browser: library_browser::LibraryBrowser,
     /// Play submenu of the context menu and the now-playing candidate picker (LIBR-06, NP-12).
     pub play: play_menu::PlayMenuState,
-    /// HIST-02: history row whose inline "Remove?" confirmation is showing.
-    pub history_remove: Option<i64>,
     /// Selection, displayed order and keyboard focus of the Library (#104). The Anime List,
     /// Search and Seasons keep theirs in their own view, [`CollectionPage`] (#302).
     pub items: anime_item::Collections,
@@ -85,11 +82,9 @@ impl PageState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
             schedule: schedule::ScheduleState::default(),
-            stats: statistics::StatsState::default(),
             list: list_actions::ListUi::new(window, cx),
             browser: Default::default(),
             play: Default::default(),
-            history_remove: None,
             items: Default::default(),
             anime_loading: HashSet::new(),
             home_shelf: gpui::ScrollHandle::new(),
@@ -259,6 +254,25 @@ pub(crate) fn page_frame(
         .child(div().flex_1().min_h_0().child(body))
 }
 
+/// [`page_frame`] without a subtitle, its body in one scrolling column with the page gutter.
+pub(crate) fn scrolled_page(
+    theme: &Theme,
+    title: &'static str,
+    scroll: &gpui::ScrollHandle,
+    body: Div,
+) -> Div {
+    page_frame(
+        theme,
+        title,
+        "",
+        seiton_ui::scroll::scroll_column(
+            "page-scroll",
+            scroll,
+            div().px(px(layout::PAGE_GUTTER)).pb(px(24.0)).child(body),
+        ),
+    )
+}
+
 pub(crate) fn section_title(theme: &Theme, title: &str) -> Div {
     menu_heading(theme, title).px(px(0.0))
 }
@@ -320,17 +334,11 @@ impl Shell {
         if page == Page::Library {
             return self.library_page(window, cx);
         }
-        let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
-            Page::Statistics => (
-                "".into(),
-                self.statistics_body(&theme, cx).into_any_element(),
-                true,
-            ),
-            Page::History => (
-                "".into(),
-                self.history_body(&theme, cx).into_any_element(),
-                true,
-            ),
+        // History and Statistics are their own views (#299), cached like Torrents.
+        let style = gpui::StyleRefinement::default().size_full();
+        match page {
+            Page::History => self.history.clone().cached(style).into_any_element(),
+            Page::Statistics => self.statistics.clone().cached(style).into_any_element(),
             Page::Home
             | Page::Torrents
             | Page::Anime(_)
@@ -343,23 +351,7 @@ impl Shell {
             | Page::AnimeList(_) => {
                 unreachable!("drawn above")
             }
-        };
-        let body = if scrolls {
-            seiton_ui::scroll::scroll_column(
-                "page-scroll",
-                &self.scroll,
-                div().px(px(layout::PAGE_GUTTER)).pb(px(24.0)).child(body),
-            )
-            .into_any_element()
-        } else {
-            div()
-                .size_full()
-                .px(px(layout::PAGE_GUTTER))
-                .pb(px(8.0))
-                .child(body)
-                .into_any_element()
-        };
-        page_frame(&theme, page.title(), subtitle, body).into_any_element()
+        }
     }
 
     /// Work to do when a page is shown (lazy loads, cache refreshes).
@@ -376,6 +368,7 @@ impl Shell {
         self.pages.browser.matching = None;
         self.close_settings_overlays(cx);
         self.pages.list.batch = None;
+        self.history.update(cx, |p, cx| p.close_select(cx));
         self.torrents.update(cx, |t, cx| {
             t.ui.close_overlays();
             cx.notify();
@@ -401,7 +394,7 @@ impl Shell {
             Page::Home => self.load_home(cx),
             Page::Schedule => self.load_schedule(cx),
             Page::Seasons => self.load_season(false, cx),
-            Page::Statistics => self.load_stats(cx),
+            Page::Statistics => self.statistics.update(cx, |p, cx| p.measure(cx)),
             Page::History => {}
             Page::Search => self.search_page_opened(window, cx),
             Page::Library | Page::NowPlaying => {}
@@ -421,12 +414,8 @@ impl Shell {
     ) {
         let state = self.state.read(cx);
         let loading = &mut self.pages.anime_loading;
-        let missing: Vec<AnimeId> = ids
-            .into_iter()
-            .filter(|&id| {
-                state.row(id).is_none() && !state.off_list.contains_key(&id) && loading.insert(id)
-            })
-            .collect();
+        let mut missing = state.unknown_anime(ids);
+        missing.retain(|&id| loading.insert(id));
         if missing.is_empty() {
             return;
         }
@@ -493,7 +482,7 @@ impl Shell {
             }
             Page::Search => self.search_filters_changed(cx),
             Page::Seasons => self.load_season(true, cx),
-            Page::Statistics => self.load_stats(cx),
+            Page::Statistics => self.statistics.update(cx, |p, cx| p.measure(cx)),
             // NAV-07: F5 on the list and the library scans for episodes (LIBR-05).
             Page::AnimeList(_) | Page::Library => {
                 self.state.update(cx, |s, cx| s.scan_library(false, cx));

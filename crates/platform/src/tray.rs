@@ -62,9 +62,14 @@ mod imp {
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
 
+    /// The tooltip before anything plays.
+    const START_TOOLTIP: &str = "Seiton";
+
     pub struct Tray {
         icon: TrayIcon,
         badge: TrayBadge,
+        /// The tooltip shown, so an unchanged one is not set again (#246).
+        tooltip: String,
     }
 
     fn icon(badge: TrayBadge) -> Option<Icon> {
@@ -83,7 +88,7 @@ mod imp {
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
-                .with_tooltip("Seiton")
+                .with_tooltip(START_TOOLTIP)
                 .with_icon(icon(TrayBadge::None).ok_or("icon")?)
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -111,14 +116,18 @@ mod imp {
                 Tray {
                     icon: tray,
                     badge: TrayBadge::None,
+                    tooltip: START_TOOLTIP.to_owned(),
                 },
                 rx,
             ))
         }
 
         /// Tooltip text, e.g. "Watching: Frieren #14" (v1).
-        pub fn set_tooltip(&self, text: &str) {
-            let _ = self.icon.set_tooltip(Some(text));
+        pub fn set_tooltip(&mut self, text: &str) {
+            if text != self.tooltip {
+                self.tooltip = text.to_owned();
+                let _ = self.icon.set_tooltip(Some(text));
+            }
         }
 
         pub fn set_badge(&mut self, badge: TrayBadge) {
@@ -141,7 +150,7 @@ mod imp {
         pub fn new() -> Result<(Tray, async_channel::Receiver<TrayEvent>), String> {
             Err("tray icons are not supported on this platform yet".into())
         }
-        pub fn set_tooltip(&self, _text: &str) {}
+        pub fn set_tooltip(&mut self, _text: &str) {}
         pub fn set_badge(&mut self, _badge: TrayBadge) {}
     }
 }

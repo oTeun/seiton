@@ -706,356 +706,30 @@ impl TorrentsPage {
 
     fn filter_options_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let open = self.ui.open.clone();
+        let open = open.as_deref();
         let Some(ed) = self.ui.filters.editor.as_ref() else {
             return div();
         };
         let f = ed.filter.clone();
         let name = ed.name.clone();
         let values = ed.values.clone();
-        let match_sel = select_box(
-            theme,
-            open.as_deref(),
-            "fe-match",
-            170.0,
-            &f.match_mode,
-            MatchMode::ALL
-                .iter()
-                .map(|m| (*m, SharedString::from(m.label())))
-                .collect(),
-            |this, v, _, _| {
-                if let Some(ed) = this.ui.filters.editor.as_mut() {
-                    ed.filter.match_mode = v;
-                }
-            },
-            cx,
-        );
-        let action_sel = select_box(
-            theme,
-            open.as_deref(),
-            "fe-action",
-            280.0,
-            &f.action,
-            FilterAction::ALL
-                .iter()
-                .map(|m| (*m, SharedString::from(m.label())))
-                .collect(),
-            |this, v, _, _| {
-                if let Some(ed) = this.ui.filters.editor.as_mut() {
-                    ed.filter.action = v;
-                    if matches!(v, FilterAction::Select | FilterAction::Rank) {
-                        ed.filter.option = DiscardOption::Default;
-                    }
-                }
-            },
-            cx,
-        );
-        let option_sel =
-            (!matches!(f.action, FilterAction::Select | FilterAction::Rank)).then(|| {
-                select_box(
-                    theme,
-                    open.as_deref(),
-                    "fe-option",
-                    220.0,
-                    &f.option,
-                    DiscardOption::ALL
-                        .iter()
-                        .map(|m| (*m, SharedString::from(m.label())))
-                        .collect(),
-                    |this, v, _, _| {
-                        if let Some(ed) = this.ui.filters.editor.as_mut() {
-                            ed.filter.option = v;
-                        }
-                    },
-                    cx,
-                )
-            });
-        let help = match f.action {
-            FilterAction::Prefer => Some(
-                "Scoped to specific anime this skips non-matching releases; unscoped it only \
-                 removes lower-preference duplicates of the same episode.",
-            ),
-            FilterAction::Rank => Some(
-                "Rank filters never select or skip. Of the selected releases of one episode, the \
-                 best value wins; releases without a value, or that the conditions leave out, come \
-                 last. Rank filters count after Prefer filters, in list order.",
-            ),
-            _ => None,
-        };
-        // Rank by (#194): which number, and which way.
-        let rank_row = (f.action == FilterAction::Rank).then(|| {
-            let element_sel = select_box(
-                theme,
-                open.as_deref(),
-                "fe-rank-el",
-                240.0,
-                &f.rank.element,
-                Element::RANKABLE
-                    .iter()
-                    .map(|e| (*e, SharedString::from(e.label())))
-                    .collect(),
-                |this, v, _, _| {
-                    if let Some(ed) = this.ui.filters.editor.as_mut() {
-                        ed.filter.rank.element = v;
-                    }
-                },
-                cx,
-            );
-            let order_sel = select_box(
-                theme,
-                open.as_deref(),
-                "fe-rank-order",
-                160.0,
-                &f.rank.order,
-                RankOrder::ALL
-                    .iter()
-                    .map(|o| (*o, SharedString::from(o.label())))
-                    .collect(),
-                |this, v, _, _| {
-                    if let Some(ed) = this.ui.filters.editor.as_mut() {
-                        ed.filter.rank.order = v;
-                    }
-                },
-                cx,
-            );
-            let how = match f.rank.order {
-                RankOrder::Higher => "Higher first: the release with the highest value wins.",
-                RankOrder::Lower => "Lower first: the release with the lowest value wins.",
-            };
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(labeled(
-                    theme,
-                    "Rank by",
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(12.0))
-                        .child(element_sel)
-                        .child(order_sel),
-                ))
-                .child(caption(theme, how))
-        });
-
-        let list_anime: Vec<(String, SharedString)> = {
-            let s = self.state.read(cx);
-            let mut v: Vec<(String, SharedString)> = s
-                .rows
-                .iter()
-                .filter(|r| {
-                    matches!(
-                        r.entry.status,
-                        ListStatus::Current
-                            | ListStatus::Repeating
-                            | ListStatus::Paused
-                            | ListStatus::Planning
-                    )
-                })
-                .map(|r| (r.anime.id.0.to_string(), r.title.clone()))
-                .collect();
-            v.insert(0, ("0".into(), "(Unknown)".into()));
-            v
-        };
-
+        let rank_row = (f.action == FilterAction::Rank).then(|| rank_by_row(theme, &f, open, cx));
+        let list_anime = self.condition_anime(cx);
         let n = f.conditions.len();
         let mut conds = div().flex().flex_col().gap(px(6.0));
         for (i, c) in f.conditions.iter().enumerate() {
-            let element_sel = select_box(
-                theme,
-                open.as_deref(),
-                format!("fe-el-{i}"),
-                200.0,
-                &c.element,
-                Element::ALL
-                    .iter()
-                    .map(|e| (*e, SharedString::from(e.label())))
-                    .collect(),
-                move |this, v: Element, window, cx| {
-                    let first = v.operators()[0];
-                    let value = value_choices(v)
-                        .and_then(|c| c.first().map(|(v, _)| v.clone()))
-                        .unwrap_or_default();
-                    if let Some(ed) = this.ui.filters.editor.as_mut()
-                        && let Some(c) = ed.filter.conditions.get_mut(i)
-                    {
-                        c.element = v;
-                        c.op = first;
-                        c.value = value.clone();
-                        if let Some(input) = ed.values.get(i).cloned() {
-                            set_input(&input, value, window, cx);
-                        }
-                    }
-                },
-                cx,
-            );
-            let op_sel = select_box(
-                theme,
-                open.as_deref(),
-                format!("fe-op-{i}"),
-                170.0,
-                &c.op,
-                c.element
-                    .operators()
-                    .iter()
-                    .map(|o: &Operator| (*o, SharedString::from(o.label())))
-                    .collect(),
-                move |this, v, _, _| {
-                    if let Some(ed) = this.ui.filters.editor.as_mut()
-                        && let Some(c) = ed.filter.conditions.get_mut(i)
-                    {
-                        c.op = v;
-                    }
-                },
-                cx,
-            );
-            let input = values.get(i).cloned();
-            let current_value = input
-                .as_ref()
-                .map(|e| e.read(cx).value().to_string())
-                .unwrap_or_default();
-            let choices = if c.element == Element::MetaId {
-                let mut v = list_anime.clone();
-                if !current_value.is_empty() && !v.iter().any(|(id, _)| *id == current_value) {
-                    // D-27: keep a stored id that is not in the pick list.
-                    v.push((current_value.clone(), format!("{current_value} (?)").into()));
-                }
-                Some(v)
-            } else {
-                value_choices(c.element)
-                    .map(|v| v.into_iter().map(|(a, b)| (a, b.into())).collect())
-            };
-            let value_el: AnyElement = match (choices, input.clone()) {
-                (Some(choices), Some(input)) => select_box(
-                    theme,
-                    open.as_deref(),
-                    format!("fe-val-{i}"),
-                    200.0,
-                    &current_value,
-                    choices,
-                    move |_, v: String, window, cx| set_input(&input, v, window, cx),
-                    cx,
-                ),
-                (None, Some(input)) => {
-                    let suggestions = value_suggestions(c.element);
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            if matches!(c.element, Element::MetaDateStart | Element::MetaDateEnd) {
-                                self.filter_date_input(theme, i, &input, &current_value, cx)
-                            } else {
-                                text_input(theme, &input).into_any_element()
-                            },
-                        )
-                        .when(!suggestions.is_empty(), |el| {
-                            el.child(div().flex().flex_row().flex_wrap().gap(px(4.0)).children(
-                                suggestions.into_iter().enumerate().map(|(j, s)| {
-                                    let input = input.clone();
-                                    let label = s.clone();
-                                    badge(theme, label)
-                                        .id(ElementId::from(SharedString::from(format!(
-                                            "fe-sug-{i}-{j}"
-                                        ))))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                            set_input(&input, s.clone(), window, cx)
-                                        }))
-                                }),
-                            ))
-                        })
-                        .into_any_element()
-                }
-                _ => div().into_any_element(),
-            };
-            conds = conds.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_start()
-                    .gap(px(6.0))
-                    .child(element_sel)
-                    .child(op_sel)
-                    .child(div().flex_1().min_w_0().child(value_el))
-                    .child(
-                        icon_button(theme, Icon::ChevronUp, i > 0)
-                            .id(ElementId::from(SharedString::from(format!("fe-cup-{i}"))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.collect_editor(cx);
-                                if let Some(ed) = this.ui.filters.editor.as_mut()
-                                    && i > 0
-                                {
-                                    ed.filter.conditions.swap(i, i - 1);
-                                    ed.values.swap(i, i - 1);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        icon_button(theme, Icon::ChevronDown, i + 1 < n)
-                            .id(ElementId::from(SharedString::from(format!("fe-cdn-{i}"))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.collect_editor(cx);
-                                if let Some(ed) = this.ui.filters.editor.as_mut()
-                                    && i + 1 < ed.filter.conditions.len()
-                                {
-                                    ed.filter.conditions.swap(i, i + 1);
-                                    ed.values.swap(i, i + 1);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        icon_button(theme, Icon::Trash, true)
-                            .id(ElementId::from(SharedString::from(format!("fe-cdel-{i}"))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.collect_editor(cx);
-                                if let Some(ed) = this.ui.filters.editor.as_mut()
-                                    && i < ed.filter.conditions.len()
-                                {
-                                    ed.filter.conditions.remove(i);
-                                    ed.values.remove(i);
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            );
+            let value = self.condition_value(theme, i, c, values.get(i), &list_anime, open, cx);
+            conds = conds.child(condition_row(theme, i, n, c, value, open, cx));
         }
-        let add = btn_ghost(theme, "Add new condition...")
-            .id("fe-add-cond")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.collect_editor(cx);
-                let input = value_input(window, cx, "");
-                if let Some(ed) = this.ui.filters.editor.as_mut() {
-                    ed.filter.conditions.push(Condition::new(
-                        Element::ALL[0],
-                        Element::ALL[0].operators()[0],
-                        "",
-                    ));
-                    ed.values.push(input);
-                }
-                cx.notify();
-            }));
 
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
             .child(labeled(theme, "Name", text_input(theme, &name)))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(12.0))
-                    .child(labeled(theme, "Match", match_sel))
-                    .child(labeled(theme, "Action", action_sel))
-                    .children(option_sel.map(|s| labeled(theme, "Skipped items", s))),
-            )
+            .child(filter_rule_row(theme, &f, open, cx))
             .children(rank_row)
-            .children(help.map(|h| caption(theme, h)))
+            .children(action_help(f.action).map(|h| caption(theme, h)))
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
@@ -1067,12 +741,88 @@ impl TorrentsPage {
                     }),
             )
             .child(conds)
-            .child(div().flex().flex_row().child(add))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(add_condition_button(theme, cx)),
+            )
             .child(caption(
                 theme,
                 "Values may use variables like %watched% and %total%. Sizes: KB/MB/GB are \
                  decimal, KiB/MiB/GiB are binary.",
             ))
+    }
+
+    /// The anime a condition on the anime id can pick: the list except finished and dropped
+    /// entries, after "(Unknown)".
+    fn condition_anime(&self, cx: &gpui::App) -> Vec<(String, SharedString)> {
+        let s = self.state.read(cx);
+        let mut v: Vec<(String, SharedString)> = s
+            .rows
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.entry.status,
+                    ListStatus::Current
+                        | ListStatus::Repeating
+                        | ListStatus::Paused
+                        | ListStatus::Planning
+                )
+            })
+            .map(|r| (r.anime.id.0.to_string(), r.title.clone()))
+            .collect();
+        v.insert(0, ("0".into(), "(Unknown)".into()));
+        v
+    }
+
+    /// The value of condition `i`: a select when its element has a fixed set of values, else
+    /// a text or date field with suggestions.
+    #[allow(clippy::too_many_arguments)]
+    fn condition_value(
+        &self,
+        theme: &Theme,
+        i: usize,
+        c: &Condition,
+        input: Option<&Entity<InputState>>,
+        list_anime: &[(String, SharedString)],
+        open: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(input) = input.cloned() else {
+            return div().into_any_element();
+        };
+        let current_value = input.read(cx).value().to_string();
+        if let Some(choices) = condition_choices(c.element, &current_value, list_anime) {
+            return select_box(
+                theme,
+                open,
+                format!("fe-val-{i}"),
+                200.0,
+                &current_value,
+                choices,
+                move |_, v: String, window, cx| set_input(&input, v, window, cx),
+                cx,
+            );
+        }
+        let suggestions = value_suggestions(c.element);
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                if matches!(c.element, Element::MetaDateStart | Element::MetaDateEnd) {
+                    self.filter_date_input(theme, i, &input, &current_value, cx)
+                } else {
+                    text_input(theme, &input).into_any_element()
+                },
+            )
+            .when(!suggestions.is_empty(), |el| {
+                el.child(suggestion_badges(theme, i, suggestions, &input, cx))
+            })
+            .into_any_element()
     }
 
     fn filter_scope_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -1197,6 +947,355 @@ impl TorrentsPage {
             .child(list)
             .child(caption(theme, limited))
     }
+}
+
+/// Match, Action and Skipped items: how the filter combines its conditions and what it does.
+fn filter_rule_row(
+    theme: &Theme,
+    f: &Filter,
+    open: Option<&str>,
+    cx: &mut Context<TorrentsPage>,
+) -> Div {
+    let match_sel = select_box(
+        theme,
+        open,
+        "fe-match",
+        170.0,
+        &f.match_mode,
+        MatchMode::ALL
+            .iter()
+            .map(|m| (*m, SharedString::from(m.label())))
+            .collect(),
+        |this: &mut TorrentsPage, v, _, _| {
+            if let Some(ed) = this.ui.filters.editor.as_mut() {
+                ed.filter.match_mode = v;
+            }
+        },
+        cx,
+    );
+    let action_sel = select_box(
+        theme,
+        open,
+        "fe-action",
+        280.0,
+        &f.action,
+        FilterAction::ALL
+            .iter()
+            .map(|m| (*m, SharedString::from(m.label())))
+            .collect(),
+        |this: &mut TorrentsPage, v, _, _| {
+            if let Some(ed) = this.ui.filters.editor.as_mut() {
+                ed.filter.action = v;
+                if matches!(v, FilterAction::Select | FilterAction::Rank) {
+                    ed.filter.option = DiscardOption::Default;
+                }
+            }
+        },
+        cx,
+    );
+    let option_sel = (!matches!(f.action, FilterAction::Select | FilterAction::Rank)).then(|| {
+        select_box(
+            theme,
+            open,
+            "fe-option",
+            220.0,
+            &f.option,
+            DiscardOption::ALL
+                .iter()
+                .map(|m| (*m, SharedString::from(m.label())))
+                .collect(),
+            |this: &mut TorrentsPage, v, _, _| {
+                if let Some(ed) = this.ui.filters.editor.as_mut() {
+                    ed.filter.option = v;
+                }
+            },
+            cx,
+        )
+    });
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(12.0))
+        .child(labeled(theme, "Match", match_sel))
+        .child(labeled(theme, "Action", action_sel))
+        .children(option_sel.map(|s| labeled(theme, "Skipped items", s)))
+}
+
+/// What Prefer and Rank filters do.
+fn action_help(action: FilterAction) -> Option<&'static str> {
+    match action {
+        FilterAction::Prefer => Some(
+            "Scoped to specific anime this skips non-matching releases; unscoped it only \
+             removes lower-preference duplicates of the same episode.",
+        ),
+        FilterAction::Rank => Some(
+            "Rank filters never select or skip. Of the selected releases of one episode, the \
+             best value wins; releases without a value, or that the conditions leave out, come \
+             last. Rank filters count after Prefer filters, in list order.",
+        ),
+        _ => None,
+    }
+}
+
+/// Rank by (#194): which number, and which way.
+fn rank_by_row(
+    theme: &Theme,
+    f: &Filter,
+    open: Option<&str>,
+    cx: &mut Context<TorrentsPage>,
+) -> Div {
+    let element_sel = select_box(
+        theme,
+        open,
+        "fe-rank-el",
+        240.0,
+        &f.rank.element,
+        Element::RANKABLE
+            .iter()
+            .map(|e| (*e, SharedString::from(e.label())))
+            .collect(),
+        |this: &mut TorrentsPage, v, _, _| {
+            if let Some(ed) = this.ui.filters.editor.as_mut() {
+                ed.filter.rank.element = v;
+            }
+        },
+        cx,
+    );
+    let order_sel = select_box(
+        theme,
+        open,
+        "fe-rank-order",
+        160.0,
+        &f.rank.order,
+        RankOrder::ALL
+            .iter()
+            .map(|o| (*o, SharedString::from(o.label())))
+            .collect(),
+        |this: &mut TorrentsPage, v, _, _| {
+            if let Some(ed) = this.ui.filters.editor.as_mut() {
+                ed.filter.rank.order = v;
+            }
+        },
+        cx,
+    );
+    let how = match f.rank.order {
+        RankOrder::Higher => "Higher first: the release with the highest value wins.",
+        RankOrder::Lower => "Lower first: the release with the lowest value wins.",
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(labeled(
+            theme,
+            "Rank by",
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .child(element_sel)
+                .child(order_sel),
+        ))
+        .child(caption(theme, how))
+}
+
+/// The values condition `element` can be picked from; `None` when it is typed.
+fn condition_choices(
+    element: Element,
+    current_value: &str,
+    list_anime: &[(String, SharedString)],
+) -> Option<Vec<(String, SharedString)>> {
+    if element == Element::MetaId {
+        let mut v = list_anime.to_vec();
+        if !current_value.is_empty() && !v.iter().any(|(id, _)| id == current_value) {
+            // D-27: keep a stored id that is not in the pick list.
+            v.push((
+                current_value.to_string(),
+                format!("{current_value} (?)").into(),
+            ));
+        }
+        Some(v)
+    } else {
+        value_choices(element).map(|v| v.into_iter().map(|(a, b)| (a, b.into())).collect())
+    }
+}
+
+/// Clickable example values below a condition's text field.
+fn suggestion_badges(
+    theme: &Theme,
+    i: usize,
+    suggestions: Vec<String>,
+    input: &Entity<InputState>,
+    cx: &mut Context<TorrentsPage>,
+) -> Div {
+    div().flex().flex_row().flex_wrap().gap(px(4.0)).children(
+        suggestions.into_iter().enumerate().map(|(j, s)| {
+            let input = input.clone();
+            let label = s.clone();
+            badge(theme, label)
+                .id(ElementId::from(SharedString::from(format!(
+                    "fe-sug-{i}-{j}"
+                ))))
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |_, _, window, cx| set_input(&input, s.clone(), window, cx)),
+                )
+        }),
+    )
+}
+
+/// One condition of `n`: element, operator and value, then move up, move down and remove.
+fn condition_row(
+    theme: &Theme,
+    i: usize,
+    n: usize,
+    c: &Condition,
+    value: AnyElement,
+    open: Option<&str>,
+    cx: &mut Context<TorrentsPage>,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(6.0))
+        .child(element_select(theme, i, c, open, cx))
+        .child(operator_select(theme, i, c, open, cx))
+        .child(div().flex_1().min_w_0().child(value))
+        .children(condition_buttons(theme, i, n, cx))
+}
+
+/// What condition `i` looks at. Another element starts with its first operator and value.
+fn element_select(
+    theme: &Theme,
+    i: usize,
+    c: &Condition,
+    open: Option<&str>,
+    cx: &mut Context<TorrentsPage>,
+) -> AnyElement {
+    select_box(
+        theme,
+        open,
+        format!("fe-el-{i}"),
+        200.0,
+        &c.element,
+        Element::ALL
+            .iter()
+            .map(|e| (*e, SharedString::from(e.label())))
+            .collect(),
+        move |this: &mut TorrentsPage, v: Element, window, cx| {
+            let first = v.operators()[0];
+            let value = value_choices(v)
+                .and_then(|c| c.first().map(|(v, _)| v.clone()))
+                .unwrap_or_default();
+            if let Some(ed) = this.ui.filters.editor.as_mut()
+                && let Some(c) = ed.filter.conditions.get_mut(i)
+            {
+                c.element = v;
+                c.op = first;
+                c.value = value.clone();
+                if let Some(input) = ed.values.get(i).cloned() {
+                    set_input(&input, value, window, cx);
+                }
+            }
+        },
+        cx,
+    )
+}
+
+/// How condition `i` compares.
+fn operator_select(
+    theme: &Theme,
+    i: usize,
+    c: &Condition,
+    open: Option<&str>,
+    cx: &mut Context<TorrentsPage>,
+) -> AnyElement {
+    select_box(
+        theme,
+        open,
+        format!("fe-op-{i}"),
+        170.0,
+        &c.op,
+        c.element
+            .operators()
+            .iter()
+            .map(|o: &Operator| (*o, SharedString::from(o.label())))
+            .collect(),
+        move |this: &mut TorrentsPage, v, _, _| {
+            if let Some(ed) = this.ui.filters.editor.as_mut()
+                && let Some(c) = ed.filter.conditions.get_mut(i)
+            {
+                c.op = v;
+            }
+        },
+        cx,
+    )
+}
+
+/// Move condition `i` of `n` up or down, or remove it.
+fn condition_buttons(
+    theme: &Theme,
+    i: usize,
+    n: usize,
+    cx: &mut Context<TorrentsPage>,
+) -> [gpui::Stateful<Div>; 3] {
+    let up = icon_button(theme, Icon::ChevronUp, i > 0)
+        .id(ElementId::from(SharedString::from(format!("fe-cup-{i}"))))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.collect_editor(cx);
+            if let Some(ed) = this.ui.filters.editor.as_mut()
+                && i > 0
+            {
+                ed.filter.conditions.swap(i, i - 1);
+                ed.values.swap(i, i - 1);
+            }
+            cx.notify();
+        }));
+    let down = icon_button(theme, Icon::ChevronDown, i + 1 < n)
+        .id(ElementId::from(SharedString::from(format!("fe-cdn-{i}"))))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.collect_editor(cx);
+            if let Some(ed) = this.ui.filters.editor.as_mut()
+                && i + 1 < ed.filter.conditions.len()
+            {
+                ed.filter.conditions.swap(i, i + 1);
+                ed.values.swap(i, i + 1);
+            }
+            cx.notify();
+        }));
+    let remove = icon_button(theme, Icon::Trash, true)
+        .id(ElementId::from(SharedString::from(format!("fe-cdel-{i}"))))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.collect_editor(cx);
+            if let Some(ed) = this.ui.filters.editor.as_mut()
+                && i < ed.filter.conditions.len()
+            {
+                ed.filter.conditions.remove(i);
+                ed.values.remove(i);
+            }
+            cx.notify();
+        }));
+    [up, down, remove]
+}
+
+/// Adds an empty condition of the first kind.
+fn add_condition_button(theme: &Theme, cx: &mut Context<TorrentsPage>) -> gpui::Stateful<Div> {
+    btn_ghost(theme, "Add new condition...")
+        .id("fe-add-cond")
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.collect_editor(cx);
+            let input = value_input(window, cx, "");
+            if let Some(ed) = this.ui.filters.editor.as_mut() {
+                ed.filter.conditions.push(Condition::new(
+                    Element::ALL[0],
+                    Element::ALL[0].operators()[0],
+                    "",
+                ));
+                ed.values.push(input);
+            }
+            cx.notify();
+        }))
 }
 
 #[cfg(test)]

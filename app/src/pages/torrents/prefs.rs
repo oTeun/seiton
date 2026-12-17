@@ -18,10 +18,9 @@ use seiton_ui::dialog::{dialog_card, dialog_title, modal};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use super::torrents::{
-    PageEvent, TorrentsPage, caption, input_field, labeled, read_input, split_list,
-};
-use super::torrents_filters::new_input;
+use super::filters::new_input;
+use super::widgets::{caption, input_field, labeled, read_input, split_list};
+use super::{PageEvent, TorrentsPage};
 
 /// Resolution choices: (stored value, label). "" = any.
 const RESOLUTIONS: [(&str, &str); 5] = [
@@ -34,14 +33,14 @@ const RESOLUTIONS: [(&str, &str); 5] = [
 
 /// What to fill in when the dialog opens from a release (Feed row, Find drawer).
 #[derive(Clone, Debug, Default)]
-pub struct PrefsSeed {
-    pub group: String,
-    pub resolution: String,
+pub(crate) struct PrefsSeed {
+    pub(super) group: String,
+    pub(super) resolution: String,
     /// "Get future episodes like this automatically": also pick "Always".
-    pub always: bool,
+    pub(super) always: bool,
 }
 
-pub struct PrefsDialog {
+pub(super) struct PrefsDialog {
     id: AnimeId,
     title: SharedString,
     group: Entity<InputState>,
@@ -111,13 +110,11 @@ impl TorrentsPage {
                 };
             }
         }
-        let title = self.state.update(cx, |s, _| {
-            s.torrent_lookup()
-                .anime
-                .get(&id)
-                .map(|a| a.preferred_title.clone())
-                .unwrap_or_default()
-        });
+        let title = self
+            .tor_svc(cx)
+            .anime_view(id)
+            .map(|a| a.preferred_title)
+            .unwrap_or_default();
         self.ui.prefs = Some(PrefsDialog {
             id,
             title: title.into(),
@@ -149,10 +146,19 @@ impl TorrentsPage {
             return;
         };
         self.ui.prefs = None;
-        if self.tor_svc(cx).set_torrent_prefs(id, &p) {
-            self.state
-                .update(cx, |s, _| s.flash("Torrent preferences saved.", false));
-        }
+        let state = self.state.clone();
+        let saved = state
+            .read(cx)
+            .torrent_job(move |svc| svc.set_torrent_prefs(id, &p));
+        cx.spawn(async move |_, cx| {
+            if saved.recv().await == Ok(true) {
+                state.update(cx, |s, cx| {
+                    s.flash("Torrent preferences saved.", false);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -169,11 +175,11 @@ impl TorrentsPage {
                 s.torrent_config().username,
             )
         });
-        let title = lookup
-            .anime
-            .get(&id)
-            .map(|a| a.preferred_title.clone())
-            .unwrap_or_default();
+        // The releases are counted once the anime views are read (#254).
+        let counting = lookup.is_none();
+        let lookup = lookup.unwrap_or_default();
+        let title = self.ui.prefs.as_ref().map(|d| d.title.clone());
+        let title = title.unwrap_or_default();
         let Some(f) = p.to_filter(id, &title) else {
             return caption(
                 theme,
@@ -202,6 +208,7 @@ impl TorrentsPage {
             })
             .count();
         let feed_line = match releases.len() {
+            _ if counting => "Counting the releases in the feed...".to_string(),
             0 => "No release of this anime is in the feed right now.".to_string(),
             n => format!("{fit} of {n} releases of this anime in the feed fit now."),
         };
@@ -225,7 +232,7 @@ impl TorrentsPage {
             .child(caption(theme, feed_line))
     }
 
-    pub(crate) fn render_prefs_dialog(
+    pub(super) fn render_prefs_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -330,7 +337,7 @@ impl TorrentsPage {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ui.prefs = None;
                                     cx.emit(PageEvent::OpenTorrentSettings(
-                                        super::settings::TorrentTab::Filters,
+                                        crate::pages::settings::TorrentTab::Filters,
                                     ));
                                     cx.notify();
                                 })),

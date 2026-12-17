@@ -230,12 +230,12 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
         store.clone(),
         feeds,
         Arc::new(seiton_torrent::ReqwestHttp::local()?),
-        Arc::new(crate::torrents::AppLauncher),
+        Arc::new(crate::torrent_service::AppLauncher),
         Arc::new(seiton_torrent::SystemClock),
-        crate::torrents::service_config(dirs.root(), settings.app.title_language, &username),
+        crate::torrent_service::service_config(dirs.root(), settings.app.title_language, &username),
     )
     .map_err(|e| e.to_string())?;
-    torrents.set_client_secrets(crate::torrents::load_secrets());
+    torrents.set_client_secrets(crate::torrent_service::load_secrets());
 
     let list = crate::state::ListSnapshot::read(&store);
     Ok(Prepared {

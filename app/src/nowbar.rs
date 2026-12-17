@@ -64,10 +64,7 @@ impl Shell {
                         .id("np-search-more")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.pages.play.candidates_open = false;
-                            if let Some(q) = this.state.read(cx).unrecognized_query() {
-                                this.search.update(cx, |i, cx| i.set_value(q, window, cx));
-                                this.on_search_enter(false, cx);
-                            }
+                            this.search_for_unrecognized(window, cx);
                         })),
                 );
             if !open {

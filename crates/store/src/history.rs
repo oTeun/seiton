@@ -109,6 +109,14 @@ impl Store {
         if keep == 0 {
             return Ok(0);
         }
+        // Runs after every edit: no write transaction while there is nothing to trim (#247).
+        let over = self.read(|c| {
+            let sql = "SELECT EXISTS(SELECT 1 FROM history LIMIT 1 OFFSET ?1)";
+            Ok(c.query_row(sql, [keep as i64], |r| r.get::<_, bool>(0))?)
+        })?;
+        if !over {
+            return Ok(0);
+        }
         self.write(|tx| {
             Ok(tx.execute(
                 "DELETE FROM history WHERE id NOT IN (

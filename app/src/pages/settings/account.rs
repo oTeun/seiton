@@ -391,7 +391,21 @@ impl SettingsView {
         pending: Vec<(String, String, Option<String>)>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let top = div()
+        div()
+            .flex()
+            .flex_col()
+            .child(self.viewer_row(theme, v, cx))
+            .child(sync_status(theme, sum, pending))
+    }
+
+    /// The initial and name of the logged-in user, Sync now and Log out.
+    fn viewer_row(
+        &mut self,
+        theme: &Theme,
+        v: &seiton_anilist::Viewer,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
             .flex()
             .flex_row()
             .flex_wrap()
@@ -451,76 +465,7 @@ impl SettingsView {
                 btn_ghost(theme, "Log out")
                     .id("logout")
                     .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
-            );
-        let (glyph, color, _) = sum.status(theme);
-        let plural = |n: usize| if n == 1 { "change" } else { "changes" };
-        let line = if sum.failed > 0 {
-            format!(
-                "AniList rejected {} {}. Fix it on the anime's page, then sync again.",
-                sum.failed,
-                plural(sum.failed)
             )
-        } else if sum.waiting > 0 && sum.offline {
-            format!(
-                "{} {} waiting to sync. You're offline; Seiton sends them when the \
-                 connection is back.",
-                sum.waiting,
-                plural(sum.waiting)
-            )
-        } else if sum.waiting > 0 {
-            format!("{} {} waiting to sync.", sum.waiting, plural(sum.waiting))
-        } else {
-            "Everything is synced.".to_string()
-        };
-        let offline = sum.offline;
-        let status = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .px(px(20.0))
-            .py(px(16.0))
-            .border_t_1()
-            .border_color(hairline(0.06))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .when_some(glyph, |el, g| {
-                        el.child(icon(g).size(px(14.0)).text_color(color))
-                    })
-                    .child(div().flex_1().min_w_0().child(line)),
-            )
-            .children(pending.into_iter().map(|(title, what, error)| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .pl(px(22.0))
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("{title} · {what}")),
-                    )
-                    // Offline errors are just "no connection": not worth showing.
-                    .when_some(error.filter(|_| !offline), |el, e| {
-                        el.child(
-                            div()
-                                .max_w(gpui::relative(0.45))
-                                .truncate()
-                                .text_color(theme.warning)
-                                .child(e),
-                        )
-                    })
-            }));
-        div().flex().flex_col().child(top).child(status)
     }
 
     /// Not logged in (or the login expired): why to connect, and the login buttons.
@@ -623,4 +568,94 @@ impl SettingsView {
                 ),
             )
     }
+}
+
+/// What waits to sync, in one sentence.
+fn sync_line(sum: &SyncSummary) -> String {
+    let plural = |n: usize| if n == 1 { "change" } else { "changes" };
+    if sum.failed > 0 {
+        format!(
+            "AniList rejected {} {}. Fix it on the anime's page, then sync again.",
+            sum.failed,
+            plural(sum.failed)
+        )
+    } else if sum.waiting > 0 && sum.offline {
+        format!(
+            "{} {} waiting to sync. You're offline; Seiton sends them when the \
+             connection is back.",
+            sum.waiting,
+            plural(sum.waiting)
+        )
+    } else if sum.waiting > 0 {
+        format!("{} {} waiting to sync.", sum.waiting, plural(sum.waiting))
+    } else {
+        "Everything is synced.".to_string()
+    }
+}
+
+/// The sync state and the first queued changes.
+fn sync_status(
+    theme: &Theme,
+    sum: &SyncSummary,
+    pending: Vec<(String, String, Option<String>)>,
+) -> gpui::Div {
+    let (glyph, color, _) = sum.status(theme);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .px(px(20.0))
+        .py(px(16.0))
+        .border_t_1()
+        .border_color(hairline(0.06))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(ui_size(layout::TEXT_BODY))
+                .text_color(theme.text_muted)
+                .when_some(glyph, |el, g| {
+                    el.child(icon(g).size(px(14.0)).text_color(color))
+                })
+                .child(div().flex_1().min_w_0().child(sync_line(sum))),
+        )
+        .children(
+            pending
+                .into_iter()
+                .map(|change| pending_row(theme, change, sum.offline)),
+        )
+}
+
+/// One queued change: the anime, what changed and why it failed.
+fn pending_row(
+    theme: &Theme,
+    (title, what, error): (String, String, Option<String>),
+    offline: bool,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .pl(px(22.0))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(format!("{title} · {what}")),
+        )
+        // Offline errors are just "no connection": not worth showing.
+        .when_some(error.filter(|_| !offline), |el, e| {
+            el.child(
+                div()
+                    .max_w(gpui::relative(0.45))
+                    .truncate()
+                    .text_color(theme.warning)
+                    .child(e),
+            )
+        })
 }

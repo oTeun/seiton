@@ -45,12 +45,16 @@ runs entirely on GitHub-hosted runners, from a clean checkout; each build job re
 previous release's compiled dependencies from the Actions cache (GitHub drops a cache unused for
 7 days, so a release after a longer gap builds everything again). On `windows-2025` one job runs
 fmt, clippy and the tests while another builds the installer and the portable zip. It also builds
-the Linux packages (`ubuntu-22.04`: AppImage, `.deb` and tarball, x86_64) and the macOS `.dmg`
-(`macos-14`, Apple silicon); untick **linux** or **macos** when starting the run to skip them. The
-checks run alongside the builds, not before them. Once the checks passed and every enabled build
-succeeded it publishes release `v<version>` with all packages,
-marked latest (Seiton's update check reads it). The version is stamped into the binary at
-build time; the workspace `Cargo.toml` version is not used for releases.
+the Linux packages (`ubuntu-22.04`: AppImage, `.deb` and tarball, x86_64); untick **linux** when
+starting the run to skip them. The checks run alongside the builds, not before them. Once the
+checks passed and every enabled build succeeded it publishes release `v<version>` with all
+packages, marked latest (Seiton's update check reads it). The version is stamped into the binary
+at build time; the workspace `Cargo.toml` version is not used for releases.
+
+The macOS `.dmg` (`macos-14`, Apple silicon) is experimental, unsigned (unless the signing secrets
+below exist) and off by default: macOS is not supported yet and no CI compiles it. Tick **macos**
+(`-f macos=true`) to include it. GitHub bills macOS minutes at 10x on a private repository, and
+once ticked, a macOS job that fails or gets no runner blocks the whole release.
 
 Packaging scripts, runnable locally on the matching OS after `cargo build --release -p seiton`:
 
@@ -177,6 +181,9 @@ cargo test --workspace
 ```
 
 CI uses the same pinned toolchain, so fmt and clippy give the same results locally and in CI.
+Lint levels for the whole workspace are in `[workspace.lints]` in the root `Cargo.toml`; a new crate
+opts in with `[lints] workspace = true`. A plain `cargo clippy` fails on clippy lints, and CI's
+`-- -D warnings` also turns rustc warnings into errors.
 To move to a newer Rust, bump `channel` in `rust-toolchain.toml` in its own pull request and fix
 any new lints there.
 
@@ -194,6 +201,28 @@ Useful dev tools:
   `SEITON_LIVE_TRANSMISSION=host:port`, plus `..._USER` / `..._PASS`. A client without its
   variable is skipped. The test torrents are made up and have no peers; everything added is
   removed again.
+
+### Checking dependencies
+
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny) checks the dependencies in `Cargo.lock`
+for the released platforms against `deny.toml`. Run it after changing dependencies; install it
+from its release page or with `cargo install --locked cargo-deny`:
+
+```sh
+cargo deny --locked check --hide-inclusion-graph
+```
+
+- **advisories**: a known vulnerability, unsound or unmaintained crate (RustSec) fails. First try
+  `cargo update -p <crate>`. Only when no compatible fixed version exists, add the advisory id
+  with a reason to `ignore` in `deny.toml`. Yanked versions only warn.
+- **licenses**: a licence outside the allow-list fails. Add one only if it is compatible with
+  GPL-3.0-or-later.
+- **sources**: only crates.io and the listed git repositories (the `zeronsh` gpui forks and two
+  `zed-industries` crates those pull in), pinned to a `rev`.
+- **bans**: duplicate versions of a crate only warn.
+
+New advisories are published all the time, so this check can start failing without a change in
+this repository.
 
 ## Installer
 
@@ -223,9 +252,10 @@ uv pip install --python ~/.cache/seiton-icon-venv resvg-py pillow
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`, and can be
 started by hand (**Actions > CI > Run workflow**). It has two jobs on GitHub-hosted runners:
-`Linux (fmt, clippy, test)` on `ubuntu-latest` and `Windows (fmt, clippy, build, test)` on
+`Linux (fmt, clippy, test)` on `ubuntu-latest` and `Windows (fmt, clippy, test)` on
 `windows-2025`, the same image the Release workflow builds on. Both are required to merge into
-`main`.
+`main`. The Linux job also runs `cargo deny` (see "Checking dependencies"), with a pinned
+cargo-deny release checked against its sha256.
 
 ## PR reviews
 
@@ -269,6 +299,10 @@ Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` (
   builds without it use the implicit grant with the same client.
 - UI: Zeron theme tokens from `seiton_ui::theme`; text sizes via
   `.text_size(ui_size(layout::TEXT_*))`, never `px()` for text.
+- Keep UI render functions short: aim for at most about 100 lines (a soft limit, no lint checks
+  it). Past 150 lines, split the function into one helper per section (`fn drawer_header(theme,
+  d, cx)`), as in `app/src/pages/torrents/find.rs`. Long functions are hard to review, and every
+  change to them conflicts.
 - Budgets: cold start < 400 ms, < 120 MB RSS with 1000 entries, release exe < 30 MB
   (the release workflow fails above 30 MB). Last measured (2026-09, `seed --bulk 1000`):
   exe 16 MB; first frame 376-396 ms from `main` (~310 ms of it is gpui's D3D/DirectWrite

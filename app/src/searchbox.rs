@@ -170,28 +170,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// The page's filter field (UX.md N4): the shared search box, drawn in the toolbar of the
-    /// pages [`has_filter_field`] names. On Search it carries the Enter / Ctrl+Enter hints.
-    pub(crate) fn page_filter_field(
-        &self,
-        theme: &Theme,
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let on_search = self.state.read(cx).page() == Page::Search;
-        filter_field(
-            theme,
-            &self.search,
-            on_search,
-            width,
-            |this: &mut Self, window, cx| {
-                this.clear_search_box(window, cx);
-                this.search.update(cx, |i, cx| i.focus(window, cx));
-            },
-            cx,
-        )
-    }
-
     /// Ctrl+F / F3: the page's filter field where there is one, else the palette (UX.md N4).
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if has_filter_field(self.state.read(cx).page()) {
@@ -372,8 +350,10 @@ impl Shell {
     }
 }
 
-/// The page's filter field for any view drawing the shared search box `search` (the Shell,
-/// the collection page entity #302). `clear` empties it (the x shown while it has text).
+/// The page's filter field (UX.md N4) for the views drawing the shared search box `search`, in
+/// the toolbar of the pages [`has_filter_field`] names (the collection pages #302, the
+/// Schedule #299). On Search it carries the Enter / Ctrl+Enter hints. `clear` empties it (the x
+/// shown while it has text).
 pub(crate) fn filter_field<V: 'static>(
     theme: &Theme,
     search: &Entity<InputState>,

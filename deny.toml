@@ -1,0 +1,60 @@
+# cargo-deny: security advisories, licences, duplicate versions and sources of the dependencies.
+# CI runs `cargo deny --locked check` in the Linux job; how to run it locally and what to do when
+# it fails is in CONTRIBUTING.md ("Checking dependencies").
+
+[graph]
+# The platforms the Release workflow builds for.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+# Vulnerabilities, unsound and unmaintained crates fail the check.
+yanked = "warn"
+# Only for advisories without a compatible fixed version. When `cargo update -p <crate>` fixes
+# it, do that instead. Every entry needs the reason why Seiton can live with it for now.
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "SQLite leaks stale memory when opening a crafted database + -wal pair. Seiton only opens its own database in the user's data folder. The fix needs libsqlite3-sys 0.39 (rusqlite 0.41); rusqlite 0.32 pins 0.30. Remove after the rusqlite upgrade." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable, and has no fixed version. Seiton uses it directly and through gpui, so moving off it needs a gpui change too." },
+]
+
+[licenses]
+# Everything here may be combined into a GPL-3.0-or-later program. Keep it to licences that are in
+# use, and check GPL compatibility before adding one.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "bzip2-1.0.6",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0", # webpki-roots: the Mozilla root certificates (data)
+    "GPL-3.0-or-later", # Seiton itself
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+# The workspace's path dependencies and the gpui git dependencies have no version requirement.
+# Cargo.lock and the `rev` in the manifests pin them.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+    "https://github.com/zeronsh/zui",
+    "https://github.com/zeronsh/gpui-component",
+    # Pulled in by zui.
+    "https://github.com/zed-industries/font-kit",
+    "https://github.com/zed-industries/xim-rs",
+]

@@ -31,6 +31,7 @@ pub mod tabs;
 pub mod theme;
 pub mod toggle;
 pub mod typography;
+pub mod windowed;
 
 pub use icons::{Assets, Icon, icon};
 pub use theme::{Theme, hairline, ink, layout, wash};

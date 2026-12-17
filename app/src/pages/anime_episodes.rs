@@ -37,6 +37,7 @@ use seiton_ui::typography::ui_size;
 
 use super::anime::section_with;
 use super::anime::{AnimePage, AnimePageEvent};
+use super::menu_items::join_sections;
 use crate::state::AppState;
 use crate::stills::{EpisodeImage, episode_image};
 
@@ -86,14 +87,24 @@ fn shake_offset(t: f32) -> f32 {
 }
 
 /// What clicking an episode card does, for its tooltip (#108, #146).
-fn card_hint(has_file: bool, upcoming: bool, resume_at: Option<f64>) -> String {
+fn card_hint(has_file: bool, upcoming: bool, resume_at: Option<f64>, has_menu: bool) -> String {
     let click = match (has_file, upcoming, resume_at) {
         (true, _, Some(at)) => format!("Click to resume at {}", clock(at)),
         (true, _, None) => "Click to play".into(),
         (false, true, _) => "Not aired yet".into(),
         (false, false, _) => "Click to find torrents".into(),
     };
-    format!("{click} · right click for more")
+    if has_menu {
+        format!("{click} · right click for more")
+    } else {
+        click
+    }
+}
+
+/// Whether the episode menu has anything to offer (#303), so right-click opens no empty one:
+/// play, the watched mark, Find torrents or Open folder.
+fn has_card_menu(has_file: bool, in_list: bool, aired: bool, has_folder: bool) -> bool {
+    has_file || in_list || aired || has_folder
 }
 
 /// The episode needs downloading: in the list, aired, not watched and no file (#144). Kept
@@ -111,6 +122,8 @@ struct CardMenu {
     progress: u32,
     has_file: bool,
     aired: bool,
+    /// The anime has a folder to open (#303).
+    has_folder: bool,
     /// Saved position to resume at (#146).
     resume_at: Option<f64>,
 }
@@ -210,6 +223,8 @@ struct Facts<'a> {
     progress: u32,
     /// Episodes in the library, sorted.
     available: Vec<u32>,
+    /// The anime has a folder to open (#303).
+    has_folder: bool,
     queued: Option<QueueItem>,
     mapping: Option<Arc<AnimeMapping>>,
     today: FuzzyDate,
@@ -333,8 +348,7 @@ impl AnimePage {
         let in_list = row.is_some();
         let progress = row.map_or(0, |r| r.entry.progress);
         let mut available: Vec<u32> = state
-            .library
-            .as_ref()
+            .library()
             .map(|l| l.episodes(id).to_vec())
             .unwrap_or_default();
         available.sort_unstable();
@@ -354,6 +368,7 @@ impl AnimePage {
             in_list,
             progress,
             available,
+            has_folder: state.has_anime_folder(id),
             queued,
             mapping,
             today: AppState::today(),
@@ -489,7 +504,8 @@ impl AnimePage {
             Some(t) => format!("Episode {n}: {t}"),
             None => format!("Episode {n}"),
         };
-        let tip = format!("{tip}\n{}", card_hint(file, upcoming, resume_at));
+        let has_menu = has_card_menu(file, facts.in_list, !upcoming, facts.has_folder);
+        let tip = format!("{tip}\n{}", card_hint(file, upcoming, resume_at, has_menu));
         let card = div()
             .id(("anime-ep-card", n as usize))
             .min_w_0()
@@ -518,7 +534,7 @@ impl AnimePage {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.episode_menu = Some((n, ev.position));
+                    this.episode_menu = has_menu.then_some((n, ev.position));
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -620,13 +636,14 @@ impl AnimePage {
             progress: facts.progress,
             has_file: facts.has_file(n),
             aired: !matches!(facts.aired_at(n), Airing::Upcoming { .. }),
+            has_folder: facts.has_folder,
             resume_at: self
                 .state
                 .read(cx)
                 .resume_position(id, n)
                 .and_then(resume_from),
         };
-        Some(self.episode_menu(theme, spec, position, cx))
+        self.episode_menu(theme, spec, position, cx)
     }
 
     /// The sync state of a card's watched mark (#144): an icon with the words in its tooltip.
@@ -704,8 +721,7 @@ impl AnimePage {
             .map_or(0, |m| m.main_episode_count())
             .max(
                 state
-                    .library
-                    .as_ref()
+                    .library()
                     .map_or(0, |l| l.episodes(id).iter().copied().max().unwrap_or(0)),
             );
         let count = episode_count(&anime, progress, known);
@@ -732,7 +748,7 @@ impl AnimePage {
         spec: CardMenu,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let CardMenu {
             id,
             n,
@@ -740,6 +756,7 @@ impl AnimePage {
             progress,
             has_file,
             aired,
+            has_folder,
             resume_at,
         } = spec;
         let item = |key: &'static str, glyph: Icon, label: String| {
@@ -749,22 +766,22 @@ impl AnimePage {
                 .child(label)
         };
         let close = |this: &mut AnimePage| this.episode_menu = None;
-        let mut card = popover_card(theme).w(px(250.0));
+        let mut actions: Vec<AnyElement> = Vec::new();
         if has_file {
             let label = match resume_at {
                 Some(at) => format!("Resume episode {n} at {}", clock(at)),
                 None => format!("Play episode {n}"),
             };
-            card = card.child(
-                item("ep-menu-play", Icon::Play, label).on_click(cx.listener(
-                    move |this, _, _, cx| {
+            actions.push(
+                item("ep-menu-play", Icon::Play, label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
                         this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
-                    },
-                )),
+                    }))
+                    .into_any_element(),
             );
             if resume_at.is_some() {
-                card = card.child(
+                actions.push(
                     item(
                         "ep-menu-play-start",
                         Icon::Play,
@@ -774,7 +791,8 @@ impl AnimePage {
                         close(this);
                         this.state
                             .update(cx, |s, cx| s.play_episode_from(id, n, false, cx));
-                    })),
+                    }))
+                    .into_any_element(),
                 );
             }
         }
@@ -787,7 +805,7 @@ impl AnimePage {
         };
         if in_list {
             if n > progress {
-                card = card.child(
+                actions.push(
                     item(
                         "ep-menu-watched",
                         Icon::Check,
@@ -797,10 +815,11 @@ impl AnimePage {
                         close(this);
                         stay(this);
                         this.state.update(cx, |s, cx| s.set_episode(id, n, cx));
-                    })),
+                    }))
+                    .into_any_element(),
                 );
             } else {
-                card = card.child(
+                actions.push(
                     item(
                         "ep-menu-unwatched",
                         Icon::Minus,
@@ -810,48 +829,62 @@ impl AnimePage {
                         close(this);
                         stay(this);
                         this.state.update(cx, |s, cx| s.set_episode(id, n - 1, cx));
-                    })),
+                    }))
+                    .into_any_element(),
                 );
             }
         }
-        if aired {
-            card = card.child(
-                item("ep-menu-find", Icon::Download, "Find torrents".into()).on_click(cx.listener(
-                    move |this, _, _, cx| {
+        // #303: nothing to find for an episode that is already downloaded.
+        if aired && !has_file {
+            actions.push(
+                item("ep-menu-find", Icon::Download, "Find torrents".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
                         cx.emit(AnimePageEvent::FindTorrents {
                             id,
                             episode: Some(n),
                         });
-                    },
-                )),
+                    }))
+                    .into_any_element(),
             );
         }
-        card = card.child(menu_separator()).child(
-            item("ep-menu-folder", Icon::Folder, "Open folder".into()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    close(this);
-                    this.state.update(cx, |s, cx| s.open_folder(id, cx));
-                },
-            )),
-        );
-        deferred(
-            anchored()
-                .position(position)
-                .snap_to_window_with_margin(px(8.0))
-                .child(
-                    div()
-                        .id("episode-menu")
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.episode_menu = None;
-                            cx.notify();
-                        }))
-                        .child(frosted(layout::CARD_RADIUS, card)),
-                ),
+        let mut folder: Vec<AnyElement> = Vec::new();
+        if has_folder {
+            folder.push(
+                item("ep-menu-folder", Icon::Folder, "Open folder".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state.update(cx, |s, cx| s.open_folder(id, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let rows = join_sections(vec![actions, folder], || {
+            menu_separator().into_any_element()
+        });
+        if rows.is_empty() {
+            return None;
+        }
+        let card = popover_card(theme).w(px(250.0)).children(rows);
+        Some(
+            deferred(
+                anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(
+                        div()
+                            .id("episode-menu")
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.episode_menu = None;
+                                cx.notify();
+                            }))
+                            .child(frosted(layout::CARD_RADIUS, card)),
+                    ),
+            )
+            .priority(1)
+            .into_any_element(),
         )
-        .priority(1)
-        .into_any_element()
     }
 
     /// Short shows: a row of page ranges, each underlined by the share watched and dotted when
@@ -1298,21 +1331,31 @@ mod tests {
     #[test]
     fn the_hint_says_what_a_click_does() {
         assert_eq!(
-            card_hint(true, false, None),
+            card_hint(true, false, None, true),
             "Click to play · right click for more"
         );
         assert_eq!(
-            card_hint(true, false, Some(755.0)),
+            card_hint(true, false, Some(755.0), true),
             "Click to resume at 12:35 · right click for more"
         );
         assert_eq!(
-            card_hint(false, false, None),
+            card_hint(false, false, None, true),
             "Click to find torrents · right click for more"
         );
         assert_eq!(
-            card_hint(false, true, None),
+            card_hint(false, true, None, true),
             "Not aired yet · right click for more"
         );
+        assert_eq!(card_hint(false, true, None, false), "Not aired yet");
+    }
+
+    #[test]
+    fn an_upcoming_episode_of_an_unlisted_anime_has_no_menu() {
+        assert!(!has_card_menu(false, false, false, false));
+        assert!(has_card_menu(true, false, false, false));
+        assert!(has_card_menu(false, true, false, false));
+        assert!(has_card_menu(false, false, true, false));
+        assert!(has_card_menu(false, false, false, true));
     }
 
     #[test]

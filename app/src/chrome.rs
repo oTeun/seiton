@@ -327,18 +327,25 @@ impl Shell {
                 let hover = (hover_amount(id, window, cx), hover_listener(id, window));
                 match button {
                     WindowButton::Minimize => {
-                        linux_button(id, Icon::WindowMinimize, false, theme, hover, |window| {
-                            window.minimize_window()
-                        })
+                        let state = self.state.clone();
+                        linux_button(
+                            id,
+                            Icon::WindowMinimize,
+                            false,
+                            theme,
+                            hover,
+                            move |window, cx| crate::desktop::minimize_window(&state, window, cx),
+                        )
                     }
                     WindowButton::Maximize => {
-                        linux_button(id, max_icon, false, theme, hover, |window| {
+                        linux_button(id, max_icon, false, theme, hover, |window, _| {
                             window.zoom_window()
                         })
                     }
                     WindowButton::Close => {
-                        linux_button(id, Icon::Close, true, theme, hover, |window| {
-                            window.remove_window()
+                        let state = self.state.clone();
+                        linux_button(id, Icon::Close, true, theme, hover, move |window, cx| {
+                            crate::desktop::close_window(&state, window, cx)
                         })
                     }
                 }
@@ -547,7 +554,7 @@ fn linux_button(
     close: bool,
     theme: &Theme,
     (hover, listener): (f32, impl Fn(&bool, &mut Window, &mut gpui::App) + 'static),
-    action: impl Fn(&mut Window) + 'static,
+    action: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> gpui::AnyElement {
     let (hover_bg, hover_fg) = caption_hover_colors(close, theme);
     div()
@@ -565,7 +572,7 @@ fn linux_button(
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            action(window);
+            action(window, cx);
         })
         .child(
             icon(glyph)

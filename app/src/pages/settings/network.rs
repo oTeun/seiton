@@ -330,6 +330,7 @@ impl SettingsView {
                     }
                     s.refresh_log();
                     s.off_list.clear();
+                    s.titles_version += 1;
                     s.reload_airing();
                     s.data_version += 1;
                     s.flash(format!("{} cleared.", cache_label(kind)), false);

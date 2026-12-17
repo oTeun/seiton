@@ -52,8 +52,14 @@ pub struct Shell {
     pub(crate) pages: crate::pages::PageState,
     /// The Torrents page, its own view (#126).
     pub(crate) torrents: Entity<crate::pages::torrents::TorrentsPage>,
+    /// The History page, its own view (#299).
+    pub(crate) history: Entity<crate::pages::history::HistoryPage>,
+    /// The Statistics page, its own view (#299).
+    pub(crate) statistics: Entity<crate::pages::statistics::StatisticsPage>,
     /// The Settings page, its own view (#300).
     pub(crate) settings: Entity<crate::pages::settings::SettingsView>,
+    /// The Schedule page, its own view (#299).
+    pub(crate) schedule: Entity<crate::pages::schedule::SchedulePage>,
     /// The anime page, its own view (#301).
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The Anime List, Search and Seasons pages, their own view (#302).
@@ -138,7 +144,13 @@ impl Shell {
         // Track focus for notifications (NP-07) and minimize-to-tray (SHELL-08).
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
-            this.state.update(cx, |s, _| s.window_active = active);
+            this.state.update(cx, |s, cx| {
+                s.window_active = active;
+                // A drive may have been plugged in or out meanwhile.
+                if active {
+                    s.recheck_shown_folders(cx);
+                }
+            });
             crate::desktop::after_activation_change(&this.state, window, cx);
             crate::appearance::window_activation_changed(active, cx);
         })
@@ -196,6 +208,13 @@ impl Shell {
         })
         .detach();
         let scroll = ScrollHandle::new();
+        let history =
+            cx.new(|cx| crate::pages::history::HistoryPage::new(state.clone(), scroll.clone(), cx));
+        cx.subscribe(&history, |this, _, ev, cx| this.on_history_event(ev, cx))
+            .detach();
+        let statistics = cx.new(|cx| {
+            crate::pages::statistics::StatisticsPage::new(state.clone(), scroll.clone(), cx)
+        });
         let settings = {
             let (state, torrents, scroll) = (state.clone(), torrents.clone(), scroll.clone());
             cx.new(|cx| {
@@ -204,6 +223,14 @@ impl Shell {
         };
         cx.subscribe(&settings, |this, _, ev, cx| this.on_settings_event(ev, cx))
             .detach();
+        let schedule = {
+            let (state, search, scroll) = (state.clone(), search.clone(), scroll.clone());
+            cx.new(|cx| crate::pages::schedule::SchedulePage::new(state, search, scroll, cx))
+        };
+        cx.subscribe_in(&schedule, window, |this, _, ev, window, cx| {
+            this.on_schedule_event(ev, window, cx)
+        })
+        .detach();
         let anime = {
             let (state, scroll) = (state.clone(), scroll.clone());
             cx.new(|cx| crate::pages::anime::AnimePage::new(state, scroll, window, cx))
@@ -249,7 +276,10 @@ impl Shell {
             about_fx: Default::default(),
             pages: crate::pages::PageState::new(window, cx),
             torrents,
+            history,
+            statistics,
             settings,
+            schedule,
             anime,
             collections,
             home,
@@ -357,7 +387,11 @@ impl Shell {
     /// The sidebar's width at rest: 0 collapsed, the rail on a narrow window, else the
     /// width the user gave it.
     pub(crate) fn sidebar_rest_width(&self, window: &Window, cx: &gpui::App) -> f32 {
-        let s = self.state.read(cx);
+        Self::sidebar_width_at_rest(self.state.read(cx), window)
+    }
+
+    /// [`Self::sidebar_rest_width`] for the page entities, which have no Shell at hand.
+    pub(crate) fn sidebar_width_at_rest(s: &AppState, window: &Window) -> f32 {
         if s.sidebar_collapsed {
             0.0
         } else if Self::narrow_window(window) {
@@ -698,6 +732,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PlayRandom, _, cx| {
                 this.state.update(cx, |s, cx| s.play_random_anime(cx));
             }))
+            // LIBR-06: moved here from the context menu's Play submenu (#303).
+            .on_action(cx.listener(|this, _: &PlayLastWatched, _, cx| {
+                this.state
+                    .update(cx, |s, cx| s.play_next_of_last_watched(cx));
+            }))
             .on_action(cx.listener(|this, _: &RenameFile, window, cx| {
                 this.rename_selected_file(window, cx);
             }))
@@ -708,6 +747,7 @@ impl Render for Shell {
                     || this.pages.browser.file_menu.take().is_some()
                     || std::mem::take(&mut this.about_open)
                     || this.dates.close()
+                    || this.schedule.update(cx, |p, cx| p.close_dates(cx))
                     || this.close_overlay_on_escape(cx)
                 {
                     cx.notify();
@@ -721,7 +761,9 @@ impl Render for Shell {
                 // SRCH-02: Esc on an open filter menu only closes it. Clearing stays on the
                 // pill's x, so Esc never wipes several genre or tag picks (#238).
                 if this.select_open.take().is_some()
+                    || this.history.update(cx, |p, cx| p.close_select(cx))
                     || this.close_settings_select(cx)
+                    || this.schedule.update(cx, |p, cx| p.close_select(cx))
                     || this.collections.update(cx, |p, cx| p.close_select(cx))
                 {
                     cx.notify();

@@ -566,7 +566,7 @@ impl AppState {
                 self.report(saved, "save the learned title", cx);
             }
         }
-        self.reload_list();
+        self.reload_rows(&[anime]);
         self.recognize(path, title, cx);
         cx.notify();
     }

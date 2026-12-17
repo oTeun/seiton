@@ -15,6 +15,7 @@ mod geometry;
 mod glow;
 mod keymap;
 mod library_ops;
+mod list_rows;
 mod nav;
 mod nowbar;
 mod pages;

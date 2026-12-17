@@ -84,11 +84,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 fn snapshot_db(from: &Path, to: &Path) -> Result<()> {
     let src = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     src.busy_timeout(std::time::Duration::from_secs(5))?;
-    let found: u32 = src
-        .query_row("SELECT MAX(version) FROM schema_version", [], |r| {
-            r.get::<_, Option<u32>>(0)
-        })?
-        .unwrap_or(0);
+    let found = migrations::current_version(&src)?;
     let supported = migrations::latest_version();
     if found > supported {
         return Err(StoreError::NewerSchema { found, supported });

@@ -567,8 +567,7 @@ impl NowPlayingPage {
                     (
                         state.queue_item(id).cloned(),
                         state
-                            .library
-                            .as_ref()
+                            .library()
                             .is_some_and(|l| l.find_episode(id, n + 1).is_some()),
                     )
                 };

@@ -6,6 +6,7 @@ use crate::error::Result;
 use rusqlite::{Connection, params};
 use seiton_core::{Anime, AnimeId, AnimeUserSettings};
 use serde::Serialize;
+use std::collections::HashMap;
 
 fn enum_str<T: Serialize>(v: &Option<T>) -> Option<String> {
     v.as_ref()
@@ -84,16 +85,25 @@ impl Store {
         self.read(|c| get_one(c, id))
     }
 
-    /// Cached anime for `ids` (missing ids are skipped), in the order requested.
+    /// Cached anime for `ids` in the order requested; missing and repeated ids are skipped.
     pub fn get_animes(&self, ids: &[AnimeId]) -> Result<Vec<Anime>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // One JSON array, not a variable per id: SQLite limits how many a query can have.
+        let list = serde_json::to_string(&ids.iter().map(|id| id.0).collect::<Vec<_>>())?;
         self.read(|c| {
-            let mut out = Vec::with_capacity(ids.len());
-            for &id in ids {
-                if let Some(a) = get_one(c, id)? {
-                    out.push(a);
-                }
+            let mut st = c.prepare_cached(
+                "SELECT id, data, fetched_at FROM anime
+                 WHERE id IN (SELECT value FROM json_each(?1))",
+            )?;
+            let mut rows = st.query([list])?;
+            let mut found = HashMap::with_capacity(ids.len());
+            while let Some(r) = rows.next()? {
+                let anime = parse(r.get(1)?, r.get(2)?)?;
+                found.insert(r.get::<_, u32>(0)?, anime);
             }
-            Ok(out)
+            Ok(ids.iter().filter_map(|id| found.remove(&id.0)).collect())
         })
     }
 

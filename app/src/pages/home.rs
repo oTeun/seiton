@@ -3,16 +3,20 @@
 //! what airs soon (from the cached schedule), recently started and recently completed.
 //! A new install sees the first-run steps here instead (SHELL-03, #155). Renders offline from
 //! the store.
+//!
+//! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
+//! the context menu, the login) through [`HomeEvent`]s.
 
 use seiton_ui::typography::ui_size;
 use std::cmp::Reverse;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, div, img, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, Pixels, Point, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Window, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    relative,
 };
 use seiton_core::format::format_relative_time;
 use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, ListStatus};
@@ -24,7 +28,7 @@ use seiton_ui::poster::poster;
 use seiton_ui::scroll::Sideways;
 use seiton_ui::theme::{Theme, ink, layout};
 
-use super::anime_item::{ItemHost as _, ItemScope};
+use super::anime_item::{Collections, ItemHost, ItemScope};
 use super::cards::{CardHost as _, CardSpec, Foot};
 use super::section_title;
 use super::up_next::{Watch, section_head, text_link, watch_rows};
@@ -114,12 +118,133 @@ impl Shell {
             s.reload_airing();
         });
         // Fetches only when the cached schedule is stale and Seiton is online.
-        self.refresh_schedule(false, cx);
+        self.schedule.update(cx, |p, cx| p.refresh(false, cx));
     }
 
+    /// Home, cached: it draws again only when notified or when what
+    /// [`HomePage::sync_from_shell`] hands over changed.
+    pub(super) fn home_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let menu = self.menu.as_ref().map(|m| m.anime);
+        let login = self.login_progress(cx);
+        self.home
+            .update(cx, |p, cx| p.sync_from_shell(menu, login, cx));
+        self.home
+            .clone()
+            .cached(gpui::StyleRefinement::default().size_full())
+            .into_any_element()
+    }
+
+    /// Requests from Home (#299).
+    pub(crate) fn on_home_event(
+        &mut self,
+        ev: &HomeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            HomeEvent::OpenDetails(id) => self.open_details(*id, cx),
+            HomeEvent::OpenMenu(menu) => self.open_menu(menu.clone(), cx),
+            HomeEvent::FindTorrents(id) => self.open_find_torrents(*id, None, window, cx),
+            HomeEvent::Login => self.login_in_browser(cx),
+            HomeEvent::AccountSettings => {
+                self.open_settings_at(super::settings::SettingsPage::Account, cx)
+            }
+        }
+    }
+}
+
+/// The browser login in progress and its last error (#155).
+type LoginProgress = (bool, Option<String>);
+
+/// What Home asks of the [`Shell`] (#299). Emitted rather than called, so the page never
+/// updates the Shell while the Shell is updating it.
+#[derive(Clone, Debug)]
+pub enum HomeEvent {
+    /// Open the anime page.
+    OpenDetails(AnimeId),
+    /// Open the anime context menu.
+    OpenMenu(ContextMenu),
+    /// Open the Find torrents drawer for the next episode.
+    FindTorrents(AnimeId),
+    /// First run: log in to AniList through the browser (SYNC-02).
+    Login,
+    /// First run: the other ways to log in, in Settings > Account & Sync.
+    AccountSettings,
+}
+
+/// Home as its own view (#299, like Torrents in #126).
+pub struct HomePage {
+    state: Entity<AppState>,
+    /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
+    /// this page.
+    scroll: ScrollHandle,
+    /// Scroll position of the Continue watching shelf.
+    shelf: ScrollHandle,
+    /// First run: "Continue without" was picked for the AniList step (#155). Not kept, so a
+    /// restart before the flow is finished asks again.
+    skipped_account: bool,
+    /// When the shelf first drew: its cards stagger in only then (MOTION.md 4.11).
+    first_paint: Option<std::time::Instant>,
+    /// For the shared click rules; a plain page never has a selection.
+    items: Collections,
+    /// The anime whose context menu the Shell shows, as it last handed it over.
+    menu_anime: Option<AnimeId>,
+    /// The login the Settings page runs, as the Shell last handed it over.
+    login: LoginProgress,
+}
+
+impl EventEmitter<HomeEvent> for HomePage {}
+
+impl ItemHost for HomePage {
+    fn app_state(&self) -> &Entity<AppState> {
+        &self.state
+    }
+
+    fn items(&self) -> &Collections {
+        &self.items
+    }
+
+    fn items_mut(&mut self) -> &mut Collections {
+        &mut self.items
+    }
+
+    /// The menu's item is the Shell's; nothing here is focused by the keyboard.
+    fn focused_item(&self) -> Option<AnimeId> {
+        None
+    }
+
+    fn set_focused_item(&mut self, _: Option<AnimeId>) {}
+
+    fn menu_anime(&self) -> Option<AnimeId> {
+        self.menu_anime
+    }
+
+    fn previews_blocked(&self) -> bool {
+        self.menu_anime.is_some()
+    }
+
+    fn find_anime(&self, id: AnimeId, cx: &App) -> Option<Anime> {
+        self.state.read(cx).anime(id).cloned()
+    }
+
+    fn open_item(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        self.open_details(id, cx);
+    }
+
+    fn open_item_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
+        cx.emit(HomeEvent::OpenMenu(menu));
+    }
+}
+
+impl Render for HomePage {
     /// Home draws its own greeting instead of the shared title row.
-    pub(crate) fn home_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
+        // Edited numbers fade their accent out (MOTION.md 4.7). The Shell keeps frames coming
+        // too, but those do not draw a cached page again.
+        if self.state.read(cx).flashing() {
+            window.request_animation_frame();
+        }
         let body = self.home_body(&theme, cx);
         seiton_ui::scroll::scroll_column(
             "page-scroll",
@@ -130,7 +255,56 @@ impl Shell {
                 .pb(px(44.0))
                 .child(body),
         )
-        .into_any_element()
+    }
+}
+
+impl HomePage {
+    pub fn new(state: Entity<AppState>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
+        // The list, the history, the schedule and posters live in `AppState`.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self {
+            state,
+            scroll,
+            shelf: ScrollHandle::new(),
+            skipped_account: false,
+            first_paint: None,
+            items: Collections::default(),
+            menu_anime: None,
+            login: LoginProgress::default(),
+        }
+    }
+
+    /// What the page reads from the Shell, set by the Shell before it draws the page. The
+    /// page draws again only when one of them changed.
+    fn sync_from_shell(
+        &mut self,
+        menu_anime: Option<AnimeId>,
+        login: LoginProgress,
+        cx: &mut Context<Self>,
+    ) {
+        if self.menu_anime != menu_anime || self.login != login {
+            self.menu_anime = menu_anime;
+            self.login = login;
+            cx.notify();
+        }
+    }
+
+    /// Whether `at` is over the shelf, which scrolls sideways itself (MOTION.md G1).
+    pub(crate) fn shelf_contains(&self, at: &Point<Pixels>) -> bool {
+        self.shelf.bounds().contains(at)
+    }
+
+    /// Whether the shelf is in its first-load entrance: the first 700 ms after it first drew
+    /// in this session (MOTION.md 4.11). Later visits swap instantly.
+    fn first_load(&mut self) -> bool {
+        self.first_paint
+            .get_or_insert_with(std::time::Instant::now)
+            .elapsed()
+            < std::time::Duration::from_millis(700)
+    }
+
+    fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        cx.emit(HomeEvent::OpenDetails(id));
     }
 
     fn home_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -284,7 +458,9 @@ impl Shell {
         let anime = self.state.read(cx).row(id).map(|r| r.anime.clone());
         let banner = anime.as_ref().and_then(|a| self.home_banner(a, cx));
         let has_banner = anime.as_ref().is_some_and(|a| a.banner_url.is_some());
-        let cover = anime.as_ref().and_then(|a| self.poster_of(a, cx));
+        let cover = anime
+            .as_ref()
+            .and_then(|a| crate::posters::poster_for(&self.state, a, cx));
         let white = gpui::white();
 
         // The banner always sits under a dark wash, so the white text reads in both themes.
@@ -405,8 +581,8 @@ impl Shell {
             actions.child(
                 hero_button("Find torrents", Some(Icon::Magnet), true)
                     .id("home-find-torrents")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_find_torrents(id, None, window, cx);
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(HomeEvent::FindTorrents(id));
                     })),
             )
         } else {
@@ -470,14 +646,11 @@ impl Shell {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.open_menu(
-                        ContextMenu {
-                            anime: id,
-                            position: ev.position,
-                        },
-                        cx,
-                    )
+                cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                    cx.emit(HomeEvent::OpenMenu(ContextMenu {
+                        anime: id,
+                        position: ev.position,
+                    }))
                 }),
             )
             .into_any_element()
@@ -532,7 +705,7 @@ impl Shell {
                     .child("Nothing in Watching. Start something from Planning or Search."),
             );
         }
-        let entrance = self.first_load("home");
+        let entrance = self.first_load();
         let cards: Vec<AnyElement> = watching
             .iter()
             .enumerate()
@@ -546,7 +719,7 @@ impl Shell {
                 }
             })
             .collect();
-        let handle = self.pages.home_shelf.clone();
+        let handle = self.shelf.clone();
         let mut shelf = div()
             .id("home-shelf")
             .w_full()
@@ -791,8 +964,8 @@ impl Shell {
         let logged_in = matches!(state.auth, AuthState::LoggedIn);
         let name = state.viewer.as_ref().map(|v| v.name.clone());
         let folders = state.settings.library.folders.clone();
-        let (busy, error) = self.login_progress(cx);
-        let skipped = self.pages.onboarding_skipped_account;
+        let (busy, error) = self.login.clone();
+        let skipped = self.skipped_account;
         let account_done = logged_in || skipped;
 
         let account = if account_done {
@@ -811,7 +984,7 @@ impl Shell {
             } else {
                 action_button(theme, Icon::User, "Log in with AniList", true)
                     .id("onboard-login")
-                    .on_click(cx.listener(|this, _, _, cx| this.login_in_browser(cx)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Login)))
             };
             let actions = step_actions()
                 .child(login)
@@ -819,15 +992,15 @@ impl Shell {
                     action_button(theme, Icon::ArrowRight, "Continue without", false)
                         .id("onboard-skip-account")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.onboarding_skipped_account = true;
+                            this.skipped_account = true;
                             cx.notify();
                         })),
                 )
                 .child(
                     action_button(theme, Icon::Settings, "Other ways", false)
                         .id("onboard-account-settings")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings_at(super::settings::SettingsPage::Account, cx)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(HomeEvent::AccountSettings);
                         })),
                 );
             onboarding_step(
@@ -869,9 +1042,9 @@ impl Shell {
                     .child(
                         action_button(theme, Icon::Folder, "Add folder...", true)
                             .id("onboard-add-folder")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.pick_library_folders(true, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                super::settings::pick_library_folders(this.state.clone(), true, cx)
+                            })),
                     )
                     .child(
                         action_button(theme, Icon::ArrowRight, "Later", false)
@@ -928,7 +1101,7 @@ impl Shell {
     }
 
     /// Onboarding is settled for good (#155); Home shows the list from now on.
-    pub(crate) fn finish_onboarding(&mut self, cx: &mut Context<Self>) {
+    fn finish_onboarding(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.settings.onboarded = true;
             s.save_settings();

@@ -14,6 +14,8 @@ use seiton_core::{
 use seiton_store::{AiringRow, HistoryRow, QueueItem, Session, Settings};
 use seiton_sync::{Activity, AuthState, Connectivity, SyncEvent};
 
+use crate::list_rows;
+pub use crate::list_rows::ListSnapshot;
 use crate::nav::{NavHistory, Page};
 use crate::services::Services;
 
@@ -26,38 +28,6 @@ pub struct Row {
     pub entry: ListEntry,
     pub anime: Anime,
     pub title: SharedString,
-}
-
-/// The list as read from the store, before rows are titled and sorted. Read on a worker
-/// thread at startup while the platform initializes.
-pub struct ListSnapshot {
-    user: HashMap<AnimeId, AnimeUserSettings>,
-    entries: Vec<ListEntry>,
-    anime: HashMap<AnimeId, Anime>,
-}
-
-impl ListSnapshot {
-    /// Fails when anything cannot be read (#127): an empty list would look like the user's
-    /// list was wiped, and empty anime settings would be saved over the stored ones.
-    pub fn read(store: &seiton_store::Store) -> seiton_store::Result<Self> {
-        let user = store.all_anime_user()?.into_iter().collect();
-        let entries: Vec<ListEntry> = store
-            .list_entries()?
-            .into_iter()
-            .filter(|e| !e.pending_delete)
-            .collect();
-        let ids: Vec<AnimeId> = entries.iter().map(|e| e.anime_id).collect();
-        let anime = store
-            .get_animes(&ids)?
-            .into_iter()
-            .map(|a| (a.id, a))
-            .collect();
-        Ok(Self {
-            user,
-            entries,
-            anime,
-        })
-    }
 }
 
 /// Status-bar text of a failed store action (NAV-06).
@@ -114,6 +84,18 @@ impl Undo {
     fn touches(&self, id: AnimeId) -> bool {
         self.before.iter().any(|(a, _)| *a == id)
     }
+}
+
+/// The title of `id` in the store, if it is there and has one.
+fn stored_title(
+    store: &seiton_store::Store,
+    id: AnimeId,
+    lang: TitleLanguage,
+    user: Option<&AnimeUserSettings>,
+) -> Option<String> {
+    let anime = store.get_anime(id).or_log("the anime")?;
+    let title = anime.preferred_title(lang, user);
+    (!title.is_empty()).then(|| title.to_owned())
 }
 
 /// Drop the Undo of every toast that covers `id`: Undo writes back whole entries, so after a
@@ -194,10 +176,14 @@ pub struct AppState {
     pub services: Services,
     pub settings: Settings,
     pub session: Session,
-    /// Every list entry not pending removal, sorted by title. Replaced only by `apply_list`.
+    /// Every list entry not pending removal, sorted by title. Replaced by `apply_list`,
+    /// patched by `reload_rows`; a change to it or to `user` must end in `rows_changed`, or
+    /// `list_changed` when only `user` changes (#246).
     pub rows: Vec<Arc<Row>>,
     /// Index into `rows` by anime id, for [`Self::row`].
     row_index: HashMap<AnimeId, usize>,
+    /// The whole list was read at least once; until then there is nothing to patch (#127).
+    list_read: bool,
     pub user: HashMap<AnimeId, AnimeUserSettings>,
     /// Entries per group, indexed like [`ListGroup::ALL`].
     pub list_counts: [usize; 5],
@@ -210,6 +196,8 @@ pub struct AppState {
     /// Cached anime that are not on the list, for pages that show them (History, Now
     /// Playing, Library). `None`: not in the cache. Filled by `Shell::want_anime`.
     pub off_list: HashMap<AnimeId, Option<Anime>>,
+    /// Bumped when the title of any anime may have changed: with `rows` and `off_list`.
+    pub titles_version: u64,
     /// The cached airing schedule (AIR-01) and when it was fetched. Read when the Schedule
     /// page opens and on `SyncEvent::ScheduleUpdated`.
     pub airing: Arc<Vec<AiringRow>>,
@@ -248,7 +236,12 @@ pub struct AppState {
     /// The last recognition data built, kept when `recognition_cache` is dropped: most of it
     /// is still good after a list edit (#251, `Recognition::refreshed`).
     pub recognition_last: Option<Arc<crate::playing::Recognition>>,
-    pub library: Option<Arc<seiton_library::LibraryIndex>>,
+    /// The library index. Replaced only through [`Self::set_library`], which bumps
+    /// `list_version` (#246).
+    library: Option<Arc<seiton_library::LibraryIndex>>,
+    /// Bumped whenever `rows`, `user` or `library` change: the collection pages filter, sort
+    /// and group by them, and build their items again only when this moves (#246).
+    list_version: u64,
     pub library_busy: bool,
     /// A scan was requested while one was running; run again when it finishes.
     pub(crate) library_rescan: bool,
@@ -282,12 +275,14 @@ impl AppState {
             session,
             rows: Vec::new(),
             row_index: HashMap::new(),
+            list_read: false,
             user: HashMap::new(),
             list_counts: [0; 5],
             queue_len: 0,
             queue: Arc::default(),
             history: Arc::default(),
             off_list: HashMap::new(),
+            titles_version: 0,
             airing: Arc::default(),
             airing_fetched_at: None,
             queued: HashSet::new(),
@@ -311,6 +306,7 @@ impl AppState {
             recognition_cache: None,
             recognition_last: None,
             library: None,
+            list_version: 0,
             library_busy: false,
             library_rescan: false,
             banner: Default::default(),
@@ -379,42 +375,64 @@ impl AppState {
     }
 
     fn apply_list(&mut self, snapshot: ListSnapshot) {
-        let ListSnapshot {
-            user,
-            entries,
-            mut anime,
-        } = snapshot;
-        self.user = user;
-        let mut rows: Vec<Arc<Row>> = entries
-            .into_iter()
-            .map(|entry| {
-                let anime = anime
-                    .remove(&entry.anime_id)
-                    .unwrap_or_else(|| Anime::new(entry.anime_id));
-                let mut title = self.title_of(&anime);
-                if title.is_empty() {
-                    title = format!("#{}", anime.id).into();
-                }
-                Arc::new(Row {
-                    entry,
-                    anime,
-                    title,
-                })
-            })
-            .collect();
-        rows.sort_by_cached_key(|r| r.title.to_lowercase());
-        let mut counts = [0; 5];
-        for r in &rows {
-            counts[r.entry.status.group() as usize] += 1;
+        (self.user, self.rows) = snapshot.build(self.title_language());
+        self.row_index = list_rows::index(&self.rows);
+        self.list_read = true;
+        self.rows_changed();
+    }
+
+    /// Re-read only `ids` after they were edited (#247). The queue and history are left to
+    /// the `QueueChanged` event every edit and push ends with. A failed read keeps the rows
+    /// shown.
+    pub fn reload_rows(&mut self, ids: &[AnimeId]) {
+        if !self.list_read {
+            return self.reload_list();
         }
-        self.row_index = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.anime.id, i))
-            .collect();
-        self.rows = rows;
-        self.list_counts = counts;
+        let fresh = match ListSnapshot::read_some(&self.services.store, ids) {
+            Ok(fresh) => fresh,
+            Err(e) => return self.report_error("read the anime list", e),
+        };
+        let language = self.title_language();
+        list_rows::patch(
+            &mut self.user,
+            &mut self.rows,
+            &mut self.row_index,
+            ids,
+            fresh,
+            language,
+        );
+        self.rows_changed();
+        self.torrent_list_changed();
+    }
+
+    /// After every change to `rows`: what is derived from them.
+    fn rows_changed(&mut self) {
+        self.list_counts = list_rows::counts(&self.rows);
+        self.titles_version += 1;
         self.recognition_cache = None;
+        self.list_changed();
+    }
+
+    /// `rows`, `user` or `library` changed. Every change to them ends here, so the collection
+    /// pages build their items again (#246).
+    fn list_changed(&mut self) {
+        self.list_version = self.list_version.wrapping_add(1);
+    }
+
+    /// Changes each time `rows`, `user` or `library` change (#246).
+    pub fn list_version(&self) -> u64 {
+        self.list_version
+    }
+
+    /// The library index (LIBR-02), when there is one.
+    pub fn library(&self) -> Option<&Arc<seiton_library::LibraryIndex>> {
+        self.library.as_ref()
+    }
+
+    /// Replace the library index (a scan, a file action, the last folder removed).
+    pub fn set_library(&mut self, index: Option<Arc<seiton_library::LibraryIndex>>) {
+        self.library = index;
+        self.list_changed();
     }
 
     pub fn rows_in(&self, group: ListGroup) -> impl Iterator<Item = &Arc<Row>> {
@@ -487,7 +505,7 @@ impl AppState {
                 self.services.sync.queue_changed(id);
                 self.mark_edited(id);
                 self.drop_undo_of(id);
-                self.reload_list();
+                self.reload_rows(&[id]);
                 true
             }
             Err(err) => {
@@ -653,7 +671,7 @@ impl AppState {
                 Err(err) => error = Some(err.to_string()),
             }
         }
-        self.reload_list();
+        self.reload_rows(ids);
         match error {
             Some(e) => self.flash(format!("Could not remove: {e}"), true),
             None if !before.is_empty() => {
@@ -733,7 +751,11 @@ impl AppState {
                 self.queue_len = len;
                 crate::system::after_queue_changed(self);
             }
-            SyncEvent::EntryChanged(_) | SyncEvent::ListReplaced(_) => {
+            SyncEvent::EntryChanged(id) => {
+                self.viewer = self.services.sync.viewer();
+                self.reload_rows(&[id]);
+            }
+            SyncEvent::ListReplaced(_) => {
                 self.viewer = self.services.sync.viewer();
                 self.reload_list();
             }
@@ -741,11 +763,13 @@ impl AppState {
                 for id in &ids {
                     self.off_list.remove(id);
                 }
+                self.titles_version += 1;
                 self.data_version += 1;
                 self.reload_list();
             }
             SyncEvent::AnimeRemoved { id, title } => {
                 self.off_list.remove(&id);
+                self.titles_version += 1;
                 self.flash(format!("Anime removed from database: {title}"), false);
                 self.reload_list();
             }
@@ -755,16 +779,12 @@ impl AppState {
             }
             SyncEvent::UpdateFailed { anime_id, error } => {
                 self.failed.insert(anime_id);
-                let title = self
-                    .row(anime_id)
-                    .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());
+                let title = self.display_title(anime_id);
                 self.flash(format!("Update failed for {title}: {error}"), true);
                 crate::system::on_update_failed(self, anime_id, &error, cx);
             }
             SyncEvent::QueuedWhileUnauthenticated(id) => {
-                let title = self
-                    .row(id)
-                    .map_or_else(|| format!("#{id}"), |r| r.title.to_string());
+                let title = self.display_title(id);
                 self.flash(format!("{title} is queued for update."), false);
             }
             SyncEvent::Error(e) => self.flash(e, true),
@@ -868,6 +888,7 @@ impl AppState {
         self.dismiss_toast(id);
         let now = Self::now();
         let mut error = None;
+        let ids: Vec<AnimeId> = undo.before.iter().map(|(id, _)| *id).collect();
         for (anime, before) in undo.before {
             let entry = match before {
                 Some(mut e) => {
@@ -896,22 +917,28 @@ impl AppState {
                 Err(e) => error = Some(e.to_string()),
             }
         }
-        self.reload_list();
+        self.reload_rows(&ids);
         if let Some(e) = error {
             self.flash(format!("Could not undo: {e}"), true);
         }
         cx.notify();
     }
 
-    /// The display title of `id` for messages.
+    /// The display title of `id` for messages. An anime just added or removed is in neither
+    /// the rows nor `off_list`, so its title comes from the store (#308). Not for render paths:
+    /// it may read the store (#125).
     pub(crate) fn display_title(&self, id: AnimeId) -> String {
-        self.row(id).map_or_else(
-            || {
-                self.anime(id)
-                    .map_or_else(|| format!("#{id}"), |a| self.title_of(a).to_string())
-            },
-            |r| r.title.to_string(),
-        )
+        if let Some(r) = self.row(id) {
+            return r.title.to_string();
+        }
+        self.anime(id)
+            .map(|a| self.title_of(a).to_string())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                let lang = self.title_language();
+                stored_title(&self.services.store, id, lang, self.user.get(&id))
+            })
+            .unwrap_or_else(|| format!("#{id}"))
     }
 
     /// The stored entry of `id` before an edit, for Undo (`None`: not on the list).
@@ -1136,6 +1163,18 @@ impl AppState {
     }
 }
 
+/// Each `QueueChanged` re-reads the queue and history, and a batch edit sends one per entry:
+/// of those waiting together only the last is needed (#247).
+fn keep_last_queue_change(events: &mut Vec<SyncEvent>) {
+    let is_queue = |e: &SyncEvent| matches!(e, SyncEvent::QueueChanged { .. });
+    let last = events.iter().rposition(is_queue);
+    let mut i = 0;
+    events.retain(|e| {
+        i += 1;
+        !is_queue(e) || Some(i - 1) == last
+    });
+}
+
 /// Spawn the task that feeds sync events into the state.
 pub fn pump_events(
     state: &gpui::Entity<AppState>,
@@ -1145,7 +1184,15 @@ pub fn pump_events(
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = events.recv().await {
-            if weak.update(cx, |s, cx| s.on_sync_event(ev, cx)).is_err() {
+            let mut batch = vec![ev];
+            batch.extend(std::iter::from_fn(|| events.try_recv().ok()));
+            keep_last_queue_change(&mut batch);
+            let fed = weak.update(cx, |s, cx| {
+                for ev in batch {
+                    s.on_sync_event(ev, cx);
+                }
+            });
+            if fed.is_err() {
                 break;
             }
         }
@@ -1164,9 +1211,25 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ListSnapshot, OrLog, Toast, Undo, UndoKind, drop_undo_of, failure_text};
-    use seiton_core::AnimeId;
+    use super::{
+        ListSnapshot, OrLog, Toast, Undo, UndoKind, drop_undo_of, failure_text,
+        keep_last_queue_change, stored_title,
+    };
+    use seiton_core::{Anime, AnimeId, AnimeUserSettings, TitleLanguage};
     use seiton_store::Store;
+    use seiton_sync::SyncEvent;
+
+    #[test]
+    fn waiting_queue_changes_collapse_into_the_last() {
+        let queue = |len| SyncEvent::QueueChanged { len };
+        let entry = |id| SyncEvent::EntryChanged(AnimeId(id));
+        let mut events = vec![queue(1), entry(1), queue(2), entry(2), queue(3), entry(3)];
+        keep_last_queue_change(&mut events);
+        assert_eq!(events, [entry(1), entry(2), queue(3), entry(3)]);
+        let mut none = vec![entry(1), entry(2)];
+        keep_last_queue_change(&mut none);
+        assert_eq!(none, [entry(1), entry(2)]);
+    }
 
     #[test]
     fn list_snapshot_fails_instead_of_reading_empty() {
@@ -1205,6 +1268,31 @@ mod tests {
         drop_undo_of(&mut toasts, AnimeId(1));
         let undoable: Vec<bool> = toasts.iter().map(|t| t.undo.is_some()).collect();
         assert_eq!(undoable, [false, false, true]);
+    }
+
+    #[test]
+    fn stored_title_names_an_anime_that_is_not_on_the_list() {
+        let store = Store::open_in_memory().unwrap();
+        let id = AnimeId(177937);
+        let title = |user: Option<&AnimeUserSettings>| {
+            stored_title(&store, id, TitleLanguage::English, user)
+        };
+        assert_eq!(title(None), None);
+
+        // Known by id only: no title to show.
+        let mut anime = Anime::new(id);
+        store.upsert_anime(&anime, 1).unwrap();
+        assert_eq!(title(None), None);
+
+        anime.titles.romaji = "Romaji".into();
+        anime.titles.english = "English".into();
+        store.upsert_anime(&anime, 1).unwrap();
+        assert_eq!(title(None).as_deref(), Some("English"));
+        let user = AnimeUserSettings {
+            display_title: "Mine".into(),
+            ..Default::default()
+        };
+        assert_eq!(title(Some(&user)).as_deref(), Some("Mine"));
     }
 
     #[test]

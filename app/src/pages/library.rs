@@ -2,17 +2,20 @@
 //! scope, the scan state, and three views of what the episode index recognized: Anime, Files
 //! (the file browser, see `library_browser`) and Not recognized.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
 
 use gpui::{
     AnyElement, Context, Div, ElementId, ExternalPaths, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use seiton_core::format::format_episode_range;
 use seiton_core::{AnimeId, ListGroup};
-use seiton_library::LibraryIndex;
-use seiton_store::FileAction;
+use seiton_library::{FolderStats, LibraryIndex};
+use seiton_store::{FileAction, LocalFileRow};
 use seiton_ui::anime::{AnimeRowModel, ROW_H, RowSlots, anime_row};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::icons::{Icon, icon};
@@ -21,13 +24,16 @@ use seiton_ui::page::page_header;
 use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
+use seiton_ui::windowed::windowed_rows;
 
 use super::anime_item::{Collection, ItemHost as _, ItemScope};
 use super::cards::CardHost as _;
 use super::library_browser::{LibraryMenu, LibraryView, ParsedName, btn_outline};
 use super::list_library::is_playing;
 use super::settings::SettingsPage;
+use crate::posters::poster_for_url;
 use crate::shell::Shell;
+use crate::state::AppState;
 
 /// Side padding of the Library page (wider than the shared page frame).
 const GUTTER: f32 = layout::PAGE_GUTTER;
@@ -36,43 +42,48 @@ const MAX_STRIP: u32 = 60;
 /// Most Not recognized rows drawn at once.
 const MAX_UNRECOGNIZED: usize = 200;
 
-/// What the index knows about one library folder.
-#[derive(Default)]
-struct FolderStats {
-    /// Recognized and unrecognized episode files.
-    files: usize,
+/// The counts of the page head, the folder cards and the tabs, kept until the index or the
+/// folders change (#258).
+pub(super) struct LibraryStats {
+    /// The index counted. `Weak`, so that an old index is freed while another page shows.
+    index: Weak<LibraryIndex>,
+    folders: Vec<PathBuf>,
+    /// By folder, in the order of `folders`.
+    by_folder: Vec<FolderStats>,
     anime: usize,
-    unmatched: usize,
-    /// Files kept while the folder's drive is not connected.
+    /// Files on drives that are not connected.
     kept: usize,
 }
 
-fn folder_stats(index: &LibraryIndex, folder: &Path) -> FolderStats {
-    let mut anime: Vec<AnimeId> = index
-        .files()
-        .iter()
-        .filter(|f| f.path.starts_with(folder))
-        .map(|f| f.anime_id)
-        .collect();
-    let recognized = anime.len();
-    anime.sort();
-    anime.dedup();
-    let unmatched = index
-        .unmatched()
-        .iter()
-        .filter(|p| p.starts_with(folder))
-        .count();
-    let kept = index
-        .rows()
-        .iter()
-        .filter(|r| r.shelved && !r.ignored && Path::new(&r.root) == folder)
-        .count();
-    FolderStats {
-        files: recognized + unmatched,
-        anime: anime.len(),
-        unmatched,
-        kept,
+impl LibraryStats {
+    /// Files of folder `i` that are kept while its drive is not connected.
+    pub(super) fn kept_in(&self, i: usize) -> usize {
+        self.by_folder[i].kept
     }
+}
+
+/// The order of the Anime view, kept until the index, the scope or a title changes (#258).
+/// Progress, status and episodes are read when a row is drawn.
+pub(super) struct AnimeLines {
+    index: Weak<LibraryIndex>,
+    folder: Option<PathBuf>,
+    titles_version: u64,
+    ids: Vec<AnimeId>,
+}
+
+/// Whether `kept` points at `index` itself. A `Weak` keeps the address taken, so a new index
+/// never looks like the old one.
+fn same_index(kept: &Weak<LibraryIndex>, index: &Arc<LibraryIndex>) -> bool {
+    std::ptr::eq(kept.as_ptr(), Arc::as_ptr(index))
+}
+
+/// The display title of `id`, on the list or not.
+pub(super) fn title_for(state: &AppState, id: AnimeId) -> SharedString {
+    state
+        .row(id)
+        .map(|r| r.title.clone())
+        .or_else(|| state.anime(id).map(|a| state.title_of(a)))
+        .unwrap_or_else(|| format!("#{id}").into())
 }
 
 /// "1,446" for the counts in the page head.
@@ -163,6 +174,63 @@ impl Shell {
             }))
     }
 
+    /// The counts of `index`, worked out again only for a new index or other folders.
+    fn library_stats(
+        &mut self,
+        index: &Arc<LibraryIndex>,
+        folders: &[PathBuf],
+    ) -> Rc<LibraryStats> {
+        if let Some(s) = &self.pages.browser.stats
+            && same_index(&s.index, index)
+            && s.folders == folders
+        {
+            return s.clone();
+        }
+        let kept = |r: &&LocalFileRow| r.shelved && !r.ignored;
+        let stats = Rc::new(LibraryStats {
+            index: Arc::downgrade(index),
+            folders: folders.to_vec(),
+            by_folder: folders.iter().map(|f| index.folder_stats(f)).collect(),
+            anime: index.anime_ids().count(),
+            kept: index.rows().iter().filter(kept).count(),
+        });
+        self.pages.browser.stats = Some(stats.clone());
+        stats
+    }
+
+    /// The anime recognized in `folder` (or anywhere) by title, sorted again only when the
+    /// index, the folder or a title changed.
+    fn library_anime_lines(
+        &mut self,
+        index: &Arc<LibraryIndex>,
+        folder: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> Rc<AnimeLines> {
+        let titles_version = self.state.read(cx).titles_version;
+        if let Some(l) = &self.pages.browser.anime
+            && same_index(&l.index, index)
+            && l.folder.as_deref() == folder
+            && l.titles_version == titles_version
+        {
+            return l.clone();
+        }
+        let mut ids = index.anime_in(folder);
+        self.want_anime(ids.iter().copied(), cx);
+        let state = self.state.read(cx);
+        ids.sort_by_cached_key(|&id| title_for(state, id).to_lowercase());
+        self.pages
+            .items
+            .set_order(Collection::Library, ids.clone(), 1);
+        let lines = Rc::new(AnimeLines {
+            index: Arc::downgrade(index),
+            folder: folder.map(Path::to_path_buf),
+            titles_version,
+            ids,
+        });
+        self.pages.browser.anime = Some(lines.clone());
+        lines
+    }
+
     /// The whole Library page; it draws its own head like the anime page.
     pub(crate) fn library_page(
         &mut self,
@@ -184,10 +252,12 @@ impl Shell {
         if self.pages.browser.scope.is_some_and(|i| i >= folders.len()) {
             self.pages.browser.scope = None;
         }
-        let ix = index.as_deref();
+        let ix = index.as_ref();
+        let stats = ix.map(|ix| self.library_stats(ix, &folders));
+        let stats = stats.as_deref();
         let view = match self.pages.browser.view {
             LibraryView::Anime => self.library_anime(&theme, &folders, ix, cx),
-            LibraryView::Files => self.library_files(&theme, window, cx),
+            LibraryView::Files => self.library_files(&theme, &folders, stats, window, cx),
             LibraryView::Unrecognized => self.library_unrecognized(&theme, &folders, ix, cx),
         };
         let rule_errors = self.state.read(cx).lib.rule_errors.len();
@@ -195,7 +265,7 @@ impl Shell {
             .flex()
             .flex_col()
             .pb(px(40.0))
-            .child(self.library_head(&theme, ix, cx))
+            .child(self.library_head(&theme, ix, stats, cx))
             .when(rule_errors > 0, |el| {
                 el.child(
                     div().px(px(GUTTER)).pb(px(20.0)).child(
@@ -218,8 +288,8 @@ impl Shell {
                     ),
                 )
             })
-            .child(self.library_folder_cards(&theme, &folders, ix, cx))
-            .child(self.library_tabs(&theme, &folders, ix, cx))
+            .child(self.library_folder_cards(&theme, &folders, stats, cx))
+            .child(self.library_tabs(&theme, ix, stats, cx))
             .child(div().px(px(GUTTER)).pt(px(24.0)).child(view));
         let page = div().size_full();
         self.folder_drop_target(page, &theme, cx)
@@ -349,7 +419,8 @@ impl Shell {
     fn library_head(
         &mut self,
         theme: &Theme,
-        index: Option<&LibraryIndex>,
+        index: Option<&Arc<LibraryIndex>>,
+        counts: Option<&LibraryStats>,
         cx: &mut Context<Self>,
     ) -> Div {
         let (busy, progress, summary) = {
@@ -380,15 +451,14 @@ impl Shell {
             .gap_y(px(4.0))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted);
-        match index {
-            Some(ix) => {
-                let kept = ix.rows().iter().filter(|r| r.shelved && !r.ignored).count();
+        match index.zip(counts) {
+            Some((ix, &LibraryStats { anime, kept, .. })) => {
                 stats = stats
                     .child(stat(
                         ix.files().len() + ix.unmatched().len(),
                         "episode files",
                     ))
-                    .child(stat(ix.anime_ids().count(), "anime"))
+                    .child(stat(anime, "anime"))
                     .child(stat(ix.unmatched().len(), "not recognized"));
                 if kept > 0 {
                     stats = stats.child(
@@ -592,7 +662,7 @@ impl Shell {
         &mut self,
         theme: &Theme,
         folders: &[PathBuf],
-        index: Option<&LibraryIndex>,
+        stats: Option<&LibraryStats>,
         cx: &mut Context<Self>,
     ) -> Div {
         let scope = self.pages.browser.scope;
@@ -667,12 +737,12 @@ impl Shell {
             )
         });
         for (i, folder) in folders.iter().enumerate() {
-            let offline = !folder.is_dir();
-            let stats = index.map(|ix| folder_stats(ix, folder));
-            let detail = match &stats {
+            let offline = !self.state.read(cx).lib.folders.available(folder);
+            let stats = stats.map(|s| &s.by_folder[i]);
+            let detail = match stats {
                 _ if offline => format!(
                     "Not connected \u{B7} {} files kept",
-                    thousands(stats.as_ref().map_or(0, |s| s.kept))
+                    thousands(stats.map_or(0, |s| s.kept))
                 ),
                 Some(s) => format!("{} files \u{B7} {} anime", thousands(s.files), s.anime),
                 None => "Not scanned yet".to_string(),
@@ -783,17 +853,14 @@ impl Shell {
     fn library_tabs(
         &mut self,
         theme: &Theme,
-        folders: &[PathBuf],
-        index: Option<&LibraryIndex>,
+        index: Option<&Arc<LibraryIndex>>,
+        stats: Option<&LibraryStats>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let scope = self.pages.browser.scope.and_then(|i| folders.get(i));
-        let (anime, unmatched) = match (index, scope) {
-            (Some(ix), Some(folder)) => {
-                let s = folder_stats(ix, folder);
-                (Some(s.anime), Some(s.unmatched))
-            }
-            (Some(ix), None) => (Some(ix.anime_ids().count()), Some(ix.unmatched().len())),
+        let scope = self.pages.browser.scope;
+        let (anime, unmatched) = match (index.zip(stats), scope) {
+            (Some((_, s)), Some(i)) => (Some(s.by_folder[i].anime), Some(s.by_folder[i].unmatched)),
+            (Some((ix, s)), None) => (Some(s.anime), Some(ix.unmatched().len())),
             (None, _) => (None, None),
         };
         let current = self.pages.browser.view;
@@ -833,7 +900,7 @@ impl Shell {
         &mut self,
         theme: &Theme,
         folders: &[PathBuf],
-        index: Option<&LibraryIndex>,
+        index: Option<&Arc<LibraryIndex>>,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(index) = index else {
@@ -846,60 +913,9 @@ impl Shell {
                     "Not scanned yet."
                 });
         };
-        let scope = self
-            .pages
-            .browser
-            .scope
-            .and_then(|i| folders.get(i))
-            .cloned();
-        let mut ids: Vec<AnimeId> = index
-            .files()
-            .iter()
-            .filter(|f| scope.as_ref().is_none_or(|s| f.path.starts_with(s)))
-            .map(|f| f.anime_id)
-            .collect();
-        ids.sort();
-        ids.dedup();
-        self.want_anime(ids.iter().copied(), cx);
-
-        struct Line {
-            id: AnimeId,
-            title: String,
-            group: Option<ListGroup>,
-            progress: u32,
-            total: Option<u32>,
-            eps: Vec<u32>,
-            anime: Option<seiton_core::Anime>,
-        }
-        let mut lines: Vec<Line> = {
-            let state = self.state.read(cx);
-            ids.into_iter()
-                .map(|id| {
-                    let row = state.row(id);
-                    let anime = row
-                        .map(|r| r.anime.clone())
-                        .or_else(|| state.anime(id).cloned());
-                    let title = row
-                        .map(|r| r.title.to_string())
-                        .or_else(|| anime.as_ref().map(|a| state.title_of(a).to_string()))
-                        .unwrap_or_else(|| format!("#{id}"));
-                    let mut eps = index.available(id);
-                    eps.sort_unstable();
-                    eps.dedup();
-                    Line {
-                        id,
-                        title,
-                        group: row.map(|r| r.entry.status.group()),
-                        progress: row.map_or(0, |r| r.entry.progress),
-                        total: anime.as_ref().and_then(|a| a.episodes).filter(|n| *n > 0),
-                        eps,
-                        anime,
-                    }
-                })
-                .collect()
-        };
-        lines.sort_by_key(|l| l.title.to_lowercase());
-        if lines.is_empty() {
+        let scope = self.pages.browser.scope.and_then(|i| folders.get(i));
+        let lines = self.library_anime_lines(index, scope.map(PathBuf::as_path), cx);
+        if lines.ids.is_empty() {
             return div()
                 .py(px(24.0))
                 .text_size(ui_size(layout::TEXT_BODY))
@@ -938,203 +954,24 @@ impl Shell {
             ))
             .child(swatch("No file", div().bg(ink(0.06))));
 
-        let mut list = div()
-            .flex()
-            .flex_col()
+        let index = index.clone();
+        let rows = windowed_rows(
+            lines.ids.len(),
+            px(ROW_H),
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                let theme = Theme::of(cx).clone();
+                range
+                    .map(|i| this.library_anime_row(&theme, i, lines.ids[i], &index, cx))
+                    .collect()
+            }),
+        );
+        let list = div()
             .rounded(px(layout::PANEL_RADIUS))
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface_card)
-            .overflow_hidden();
-        let mut order = Vec::with_capacity(lines.len());
-        for (i, l) in lines.into_iter().enumerate() {
-            let source = l.anime.as_ref().and_then(|a| self.poster_of(a, cx));
-            let id = l.id;
-            let on_list = l.group.is_some();
-            let next = l.progress + 1;
-            let next_here = on_list
-                && l.group != Some(ListGroup::Completed)
-                && l.total.is_none_or(|t| next <= t)
-                && l.eps.contains(&next);
-            let length = l
-                .total
-                .unwrap_or_else(|| l.eps.last().copied().unwrap_or(0).max(l.progress));
-
-            let status = match l.group {
-                Some(g) => {
-                    let dot = match g {
-                        ListGroup::Watching => theme.accent,
-                        ListGroup::Completed => theme.success,
-                        _ => theme.text_faint,
-                    };
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(div().size(px(7.0)).rounded_full().bg(dot))
-                        .child(g.name())
-                }
-                None => div().child(seiton_ui::badge::badge(theme, "Not on list")),
-            };
-            let strip = (length > 0 && length <= MAX_STRIP).then(|| {
-                div()
-                    .h(px(14.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(2.0))
-                    .children((1..=length).map(|e| {
-                        let here = l.eps.contains(&e);
-                        let seg = div().flex_1().h(px(8.0)).rounded(px(2.0));
-                        if on_list && e <= l.progress {
-                            seg.bg(theme.accent_strong)
-                        } else if next_here && e == next {
-                            seg.h(px(14.0))
-                                .border_1()
-                                .border_color(theme.accent_strong)
-                                .bg(theme.accent_strong.opacity(0.25))
-                        } else if here {
-                            seg.border_1().border_color(theme.accent.opacity(0.45))
-                        } else {
-                            seg.bg(ink(0.05))
-                        }
-                    }))
-            });
-            // Too long for segments: the same accent progress as one bar, so no row loses it.
-            let strip = strip.or_else(|| {
-                (length > MAX_STRIP).then(|| {
-                    div().h(px(14.0)).flex().items_center().child(
-                        div()
-                            .w_full()
-                            .h(px(8.0))
-                            .rounded(px(2.0))
-                            .bg(ink(0.05))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(gpui::relative(
-                                        (l.progress as f32 / length as f32).clamp(0.0, 1.0),
-                                    ))
-                                    .rounded(px(2.0))
-                                    .bg(theme.accent_strong),
-                            ),
-                    )
-                })
-            });
-            // #109: the shared row (checkbox, cover, title, status line) with the library's
-            // episode strip and progress as cells; #104 click rules, Library selection.
-            let scope = ItemScope::In(Collection::Library);
-            let model = AnimeRowModel {
-                id,
-                key: "library-anime",
-                title: l.title.into(),
-                poster: source,
-                playing: is_playing(self.state.read(cx), id),
-                state: self.item_state(id, scope),
-                pad_left: 0.0,
-                pad_right: 16.0,
-                height: ROW_H,
-            };
-            let mut cells: Vec<AnyElement> = vec![
-                div()
-                    .flex_grow(1.0)
-                    .flex_basis(px(160.0))
-                    .min_w(px(160.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .children(strip)
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(episode_summary(&l.eps, l.total)),
-                    )
-                    .into_any_element(),
-                div()
-                    .w(px(72.0))
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child(if on_list {
-                        match l.total {
-                            Some(t) => format!("{} / {t}", l.progress),
-                            None => l.progress.to_string(),
-                        }
-                    } else {
-                        "\u{2013}".to_string()
-                    })
-                    .into_any_element(),
-            ];
-            let play_slot = div().w(px(28.0)).flex_none();
-            cells.push(if next_here {
-                // Quiet until hovered: a plate on every row would mean no row stands out.
-                let (solid, on_solid, muted) = (theme.solid, theme.on_solid, theme.text_muted);
-                play_slot
-                    .child(
-                        div()
-                            .id(("library-anime-play", i))
-                            .group("library-play")
-                            .size(px(28.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .border_1()
-                            .cursor_pointer()
-                            .border_color(theme.border_strong)
-                            .text_color(muted)
-                            .hover(move |s| s.bg(solid).border_color(solid).text_color(on_solid))
-                            .tooltip(seiton_ui::dialog::text_tooltip("Play the next episode"))
-                            .child(
-                                icon(Icon::Play)
-                                    .size(px(11.0))
-                                    .text_color(muted)
-                                    .group_hover("library-play", move |s| s.text_color(on_solid)),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.state.update(cx, |s, cx| s.play_episode(id, next, cx));
-                            })),
-                    )
-                    .into_any_element()
-            } else {
-                play_slot.into_any_element()
-            });
-            let checked = model.state.checked;
-            let slots = RowSlots {
-                check: Some(Self::check_slot(
-                    theme,
-                    id,
-                    Collection::Library,
-                    checked,
-                    false,
-                    cx,
-                )),
-                subline: Some(
-                    status
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_faint)
-                        .into_any_element(),
-                ),
-                trailing: None,
-                cells,
-                preview: Some(self.preview_fn(id, cx)),
-                title_tip: None,
-            };
-            order.push(id);
-            list = list.child(Self::item_events(
-                anime_row(theme, &model, slots),
-                id,
-                scope,
-                cx,
-            ));
-        }
-        self.pages.items.set_order(Collection::Library, order, 1);
+            .overflow_hidden()
+            .child(rows);
         div()
             .flex()
             .flex_col()
@@ -1143,29 +980,217 @@ impl Shell {
             .child(list)
     }
 
+    /// Row `i` of the Anime view.
+    fn library_anime_row(
+        &mut self,
+        theme: &Theme,
+        i: usize,
+        id: AnimeId,
+        index: &LibraryIndex,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Asked for with the whole list; a read that failed is tried again here.
+        self.want_anime([id], cx);
+        let eps = index.episodes(id);
+        let state = self.state.read(cx);
+        let row = state.row(id);
+        let title = title_for(state, id);
+        let group = row.map(|r| r.entry.status.group());
+        let progress = row.map_or(0, |r| r.entry.progress);
+        let anime = state.anime(id);
+        let total = anime.and_then(|a| a.episodes).filter(|n| *n > 0);
+        let cover = anime.and_then(|a| a.cover_url.clone());
+        let source = cover.and_then(|url| poster_for_url(&self.state, &url, cx));
+        let on_list = group.is_some();
+        let next = progress + 1;
+        let next_here = on_list
+            && group != Some(ListGroup::Completed)
+            && total.is_none_or(|t| next <= t)
+            && eps.contains(&next);
+        let length = total.unwrap_or_else(|| eps.last().copied().unwrap_or(0).max(progress));
+
+        let status = match group {
+            Some(g) => {
+                let dot = match g {
+                    ListGroup::Watching => theme.accent,
+                    ListGroup::Completed => theme.success,
+                    _ => theme.text_faint,
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(div().size(px(7.0)).rounded_full().bg(dot))
+                    .child(g.name())
+            }
+            None => div().child(seiton_ui::badge::badge(theme, "Not on list")),
+        };
+        let strip = (length > 0 && length <= MAX_STRIP).then(|| {
+            div()
+                .h(px(14.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .children((1..=length).map(|e| {
+                    let here = eps.contains(&e);
+                    let seg = div().flex_1().h(px(8.0)).rounded(px(2.0));
+                    if on_list && e <= progress {
+                        seg.bg(theme.accent_strong)
+                    } else if next_here && e == next {
+                        seg.h(px(14.0))
+                            .border_1()
+                            .border_color(theme.accent_strong)
+                            .bg(theme.accent_strong.opacity(0.25))
+                    } else if here {
+                        seg.border_1().border_color(theme.accent.opacity(0.45))
+                    } else {
+                        seg.bg(ink(0.05))
+                    }
+                }))
+        });
+        // Too long for segments: the same accent progress as one bar, so no row loses it.
+        let strip = strip.or_else(|| {
+            (length > MAX_STRIP).then(|| {
+                div().h(px(14.0)).flex().items_center().child(
+                    div()
+                        .w_full()
+                        .h(px(8.0))
+                        .rounded(px(2.0))
+                        .bg(ink(0.05))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(
+                                    (progress as f32 / length as f32).clamp(0.0, 1.0),
+                                ))
+                                .rounded(px(2.0))
+                                .bg(theme.accent_strong),
+                        ),
+                )
+            })
+        });
+        // #109: the shared row (checkbox, cover, title, status line) with the library's
+        // episode strip and progress as cells; #104 click rules, Library selection.
+        let scope = ItemScope::In(Collection::Library);
+        let model = AnimeRowModel {
+            id,
+            key: "library-anime",
+            title,
+            poster: source,
+            playing: is_playing(self.state.read(cx), id),
+            state: self.item_state(id, scope),
+            pad_left: 0.0,
+            pad_right: 16.0,
+            height: ROW_H,
+        };
+        let mut cells: Vec<AnyElement> = vec![
+            div()
+                .flex_grow(1.0)
+                .flex_basis(px(160.0))
+                .min_w(px(160.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(strip)
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .child(episode_summary(eps, total)),
+                )
+                .into_any_element(),
+            div()
+                .w(px(72.0))
+                .flex_none()
+                .flex()
+                .justify_end()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .child(if on_list {
+                    match total {
+                        Some(t) => format!("{progress} / {t}"),
+                        None => progress.to_string(),
+                    }
+                } else {
+                    "\u{2013}".to_string()
+                })
+                .into_any_element(),
+        ];
+        let play_slot = div().w(px(28.0)).flex_none();
+        cells.push(if next_here {
+            // Quiet until hovered: a plate on every row would mean no row stands out.
+            let (solid, on_solid, muted) = (theme.solid, theme.on_solid, theme.text_muted);
+            play_slot
+                .child(
+                    div()
+                        .id(("library-anime-play", i))
+                        .group("library-play")
+                        .size(px(28.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .cursor_pointer()
+                        .border_color(theme.border_strong)
+                        .text_color(muted)
+                        .hover(move |s| s.bg(solid).border_color(solid).text_color(on_solid))
+                        .tooltip(seiton_ui::dialog::text_tooltip("Play the next episode"))
+                        .child(
+                            icon(Icon::Play)
+                                .size(px(11.0))
+                                .text_color(muted)
+                                .group_hover("library-play", move |s| s.text_color(on_solid)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.state.update(cx, |s, cx| s.play_episode(id, next, cx));
+                        })),
+                )
+                .into_any_element()
+        } else {
+            play_slot.into_any_element()
+        });
+        let checked = model.state.checked;
+        let slots = RowSlots {
+            check: Some(Self::check_slot(
+                theme,
+                id,
+                Collection::Library,
+                checked,
+                false,
+                cx,
+            )),
+            subline: Some(
+                status
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .into_any_element(),
+            ),
+            trailing: None,
+            cells,
+            preview: Some(self.preview_fn(id, cx)),
+            title_tip: None,
+        };
+        Self::item_events(anime_row(theme, &model, slots), id, scope, cx).into_any_element()
+    }
+
     /// The Not recognized view: what the parser read from each file, and the ways to fix it.
     fn library_unrecognized(
         &mut self,
         theme: &Theme,
         folders: &[PathBuf],
-        index: Option<&LibraryIndex>,
+        index: Option<&Arc<LibraryIndex>>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let scope = self
-            .pages
-            .browser
-            .scope
-            .and_then(|i| folders.get(i))
-            .cloned();
-        let paths: Vec<PathBuf> = index
-            .map(|ix| {
-                ix.unmatched()
-                    .iter()
-                    .filter(|p| scope.as_ref().is_none_or(|s| p.starts_with(s)))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let scope = self.pages.browser.scope.and_then(|i| folders.get(i));
+        let paths: &[PathBuf] = index.map_or(&[], |ix| match scope {
+            Some(folder) => ix.unmatched_in(folder),
+            None => ix.unmatched(),
+        });
         let accent = theme.accent;
         let tip = div()
             .flex()
@@ -1211,9 +1236,9 @@ impl Shell {
             .border_color(theme.border)
             .bg(theme.surface_card)
             .overflow_hidden();
-        for (i, path) in paths.into_iter().take(MAX_UNRECOGNIZED).enumerate() {
+        for (i, path) in paths.iter().take(MAX_UNRECOGNIZED).enumerate() {
             let parsed = index
-                .and_then(|ix| ix.row(&path))
+                .and_then(|ix| ix.row(path))
                 .map(ParsedName::of)
                 .map(|p| p.summary())
                 .unwrap_or_default();
@@ -1230,7 +1255,7 @@ impl Shell {
                 .browser
                 .renaming
                 .as_ref()
-                .filter(|(p, _)| *p == path)
+                .filter(|(p, _)| p == path)
                 .map(|(_, e)| e.clone());
             let title: AnyElement = match renaming {
                 Some(input) => self

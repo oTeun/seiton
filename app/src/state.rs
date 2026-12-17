@@ -210,6 +210,8 @@ pub struct AppState {
     /// Cached anime that are not on the list, for pages that show them (History, Now
     /// Playing, Library). `None`: not in the cache. Filled by `Shell::want_anime`.
     pub off_list: HashMap<AnimeId, Option<Anime>>,
+    /// Bumped when the title of any anime may have changed: with `rows` and `off_list`.
+    pub titles_version: u64,
     /// The cached airing schedule (AIR-01) and when it was fetched. Read when the Schedule
     /// page opens and on `SyncEvent::ScheduleUpdated`.
     pub airing: Arc<Vec<AiringRow>>,
@@ -288,6 +290,7 @@ impl AppState {
             queue: Arc::default(),
             history: Arc::default(),
             off_list: HashMap::new(),
+            titles_version: 0,
             airing: Arc::default(),
             airing_fetched_at: None,
             queued: HashSet::new(),
@@ -414,6 +417,7 @@ impl AppState {
             .collect();
         self.rows = rows;
         self.list_counts = counts;
+        self.titles_version += 1;
         self.recognition_cache = None;
     }
 
@@ -733,11 +737,13 @@ impl AppState {
                 for id in &ids {
                     self.off_list.remove(id);
                 }
+                self.titles_version += 1;
                 self.data_version += 1;
                 self.reload_list();
             }
             SyncEvent::AnimeRemoved { id, title } => {
                 self.off_list.remove(&id);
+                self.titles_version += 1;
                 self.flash(format!("Anime removed from database: {title}"), false);
                 self.reload_list();
             }

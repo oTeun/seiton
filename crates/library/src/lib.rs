@@ -215,6 +215,24 @@ pub struct IndexedFile {
     pub size: u64,
 }
 
+/// What the index knows about one library folder (the cards of the Library page).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderStats {
+    /// Recognized and unrecognized episode files.
+    pub files: usize,
+    pub anime: usize,
+    pub unmatched: usize,
+    /// Files kept while the folder's drive is not connected.
+    pub kept: usize,
+}
+
+/// The items of `sorted` (by path) below `folder`. Paths compare component by component, so
+/// they stand next to each other and two binary searches find them.
+fn below<'a, T>(sorted: &'a [T], folder: &Path, path: impl Fn(&T) -> &Path) -> &'a [T] {
+    let rest = &sorted[sorted.partition_point(|t| path(t) < folder)..];
+    &rest[..rest.partition_point(|t| path(t).starts_with(folder))]
+}
+
 /// Recognized files of the library, by anime.
 #[derive(Clone, Debug, Default)]
 pub struct LibraryIndex {
@@ -386,6 +404,40 @@ impl LibraryIndex {
 
     pub fn unmatched(&self) -> &[PathBuf] {
         &self.unmatched
+    }
+
+    /// The recognized files below `folder`.
+    pub fn files_in(&self, folder: &Path) -> &[IndexedFile] {
+        below(&self.files, folder, |f| &f.path)
+    }
+
+    /// The unrecognized files below `folder`.
+    pub fn unmatched_in(&self, folder: &Path) -> &[PathBuf] {
+        below(&self.unmatched, folder, PathBuf::as_path)
+    }
+
+    /// Anime with a recognized file of any kind, in `folder` or anywhere (sorted).
+    pub fn anime_in(&self, folder: Option<&Path>) -> Vec<AnimeId> {
+        let files = folder.map_or(self.files(), |f| self.files_in(f));
+        let mut ids: Vec<AnimeId> = files.iter().map(|f| f.anime_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Walks the stored rows: the Library page keeps the result per index (#258).
+    pub fn folder_stats(&self, folder: &Path) -> FolderStats {
+        let unmatched = self.unmatched_in(folder).len();
+        FolderStats {
+            files: self.files_in(folder).len() + unmatched,
+            anime: self.anime_in(Some(folder)).len(),
+            unmatched,
+            kept: self
+                .rows
+                .iter()
+                .filter(|r| r.shelved && !r.ignored && Path::new(&r.root) == folder)
+                .count(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -621,6 +673,62 @@ mod tests {
         assert_eq!(size("E:/Anime/Show/NCOP.mkv"), Some(4));
         assert_eq!(size("E:/Anime/Show/Show - 03.mkv"), None);
         assert_eq!(idx.rows().len(), 4);
+    }
+
+    // #258: the files of a folder are a slice of the path-sorted lists. Names that share the
+    // folder's prefix ("Anime 2", "Anime-old") sort around it and are not in it.
+    #[test]
+    fn folder_stats_count_only_that_folder() {
+        let row = |root: &str, path: &str, id: Option<u32>| LocalFileRow {
+            root: root.into(),
+            path: format!("{root}/{path}"),
+            media_id: id.map(AnimeId),
+            episode: Some(1),
+            kind: if id.is_some() { "main" } else { "" }.into(),
+            ..Default::default()
+        };
+        let idx = LibraryIndex::from_rows(
+            vec![
+                row("/m/Anime 2", "A - 01.mkv", Some(1)),
+                row("/m/Anime", "Z/Z - 01.mkv", Some(3)),
+                row("/m/Anime", "A/A - 01.mkv", Some(1)),
+                row("/m/Anime", "A/A - 01v2.mkv", Some(1)),
+                row("/m/Anime", "what.mkv", None),
+                row("/m/Anime-old", "B - 01.mkv", Some(2)),
+                row("/m/Anime-old", "huh.mkv", None),
+                LocalFileRow {
+                    shelved: true,
+                    ..row("/m/Drive", "C - 01.mkv", Some(4))
+                },
+                LocalFileRow {
+                    shelved: true,
+                    ignored: true,
+                    ..row("/m/Drive", "C - 02.mkv", Some(4))
+                },
+            ],
+            vec![],
+        );
+        let stats = |files, anime, unmatched, kept| FolderStats {
+            files,
+            anime,
+            unmatched,
+            kept,
+        };
+        let of = |f: &str| idx.folder_stats(Path::new(f));
+        assert_eq!(of("/m/Anime"), stats(4, 2, 1, 0));
+        assert_eq!(of("/m/Anime 2"), stats(1, 1, 0, 0));
+        assert_eq!(of("/m/Anime-old"), stats(2, 1, 1, 0));
+        assert_eq!(of("/m/Drive"), stats(0, 0, 0, 1));
+        assert_eq!(of("/m/Missing"), FolderStats::default());
+        assert_eq!(
+            idx.anime_in(Some(Path::new("/m/Anime"))),
+            [AnimeId(1), AnimeId(3)]
+        );
+        assert_eq!(idx.anime_in(None), [AnimeId(1), AnimeId(2), AnimeId(3)]);
+        assert_eq!(
+            idx.unmatched_in(Path::new("/m/Anime")),
+            [PathBuf::from("/m/Anime/what.mkv")]
+        );
     }
 
     #[test]

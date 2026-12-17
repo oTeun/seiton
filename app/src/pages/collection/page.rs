@@ -98,14 +98,9 @@ impl CollectionPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // The list, library, settings and session live in `AppState`: any of them may have
-        // changed, so the collections filter and sort again (#117). Hovers, scrolls and the
-        // page's own changes draw again without this (#246 is the rest: list-only notifies).
-        cx.observe(&state, |this, _, cx| {
-            this.views.invalidate();
-            cx.notify();
-        })
-        .detach();
+        // The list, library, settings and session live in `AppState`. The collections keep
+        // their filtered and sorted items until what those read there changes (#117, #246).
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
         Self {
             state,
             search_box,
@@ -219,14 +214,7 @@ impl CollectionPage {
 
     /// The sidebar's width at rest, for the content width (see `Shell::sidebar_rest_width`).
     pub(crate) fn sidebar_rest_width(&self, window: &Window, cx: &App) -> f32 {
-        let s = self.state.read(cx);
-        if s.sidebar_collapsed {
-            0.0
-        } else if Shell::narrow_window(window) {
-            seiton_ui::theme::layout::RAIL_WIDTH
-        } else {
-            s.sidebar_width
-        }
+        Shell::sidebar_width_at_rest(self.state.read(cx), window)
     }
 
     /// The sidebar lists the statuses with their counts, so the Anime List needs no tabs

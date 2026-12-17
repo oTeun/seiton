@@ -348,7 +348,7 @@ impl AnimePage {
         set(&f.notes, notes, window, cx);
     }
 
-    /// Refetch the anime from AniList (page open, F5, the context menu's Refresh); offline the
+    /// Refetch the anime from AniList (page open, F5); offline the
     /// cache stays. Away from the anime's page the result comes as a toast (MEDIA-01).
     pub(crate) fn refresh(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         let sync = self.state.read(cx).services.sync.clone();
@@ -427,7 +427,7 @@ impl AnimePage {
             };
             match s.services.store.set_anime_user(id, &settings) {
                 Ok(()) => {
-                    s.reload_list();
+                    s.reload_rows(&[id]);
                     s.flash("Saved.", false);
                 }
                 Err(e) => s.flash(format!("Could not save: {e}"), true),
@@ -1000,7 +1000,7 @@ impl Shell {
             .collections
             .read(cx)
             .page_anime(id)
-            .or_else(|| self.pages.schedule.anime(id));
+            .or_else(|| self.schedule.read(cx).anime(id));
         if let Some(a) = hint {
             self.anime.update(cx, |page, _| page.hint(a));
         }
@@ -1019,7 +1019,7 @@ impl Shell {
             .update(cx, |page, cx| page.opened(id, window, cx));
     }
 
-    /// Refetch the anime from AniList (F5 on its page, the context menu's Refresh).
+    /// Refetch the anime from AniList (F5 on its page).
     pub(super) fn refresh_anime(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         self.anime.update(cx, |page, cx| page.refresh(id, cx));
     }
@@ -1167,6 +1167,57 @@ fn entry_panel(theme: &Theme) -> Div {
         .bg(theme.surface_card)
 }
 
+/// A control of the list panel with its label above.
+fn labelled(theme: &Theme, label: &'static str, control: AnyElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_faint)
+                .child(label),
+        )
+        .child(control)
+}
+
+/// Rewatch, or Stop rewatching while the entry is being rewatched.
+fn rewatch_button(
+    theme: &Theme,
+    id: AnimeId,
+    entry: &seiton_core::ListEntry,
+    cx: &mut Context<AnimePage>,
+) -> gpui::Stateful<Div> {
+    let rewatching = entry.status.is_rewatching();
+    btn_ghost(
+        theme,
+        if rewatching {
+            "Stop rewatching"
+        } else {
+            "Rewatch"
+        },
+    )
+    .id("anime-rewatch")
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.state.update(cx, |s, cx| {
+            s.edit_entry(
+                id,
+                |e| {
+                    if rewatching {
+                        e.status = ListStatus::Completed;
+                    } else {
+                        // Rewatch resets progress (MEDIA-10).
+                        e.status = ListStatus::Repeating;
+                        e.progress = 0;
+                    }
+                },
+                cx,
+            )
+        })
+    }))
+}
+
 /// Watched of total with a bar and the minus and plus buttons.
 fn entry_progress(
     theme: &Theme,
@@ -1255,84 +1306,6 @@ impl AnimePage {
         row: &crate::state::Row,
         cx: &mut Context<Self>,
     ) -> Div {
-        let labelled = |label: &'static str, control: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_faint)
-                        .child(label),
-                )
-                .child(control)
-        };
-        let date = |label: &'static str,
-                    value: seiton_core::FuzzyDate,
-                    start: bool,
-                    cx: &mut Context<Self>| {
-            let key = if start {
-                "anime-started"
-            } else {
-                "anime-completed"
-            };
-            labelled(
-                label,
-                date_field(
-                    theme,
-                    key,
-                    self.dates.view(key),
-                    value,
-                    "Not set",
-                    130.0,
-                    |this: &mut Self| &mut this.dates,
-                    move |this, d, _, cx| {
-                        this.state.update(cx, |s, cx| {
-                            s.edit_entry(
-                                id,
-                                |e| {
-                                    if start {
-                                        e.started_at = d;
-                                    } else {
-                                        e.completed_at = d;
-                                    }
-                                },
-                                cx,
-                            )
-                        })
-                    },
-                    cx,
-                ),
-            )
-        };
-        let rewatching = row.entry.status.is_rewatching();
-        let rewatch = btn_ghost(
-            theme,
-            if rewatching {
-                "Stop rewatching"
-            } else {
-                "Rewatch"
-            },
-        )
-        .id("anime-rewatch")
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.state.update(cx, |s, cx| {
-                s.edit_entry(
-                    id,
-                    |e| {
-                        if rewatching {
-                            e.status = ListStatus::Completed;
-                        } else {
-                            // Rewatch resets progress (MEDIA-10).
-                            e.status = ListStatus::Repeating;
-                            e.progress = 0;
-                        }
-                    },
-                    cx,
-                )
-            })
-        }));
         let repeat = row.entry.repeat;
         div()
             .flex()
@@ -1344,8 +1317,15 @@ impl AnimePage {
                     .flex_row()
                     .flex_wrap()
                     .gap(px(10.0))
-                    .child(date("Started", row.entry.started_at, true, cx))
-                    .child(date("Completed", row.entry.completed_at, false, cx)),
+                    .child(self.entry_date(theme, id, "Started", row.entry.started_at, true, cx))
+                    .child(self.entry_date(
+                        theme,
+                        id,
+                        "Completed",
+                        row.entry.completed_at,
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1358,9 +1338,10 @@ impl AnimePage {
                         1 => "Rewatched once".to_string(),
                         n => format!("Rewatched {n} times"),
                     })
-                    .child(rewatch),
+                    .child(rewatch_button(theme, id, &row.entry, cx)),
             )
             .child(labelled(
+                theme,
                 "Notes",
                 text_input(theme, &self.form.notes).into_any_element(),
             ))
@@ -1376,6 +1357,52 @@ impl AnimePage {
                         })),
                 ),
             )
+    }
+
+    /// One labelled date of the entry: when it was started (`start`) or completed.
+    fn entry_date(
+        &self,
+        theme: &Theme,
+        id: AnimeId,
+        label: &'static str,
+        value: seiton_core::FuzzyDate,
+        start: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key = if start {
+            "anime-started"
+        } else {
+            "anime-completed"
+        };
+        labelled(
+            theme,
+            label,
+            date_field(
+                theme,
+                key,
+                self.dates.view(key),
+                value,
+                "Not set",
+                130.0,
+                |this: &mut Self| &mut this.dates,
+                move |this, d, _, cx| {
+                    this.state.update(cx, |s, cx| {
+                        s.edit_entry(
+                            id,
+                            |e| {
+                                if start {
+                                    e.started_at = d;
+                                } else {
+                                    e.completed_at = d;
+                                }
+                            },
+                            cx,
+                        )
+                    })
+                },
+                cx,
+            ),
+        )
     }
 
     /// SYNC-11: a short chip for the panel header, plus a warning box when AniList refused

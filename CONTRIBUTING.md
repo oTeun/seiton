@@ -301,7 +301,7 @@ Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` (
   `.text_size(ui_size(layout::TEXT_*))`, never `px()` for text.
 - Keep UI render functions short: aim for at most about 100 lines (a soft limit, no lint checks
   it). Past 150 lines, split the function into one helper per section (`fn drawer_header(theme,
-  d, cx)`), as in `app/src/pages/torrent_find.rs`. Long functions are hard to review, and every
+  d, cx)`), as in `app/src/pages/torrents/find.rs`. Long functions are hard to review, and every
   change to them conflicts.
 - Budgets: cold start < 400 ms, < 120 MB RSS with 1000 entries, release exe < 30 MB
   (the release workflow fails above 30 MB). Last measured (2026-09, `seed --bulk 1000`):

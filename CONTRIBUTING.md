@@ -177,6 +177,9 @@ cargo test --workspace
 ```
 
 CI uses the same pinned toolchain, so fmt and clippy give the same results locally and in CI.
+Lint levels for the whole workspace are in `[workspace.lints]` in the root `Cargo.toml`; a new crate
+opts in with `[lints] workspace = true`. A plain `cargo clippy` fails on clippy lints, and CI's
+`-- -D warnings` also turns rustc warnings into errors.
 To move to a newer Rust, bump `channel` in `rust-toolchain.toml` in its own pull request and fix
 any new lints there.
 

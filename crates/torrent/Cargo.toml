@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Torrent feeds, filters, auto-downloader and BitTorrent client integration (docs/specs/TORRENTS.md)"
 
+[lints]
+workspace = true
+
 [dependencies]
 seiton-core.workspace = true
 seiton-parse.workspace = true

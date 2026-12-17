@@ -571,8 +571,8 @@ impl AppState {
             return;
         }
         let text = match total {
-            Some(t) => format!("{}: episode {number} of {t}", row.title),
-            None => format!("{}: episode {number}", row.title),
+            Some(t) => format!("{}: ep {number}/{t}", row.title),
+            None => format!("{}: ep {number}", row.title),
         };
         self.save_undoable(id, e, UndoKind::Episode, text, cx);
     }
@@ -594,7 +594,7 @@ impl AppState {
         e.score = score;
         let title = self.display_title(id);
         let text = if score == 0 {
-            format!("Removed the score of {title}")
+            format!("Cleared score for {title}")
         } else {
             format!("Scored {title} {}", self.score_format().format(score))
         };
@@ -643,13 +643,7 @@ impl AppState {
         };
         let title = self.display_title(id);
         e.pending_delete = true;
-        self.save_undoable(
-            id,
-            e,
-            UndoKind::Remove,
-            format!("Removed {title} from your list"),
-            cx,
-        );
+        self.save_undoable(id, e, UndoKind::Remove, format!("Removed {title}"), cx);
     }
 
     /// Remove several entries with one Undo.
@@ -676,7 +670,7 @@ impl AppState {
             Some(e) => self.flash(format!("Could not remove: {e}"), true),
             None if !before.is_empty() => {
                 let n = before.len();
-                let text = format!("Removed {n} anime from your list");
+                let text = format!("Removed {n} anime");
                 self.toast_undo(text, UndoKind::Remove, before);
             }
             None => {}

@@ -253,7 +253,7 @@ impl SyncService {
         {
             let mut s = self.state();
             if s.login_pending {
-                return Err(SyncError::Busy("another login is still in progress"));
+                return Err(SyncError::Busy("Another login is already in progress."));
             }
             // No new pushes or pulls while the account may be changing.
             s.login_pending = true;
@@ -327,7 +327,7 @@ impl SyncService {
         // write the entry id it used back into the store, after the ids are forgotten below.
         if store.queue_in_flight()? {
             return Err(SyncError::Busy(
-                "an update is still being sent; try again in a moment",
+                "A sync update is in progress. Try again in a moment.",
             ));
         }
         if let Some(previous) = owner.filter(|_| !same) {

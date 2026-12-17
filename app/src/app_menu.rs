@@ -12,7 +12,7 @@ pub fn menus() -> Vec<Menu> {
         Menu::new("Seiton").items([
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
-            MenuItem::action("Synchronize with AniList", Synchronize),
+            MenuItem::action("Sync with AniList", Synchronize),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -32,7 +32,7 @@ pub fn menus() -> Vec<Menu> {
         Menu::new("Anime").items([
             MenuItem::action("Play Next Episode", PlayNext),
             MenuItem::action("Play Random Anime", PlayRandom),
-            MenuItem::action("Play Next of Last Watched", PlayLastWatched),
+            MenuItem::action("Continue Last Watched", PlayLastWatched),
             MenuItem::separator(),
             MenuItem::action("Increment Episode", IncrementEpisode),
             MenuItem::action("Decrement Episode", DecrementEpisode),

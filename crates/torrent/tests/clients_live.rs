@@ -319,7 +319,7 @@ async fn check_client(live: Live) {
     configure(&svc, &wrong_pass);
     assert_eq!(
         svc.test_client(live.kind).await,
-        Err("invalid username or password".into())
+        Err("Invalid username or password.".into())
     );
     let wrong_port = Live {
         port: 1,

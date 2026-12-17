@@ -56,7 +56,7 @@ pub fn phase_text(phase: Phase) -> String {
         Phase::Idle => "Waiting".into(),
         Phase::Countdown { remaining, paused } => {
             if paused {
-                format!("Paused, updating in {}", clock(remaining))
+                format!("Paused \u{b7} updating in {}", clock(remaining))
             } else {
                 format!("Updating in {}", clock(remaining))
             }
@@ -64,16 +64,16 @@ pub fn phase_text(phase: Phase) -> String {
         Phase::Watching { percent } => format!("Updates at {percent}% watched"),
         Phase::WaitingForClose => "Updates when mpv closes".into(),
         Phase::Confirming(ConfirmReason::SkipsAhead) => {
-            "Skips ahead of your progress: waiting for confirmation".into()
+            "Skips ahead \u{2014} confirm update".into()
         }
         Phase::Confirming(ConfirmReason::Asked) => "Waiting for confirmation".into(),
         Phase::Committed => "List updated".into(),
         Phase::Cancelled => "Update cancelled".into(),
         Phase::Denied(r) => match r {
-            DenyReason::AlreadyWatched => "Not updated: already watched",
-            DenyReason::InvalidEpisode => "Not updated: not a list episode",
-            DenyReason::OutsideLibrary => "Not updated: outside your library folders",
-            DenyReason::SkipsAhead => "Not updated: skips ahead",
+            DenyReason::AlreadyWatched => "Already watched",
+            DenyReason::InvalidEpisode => "Not a numbered episode",
+            DenyReason::OutsideLibrary => "Outside library folders",
+            DenyReason::SkipsAhead => "Skips ahead",
         }
         .into(),
     }
@@ -94,12 +94,10 @@ pub fn clock(secs: f64) -> String {
 pub fn skipped_text(progress: u32, to: u32) -> Option<String> {
     let (first, last) = (progress + 1, to.checked_sub(1)?);
     match last.checked_sub(first)? {
-        0 => Some(format!("Episode {first} would be marked watched too.")),
-        1 => Some(format!(
-            "Episodes {first} and {last} would be marked watched too."
-        )),
+        0 => Some(format!("Also marks episode {first} watched.")),
+        1 => Some(format!("Also marks episodes {first} and {last} watched.")),
         _ => Some(format!(
-            "Episodes {first} to {last} would be marked watched too."
+            "Also marks episodes {first}\u{2013}{last} watched."
         )),
     }
 }
@@ -438,12 +436,11 @@ impl NowPlayingPage {
             .child(panel_head(theme, "Which anime is this?", None))
             .child(quiet(
                 theme,
-                "Pick it below, or right-click it in your list and choose \"This is what's \
-                 playing\". Your list updates once it is matched.",
+                "Pick below, or right-click an anime \u{203a} This is what's playing.",
             ))
             .child(
                 div().flex().flex_row().child(
-                    outline(theme, "Search for more")
+                    outline(theme, "Search AniList")
                         .id("np-page-search-more")
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(NowPlayingEvent::SearchForMore);
@@ -478,43 +475,37 @@ impl NowPlayingPage {
             (e.status != row.entry.status).then(|| list_status_name(e.status))
         });
         let stays = match progress {
-            Some(at) => format!("Your list stays at {at} / {total}."),
-            None => "It is not on your list.".to_string(),
+            Some(at) => format!("Progress: {at} / {total}"),
+            None => "Not on your list".to_string(),
         };
 
         let panel = panel_frame(theme);
         match p.phase {
-            Phase::Countdown { .. } | Phase::Watching { .. } | Phase::WaitingForClose => {
-                let paused = matches!(p.phase, Phase::Countdown { paused: true, .. });
-                panel
-                    .child(panel_head(theme, "List update", None))
-                    .child(change_line(theme, progress, n, &total, new_status))
-                    .child(when_line(theme, Icon::History, phase_text(p.phase)))
-                    .when(paused, |el| {
-                        el.child(quiet(theme, "Counting resumes when mpv plays."))
-                    })
-                    .child(
-                        button_row()
-                            .child(
-                                btn_primary(theme, "Update now")
-                                    .flex_1()
-                                    .id("np-page-update")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.update(cx, |s, cx| s.accept_update(cx))
-                                    })),
-                            )
-                            .child(btn_ghost(theme, "Cancel").id("np-page-cancel").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.cancel_update(cx))
-                                }),
-                            )),
-                    )
-            }
+            Phase::Countdown { .. } | Phase::Watching { .. } | Phase::WaitingForClose => panel
+                .child(panel_head(theme, "List update", None))
+                .child(change_line(theme, progress, n, &total, new_status))
+                .child(when_line(theme, Icon::History, phase_text(p.phase)))
+                .child(
+                    button_row()
+                        .child(
+                            btn_primary(theme, "Update now")
+                                .flex_1()
+                                .id("np-page-update")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.accept_update(cx))
+                                })),
+                        )
+                        .child(btn_ghost(theme, "Cancel").id("np-page-cancel").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.cancel_update(cx))
+                            }),
+                        )),
+                ),
             Phase::Confirming(reason) => {
                 // A question for the user, not a warning (NP-03).
                 let (title, detail) = match reason {
                     ConfirmReason::SkipsAhead => (
-                        format!("Episode {n} skips ahead of your progress"),
+                        "Skips ahead".to_string(),
                         progress.and_then(|at| skipped_text(at, n)),
                     ),
                     ConfirmReason::Asked => ("Update your list?".to_string(), None),
@@ -537,17 +528,17 @@ impl NowPlayingPage {
                             )
                             .when(asked && new_status.is_some(), |el| {
                                 el.child(
-                                    btn_ghost(theme, "Keep status").id("np-page-keep").on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                    btn_ghost(theme, "Update episode only")
+                                        .id("np-page-keep")
+                                        .on_click(cx.listener(|this, _, _, cx| {
                                             this.state
                                                 .update(cx, |s, cx| s.accept_update_keep_status(cx))
-                                        }),
-                                    ),
+                                        })),
                                 )
                             })
                             .when(asked, |el| {
                                 el.child(
-                                    btn_ghost(theme, "Update, don't ask again")
+                                    btn_ghost(theme, "Always update")
                                         .id("np-page-dont-ask")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.state
@@ -555,7 +546,7 @@ impl NowPlayingPage {
                                         })),
                                 )
                             })
-                            .child(btn_ghost(theme, "Ignore").id("np-page-ignore").on_click(
+                            .child(btn_ghost(theme, "Cancel").id("np-page-ignore").on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.state.update(cx, |s, cx| s.cancel_update(cx))
                                 }),
@@ -581,8 +572,8 @@ impl NowPlayingPage {
                     )
                 });
                 let next_caption = match self.np_mapped_title(id, n + 1) {
-                    Some(t) => format!("{t} · in your library"),
-                    None => "In your library".to_string(),
+                    Some(t) => format!("{t} \u{b7} on disk"),
+                    None => "On disk".to_string(),
                 };
                 panel
                     .child(panel_head(
@@ -601,7 +592,7 @@ impl NowPlayingPage {
                             .text_size(ui_size(layout::TEXT_TITLE))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(icon(Icon::Check).size(px(16.0)).text_color(theme.success))
-                            .child(format!("List updated to episode {n}")),
+                            .child(format!("Updated to episode {n}")),
                     )
                     .children(status.map(|s| quiet(theme, s)))
                     .when(has_next, |el| {
@@ -624,7 +615,7 @@ impl NowPlayingPage {
                                             div()
                                                 .text_size(ui_size(layout::TEXT_BODY))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                                .child(format!("Up next: Episode {}", n + 1)),
+                                                .child(format!("Up next: Ep {}", n + 1)),
                                         )
                                         .child(
                                             div()
@@ -691,7 +682,7 @@ impl NowPlayingPage {
                 .child(quiet(theme, stays)),
             Phase::Idle => panel
                 .child(panel_head(theme, "List update", None))
-                .child(quiet(theme, "Waiting for mpv.")),
+                .child(quiet(theme, "Waiting")),
         }
     }
 
@@ -715,7 +706,7 @@ impl NowPlayingPage {
                     .py(px(14.0))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child("No similar anime on your list. Try \"Search for more\"."),
+                    .child("No close matches in your list."),
             );
         }
         self.want_anime(candidates.iter().map(|c| c.0), cx);
@@ -1037,7 +1028,7 @@ impl NowPlayingPage {
                     this.state.update(cx, |s, cx| s.play_next(id, cx));
                 }))
         } else {
-            btn_ghost(theme, "Open anime page")
+            btn_ghost(theme, "Details")
                 .id("np-continue-open")
                 .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
         };
@@ -1066,7 +1057,7 @@ impl NowPlayingPage {
                             .text_size(ui_size(layout::TEXT_TINY))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_faint)
-                            .child(seiton_ui::menu::tracked_upper("Pick up where you left off")),
+                            .child(seiton_ui::menu::tracked_upper("Continue watching")),
                     )
                     .child(
                         div()
@@ -1080,9 +1071,9 @@ impl NowPlayingPage {
                             .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
                             .child(if on_disk {
-                                format!("Next: episode {next} \u{b7} on disk")
+                                format!("Ep {next} \u{b7} on disk")
                             } else {
-                                format!("Next: episode {next}")
+                                format!("Ep {next}")
                             }),
                     )
                     .when_some(ratio, |el, ratio| {
@@ -1123,19 +1114,17 @@ fn player_chip(theme: &Theme, connected: bool) -> Div {
             theme.text_faint
         }))
         .child(if connected {
-            "mpv is open"
+            "mpv connected"
         } else {
-            "mpv is not running"
+            "mpv not running"
         })
 }
 
-/// The empty page: the art of what is next, whether mpv is open, and one way to start.
-/// What the player is doing and how a file gets here: the other half of the idle page.
 fn player_card(theme: &Theme, connected: bool, detection: bool) -> Div {
     let note = match (detection, connected) {
-        (false, _) => "Detection is turned off in Settings > Playback.",
-        (true, true) => "Waiting for a file. It shows up here as soon as mpv plays one.",
-        (true, false) => "Play an episode from any page and it shows up here.",
+        (false, _) => "Player detection is off in Settings \u{203a} Playback.",
+        (true, true) => "Waiting for playback.",
+        (true, false) => "",
     };
     div()
         .w(px(280.0))
@@ -1156,12 +1145,14 @@ fn player_card(theme: &Theme, connected: bool, detection: bool) -> Div {
                 .child(seiton_ui::menu::tracked_upper("Player")),
         )
         .child(div().flex().child(player_chip(theme, connected)))
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .child(note),
-        )
+        .when(!note.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(note),
+            )
+        })
 }
 
 fn nothing_playing(
@@ -1175,7 +1166,7 @@ fn nothing_playing(
     let hint = if detection {
         ""
     } else {
-        "Detection is turned off in Settings > Playback."
+        "Player detection is off in Settings \u{203a} Playback."
     };
     let Some(card) = next else {
         return div()
@@ -1538,7 +1529,7 @@ fn outline(theme: &Theme, label: impl Into<SharedString>) -> Div {
 fn sync_chip(theme: &Theme, queued: Option<&QueueItem>) -> Div {
     let (glyph, text, color) = match queued {
         None => (Icon::Check, "Synced", theme.text_faint),
-        Some(q) if q.in_flight => (Icon::Sync, "Sending...", theme.text_muted),
+        Some(q) if q.in_flight => (Icon::Sync, "Sending\u{2026}", theme.text_muted),
         Some(_) => (Icon::Cloud, "Waiting to sync", theme.text_muted),
     };
     div()
@@ -1630,15 +1621,15 @@ mod tests {
         assert_eq!(skipped_text(0, 0), None);
         assert_eq!(
             skipped_text(11, 13).as_deref(),
-            Some("Episode 12 would be marked watched too.")
+            Some("Also marks episode 12 watched.")
         );
         assert_eq!(
             skipped_text(11, 14).as_deref(),
-            Some("Episodes 12 and 13 would be marked watched too.")
+            Some("Also marks episodes 12 and 13 watched.")
         );
         assert_eq!(
             skipped_text(11, 17).as_deref(),
-            Some("Episodes 12 to 16 would be marked watched too.")
+            Some("Also marks episodes 12\u{2013}16 watched.")
         );
     }
 }

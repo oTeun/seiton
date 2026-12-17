@@ -671,7 +671,7 @@ async fn manual_check_preempts_auto_check_and_coalesces() {
     assert!(started.elapsed() < Duration::from_secs(60));
     assert!(drain(&rx).iter().any(|e| matches!(
         e,
-        TorrentEvent::CheckFinished { ok: true, message } if message.contains("interrupted")
+        TorrentEvent::CheckFinished { ok: true, message } if message.is_empty()
     )));
     // The manual check replaces the automatic one: the next automatic check is an interval away.
     assert!(svc.state().next_feed_check.unwrap() > svc.now() + 60);
@@ -706,7 +706,7 @@ async fn search_preempts_auto_check() {
     assert!(started.elapsed() < Duration::from_secs(60));
     assert!(drain(&rx).iter().any(|e| matches!(
         e,
-        TorrentEvent::CheckFinished { ok: true, message } if message.contains("interrupted")
+        TorrentEvent::CheckFinished { ok: true, message } if message.is_empty()
     )));
     assert!(svc.state().pending.search.is_some());
 }
@@ -727,7 +727,7 @@ async fn shutdown_preempts_auto_check() {
     assert!(started.elapsed() < Duration::from_secs(60));
     assert!(drain(&rx).iter().any(|e| matches!(
         e,
-        TorrentEvent::CheckFinished { ok: true, message } if message.contains("interrupted")
+        TorrentEvent::CheckFinished { ok: true, message } if message.is_empty()
     )));
 }
 
@@ -1217,7 +1217,7 @@ async fn file_selection_times_out_and_can_be_cancelled() {
     assert_eq!(d.state, DownloadState::Failed);
     assert_eq!(
         d.last_error.as_deref(),
-        Some("Unable to retrieve torrent files (timeout)")
+        Some("Timed out waiting for torrent files.")
     );
     assert_eq!(paths(&local, seen), ["/torrents/files", "/torrents/delete"]);
 

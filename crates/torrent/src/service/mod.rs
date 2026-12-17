@@ -661,7 +661,7 @@ impl TorrentService {
             if !done {
                 self.emit(TorrentEvent::CheckFinished {
                     ok: true,
-                    message: "Automatic check interrupted.".into(),
+                    message: String::new(),
                 });
             }
             // A pending manual check replaces the interrupted one; after a search the automatic

@@ -264,7 +264,7 @@ impl CollectionPage {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Select Export Location".into()),
+            prompt: Some("Select export folder".into()),
         });
         let state = self.state.clone();
         cx.spawn(async move |_, cx| {
@@ -287,11 +287,8 @@ impl CollectionPage {
                     .collect();
                 let path = dir.join(seiton_core::export::markdown_file_name(AppState::now()));
                 match std::fs::write(&path, seiton_core::export::list_markdown(&items)) {
-                    Ok(()) => s.flash(format!("Exported list to {}.", path.display()), false),
-                    Err(e) => s.flash(
-                        format!("Could not export list to {}: {e}", path.display()),
-                        true,
-                    ),
+                    Ok(()) => s.flash(format!("Exported to {}", path.display()), false),
+                    Err(e) => s.flash(format!("Export failed: {e}"), true),
                 }
                 cx.notify();
             });

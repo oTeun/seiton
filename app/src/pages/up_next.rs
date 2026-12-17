@@ -55,9 +55,9 @@ impl Watch {
     /// What comes next; the cover already shows watched / total (UX.md D4).
     pub fn caption(&self) -> String {
         match () {
-            _ if self.finished() => "Finished".to_string(),
-            _ if self.next_on_disk => format!("Next: ep {} \u{b7} on disk", self.next),
-            _ => format!("Next: ep {}", self.next),
+            _ if self.finished() => "All watched".to_string(),
+            _ if self.next_on_disk => format!("Ep {} \u{b7} on disk", self.next),
+            _ => format!("Ep {}", self.next),
         }
     }
 }
@@ -113,7 +113,7 @@ pub(super) fn idle_queue<V: 'static>(
         .map(|(i, w)| queue_row(state, theme, w, i == 0, open, cx))
         .collect();
     let count = state.read(cx).list_counts[0];
-    let link = text_link(theme, "np-all-watching", format!("All {count} in Watching")).on_click({
+    let link = text_link(theme, "np-all-watching", format!("Watching ({count})")).on_click({
         let state = state.clone();
         move |_, _, cx| {
             state.update(cx, |s, cx| {
@@ -162,7 +162,7 @@ fn queue_row<V: 'static>(
         .map(|t| (w.progress as f32 / t as f32).clamp(0.0, 1.0));
     let progress = match w.total {
         Some(t) => format!("{} / {t}", w.progress),
-        None => w.progress.to_string(),
+        None => format!("{} / ?", w.progress),
     };
     div()
         .id(("np-queue-row", id.0 as usize))

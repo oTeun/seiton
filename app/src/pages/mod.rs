@@ -644,7 +644,7 @@ impl Shell {
         }
         if let Some(n) = shows.play {
             primary.push(
-                item("play", Some(Icon::Play), "Play".into())
+                item("play", Some(Icon::Play), format!("Play episode {n}").into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
@@ -760,7 +760,7 @@ impl Shell {
                 item(
                     "find-torrents",
                     Some(Icon::Magnet),
-                    "Find torrents...".into(),
+                    "Find torrents\u{2026}".into(),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.menu = None;
@@ -859,24 +859,19 @@ impl Shell {
                 )
             }
             Confirm::ClearQueue => (
-                "Clear the update queue?".into(),
-                "Changes that have not been sent to AniList will be lost. Keep locally applies \
-                 them to your list here without sending them."
-                    .into(),
+                "Clear update queue?".into(),
+                "Unsent changes will be lost. Use Keep locally to apply them offline only.".into(),
                 "Clear queue".into(),
             ),
             Confirm::MergeQueue => (
                 "Keep changes locally?".into(),
-                "They stay in your list on this computer but are not sent to AniList. The next \
-                 sync from AniList brings back AniList's values."
+                "Changes stay local and will not sync to AniList; the next sync overwrites them."
                     .into(),
                 "Keep locally".into(),
             ),
             Confirm::ClearHistory => (
-                "Clear history?".into(),
-                "The local history log is deleted. Your list and anything waiting to sync are \
-                 not affected."
-                    .into(),
+                "Clear activity history?".into(),
+                "Deletes the local log without affecting your list or pending syncs.".into(),
                 "Clear history".into(),
             ),
             Confirm::SwitchAccount {
@@ -886,12 +881,9 @@ impl Shell {
             } => (
                 format!("Log in as {next}?").into(),
                 format!(
-                    "{queued} {} made as {previous} {} not synced yet. Logging in as {next} \
-                     discards {} and loads {next}'s list. To keep {}, cancel, log in as \
-                     {previous} and sync first.",
+                    "{queued} unsent {} for {previous} will be discarded. Log in as {previous} \
+                     and sync first to keep {}.",
                     if *queued == 1 { "change" } else { "changes" },
-                    if *queued == 1 { "is" } else { "are" },
-                    if *queued == 1 { "it" } else { "them" },
                     if *queued == 1 { "it" } else { "them" },
                 )
                 .into(),
@@ -994,7 +986,7 @@ impl Shell {
                     .queue_in_flight()
                     .or_log("the update queue")
                 {
-                    s.flash("Please wait until the current update is sent.", false);
+                    s.flash("Wait for the current sync to finish", false);
                     cx.notify();
                     return;
                 }

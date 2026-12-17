@@ -17,9 +17,9 @@ pub const MAX_BODY: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FeedError {
-    #[error("Invalid feed")]
+    #[error("Invalid RSS feed")]
     NotRss,
-    #[error("did not return a valid RSS feed")]
+    #[error("Did not return a valid RSS feed")]
     HtmlResponse,
 }
 

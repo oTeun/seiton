@@ -439,12 +439,7 @@ impl AppState {
                     .unwrap_or_default();
                 // SHELL-04 / NP-13: tell the user once per file when they are not looking.
                 let key = path.clone().unwrap_or_else(|| name.clone());
-                self.recognition_feedback(
-                    &key,
-                    false,
-                    format!("{name} is not matched to an anime on your list."),
-                    cx,
-                );
+                self.recognition_feedback(&key, false, name.clone(), cx);
                 self.now.unrecognized = Some(name.into());
             }
             Err(_) => {
@@ -669,10 +664,10 @@ impl AppState {
         match self.anime_folder(id) {
             Some(p) => {
                 if let Err(e) = seiton_platform::shell::open_path(&p) {
-                    self.flash(format!("Could not open the folder: {e}"), true);
+                    self.flash(format!("Could not open folder: {e}"), true);
                 }
             }
-            None => self.flash("No folder found for this anime.", false),
+            None => self.flash("No folder for this anime", false),
         }
         cx.notify();
     }
@@ -689,7 +684,7 @@ impl AppState {
                 seiton_platform::tray::TrayBadge::Recognized,
             ),
             (None, Some(t)) => (
-                format!("Unrecognized: {t}"),
+                format!("Not recognized: {t}"),
                 seiton_platform::tray::TrayBadge::Unrecognized,
             ),
             _ => ("Seiton".to_string(), seiton_platform::tray::TrayBadge::None),

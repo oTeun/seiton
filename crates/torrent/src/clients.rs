@@ -18,7 +18,7 @@ pub enum ClientError {
     /// Not reachable (not running, wrong host/port).
     #[error("{0}")]
     Unreachable(String),
-    #[error("invalid username or password")]
+    #[error("Invalid username or password.")]
     Auth,
     /// The client rejected the request.
     #[error("{0}")]
@@ -199,8 +199,7 @@ impl QBittorrent {
 
     fn unreachable_msg(&self) -> String {
         format!(
-            "Could not connect to qBittorrent at {}:{}. Start qBittorrent and turn on its Web UI \
-             (Tools > Options > Web UI), or pick another client in Settings > Torrents.",
+            "Could not connect to qBittorrent at {}:{}. Start it and turn on its Web UI.",
             self.settings.host, self.settings.port
         )
     }
@@ -228,7 +227,10 @@ impl QBittorrent {
             return Err(ClientError::Auth);
         }
         if r.status >= 300 {
-            return Err(ClientError::Other(format!("invalid status {}", r.status)));
+            return Err(ClientError::Other(format!(
+                "Unexpected response (HTTP {})",
+                r.status
+            )));
         }
         let cookie = r
             .header("set-cookie")
@@ -283,7 +285,7 @@ impl QBittorrent {
     fn check(r: HttpResponse) -> ClientResult<HttpResponse> {
         if r.status >= 400 {
             Err(ClientError::Rejected(format!(
-                "invalid status {}",
+                "Unexpected response (HTTP {})",
                 r.status
             )))
         } else {
@@ -397,7 +399,9 @@ impl ClientBackend for QBittorrent {
             match r.status {
                 200 => Ok(true),
                 404 => Ok(false),
-                s => Err(ClientError::Other(format!("invalid status {s}"))),
+                s => Err(ClientError::Other(format!(
+                    "Unexpected response (HTTP {s})"
+                ))),
             }
         })
     }
@@ -408,8 +412,10 @@ impl ClientBackend for QBittorrent {
                 self.get("/torrents/info?filter=all&sort=added_on&reverse=true")
                     .await?,
             )?;
-            let v: Vec<Value> =
-                serde_json::from_slice(&r.body).map_err(|e| ClientError::Other(e.to_string()))?;
+            let v: Vec<Value> = serde_json::from_slice(&r.body).map_err(|e| {
+                tracing::warn!("Invalid qBittorrent response JSON: {e}");
+                ClientError::Other("Unexpected response from client.".into())
+            })?;
             Ok(v.iter()
                 .map(|t| ClientTorrent {
                     name: t["name"].as_str().unwrap_or_default().into(),
@@ -466,8 +472,10 @@ impl ClientBackend for QBittorrent {
     fn files(&self, hash: String) -> BoxFuture<'_, ClientResult<Vec<ClientFile>>> {
         Box::pin(async move {
             let r = Self::check(self.get(&format!("/torrents/files?hash={hash}")).await?)?;
-            let v: Vec<Value> =
-                serde_json::from_slice(&r.body).map_err(|e| ClientError::Other(e.to_string()))?;
+            let v: Vec<Value> = serde_json::from_slice(&r.body).map_err(|e| {
+                tracing::warn!("Invalid qBittorrent response JSON: {e}");
+                ClientError::Other("Unexpected response from client.".into())
+            })?;
             Ok(v.iter()
                 .enumerate()
                 .map(|(i, f)| ClientFile {
@@ -615,7 +623,7 @@ impl Transmission {
                 unreachable(
                     e,
                     &format!(
-                        "Could not connect to Transmission at {}:{}",
+                        "Could not connect to Transmission at {}:{}. Start it and enable remote access.",
                         self.settings.host, self.settings.port
                     ),
                 )
@@ -626,22 +634,33 @@ impl Transmission {
                     continue;
                 }
                 401 => return Err(ClientError::Auth),
-                s if s >= 400 => return Err(ClientError::Other(format!("invalid status {s}"))),
+                s if s >= 400 => {
+                    return Err(ClientError::Other(format!(
+                        "Unexpected response (HTTP {s})"
+                    )));
+                }
                 _ => {}
             }
-            let v: Value =
-                serde_json::from_slice(&r.body).map_err(|e| ClientError::Other(e.to_string()))?;
+            let v: Value = serde_json::from_slice(&r.body).map_err(|e| {
+                tracing::warn!("Invalid Transmission response JSON: {e}");
+                ClientError::Other("Unexpected response from client.".into())
+            })?;
             if jsonrpc {
                 if v.get("jsonrpc").is_none() {
                     return Err(ClientError::Other(LEGACY_REPLY.into()));
                 }
                 if let Some(e) = v.get("error") {
-                    let msg = e["message"].as_str().unwrap_or("RPC error").to_string();
+                    let msg = e["message"]
+                        .as_str()
+                        .unwrap_or("Request rejected")
+                        .to_string();
                     return Err(ClientError::Rejected(msg));
                 }
                 return match v.get("result") {
                     Some(r) => Ok(legacy_keys(r)),
-                    None => Err(ClientError::Other("invalid RPC response".into())),
+                    None => Err(ClientError::Other(
+                        "Unexpected response from Transmission.".into(),
+                    )),
                 };
             }
             return match v["result"].as_str() {
@@ -658,11 +677,13 @@ impl Transmission {
                     Ok(args)
                 }
                 Some(e) => Err(ClientError::Rejected(e.to_string())),
-                None => Err(ClientError::Other("invalid RPC response".into())),
+                None => Err(ClientError::Other(
+                    "Unexpected response from Transmission.".into(),
+                )),
             };
         }
         Err(ClientError::Other(
-            "Transmission session handshake failed".into(),
+            "Could not establish a session with Transmission.".into(),
         ))
     }
 }

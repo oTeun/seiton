@@ -131,7 +131,7 @@ impl SortKey {
             SortKey::Score => "My score",
             SortKey::Average => "Average score",
             SortKey::Popularity => "Popularity",
-            SortKey::Type => "Type",
+            SortKey::Type => "Format",
             SortKey::Season => "Season",
             SortKey::Episodes => "Episodes",
             SortKey::Started => "Started",
@@ -199,8 +199,8 @@ impl ListScope {
 
     pub fn label(self) -> String {
         match self {
-            ListScope::InList => "On my list".into(),
-            ListScope::NotInList => "Not on my list".into(),
+            ListScope::InList => "In list".into(),
+            ListScope::NotInList => "Not in list".into(),
             ListScope::Status(g) => g.name().into(),
         }
     }
@@ -481,7 +481,7 @@ impl AnimeQuery {
         {
             out.push((
                 QueryField::Format,
-                format!("Type: {}", format_name(Some(f))),
+                format!("Format: {}", format_name(Some(f))),
             ));
         }
         if caps.supports(QueryField::Status)
@@ -508,7 +508,7 @@ impl AnimeQuery {
             out.push((QueryField::MinScore, format!("Score: {m}%+")));
         }
         if caps.supports(QueryField::OnDisk) && self.on_disk {
-            out.push((QueryField::OnDisk, "Next episode on disk".into()));
+            out.push((QueryField::OnDisk, "Next on disk".into()));
         }
         out
     }
@@ -910,9 +910,9 @@ impl GroupBy {
 
     pub fn label(self) -> &'static str {
         match self {
-            GroupBy::AiringStatus => "Airing",
+            GroupBy::AiringStatus => "Airing status",
             GroupBy::ListStatus => "My list",
-            GroupBy::Type => "Type",
+            GroupBy::Type => "Format",
         }
     }
 }
@@ -1166,8 +1166,8 @@ mod tests {
         assert!(!ListScope::NotInList.matches(Some(Paused)));
         assert!(ListScope::Status(Watching).matches(Some(Watching)));
         assert!(!ListScope::Status(Watching).matches(Some(Planning)));
-        assert_eq!(ListScope::InList.label(), "On my list");
-        assert_eq!(ListScope::NotInList.label(), "Not on my list");
+        assert_eq!(ListScope::InList.label(), "In list");
+        assert_eq!(ListScope::NotInList.label(), "Not in list");
         assert_eq!(ListScope::Status(Planning).label(), "Planning");
     }
 
@@ -1224,17 +1224,17 @@ mod tests {
             labels(&query, &Capabilities::LOCAL),
             [
                 "Season: Fall 2023",
-                "Type: TV",
+                "Format: TV",
                 "Status: Airing",
                 "Genre: Action",
                 "Genre: Drama",
                 "Tag: Elf",
                 "Score: 80%+",
-                "Next episode on disk"
+                "Next on disk"
             ]
         );
         // AniList has no on-disk filter.
-        assert!(!labels(&query, &Capabilities::ANILIST).contains(&"Next episode on disk".into()));
+        assert!(!labels(&query, &Capabilities::ANILIST).contains(&"Next on disk".into()));
         assert_eq!(
             query.removable(&Capabilities::LOCAL)[0].0,
             QueryField::Season

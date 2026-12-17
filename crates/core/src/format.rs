@@ -68,13 +68,13 @@ pub fn format_number(value: i64, placeholder: &str) -> String {
     out
 }
 
-/// Episode length: "24 min", "1 hr 30 min", "2 hr"; `placeholder` for 0.
+/// Episode length: "24 min", "1 h 30 min", "2 h"; `placeholder` for 0.
 pub fn format_duration_minutes(minutes: u32, placeholder: &str) -> String {
     match (minutes / 60, minutes % 60) {
         (0, 0) => placeholder.to_owned(),
         (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} hr"),
-        (h, m) => format!("{h} hr {m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
     }
 }
 
@@ -278,9 +278,9 @@ mod tests {
     #[test]
     fn durations() {
         assert_eq!(format_duration_minutes(24, "-"), "24 min");
-        assert_eq!(format_duration_minutes(60, "-"), "1 hr");
-        assert_eq!(format_duration_minutes(90, "-"), "1 hr 30 min");
-        assert_eq!(format_duration_minutes(125, "-"), "2 hr 5 min");
+        assert_eq!(format_duration_minutes(60, "-"), "1 h");
+        assert_eq!(format_duration_minutes(90, "-"), "1 h 30 min");
+        assert_eq!(format_duration_minutes(125, "-"), "2 h 5 min");
         assert_eq!(format_duration_minutes(0, "-"), "-");
         assert_eq!(format_duration_minutes(59, "-"), "59 min");
         assert_eq!(format_clock(5), "00:05");

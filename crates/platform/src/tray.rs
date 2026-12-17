@@ -85,7 +85,12 @@ mod imp {
             let (tx, rx) = async_channel::unbounded();
             let open = MenuItem::with_id(MenuId::new("open"), "Open Seiton", true, None);
             let settings = MenuItem::with_id(MenuId::new("settings"), "Settings", true, None);
-            let exit = MenuItem::with_id(MenuId::new("exit"), "Exit", true, None);
+            let exit_label = if cfg!(target_os = "macos") {
+                "Quit Seiton"
+            } else {
+                "Exit"
+            };
+            let exit = MenuItem::with_id(MenuId::new("exit"), exit_label, true, None);
             let menu = Menu::new();
             menu.append_items(&[&open, &settings, &PredefinedMenuItem::separator(), &exit])
                 .map_err(|e| e.to_string())?;

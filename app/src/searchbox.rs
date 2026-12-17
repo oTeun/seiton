@@ -210,7 +210,7 @@ impl Shell {
                         s.flash(format!("Could not open {}: {e}", path.display()), true);
                     }
                 }
-                None => s.flash(format!("There is no library folder {n}."), false),
+                None => s.flash(format!("No library folder {n}"), false),
             }
             cx.notify();
         });
@@ -287,7 +287,7 @@ impl Shell {
                     card = card
                         .child(menu_heading(theme, &name))
                         .child(
-                            row("profile-open", Icon::ArrowRight, "Go to my profile".into())
+                            row("profile-open", Icon::ArrowRight, "AniList profile".into())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_open = None;
                                     cx.open_url(&profile);
@@ -295,7 +295,7 @@ impl Shell {
                                 })),
                         )
                         .child(
-                            row("profile-stats", Icon::Star, "Go to my stats".into()).on_click(
+                            row("profile-stats", Icon::Star, "AniList stats".into()).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     this.select_open = None;
                                     cx.open_url(&stats);
@@ -441,7 +441,7 @@ fn search_key_hints(theme: &Theme) -> Div {
         .border_l_1()
         .border_color(theme.hairline(0.08))
         .child(hint(&["Enter"], "AniList"))
-        .child(hint(&local_refs, "This computer"))
+        .child(hint(&local_refs, "Offline"))
 }
 
 #[cfg(test)]

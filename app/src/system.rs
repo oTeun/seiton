@@ -165,9 +165,9 @@ fn route_click(state: &Entity<AppState>, action: Option<&str>, cx: &mut App) {
                     let id = AnimeId(id);
                     let title = s.display_title(id);
                     if s.services.sync.retry_now(id) {
-                        s.flash(format!("Retrying the update for {title}..."), false);
+                        s.flash(format!("Retrying {title}\u{2026}"), false);
                     } else {
-                        s.flash(format!("{title} has nothing left to send."), false);
+                        s.flash(format!("{title} is already synced"), false);
                     }
                     cx.notify();
                 });
@@ -259,7 +259,13 @@ pub fn set_autostart(s: &mut AppState, on: bool) {
             s.settings.startup.autostart = on;
             s.save_settings();
         }
-        Err(e) => s.flash(format!("Could not change start at login: {e}"), true),
+        Err(e) => s.flash(
+            format!(
+                "Could not {} start at login: {e}",
+                if on { "enable" } else { "disable" }
+            ),
+            true,
+        ),
     }
 }
 
@@ -298,7 +304,10 @@ pub fn check_for_updates(state: &Entity<AppState>, manual: bool, cx: &mut App) {
                 Ok(Some(r)) => {
                     state.update(cx, |s, cx| {
                         s.flash(
-                            format!("Seiton {} is available (Settings > About).", r.version),
+                            format!(
+                                "Seiton {} available \u{2014} see Settings \u{203a} About",
+                                r.version
+                            ),
                             false,
                         );
                         cx.notify();
@@ -308,7 +317,7 @@ pub fn check_for_updates(state: &Entity<AppState>, manual: bool, cx: &mut App) {
                 Ok(None) => {
                     if manual {
                         state.update(cx, |s, cx| {
-                            s.flash("Seiton is up to date.", false);
+                            s.flash("Up to date", false);
                             cx.notify();
                         });
                     }
@@ -356,8 +365,9 @@ fn airing_tick(s: &mut AppState, cx: &mut Context<AppState>) -> u64 {
         .or_log("the last airing check")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(now);
-    let saved = store.kv_set(AIRING_KEY, &now.to_string());
-    s.report(saved, "save the airing check time", cx);
+    store
+        .kv_set(AIRING_KEY, &now.to_string())
+        .or_log("the airing check time");
     if !s.settings.notifications.new_episodes {
         return MAX_SLEEP_SECS as u64;
     }
@@ -387,7 +397,7 @@ fn airing_tick(s: &mut AppState, cx: &mut Context<AppState>) -> u64 {
                 .map_or_else(|| format!("#{id}"), |r| r.title.to_string());
             seiton_platform::shell::notify_with_action(
                 "New episode aired",
-                &format!("{title} episode {ep} is out."),
+                &format!("{title} \u{b7} Episode {ep}"),
                 "Schedule",
                 &format!("airing:{}", id.0),
             );

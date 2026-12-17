@@ -30,7 +30,6 @@ use seiton_ui::theme::{Theme, ink, layout};
 
 use super::anime_item::{Collections, ItemHost, ItemScope};
 use super::cards::{CardHost as _, CardSpec, Foot};
-use super::section_title;
 use super::up_next::{Watch, section_head, text_link, watch_rows};
 use crate::nav::{ListTab, Page};
 use crate::shell::{ContextMenu, Shell};
@@ -312,9 +311,15 @@ impl HomePage {
         if !state.settings.onboarded {
             return self.onboarding(theme, cx);
         }
+        let logged_in = matches!(state.auth, AuthState::LoggedIn);
+        let offline = state.connectivity == seiton_sync::Connectivity::Offline;
+        let syncing = matches!(
+            state.activity,
+            seiton_sync::Activity::Synchronizing | seiton_sync::Activity::Pushing { .. }
+        );
         let has_account = state.viewer.is_some() || !state.settings.account.username.is_empty();
         if state.rows.is_empty() {
-            return self.home_empty(theme, has_account, cx);
+            return self.home_empty(theme, cx);
         }
         let now = AppState::now();
         let week_ago = now - 7 * 86_400;
@@ -345,22 +350,14 @@ impl HomePage {
         let score_line = |r: &Row, sub: String| Line {
             id: r.anime.id,
             sub: sub.into(),
-            trailing: state
-                .score_format()
-                .format_or(r.entry.score, "Unscored")
-                .into(),
+            trailing: state.score_format().format_or(r.entry.score, "").into(),
             bright: r.entry.score > 0,
         };
         let finished: Vec<Line> = finished
             .iter()
             .take(DONE_LIMIT)
             .map(|r| {
-                let date = r.entry.completed_at.display("");
-                let sub = if date.is_empty() {
-                    "Completed".to_string()
-                } else {
-                    format!("Finished {date}")
-                };
+                let sub = r.entry.completed_at.display("");
                 score_line(r, sub)
             })
             .collect();
@@ -404,7 +401,7 @@ impl HomePage {
                 1 => format!("{watching_count} watching · 1 episode this week"),
                 n => format!("{watching_count} watching · {n} episodes this week"),
             },
-            has_account.then_some(queued),
+            (logged_in || has_account && queued > 0).then_some((queued, offline, syncing)),
         );
 
         let mut body = div().flex().flex_col().gap(px(44.0)).child(header);
@@ -434,12 +431,13 @@ impl HomePage {
             body = body.child(self.line_section(theme, "Recently started", link, &started, cx));
         }
         if !finished.is_empty() {
-            let link = text_link(theme, "home-all-completed", "Completed list".to_string())
-                .on_click(cx.listener(|this, _, _, cx| {
+            let link = text_link(theme, "home-all-completed", "Completed".to_string()).on_click(
+                cx.listener(|this, _, _, cx| {
                     this.state.update(cx, |s, cx| {
                         s.navigate(Page::AnimeList(ListGroup::Completed.into()), cx)
                     });
-                }));
+                }),
+            );
             body = body.child(self.line_section(theme, "Recently completed", link, &finished, cx));
         }
         body
@@ -515,7 +513,7 @@ impl HomePage {
                         .text_color(theme.on_accent)
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(icon(Icon::Play).size(px(11.0)).text_color(theme.on_accent))
-                        .child("Playing now in mpv"),
+                        .child("Playing in mpv"),
                 )
                 .child(format!("Episode {}", w.next))
         } else if w.progress > 0 && last_watched > 0 {
@@ -540,7 +538,7 @@ impl HomePage {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(match w.total {
                         Some(t) => format!("{} / {t}", w.progress),
-                        None => format!("{} watched", w.progress),
+                        None => format!("{} / ?", w.progress),
                     }),
             )
             .when_some(w.ratio(), |el, ratio| {
@@ -563,7 +561,7 @@ impl HomePage {
         let mut actions = div().flex().flex_row().flex_wrap().gap(px(6.0));
         actions = if w.playing {
             actions.child(
-                hero_button("Open Now Playing", None, true)
+                hero_button("Now Playing", None, true)
                     .id("home-now-playing")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state
@@ -683,16 +681,13 @@ impl HomePage {
         cx: &mut Context<Self>,
     ) -> Div {
         let link = (count > 0).then(|| {
-            text_link(
-                theme,
-                "home-all-watching",
-                format!("All {count} in Watching"),
+            text_link(theme, "home-all-watching", format!("Watching ({count})")).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |s, cx| {
+                        s.navigate(Page::AnimeList(ListGroup::Watching.into()), cx)
+                    });
+                }),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    s.navigate(Page::AnimeList(ListGroup::Watching.into()), cx)
-                });
-            }))
         });
         let section = div().flex().flex_col().gap(px(16.0)).child(section_head(
             theme,
@@ -860,13 +855,13 @@ impl HomePage {
         let m = self.row_model(&anime, key, ItemScope::Plain, (6.0, 6.0), cx);
         let slots = RowSlots {
             check: None,
-            subline: Some(
+            subline: (!d.sub.is_empty()).then(|| {
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
                     .child(d.sub.clone())
-                    .into_any_element(),
-            ),
+                    .into_any_element()
+            }),
             trailing: (!d.trailing.is_empty()).then(|| {
                 div()
                     .flex_none()
@@ -893,12 +888,7 @@ impl HomePage {
     }
 
     /// Empty list: what Home will hold, and how to get there.
-    fn home_empty(&mut self, theme: &Theme, has_account: bool, cx: &mut Context<Self>) -> Div {
-        let hint = if has_account {
-            "Add anime from Search; they are saved locally and synced to AniList."
-        } else {
-            "Add anime from Search; they are saved on this computer."
-        };
+    fn home_empty(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let go = |page: Page| {
             cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
                 this.state.update(cx, |s, cx| s.navigate(page, cx));
@@ -932,13 +922,6 @@ impl HomePage {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Your list is empty"),
             )
-            .child(
-                div()
-                    .max_w(px(420.0))
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .child(hint),
-            )
             .child(actions);
         div()
             .flex()
@@ -966,12 +949,12 @@ impl HomePage {
             let hint = match (logged_in, name) {
                 (true, Some(n)) => format!("Logged in as {n}."),
                 (true, None) => "Logged in.".to_string(),
-                _ => "Skipped. Connect any time in Settings > Account & Sync.".to_string(),
+                _ => "Skipped".to_string(),
             };
             onboarding_step(theme, 1, "Connect AniList", Step::Done, hint)
         } else {
             let login = if busy {
-                action_button(theme, Icon::User, "Waiting for the browser...", true)
+                action_button(theme, Icon::User, "Waiting for browser\u{2026}", true)
                     .opacity(0.6)
                     .id("onboard-login")
                     .cursor_default()
@@ -983,7 +966,7 @@ impl HomePage {
             let actions = step_actions()
                 .child(login)
                 .child(
-                    action_button(theme, Icon::ArrowRight, "Continue without", false)
+                    action_button(theme, Icon::ArrowRight, "Skip", false)
                         .id("onboard-skip-account")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.skipped_account = true;
@@ -991,7 +974,7 @@ impl HomePage {
                         })),
                 )
                 .child(
-                    action_button(theme, Icon::Settings, "Other ways", false)
+                    action_button(theme, Icon::Settings, "Account settings", false)
                         .id("onboard-account-settings")
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(HomeEvent::AccountSettings);
@@ -1002,7 +985,7 @@ impl HomePage {
                 1,
                 "Connect AniList",
                 Step::Active,
-                "Syncs your list both ways. Optional; Seiton works fine without an account.".into(),
+                "Two-way list sync (optional).".into(),
             )
             .child(actions)
             .when_some(error, |d, e| {
@@ -1029,19 +1012,19 @@ impl HomePage {
                 2,
                 "Add a library folder",
                 Step::Active,
-                "Where your episodes are. Lets Home play the next one in one click.".into(),
+                "Play downloaded episodes in one click.".into(),
             )
             .child(
                 step_actions()
                     .child(
-                        action_button(theme, Icon::Folder, "Add folder...", true)
+                        action_button(theme, Icon::Folder, "Add folder\u{2026}", true)
                             .id("onboard-add-folder")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 super::settings::pick_library_folders(this.state.clone(), true, cx)
                             })),
                     )
                     .child(
-                        action_button(theme, Icon::ArrowRight, "Later", false)
+                        action_button(theme, Icon::ArrowRight, "Skip", false)
                             .id("onboard-skip-library")
                             .on_click(cx.listener(|this, _, _, cx| this.finish_onboarding(cx))),
                     ),
@@ -1052,7 +1035,7 @@ impl HomePage {
                 2,
                 "Add a library folder",
                 Step::Waiting,
-                "Where your episodes are. Lets Home play the next one in one click.".into(),
+                "Play downloaded episodes in one click.".into(),
             )
         };
 
@@ -1089,7 +1072,7 @@ impl HomePage {
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child("Two steps and you are ready. Both can be changed later in Settings."),
+                    .child("You can change these later in Settings."),
             )
             .child(steps)
     }
@@ -1105,7 +1088,7 @@ impl HomePage {
 }
 
 /// The page title, the week in one line, and the sync state when there is an account.
-fn home_header(theme: &Theme, summary: String, queued: Option<usize>) -> Div {
+fn home_header(theme: &Theme, summary: String, sync: Option<(usize, bool, bool)>) -> Div {
     let greeting = div()
         .flex()
         .flex_col()
@@ -1131,27 +1114,31 @@ fn home_header(theme: &Theme, summary: String, queued: Option<usize>) -> Div {
         .justify_between()
         .gap(px(16.0))
         .child(greeting)
-        .when_some(queued, |el, n| el.child(sync_chip(theme, n)))
+        .when_some(sync, |el, (n, offline, syncing)| {
+            el.child(sync_chip(theme, n, offline, syncing))
+        })
 }
 
 /// Offline is normal: unsent changes are "waiting", in grey, never a warning.
-fn sync_chip(theme: &Theme, queued: usize) -> Div {
-    let (color, glyph, text) = match queued {
-        0 => (
-            theme.text_faint,
-            Icon::Check,
-            "Synced with AniList".to_string(),
-        ),
-        1 => (
+fn sync_chip(theme: &Theme, queued: usize, offline: bool, syncing: bool) -> Div {
+    let (color, glyph, text) = if syncing {
+        (theme.text_muted, Icon::Sync, "Syncing\u{2026}".to_string())
+    } else if offline && queued > 0 {
+        (
+            theme.text_muted,
+            Icon::Offline,
+            format!("Offline \u{b7} {queued} waiting to sync"),
+        )
+    } else if offline {
+        (theme.text_muted, Icon::Offline, "Offline".to_string())
+    } else if queued == 0 {
+        (theme.text_faint, Icon::Check, "Synced".to_string())
+    } else {
+        (
             theme.text_muted,
             Icon::Cloud,
-            "Waiting to sync · 1 change".to_string(),
-        ),
-        n => (
-            theme.text_muted,
-            Icon::Cloud,
-            format!("Waiting to sync · {n} changes"),
-        ),
+            format!("{queued} waiting to sync"),
+        )
     };
     div()
         .flex()
@@ -1327,25 +1314,18 @@ fn empty_shelf(theme: &Theme) -> Div {
         .flex_1()
         .min_w(px(280.0))
         .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(section_title(theme, "Continue watching"))
-        .child(
+        .flex_row()
+        .gap(px(14.0))
+        .opacity(0.5)
+        .children((0..4).map(|_| {
             div()
-                .flex()
-                .flex_row()
-                .gap(px(14.0))
-                .opacity(0.5)
-                .children((0..4).map(|_| {
-                    div()
-                        .w(px(96.0))
-                        .h(px(144.0))
-                        .rounded(px(layout::CONTROL_RADIUS))
-                        .border_1()
-                        .border_dashed()
-                        .border_color(theme.border_strong)
-                })),
-        )
+                .w(px(96.0))
+                .h(px(144.0))
+                .rounded(px(layout::CONTROL_RADIUS))
+                .border_1()
+                .border_dashed()
+                .border_color(theme.border_strong)
+        }))
 }
 
 #[cfg(test)]

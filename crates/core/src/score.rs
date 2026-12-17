@@ -22,7 +22,7 @@ crate::enums::str_enum!(ScoreFormat {
 });
 
 const STARS: [&str; 6] = ["☆☆☆☆☆", "★☆☆☆☆", "★★☆☆☆", "★★★☆☆", "★★★★☆", "★★★★★"];
-const SMILEYS: [&str; 4] = ["No Score", ":(", ":|", ":)"];
+const SMILEYS: [&str; 4] = ["No score", ":(", ":|", ":)"];
 
 impl ScoreFormat {
     /// Parse, falling back to POINT_100 (Taiga's default) for unknown values.
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(Point5.format(30), "★★☆☆☆");
         assert_eq!(Point5.format(89), "★★★★☆");
         assert_eq!(Point5.format(90), "★★★★★");
-        assert_eq!(Point3.format(0), "No Score");
+        assert_eq!(Point3.format(0), "No score");
         assert_eq!(Point3.format(35), ":(");
         assert_eq!(Point3.format(36), ":|");
         assert_eq!(Point3.format(60), ":|");

@@ -130,14 +130,20 @@ impl UpdateChecker {
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                tracing::warn!("Update check request failed: {e}");
+                "Could not reach GitHub".to_string()
+            })?;
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Err(format!("GitHub answered {}", resp.status()));
+            return Err(format!("GitHub returned HTTP {}", resp.status().as_u16()));
         }
-        let body = resp.text().await.map_err(|e| e.to_string())?;
+        let body = resp.text().await.map_err(|e| {
+            tracing::warn!("Update check response read failed: {e}");
+            "Could not reach GitHub".to_string()
+        })?;
         Ok(parse_latest_release(&body).filter(|r| is_newer(&r.version, current)))
     }
 }

@@ -126,7 +126,8 @@ fn map_err(e: reqwest::Error) -> HttpError {
             format!("Could not connect to {host}")
         })
     } else {
-        HttpError::Other(e.to_string())
+        tracing::warn!("HTTP request failed: {e}");
+        HttpError::Other("Network request failed".into())
     }
 }
 
@@ -201,7 +202,7 @@ pub fn ddos_message(host: &str, status: u16, server: &str) -> Option<String> {
     let s = server.to_ascii_lowercase();
     let ddos = (status == 403 && s.starts_with("ddos-guard"))
         || ((status == 429 || status == 503) && s.starts_with("cloudflare"));
-    ddos.then(|| format!("Cannot connect to {host} because of DDoS protection (Server: {server})"))
+    ddos.then(|| format!("{host} blocked the request ({server})."))
 }
 
 fn reason(status: u16) -> &'static str {
@@ -438,10 +439,7 @@ mod tests {
         http.push(Err(HttpError::Connect("Could not connect".into())));
         let url = "https://nyaa.si/?page=rss";
         let e = fetch_feed(&http, url, None, None).await.unwrap_err();
-        assert_eq!(
-            e.message,
-            "Cannot connect to nyaa.si because of DDoS protection (Server: ddos-guard)"
-        );
+        assert_eq!(e.message, "nyaa.si blocked the request (ddos-guard).");
         let e = fetch_feed(&http, url, None, None).await.unwrap_err();
         assert_eq!(
             e.message,

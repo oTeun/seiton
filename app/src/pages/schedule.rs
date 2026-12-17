@@ -686,7 +686,7 @@ impl SchedulePage {
                 notice(
                     theme,
                     Severity::Error,
-                    format!("Couldn't download {what}"),
+                    format!("Could not load {what}"),
                     Some(detail.into()),
                 )
                 .child(
@@ -743,11 +743,7 @@ impl SchedulePage {
 
         let mut summary: Vec<AnyElement> = Vec::new();
         if loading {
-            summary.push(
-                div()
-                    .child("Loading every airing anime…")
-                    .into_any_element(),
-            );
+            summary.push(div().child("Loading schedule\u{2026}").into_any_element());
         } else {
             let mut count = format!(
                 "{} episode{}",
@@ -888,7 +884,7 @@ impl SchedulePage {
                                 .inset_0()
                                 .occlude()
                                 .tooltip(seiton_ui::dialog::text_tooltip(
-                                    "Statuses apply to My list",
+                                    "Only applies to My list",
                                 )),
                         )
                     }),
@@ -989,7 +985,7 @@ impl SchedulePage {
             .collect();
         let label = match shown.len() {
             0 => "No statuses".to_string(),
-            3 => "All statuses".to_string(),
+            3 => "All".to_string(),
             _ => shown.join(", "),
         };
         let (muted, text) = (theme.text_muted, theme.text);
@@ -1059,16 +1055,13 @@ impl SchedulePage {
     fn empty_week(&self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
         let offline = self.state.read(cx).connectivity == Connectivity::Offline;
         let filtered = !self.filter.is_empty();
-        let (title, hint) = if filtered {
-            (
-                "No matches this week".to_string(),
-                format!("No airing title matches \u{201c}{}\u{201d}.", self.filter),
-            )
+        let title = if filtered {
+            "No matches this week"
         } else {
             // The buttons below ("Show all airing", "Next week") say what to do next.
-            ("Nothing airing this week".to_string(), String::new())
+            "Nothing airing this week"
         };
-        empty_state(theme, Icon::Calendar, &title, &hint)
+        empty_state(theme, Icon::Calendar, title, "")
             .py(px(56.0))
             .child(
                 div()
@@ -1159,16 +1152,11 @@ impl SchedulePage {
             } else {
                 let items: Vec<&Slot> = slots.iter().filter(|s| s.at >= d0 && s.at < d1).collect();
                 if items.is_empty() {
-                    let none = if all || !self.filter.is_empty() {
-                        "No episodes"
-                    } else {
-                        "Nothing on your list"
-                    };
                     track = track.child(
                         div()
                             .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_faint)
-                            .child(none),
+                            .child("No episodes"),
                     );
                 }
                 let mut now_drawn = !is_today;
@@ -1287,7 +1275,7 @@ impl SchedulePage {
                 div()
                     .text_color(theme.accent)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child("On your list"),
+                    .child("In list"),
             );
         }
         if let Some((progress, _)) = slot.entry.filter(|_| aired) {

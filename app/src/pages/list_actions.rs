@@ -14,7 +14,7 @@ use seiton_core::links::{ExternalLink, parse_external_links, search_links};
 use seiton_core::{AnimeId, FuzzyDate, ListGroup};
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::calendar::{CalendarView, calendar};
-use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title, modal};
+use seiton_ui::dialog::{dialog_card, dialog_title, modal};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
@@ -202,13 +202,22 @@ impl Shell {
         }
         let n = lines.len();
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(lines.join("\n")));
-        let what = if links {
-            plural(n, "link", "links")
+        let msg = if n == 1 {
+            if links {
+                "Copied link".to_string()
+            } else {
+                "Copied title".to_string()
+            }
         } else {
-            plural(n, "title", "titles")
+            let what = if links {
+                plural(n, "link", "links")
+            } else {
+                plural(n, "title", "titles")
+            };
+            format!("Copied {what}")
         };
         self.state.update(cx, |s, cx| {
-            s.flash(format!("Copied {what}."), false);
+            s.flash(msg, false);
             cx.notify();
         });
     }
@@ -292,7 +301,7 @@ impl Shell {
                 Ok(n) => BatchEdit::Episode(n),
                 Err(_) => {
                     self.state.update(cx, |s, cx| {
-                        s.flash("Enter a number of episodes.", true);
+                        s.flash("Enter a whole number", true);
                         cx.notify();
                     });
                     return;
@@ -621,7 +630,7 @@ impl Shell {
                                  rows: &[std::sync::Arc<crate::state::Row>],
                                  cx: &mut Context<Self>| {
                     let around = batch_date(rows, completed).unwrap_or_default();
-                    Self::row(theme, key.into(), "Pick a date...").on_click(cx.listener(
+                    Self::row(theme, key.into(), "Pick date\u{2026}").on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.pages.list.menu_sub = Some(MenuSub::BatchDate { completed });
                             this.dates.open_at(
@@ -633,7 +642,7 @@ impl Shell {
                     ))
                 };
                 card = card
-                    .child(menu_heading(theme, "Date started"))
+                    .child(menu_heading(theme, "Started"))
                     .child(edit(
                         "batch-start-clear",
                         "Clear",
@@ -643,13 +652,13 @@ impl Shell {
                     ))
                     .child(edit(
                         "batch-start-airing",
-                        "Set to date started airing",
+                        "Air start",
                         BatchEdit::StartedFromAiring,
                         ids.clone(),
                         cx,
                     ))
                     .child(pick_date("batch-start-pick", false, &rows, cx))
-                    .child(menu_heading(theme, "Date completed"))
+                    .child(menu_heading(theme, "Completed"))
                     .child(edit(
                         "batch-done-clear",
                         "Clear",
@@ -659,14 +668,14 @@ impl Shell {
                     ))
                     .child(edit(
                         "batch-done-airing",
-                        "Set to date finished airing",
+                        "Air end",
                         BatchEdit::CompletedFromAiring,
                         ids.clone(),
                         cx,
                     ))
                     .child(edit(
                         "batch-done-updated",
-                        "Set to last updated",
+                        "Last updated",
                         BatchEdit::CompletedFromLastUpdate,
                         ids.clone(),
                         cx,
@@ -674,8 +683,8 @@ impl Shell {
                     .child(pick_date("batch-done-pick", true, &rows, cx))
                     .child(menu_separator());
                 for (key, label, kind) in [
-                    ("batch-episode", "Episode...", BatchInput::Episode),
-                    ("batch-notes", "Notes...", BatchInput::Notes),
+                    ("batch-episode", "Progress\u{2026}", BatchInput::Episode),
+                    ("batch-notes", "Notes\u{2026}", BatchInput::Notes),
                 ] {
                     let ids = ids.clone();
                     card = card.child(Self::row(theme, key.into(), label).on_click(cx.listener(
@@ -730,11 +739,7 @@ impl Shell {
                 card = card
                     .child(menu_heading(
                         theme,
-                        if completed {
-                            "Date completed"
-                        } else {
-                            "Date started"
-                        },
+                        if completed { "Completed" } else { "Started" },
                     ))
                     .child(div().px(px(4.0)).child(calendar(
                         theme,
@@ -833,11 +838,10 @@ impl Shell {
     ) -> Option<AnyElement> {
         let (kind, ids) = self.pages.list.batch.clone()?;
         let theme = Theme::of(cx).clone();
-        let (title, hint) = match kind {
-            BatchInput::Episode => ("Edit episodes watched", "Episodes watched for"),
-            BatchInput::Notes => ("Edit notes", "Notes for"),
+        let title = match kind {
+            BatchInput::Episode => format!("Episodes watched ({})", ids.len()),
+            BatchInput::Notes => format!("Notes ({})", ids.len()),
         };
-        let body = format!("{hint} {}.", plural(ids.len(), "entry", "entries"));
         let card =
             dialog_card(&theme)
                 .id("batch-card")
@@ -846,7 +850,6 @@ impl Shell {
                     cx.notify();
                 }))
                 .child(dialog_title(&theme, title))
-                .child(dialog_body(&theme, body))
                 .child(text_input(&theme, &self.pages.list.batch_field))
                 .child(
                     div()

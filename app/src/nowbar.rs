@@ -40,19 +40,11 @@ impl Shell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().truncate().child(format!("Not recognized: {name}")))
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_muted)
-                                .truncate()
-                                .child("Pick the anime, or right-click it in your list and choose \"This is what's playing\"."),
-                        ),
+                        .truncate()
+                        .child(format!("Not recognized: {name}")),
                 )
                 .child(
-                    btn_primary(&theme, if open { "Hide" } else { "Choose anime..." })
+                    btn_primary(&theme, if open { "Hide" } else { "Choose anime" })
                         .id("np-choose")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pages.play.candidates_open = !this.pages.play.candidates_open;
@@ -60,7 +52,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    btn_ghost(&theme, "Search for more")
+                    btn_ghost(&theme, "Search AniList")
                         .id("np-search-more")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.pages.play.candidates_open = false;
@@ -107,20 +99,20 @@ impl Shell {
                 },
                 false,
             ),
-            Phase::Watching { percent } => (format!("Updates at {percent}% watched").into(), false),
+            Phase::Watching { percent } => (format!("Updates at {percent}%").into(), false),
             Phase::WaitingForClose => ("Updates when mpv closes".into(), false),
             Phase::Confirming(ConfirmReason::SkipsAhead) => {
                 ("Skips ahead \u{2014} update anyway?".into(), true)
             }
-            Phase::Confirming(ConfirmReason::Asked) => ("Update your list?".into(), false),
+            Phase::Confirming(ConfirmReason::Asked) => ("Update list?".into(), false),
             Phase::Committed => ("List updated".into(), false),
             Phase::Cancelled => ("Update cancelled".into(), false),
             Phase::Denied(r) => (
                 match r {
                     DenyReason::AlreadyWatched => "Already watched",
-                    DenyReason::InvalidEpisode => "Not a list episode",
-                    DenyReason::OutsideLibrary => "Outside your library folders",
-                    DenyReason::SkipsAhead => "Skips ahead; ignored",
+                    DenyReason::InvalidEpisode => "Not a numbered episode",
+                    DenyReason::OutsideLibrary => "Outside library",
+                    DenyReason::SkipsAhead => "Skips ahead",
                 }
                 .into(),
                 false,
@@ -157,8 +149,11 @@ impl Shell {
                 matches!(phase, Phase::Confirming(ConfirmReason::Asked)) && changes_status,
                 |el| {
                     el.child(
-                        btn_ghost(&theme, "Keep status")
+                        btn_ghost(&theme, "Episode only")
                             .id("np-keep")
+                            .tooltip(seiton_ui::dialog::text_tooltip(
+                                "Update episode, keep status",
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state
                                     .update(cx, |s, cx| s.accept_update_keep_status(cx))
@@ -170,7 +165,7 @@ impl Shell {
                 matches!(phase, Phase::Confirming(ConfirmReason::Asked)),
                 |el| {
                     el.child(
-                        btn_ghost(&theme, "Update, don't ask again")
+                        btn_ghost(&theme, "Always update")
                             .id("np-dont-ask")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.accept_update_dont_ask(cx))
@@ -186,7 +181,7 @@ impl Shell {
                             this.state.update(cx, |s, cx| s.accept_update(cx))
                         })),
                 )
-                .child(btn_ghost(&theme, "Ignore").id("np-ignore").on_click(
+                .child(btn_ghost(&theme, "Cancel").id("np-ignore").on_click(
                     cx.listener(|this, _, _, cx| {
                         this.state.update(cx, |s, cx| s.cancel_update(cx))
                     }),

@@ -31,7 +31,7 @@ use seiton_ui::frost::frosted;
 use seiton_ui::hover::{hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
 use seiton_ui::theme::{Theme, grey, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -87,17 +87,12 @@ fn shake_offset(t: f32) -> f32 {
 }
 
 /// What clicking an episode card does, for its tooltip (#108, #146).
-fn card_hint(has_file: bool, upcoming: bool, resume_at: Option<f64>, has_menu: bool) -> String {
-    let click = match (has_file, upcoming, resume_at) {
-        (true, _, Some(at)) => format!("Click to resume at {}", clock(at)),
-        (true, _, None) => "Click to play".into(),
-        (false, true, _) => "Not aired yet".into(),
-        (false, false, _) => "Click to find torrents".into(),
-    };
-    if has_menu {
-        format!("{click} · right click for more")
-    } else {
-        click
+fn card_hint(has_file: bool, upcoming: bool, resume_at: Option<f64>) -> String {
+    match (has_file, upcoming, resume_at) {
+        (true, _, Some(at)) => format!("Resume at {}", clock(at)),
+        (true, _, None) => "Play".into(),
+        (false, true, _) => "Not yet aired".into(),
+        (false, false, _) => "Find torrents".into(),
     }
 }
 
@@ -295,11 +290,8 @@ impl AnimePage {
         );
         let summary = episode_summary(theme, &facts, &stats);
         if facts.count == 0 {
-            return section_with(theme, "Episodes", summary).child(
-                div()
-                    .text_color(theme.text_muted)
-                    .child("No episodes are known yet."),
-            );
+            return section_with(theme, "Episodes", summary)
+                .child(div().text_color(theme.text_muted).child("No episodes yet"));
         }
         let up_next = default_page(facts.progress, facts.count);
         let current = self.episode_page.unwrap_or(up_next).min(pages.len() - 1);
@@ -457,7 +449,7 @@ impl AnimePage {
         };
         let has_menu = has_card_menu(file, facts.in_list, !upcoming, facts.has_folder);
         let resume_at = resume.filter(|_| file).and_then(resume_from);
-        let tip = card_tip(facts, n, resume_at, has_menu);
+        let tip = card_tip(facts, n, resume_at);
         let card = div()
             .id(("anime-ep-card", n as usize))
             .min_w_0()
@@ -683,7 +675,7 @@ impl AnimePage {
             EpisodeSync::Waiting => div()
                 .id(("anime-ep-sync", n as usize))
                 .child(icon(Icon::Cloud).size(px(12.0)).text_color(muted))
-                .tooltip(text_tooltip("Not on AniList yet"))
+                .tooltip(text_tooltip("Waiting to sync"))
                 .into_any_element(),
             EpisodeSync::Sending => div()
                 .id(("anime-ep-sync", n as usize))
@@ -697,7 +689,7 @@ impl AnimePage {
                             |svg, t| svg.with_transformation(Transformation::rotate(percentage(t))),
                         ),
                 )
-                .tooltip(text_tooltip("Sending to AniList"))
+                .tooltip(text_tooltip("Sending\u{2026}"))
                 .into_any_element(),
             EpisodeSync::Failed => {
                 let warn = sync_color(theme, true);
@@ -708,7 +700,7 @@ impl AnimePage {
                     .cursor_pointer()
                     .hover(|s| s.bg(ink(0.10)))
                     .child(icon(Icon::Warning).size(px(12.0)).text_color(warn))
-                    .tooltip(text_tooltip("AniList update failed · click to retry"))
+                    .tooltip(text_tooltip("Sync failed \u{b7} click to retry"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // The card under it must not play or search too.
                         cx.stop_propagation();
@@ -790,8 +782,8 @@ impl AnimePage {
         let mut actions: Vec<AnyElement> = Vec::new();
         if has_file {
             let label = match resume_at {
-                Some(at) => format!("Resume episode {n} at {}", clock(at)),
-                None => format!("Play episode {n}"),
+                Some(at) => format!("Resume at {}", clock(at)),
+                None => "Play".into(),
             };
             actions.push(
                 item("ep-menu-play", Icon::Play, label)
@@ -803,17 +795,13 @@ impl AnimePage {
             );
             if resume_at.is_some() {
                 actions.push(
-                    item(
-                        "ep-menu-play-start",
-                        Icon::Play,
-                        format!("Play episode {n} from the start"),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        close(this);
-                        this.state
-                            .update(cx, |s, cx| s.play_episode_from(id, n, false, cx));
-                    }))
-                    .into_any_element(),
+                    item("ep-menu-play-start", Icon::Play, "Play from start".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            close(this);
+                            this.state
+                                .update(cx, |s, cx| s.play_episode_from(id, n, false, cx));
+                        }))
+                        .into_any_element(),
                 );
             }
         }
@@ -830,7 +818,7 @@ impl AnimePage {
                     item(
                         "ep-menu-watched",
                         Icon::Check,
-                        format!("Mark watched up to {n}"),
+                        "Mark watched to here".into(),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
@@ -844,7 +832,7 @@ impl AnimePage {
                     item(
                         "ep-menu-unwatched",
                         Icon::Minus,
-                        format!("Mark unwatched from {n}"),
+                        "Mark unwatched from here".into(),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
@@ -858,15 +846,19 @@ impl AnimePage {
         // #303: nothing to find for an episode that is already downloaded.
         if aired && !has_file {
             actions.push(
-                item("ep-menu-find", Icon::Download, "Find torrents".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        close(this);
-                        cx.emit(AnimePageEvent::FindTorrents {
-                            id,
-                            episode: Some(n),
-                        });
-                    }))
-                    .into_any_element(),
+                item(
+                    "ep-menu-find",
+                    Icon::Download,
+                    "Find torrents\u{2026}".into(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    close(this);
+                    cx.emit(AnimePageEvent::FindTorrents {
+                        id,
+                        episode: Some(n),
+                    });
+                }))
+                .into_any_element(),
             );
         }
         let mut folder: Vec<AnyElement> = Vec::new();
@@ -886,7 +878,10 @@ impl AnimePage {
         if rows.is_empty() {
             return None;
         }
-        let card = popover_card(theme).w(px(250.0)).children(rows);
+        let card = popover_card(theme)
+            .w(px(250.0))
+            .child(menu_heading(theme, &format!("Episode {n}")))
+            .children(rows);
         Some(
             deferred(
                 anchored()
@@ -1101,27 +1096,40 @@ impl AnimePage {
     ) -> Div {
         let last_page = pages.len() - 1;
         let (first, last) = pages[current];
-        let go =
-            |key: &'static str, glyph: Icon, to: usize, enabled: bool, cx: &mut Context<Self>| {
-                icon_button(theme, glyph, enabled)
-                    .id(key)
-                    .size(px(28.0))
-                    .when(enabled, |el| {
-                        el.on_click(cx.listener(move |this, _, _, cx| {
-                            this.episode_page = Some(to);
-                            cx.notify();
-                        }))
-                    })
-            };
+        let go = |key: &'static str,
+                  glyph: Icon,
+                  tip: &'static str,
+                  to: usize,
+                  enabled: bool,
+                  cx: &mut Context<Self>| {
+            icon_button(theme, glyph, enabled)
+                .id(key)
+                .size(px(28.0))
+                .tooltip(text_tooltip(tip))
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.episode_page = Some(to);
+                        cx.notify();
+                    }))
+                })
+        };
         let arrows = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.0))
-            .child(go("anime-ep-first", Icon::ArrowLeft, 0, current > 0, cx))
+            .child(go(
+                "anime-ep-first",
+                Icon::ArrowLeft,
+                "First page",
+                0,
+                current > 0,
+                cx,
+            ))
             .child(go(
                 "anime-ep-prev",
                 Icon::ChevronLeft,
+                "Previous page",
                 current.saturating_sub(1),
                 current > 0,
                 cx,
@@ -1147,6 +1155,7 @@ impl AnimePage {
             .child(go(
                 "anime-ep-next",
                 Icon::ChevronRight,
+                "Next page",
                 (current + 1).min(last_page),
                 current < last_page,
                 cx,
@@ -1154,6 +1163,7 @@ impl AnimePage {
             .child(go(
                 "anime-ep-last",
                 Icon::ArrowRight,
+                "Last page",
                 last_page,
                 current < last_page,
                 cx,
@@ -1171,7 +1181,7 @@ impl AnimePage {
             .gap(px(8.0))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
-            .child("Go to episode")
+            .child("Jump to")
             .child(div().w(px(80.0)).child(text_input(theme, &field)));
         div()
             .flex()
@@ -1196,7 +1206,7 @@ impl AnimePage {
         up_next: usize,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        seiton_ui::button::btn_ghost(theme, "Go to next episode")
+        seiton_ui::button::btn_ghost(theme, "Up next")
             .id("anime-ep-up-next")
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.episode_page = Some(up_next);
@@ -1213,7 +1223,7 @@ fn episode_summary(theme: &Theme, facts: &Facts, stats: &[PageStats]) -> Div {
         summary.push(format!("{} of {} watched", facts.progress, facts.count));
     }
     if !facts.available.is_empty() {
-        summary.push(format!("{} in your library", facts.available.len()));
+        summary.push(format!("{} on disk", facts.available.len()));
     }
     if to_download > 0 {
         summary.push(format!("{to_download} to download"));
@@ -1225,7 +1235,7 @@ fn episode_summary(theme: &Theme, facts: &Facts, stats: &[PageStats]) -> Div {
 }
 
 /// The tooltip of episode `n`'s card: its title and what a click does.
-fn card_tip(facts: &Facts, n: u32, resume_at: Option<f64>, has_menu: bool) -> String {
+fn card_tip(facts: &Facts, n: u32, resume_at: Option<f64>) -> String {
     let tip = match facts.meta(n).and_then(|m| m.best_title()) {
         Some(t) => format!("Episode {n}: {t}"),
         None => format!("Episode {n}"),
@@ -1233,7 +1243,7 @@ fn card_tip(facts: &Facts, n: u32, resume_at: Option<f64>, has_menu: bool) -> St
     let upcoming = matches!(facts.aired_at(n), Airing::Upcoming { .. });
     format!(
         "{tip}\n{}",
-        card_hint(facts.has_file(n), upcoming, resume_at, has_menu)
+        card_hint(facts.has_file(n), upcoming, resume_at)
     )
 }
 
@@ -1243,7 +1253,7 @@ fn episode_caption(aired: Airing, date: Option<FuzzyDate>) -> String {
         Airing::Upcoming { at: Some(at) } => {
             format!("Airs {}", format_relative_time(at, AppState::now(), ""))
         }
-        Airing::Upcoming { at: None } => "Not aired yet".into(),
+        Airing::Upcoming { at: None } => "Not yet aired".into(),
         Airing::Aired | Airing::Unknown => date
             .filter(|d| !d.is_empty())
             .map_or_else(String::new, |d| d.display("")),
@@ -1282,13 +1292,13 @@ fn page_tip(s: &PageStats) -> String {
         parts.push(format!("{} watched", s.watched));
     }
     if s.files > 0 {
-        parts.push(format!("{} in library", s.files));
+        parts.push(format!("{} on disk", s.files));
     }
     if s.to_download > 0 {
         parts.push(format!("{} to download", s.to_download));
     }
     if !s.aired {
-        parts = vec!["Not aired yet".into()];
+        parts = vec!["Not yet aired".into()];
     }
     if parts.is_empty() {
         format!("Episodes {}–{}", s.first, s.last)
@@ -1374,23 +1384,10 @@ mod tests {
 
     #[test]
     fn the_hint_says_what_a_click_does() {
-        assert_eq!(
-            card_hint(true, false, None, true),
-            "Click to play · right click for more"
-        );
-        assert_eq!(
-            card_hint(true, false, Some(755.0), true),
-            "Click to resume at 12:35 · right click for more"
-        );
-        assert_eq!(
-            card_hint(false, false, None, true),
-            "Click to find torrents · right click for more"
-        );
-        assert_eq!(
-            card_hint(false, true, None, true),
-            "Not aired yet · right click for more"
-        );
-        assert_eq!(card_hint(false, true, None, false), "Not aired yet");
+        assert_eq!(card_hint(true, false, None), "Play");
+        assert_eq!(card_hint(true, false, Some(755.0)), "Resume at 12:35");
+        assert_eq!(card_hint(false, false, None), "Find torrents");
+        assert_eq!(card_hint(false, true, None), "Not yet aired");
     }
 
     #[test]

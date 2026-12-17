@@ -44,10 +44,10 @@ const STATUSES: [(AiringStatus, &str); 3] = [
 ];
 /// The Season menu's tiles with their months.
 const SEASON_MONTHS: [(SeasonName, &str); 4] = [
-    (SeasonName::Winter, "Jan - Mar"),
-    (SeasonName::Spring, "Apr - Jun"),
-    (SeasonName::Summer, "Jul - Sep"),
-    (SeasonName::Fall, "Oct - Dec"),
+    (SeasonName::Winter, "Jan\u{2013}Mar"),
+    (SeasonName::Spring, "Apr\u{2013}Jun"),
+    (SeasonName::Summer, "Jul\u{2013}Sep"),
+    (SeasonName::Fall, "Oct\u{2013}Dec"),
 ];
 const MIN_SCORES: [u8; 8] = [90, 85, 80, 75, 70, 60, 50, 40];
 /// Width of one column of the Genre menu.
@@ -108,13 +108,11 @@ fn first_and_more(values: &[String]) -> Option<String> {
     })
 }
 
-/// The "no filter" row of a single-choice pill: "Any type", "Any score", but "All anime"
-/// for My list and "Any airing status" for Airing, which read badly as "Any <label>".
-fn any_label(key: &str, label: &str) -> String {
+/// The "no filter" row of a single-choice pill: "All anime" for My list, otherwise "Any".
+fn any_label(key: &str) -> &'static str {
     match key {
-        "f-list" => "All anime".to_string(),
-        "f-status" => "Any airing status".to_string(),
-        _ => format!("Any {}", label.to_lowercase()),
+        "f-list" => "All anime",
+        _ => "Any",
     }
 }
 
@@ -137,7 +135,7 @@ pub(crate) fn tag_field(
     window: &mut Window,
     cx: &mut Context<CollectionPage>,
 ) -> Entity<InputState> {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Add tags"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Tag, press Enter"));
     cx.subscribe_in(
         &input,
         window,
@@ -267,7 +265,7 @@ fn pill_clear(theme: &Theme, key: &str) -> gpui::Stateful<Div> {
         .id(ElementId::from(SharedString::from(format!(
             "pill-{key}-clear"
         ))))
-        .tooltip(text_tooltip("Remove filter"))
+        .tooltip(text_tooltip("Clear"))
 }
 
 /// The shared shape of a Season and Genre menu choice: a filled tile with no outline, so a
@@ -367,7 +365,7 @@ impl CollectionPage {
             .id("f-disk")
             .child(icon(Icon::Folder).size(px(15.0)))
             .child("On disk")
-            .tooltip(text_tooltip("Next episode on disk"))
+            .tooltip(text_tooltip("Next on disk"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.update_query(c, cx, |q| q.on_disk = !q.on_disk);
             }));
@@ -540,7 +538,7 @@ impl CollectionPage {
                     c,
                     theme,
                     "f-format",
-                    "Type",
+                    "Format",
                     FORMATS
                         .iter()
                         .map(|f| (*f, format_name(Some(*f)).to_string()))
@@ -586,7 +584,7 @@ impl CollectionPage {
                 c,
                 theme,
                 "f-disk",
-                "Next episode on disk",
+                "Next on disk",
                 q.on_disk,
                 |q| q.on_disk = !q.on_disk,
                 cx,
@@ -649,7 +647,7 @@ impl CollectionPage {
         pill(theme, key, label, value, open, cx).when(open, |el| {
             let mut list = menu_list(ElementId::from(SharedString::from(format!("{key}-list"))))
                 .child(
-                    select_row(theme, any_label(key, label), current.is_none())
+                    select_row(theme, any_label(key), current.is_none())
                         .id(ElementId::from(SharedString::from(format!("{key}-any"))))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_open = None;
@@ -775,8 +773,11 @@ impl CollectionPage {
                 );
             }
             seasons = seasons.child(
-                season_tile(theme, "Whole year", "Any season", season.is_none())
+                choice_tile(theme, season.is_none())
                     .w_full()
+                    .p(px(10.0))
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .child("Any season")
                     .id("when-season-any")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_open = None;
@@ -811,7 +812,7 @@ impl CollectionPage {
         let key = "f-genre";
         let open = self.select_open == Some(key);
         let picked = q.genres.clone();
-        pill(theme, key, "Genre", first_and_more(&picked), open, cx).when(open, |el| {
+        pill(theme, key, "Genres", first_and_more(&picked), open, cx).when(open, |el| {
             // Equal tiles in three columns, the same tiles as the Season menu: each genre is
             // a clear target, and picked ones fill with the accent like a set pill.
             let mut grid = div()
@@ -838,42 +839,27 @@ impl CollectionPage {
                 );
             }
             let text = theme.text;
-            let header = div()
-                .h(px(24.0))
-                .px(px(2.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
+            let clear = (!picked.is_empty()).then(|| {
+                div().flex().flex_row().justify_end().child(
                     div()
-                        .flex_1()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child("Genres"),
+                        .id("f-genre-clear")
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(layout::RADIUS_SM))
+                        .cursor_pointer()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .hover(move |s| s.bg(wash(0.06)).text_color(text))
+                        .child("Clear")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_query(c, cx, |q| q.genres.clear());
+                        })),
                 )
-                .when(!picked.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .id("f-genre-clear")
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(layout::RADIUS_SM))
-                            .cursor_pointer()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .hover(move |s| s.bg(wash(0.06)).text_color(text))
-                            .child("Clear")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.update_query(c, cx, |q| q.genres.clear());
-                            })),
-                    )
-                });
+            });
             let card = popover_card(theme)
                 .p(px(10.0))
                 .gap(px(8.0))
-                .child(header)
+                .children(clear)
                 .child(grid);
             el.child(float(
                 "f-genre-menu",
@@ -1155,6 +1141,7 @@ impl CollectionPage {
             .child(
                 icon_button(theme, Icon::More, true)
                     .id("collection-more")
+                    .tooltip(text_tooltip("More"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_open = if this.select_open == Some(key) {
                             None
@@ -1172,7 +1159,7 @@ impl CollectionPage {
                 if c == Collection::List {
                     card = card
                         .child(
-                            item("more-export", "Export as Markdown...")
+                            item("more-export", "Export as Markdown\u{2026}")
                                 .on_click(cx.listener(|this, _, _, cx| this.export_markdown(cx))),
                         )
                         .child(menu_separator());
@@ -1208,9 +1195,9 @@ mod tests {
 
     #[test]
     fn any_rows_read_naturally() {
-        assert_eq!(any_label("f-list", "My list"), "All anime");
-        assert_eq!(any_label("f-status", "Airing"), "Any airing status");
-        assert_eq!(any_label("f-format", "Type"), "Any type");
+        assert_eq!(any_label("f-list"), "All anime");
+        assert_eq!(any_label("f-status"), "Any");
+        assert_eq!(any_label("f-format"), "Any");
     }
 
     #[test]

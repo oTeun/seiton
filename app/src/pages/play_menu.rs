@@ -48,7 +48,7 @@ impl Confidence {
             Confidence::Low => "Unlikely",
             Confidence::Medium => "Possible",
             Confidence::High => "Likely",
-            Confidence::Synonym => "Your synonym",
+            Confidence::Synonym => "Synonym",
         }
     }
 
@@ -117,7 +117,7 @@ impl Shell {
                     .py(px(8.0))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child("No similar anime on your list. Try \"Search for more\"."),
+                    .child("No matches on your list."),
             );
         }
         let last = candidates.len() - 1;

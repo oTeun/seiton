@@ -66,10 +66,10 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let index = load.await.unwrap_or_default();
             let _ = this.update(cx, |s, cx| {
-                if s.library.is_none() && !index.rows().is_empty() {
-                    s.library = Some(Arc::new(index));
+                if s.library().is_none() && !index.rows().is_empty() {
+                    s.set_library(Some(Arc::new(index)));
                 }
-                if s.settings.library.scan_at_startup || s.library.is_none() {
+                if s.settings.library.scan_at_startup || s.library().is_none() {
                     s.scan_library(false, cx);
                 }
                 s.restart_watcher(cx);
@@ -87,7 +87,7 @@ impl AppState {
             store.local_files().or_log("the library files"),
             store.local_dirs().or_log("the library folders"),
         );
-        self.library = Some(Arc::new(index));
+        self.set_library(Some(Arc::new(index)));
         self.data_version += 1;
     }
 
@@ -96,7 +96,7 @@ impl AppState {
     pub fn scan_library(&mut self, full: bool, cx: &mut Context<Self>) {
         let folders: Vec<PathBuf> = self.settings.library.folders.clone();
         if folders.is_empty() {
-            self.library = None;
+            self.set_library(None);
             self.lib.progress = None;
             let cleared = self.services.store.local_files_retain_roots(&[]);
             self.report(cleared, "clear the library index", cx);
@@ -216,7 +216,7 @@ impl AppState {
                         s.flash(summary.message(), false);
                         s.report(saved, "save the library folders", cx);
                         s.lib.summary = Some(summary);
-                        s.library = Some(Arc::new(index));
+                        s.set_library(Some(Arc::new(index)));
                         // Files may have moved or changed: look their thumbnails up again.
                         s.thumbs.clear();
                         s.recognition_cache = None;
@@ -293,7 +293,7 @@ impl AppState {
     // ---- play commands (LIBR-04/06) -----------------------------------------------------
 
     fn index_or_scan(&mut self, cx: &mut Context<Self>) -> Option<Arc<LibraryIndex>> {
-        if let Some(i) = self.library.clone() {
+        if let Some(i) = self.library().cloned() {
             return Some(i);
         }
         if self.settings.library.folders.is_empty() {
@@ -370,9 +370,7 @@ impl AppState {
 
     /// Episodes of `id` in the library.
     pub fn available_episodes(&self, id: AnimeId) -> Vec<u32> {
-        self.library
-            .as_ref()
-            .map_or_else(Vec::new, |l| l.available(id))
+        self.library().map_or_else(Vec::new, |l| l.available(id))
     }
 
     /// "Play last episode": the last watched one.

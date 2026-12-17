@@ -6,7 +6,7 @@ mod anime_item;
 mod cards;
 mod collection;
 pub(crate) mod history;
-mod home;
+pub(crate) mod home;
 mod library;
 mod library_browser;
 mod library_match;
@@ -26,6 +26,7 @@ mod torrent_find;
 mod torrent_prefs;
 pub(crate) mod torrents;
 pub(crate) mod torrents_filters;
+mod up_next;
 
 pub(crate) use anime_item::Step;
 pub(crate) use collection::CollectionPage;
@@ -69,11 +70,6 @@ pub struct PageState {
     pub items: anime_item::Collections,
     /// Off-list anime being read for `AppState::off_list` (#125).
     pub anime_loading: HashSet<AnimeId>,
-    /// Home's Continue watching shelf, for its arrows.
-    pub home_shelf: gpui::ScrollHandle,
-    /// First run: "Continue without" was picked for the AniList step (#155). Not kept, so a
-    /// restart before the flow is finished asks again.
-    pub onboarding_skipped_account: bool,
 }
 
 impl PageState {
@@ -84,8 +80,6 @@ impl PageState {
             play: Default::default(),
             items: Default::default(),
             anime_loading: HashSet::new(),
-            home_shelf: gpui::ScrollHandle::new(),
-            onboarding_skipped_account: false,
         }
     }
 }
@@ -300,9 +294,9 @@ impl Shell {
                 .cached(gpui::StyleRefinement::default().size_full())
                 .into_any_element();
         }
-        // Home draws its own greeting.
+        // Home draws its own greeting. Its own view (#299), cached like Torrents.
         if page == Page::Home {
-            return self.home_page(cx);
+            return self.home_view(cx);
         }
         // The collection pages (#111): the Anime List, Search and Seasons are their own view
         // (#302), cached like Torrents.

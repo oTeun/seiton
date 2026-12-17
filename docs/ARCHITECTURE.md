@@ -88,7 +88,7 @@ everything. No crate below `app` depends on gpui.
   that page. It holds its UI state and talks back through `PageEvent`s that the `Shell`
   subscribes to (open settings, search, open details); helpers shared with `Shell` code are
   generic over the view (`select_box` via `SelectHost`, `segmented`, `text_field`). A page is an
-  entity (`TorrentsPage`, `SettingsView`, `AnimePage`, `HistoryPage`, `SchedulePage`, ...; the Anime List, Search
+  entity (`TorrentsPage`, `SettingsView`, `AnimePage`, `HomePage`, ...; the Anime List, Search
   and Seasons share `CollectionPage`) unless `Shell::render_page` still draws it itself (#299).
   A cached page redraws only when it is
   notified, so it must `cx.observe` every entity it reads, and narrow events stand in for a full

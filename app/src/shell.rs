@@ -64,6 +64,8 @@ pub struct Shell {
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The Anime List, Search and Seasons pages, their own view (#302).
     pub(crate) collections: Entity<crate::pages::CollectionPage>,
+    /// Home, its own view (#299).
+    pub(crate) home: Entity<crate::pages::home::HomePage>,
     /// The sidebar body as a cached view (#126), made on the first render.
     sidebar_body: Option<Entity<ChromeSlot>>,
     /// The sidebar's list height for this frame, read by its [`ChromeSlot`].
@@ -72,9 +74,6 @@ pub struct Shell {
     pub(crate) sidebar_rail: bool,
     /// A sidebar resize in progress (G4): where the pointer went down and the width then.
     sidebar_drag: Option<(f32, f32)>,
-    /// When each surface (Home, a collection) first drew: its cards stagger in only then
-    /// (MOTION.md 4.11).
-    first_paint: HashMap<&'static str, std::time::Instant>,
     /// The touchpad swipe under way (MOTION.md G1).
     pub(crate) swipe: Option<crate::swipe::Swipe>,
     /// The sidebar's sliding selection, in rows (MOTION.md 4.4).
@@ -248,6 +247,12 @@ impl Shell {
             this.on_collection_event(ev.clone(), window, cx)
         })
         .detach();
+        let home =
+            cx.new(|cx| crate::pages::home::HomePage::new(state.clone(), scroll.clone(), cx));
+        cx.subscribe_in(&home, window, |this, _, ev, window, cx| {
+            this.on_home_event(ev, window, cx)
+        })
+        .detach();
         Self {
             state,
             focus,
@@ -277,13 +282,13 @@ impl Shell {
             schedule,
             anime,
             collections,
+            home,
             sidebar_body: None,
             sidebar_list_height: 0.0,
             sidebar_rail: false,
             sidebar_drag: None,
             sidebar_sel: None,
             sidebar_measure: Default::default(),
-            first_paint: HashMap::new(),
             swipe: None,
             page_texts: Default::default(),
             message_timer: false,
@@ -374,16 +379,6 @@ impl Render for ChromeSlot {
 }
 
 impl Shell {
-    /// Whether `surface` is in its first-load entrance: the first 700 ms after it first drew
-    /// in this session (MOTION.md 4.11). Later visits, filters and sorts swap instantly.
-    pub(crate) fn first_load(&mut self, surface: &'static str) -> bool {
-        self.first_paint
-            .entry(surface)
-            .or_insert_with(std::time::Instant::now)
-            .elapsed()
-            < std::time::Duration::from_millis(700)
-    }
-
     /// Whether the window is narrow enough for the icon rail (UX.md N3).
     pub(crate) fn narrow_window(window: &Window) -> bool {
         window.viewport_size().width < px(layout::RAIL_BELOW_WIDTH)

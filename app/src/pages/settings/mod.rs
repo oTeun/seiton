@@ -20,6 +20,8 @@ mod slider;
 mod torrents;
 mod validate;
 
+pub(crate) use library::pick_library_folders;
+
 use std::collections::HashSet;
 
 use gpui::{

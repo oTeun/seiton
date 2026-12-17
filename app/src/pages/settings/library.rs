@@ -122,7 +122,11 @@ impl LibraryForm {
 
 /// Pick folders and add them; with `onboard`, adding one also finishes the first-run steps
 /// (#155). Settings, the Library page and Home's first-run steps.
-fn pick_library_folders<V: 'static>(state: Entity<AppState>, onboard: bool, cx: &mut Context<V>) {
+pub(crate) fn pick_library_folders<V: 'static>(
+    state: Entity<AppState>,
+    onboard: bool,
+    cx: &mut Context<V>,
+) {
     let rx = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
@@ -136,7 +140,7 @@ fn pick_library_folders<V: 'static>(state: Entity<AppState>, onboard: bool, cx: 
         state.update(cx, |s, cx| {
             s.add_library_folders(paths, cx);
             if onboard && !s.settings.library.folders.is_empty() {
-                // Onboarding is settled for good, as `Shell::finish_onboarding` does.
+                // Onboarding is settled for good, as `HomePage::finish_onboarding` does.
                 s.settings.onboarded = true;
                 s.save_settings();
                 cx.notify();
@@ -149,12 +153,7 @@ fn pick_library_folders<V: 'static>(state: Entity<AppState>, onboard: bool, cx: 
 impl Shell {
     /// Pick folders and add them to the library (the Library page).
     pub(crate) fn add_library_folder(&mut self, cx: &mut Context<Self>) {
-        self.pick_library_folders(false, cx);
-    }
-
-    /// [`pick_library_folders`] for the Library page and Home's first-run steps.
-    pub(crate) fn pick_library_folders(&mut self, onboard: bool, cx: &mut Context<Self>) {
-        pick_library_folders(self.state.clone(), onboard, cx);
+        pick_library_folders(self.state.clone(), false, cx);
     }
 }
 

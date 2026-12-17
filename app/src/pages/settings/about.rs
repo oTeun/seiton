@@ -39,8 +39,8 @@ impl SettingsView {
             .keywords("version licence license")
             .row(
                 theme,
-                &format!("Seiton {VERSION}"),
-                "",
+                "Version",
+                VERSION,
                 btn_ghost(theme, "Source code")
                     .id("about-source")
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(SOURCE_URL)))
@@ -48,9 +48,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Licence",
-                "GPL-3.0-or-later. Features follow Taiga, matching is ported from Seanime, the \
-                 look comes from Zeron.",
+                "License",
+                "GNU GPL v3 \u{b7} Inspired by Taiga, Seanime, and Zeron.",
                 btn_ghost(theme, "Third-party notices")
                     .id("about-notices")
                     .on_click(cx.listener(|this, _, _, cx| this.open_notices(cx)))
@@ -77,11 +76,11 @@ impl SettingsView {
             .map(|g| g.update.clone())
             .unwrap_or_default();
         let hint = match &status {
-            UpdateStatus::Unknown => "Look for a newer release on GitHub.".to_string(),
-            UpdateStatus::Checking => "Checking...".to_string(),
+            UpdateStatus::Unknown => String::new(),
+            UpdateStatus::Checking => "Checking\u{2026}".to_string(),
             UpdateStatus::UpToDate => format!("Seiton {VERSION} is the latest release."),
             UpdateStatus::Available(r) => format!(
-                "Seiton {} is available{}. Download it from the release page.",
+                "Seiton {} is available{}.",
                 r.version,
                 if r.prerelease { " (pre-release)" } else { "" }
             ),
@@ -118,7 +117,7 @@ impl SettingsView {
         match std::fs::write(&path, notices_text()) {
             Ok(()) => cx.open_with_system(&path),
             Err(e) => self.state.update(cx, |s, cx| {
-                s.flash(format!("Could not write {}: {e}", path.display()), true);
+                s.flash(format!("Could not open third-party notices: {e}"), true);
                 cx.notify();
             }),
         }

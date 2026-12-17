@@ -44,9 +44,9 @@ impl LibraryForm {
             min_size: f("10"),
             notify_format: f(DEFAULT_NOTIFY_FORMAT),
             rule_pattern: f("(?i)/Mob Psycho 100/Season 3/"),
-            rule_id: f("AniList id"),
+            rule_id: f("AniList ID"),
             hyd_pattern: f(r"(?i)Mob Psycho 100 - (\d+)"),
-            hyd_id: f("AniList id (optional)"),
+            hyd_id: f("ID (optional)"),
             hyd_episode: f("$1 - 25"),
             hyd_kind: f("main"),
             error: None,
@@ -54,6 +54,7 @@ impl LibraryForm {
         bind(
             window,
             cx,
+            "Rescan interval",
             &form.rescan,
             |t: &str| validate::number(t, 0, 24 * 60),
             |this, v, _, cx| this.update_settings(cx, |s| s.library.rescan_minutes = v),
@@ -61,6 +62,7 @@ impl LibraryForm {
         bind(
             window,
             cx,
+            "Minimum file size",
             &form.min_size,
             |t: &str| validate::number(t, 0, 100_000),
             |this, v, _, cx| {
@@ -77,6 +79,7 @@ impl LibraryForm {
         bind(
             window,
             cx,
+            "Notification text",
             &form.notify_format,
             validate::trimmed,
             |this, v, _, cx| {
@@ -264,7 +267,7 @@ impl SettingsView {
         if s.library.folders.is_empty() {
             folders = folders.child(card_hint(
                 theme,
-                "No folders yet. Seiton finds and plays episodes from these folders.",
+                "No folders added. Add folders containing your anime files.",
             ));
         }
         for (i, f) in s.library.folders.iter().cloned().enumerate() {
@@ -272,11 +275,7 @@ impl SettingsView {
             folders = folders.row(
                 theme,
                 &f.display().to_string(),
-                if missing {
-                    "Not available right now (unmounted?)"
-                } else {
-                    ""
-                },
+                if missing { "Folder unavailable." } else { "" },
                 icon_button(theme, Icon::Trash, true)
                     .id(ElementId::from(SharedString::from(format!(
                         "lib-remove-{i}"
@@ -300,7 +299,7 @@ impl SettingsView {
                     )
                 })
                 .child(
-                    btn_ghost(theme, "Add folder...")
+                    btn_ghost(theme, "Add folder\u{2026}")
                         .id("lib-add")
                         .on_click(cx.listener(|this, _, _, cx| this.add_library_folder(cx))),
                 ),
@@ -322,7 +321,7 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Watch library folders",
+                "Watch folders for changes",
                 "",
                 self.lib_toggle(
                     theme,
@@ -334,33 +333,26 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Rescan every (minutes)",
-                "0 turns it off.",
+                "Rescan interval (minutes)",
+                "0 to disable.",
                 self.field(theme, &rescan, Some(90.0)).into_any_element(),
             )
             .row(
                 theme,
-                "Minimum file size (MiB)",
-                "Smaller video files are treated as samples and skipped.",
+                "Minimum file size (MB)",
+                "Smaller files are skipped as samples.",
                 self.field(theme, &min_size, Some(90.0)).into_any_element(),
             );
 
         // ---- rules ----
-        let mut rules = Section::new("Matching rules")
+        let mut rules = Section::new("Matching & episode rules")
             .keywords("regex episode rule")
             .when_some(error, |s, e| s.notice(notice_chip(theme, false, e)))
             .children(
                 rule_errors
                     .into_iter()
                     .map(|e| div().p(px(12.0)).child(notice_chip(theme, true, e))),
-            )
-            .child(card_hint(
-                theme,
-                "Matching rules: files whose full path (with / separators) matches the regex \
-                 belong to the anime. Episode rules: for file names matching the regex, the \
-                 episode is the expression ($1 = first group; + - * / and calc(...) allowed); \
-                 kind is main, special or nc.",
-            ));
+            );
         for (i, r) in s.library.match_rules.iter().enumerate() {
             rules = rules.row(
                 theme,
@@ -383,7 +375,7 @@ impl SettingsView {
         rules = rules.row(
             theme,
             "New matching rule",
-            "Path regex and AniList id.",
+            "Regex on full path (/ separators) \u{2192} AniList ID.",
             div()
                 .flex_1()
                 .flex()
@@ -430,7 +422,8 @@ impl SettingsView {
         rules = rules.row(
             theme,
             "New episode rule",
-            "File name regex, anime id (optional), episode, kind.",
+            "Regex on file name; episode expression ($1 = first group, math supported); kind: main, \
+             special, or nc (creditless).",
             div()
                 .flex_1()
                 .flex()
@@ -454,7 +447,7 @@ impl SettingsView {
         let (rules_open, rules_trigger) = self.fold_trigger("library-rules", cx);
         let rules = rules.all_advanced().fold(
             rules_open,
-            "Matching and episode rules",
+            "Rules",
             Some(match count {
                 0 => "None yet".to_string(),
                 1 => "1 rule".to_string(),

@@ -202,6 +202,7 @@ impl SettingsForm {
         bind(
             window,
             cx,
+            "Public list",
             &username,
             validate::trimmed,
             |this, v, _, cx| {
@@ -476,8 +477,11 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = tab {
+        if let Some(tab) = tab
+            && self.form.torrent_tab != tab
+        {
             self.form.torrent_tab = tab;
+            self.tor.clear_transient();
         }
         self.show_settings_page(page, window, cx);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -682,7 +686,7 @@ impl SettingsView {
                     this.commit_settings_fields(window, cx);
                     this.form.torrent_tab = t;
                     this.select_open = None;
-                    this.tor.open = None;
+                    this.tor.clear_transient();
                     cx.notify();
                 }))
             }),
@@ -955,7 +959,10 @@ impl Shell {
 
     /// Open Settings > Torrents at `tab`.
     pub(crate) fn open_torrent_settings_at(&mut self, tab: TorrentTab, cx: &mut Context<Self>) {
-        self.settings.update(cx, |v, _| v.form.torrent_tab = tab);
+        self.settings.update(cx, |v, _| {
+            v.form.torrent_tab = tab;
+            v.tor.clear_transient();
+        });
         self.open_settings_at(SettingsPage::Torrents, cx);
     }
 

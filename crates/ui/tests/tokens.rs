@@ -11,7 +11,7 @@ use seiton_ui::theme::layout;
 
 /// Raw `px(..)` spacing literals equal to a spacing token. Lower it when you move call sites
 /// onto the tokens; never raise it.
-const RAW_SPACING_BASELINE: usize = 601;
+const RAW_SPACING_BASELINE: usize = 600;
 
 /// Raw `px(..)` spacing literals that are not on the spacing scale (5, 7, 14, ...; zero is
 /// not spacing and is left out). UX.md 4.1 sends these to the nearest step. Never raise it:

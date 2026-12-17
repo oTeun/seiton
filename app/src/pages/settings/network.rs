@@ -59,7 +59,7 @@ impl MoreForm {
             poll: field("3", window, cx),
             delay: field("Off", window, cx),
             percent: field("85", window, cx),
-            mpv_path: field("mpv (on PATH)", window, cx),
+            mpv_path: field("Auto-detect", window, cx),
             mpv_ipc: field("seiton-mpv", window, cx),
             mpv_args: field("--fs --volume=80", window, cx),
             proxy_host: field("Host", window, cx),
@@ -71,6 +71,7 @@ impl MoreForm {
         bind(
             window,
             cx,
+            "mpv poll interval",
             &f.poll,
             |t: &str| validate::number(t, 1, 60),
             |this, v, _, cx| this.update_settings(cx, |s| s.recognition.poll_interval_secs = v),
@@ -78,6 +79,7 @@ impl MoreForm {
         bind(
             window,
             cx,
+            "Update after watching",
             &f.percent,
             |t: &str| validate::number(t, 1, 100),
             |this, v, _, cx| {
@@ -88,6 +90,7 @@ impl MoreForm {
         bind(
             window,
             cx,
+            "Update after delay",
             &f.delay,
             |t: &str| validate::optional_number(t, 0, 3600),
             |this, v, _, cx| this.update_settings(cx, |s| s.recognition.update_delay_secs = v),
@@ -95,6 +98,7 @@ impl MoreForm {
         bind(
             window,
             cx,
+            "mpv executable",
             &f.mpv_path,
             validate::optional_file,
             |this, v, _, cx| {
@@ -104,6 +108,7 @@ impl MoreForm {
         bind(
             window,
             cx,
+            "IPC name",
             &f.mpv_ipc,
             validate::trimmed,
             |this, v, _, cx| {
@@ -112,14 +117,22 @@ impl MoreForm {
                 })
             },
         );
-        bind(window, cx, &f.mpv_args, validate::raw, |this, v, _, cx| {
-            this.update_settings(cx, |s| {
-                s.mpv.extra_args = v.split_whitespace().map(str::to_owned).collect()
-            })
-        });
         bind(
             window,
             cx,
+            "Extra arguments",
+            &f.mpv_args,
+            validate::raw,
+            |this, v, _, cx| {
+                this.update_settings(cx, |s| {
+                    s.mpv.extra_args = v.split_whitespace().map(str::to_owned).collect()
+                })
+            },
+        );
+        bind(
+            window,
+            cx,
+            "Proxy host",
             &f.proxy_host,
             validate::host,
             |this, v, _, cx| this.update_proxy(cx, |p| p.host = v),
@@ -127,6 +140,7 @@ impl MoreForm {
         bind(
             window,
             cx,
+            "Proxy port",
             &f.proxy_port,
             validate::optional_port,
             |this, v, _, cx| this.update_proxy(cx, |p| p.port = v),
@@ -134,6 +148,7 @@ impl MoreForm {
         bind(
             window,
             cx,
+            "Proxy username",
             &f.proxy_user,
             validate::trimmed,
             |this, v, _, cx| this.update_proxy(cx, |p| p.username = v),
@@ -141,6 +156,7 @@ impl MoreForm {
         bind(
             window,
             cx,
+            "Proxy password",
             &f.proxy_pass,
             validate::raw,
             |this, v, _, cx| this.store_proxy_password(v, cx),
@@ -230,21 +246,6 @@ impl NewInput for Context<'_, SettingsView> {
     }
 }
 
-fn human_bytes(b: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut v = b as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{b} B")
-    } else {
-        format!("{v:.1} {}", UNITS[u])
-    }
-}
-
 /// The lifetimes a cache can be set to (SET-CAC-01).
 const TTL_CHOICES: [i64; 7] = [
     HOUR_SECS,
@@ -274,11 +275,11 @@ fn ttl_label(secs: i64) -> String {
 fn cache_label(k: CacheKind) -> &'static str {
     match k {
         CacheKind::Images => "Images",
-        CacheKind::Metadata => "Anime metadata",
-        CacheKind::Search => "Search results",
+        CacheKind::Metadata => "Anime info",
+        CacheKind::Search => "Search and seasons",
         CacheKind::Schedule => "Airing schedule",
-        CacheKind::Mapping => "Episode mappings",
-        CacheKind::History => "History log",
+        CacheKind::Mapping => "Episode titles",
+        CacheKind::History => "History",
     }
 }
 
@@ -335,7 +336,7 @@ impl SettingsView {
                     s.data_version += 1;
                     s.flash(format!("{} cleared.", cache_label(kind)), false);
                 }
-                Err(e) => s.flash(format!("Could not clear: {e}"), true),
+                Err(e) => s.flash(format!("Could not clear {}: {e}", cache_label(kind)), true),
             }
             cx.notify();
         });
@@ -524,17 +525,12 @@ impl SettingsView {
                     .child(if offline { "Offline" } else { "Online" })
                     .into_any_element(),
             )
-            .row(
-                theme,
-                "Proxy",
-                "Used for AniList, AniZip and images. Applies after restarting Seiton.",
-                kind,
-            )
+            .row(theme, "Proxy", "Applies after restarting Seiton.", kind)
             .when(s.proxy.kind != ProxyKind::None, |sec| {
                 sec.row(
                     theme,
                     "Proxy server",
-                    "Host and port.",
+                    "",
                     div()
                         .flex_1()
                         .max_w(px(560.0))
@@ -570,7 +566,11 @@ impl SettingsView {
             cache = cache.row(
                 theme,
                 cache_label(kind),
-                &format!("{} {word} · {}", size.rows, human_bytes(size.bytes)),
+                &format!(
+                    "{} {word} \u{b7} {}",
+                    size.rows,
+                    seiton_core::stats::format_bytes(size.bytes)
+                ),
                 btn_ghost(theme, "Clear")
                     .id(ElementId::from(SharedString::from(format!(
                         "cache-{kind:?}"
@@ -585,60 +585,57 @@ impl SettingsView {
         let ttl_rows: [(&'static str, &'static str, &'static str, i64, Field); 7] = [
             (
                 "ttl-meta-airing",
-                "Anime info, airing",
-                "Episodes, dates and scores of anime that are still airing.",
+                "Anime info (airing)",
+                "",
                 s.cache.metadata_airing_secs,
                 |c| &mut c.metadata_airing_secs,
             ),
             (
                 "ttl-meta-finished",
-                "Anime info, finished",
-                "The same for anime that finished airing; it rarely changes.",
+                "Anime info (finished)",
+                "",
                 s.cache.metadata_finished_secs,
                 |c| &mut c.metadata_finished_secs,
             ),
             (
                 "ttl-schedule",
                 "Airing schedule",
-                "Air times on Home and the Schedule page.",
+                "",
                 s.cache.schedule_secs,
                 |c| &mut c.schedule_secs,
             ),
             (
                 "ttl-search",
                 "Search and seasons",
-                "AniList search results and season charts.",
+                "",
                 s.cache.search_secs,
                 |c| &mut c.search_secs,
             ),
             (
                 "ttl-mapping",
-                "Episode titles",
-                "Episode titles and stills from AniZip.",
+                "Episode titles (finished)",
+                "",
                 s.cache.mapping_secs,
                 |c| &mut c.mapping_secs,
             ),
             (
                 "ttl-mapping-airing",
-                "Episode titles, airing",
-                "The same for airing anime, whose new episodes get titles after they air.",
+                "Episode titles (airing)",
+                "",
                 s.cache.mapping_airing_secs,
                 |c| &mut c.mapping_airing_secs,
             ),
             (
                 "ttl-images",
                 "Images",
-                "Posters, banners and episode stills.",
+                "Posters, banners, and stills.",
                 s.cache.images_secs,
                 |c| &mut c.images_secs,
             ),
         ];
         let mut lifetimes = Section::new("Cache lifetimes")
             .keywords("cache ttl refresh lifetime stale expire")
-            .description(
-                "How long downloaded data counts as fresh. Older data is still shown, and \
-                 Seiton refreshes it in the background when online.",
-            );
+            .description("How long cached data stays fresh before refreshing in the background.");
         for (key, label, help, current, field) in ttl_rows {
             let select = self.ttl_select(theme, key, current, field, cx);
             lifetimes = lifetimes.row(theme, label, help, select);
@@ -648,7 +645,7 @@ impl SettingsView {
         let history = Section::new("History").row(
             theme,
             "History size",
-            "Older history items are deleted beyond this number. Your list is not affected.",
+            "Older entries are removed; your anime list is not affected.",
             self.history_limit_select(theme, s.history.limit, cx),
         );
 

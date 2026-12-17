@@ -612,7 +612,7 @@ impl TorrentsPage {
         let feed_status = self.feed_status(theme, cx);
         if new_results && feed.query.is_some() {
             chips = chips.child(
-                badge_accent(theme, "New results available")
+                badge_accent(theme, "Feed updated")
                     .id("tor-new-results")
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -652,10 +652,7 @@ impl TorrentsPage {
                     "Seiton contacts no torrent site until you choose a feed in the menu above, \
                      or add your own in Settings > Torrents.",
                 ),
-                _ if checking => (
-                    "Checking new torrents...",
-                    "Check the feed, or search for a title with the search field.",
-                ),
+                _ if checking => ("Checking\u{2026}", ""),
                 FeedView::Download if automatic => (
                     "Nothing to download",
                     "No new episode in this feed passes your filters. Skipped shows why.",
@@ -664,10 +661,14 @@ impl TorrentsPage {
                     "Nothing selected",
                     "No new episode in this feed passes your filters. Skipped shows why.",
                 ),
-                FeedView::Skipped => ("Nothing skipped", "Every torrent in this feed passes."),
+                FeedView::Skipped => ("Nothing skipped", ""),
                 FeedView::All => (
                     "No torrents",
-                    "Check the feed, or search for a title with the search field.",
+                    if feed.query.is_some() {
+                        "No matching torrents."
+                    } else {
+                        "Click Check now to load the feed."
+                    },
                 ),
             };
             empty_state(theme, Icon::Magnet, title, body).into_any_element()
@@ -775,7 +776,7 @@ impl TorrentsPage {
             .id("tor-intro-filters")
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(PageEvent::OpenTorrentSettings(
-                    crate::pages::settings::TorrentTab::Automatic,
+                    crate::pages::settings::TorrentTab::Filters,
                 ));
             }));
         let dismiss = btn_ghost(theme, "Not now")

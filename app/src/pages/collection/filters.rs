@@ -186,7 +186,7 @@ fn pill(
         .text_size(ui_size(layout::TEXT_SMALL))
         .text_color(if open { text } else { theme.text_muted })
         .hover(move |s| s.text_color(text))
-        .child(label)
+        .when(!label.is_empty(), |el| el.child(label))
         .map(|el| match value {
             Some(v) => el.child(
                 div()
@@ -385,7 +385,7 @@ impl CollectionPage {
                     div()
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_muted)
-                        .child(format!("{shown} of {total} match")),
+                        .child(format!("{shown} of {total}")),
                 )
             });
         let row = div()
@@ -425,13 +425,16 @@ impl CollectionPage {
         let text = query.text.trim().to_string();
         // Only filters the user set count: Seasons' own year and season pick the list, so
         // they would show "100 of 100 match" on an untouched page.
-        let filtered = !text.is_empty() || !query.removable(&caps(c)).is_empty() || query.adult;
+        let filtered = !text.is_empty()
+            || !query.removable(&caps(c)).is_empty()
+            || query.adult
+            || (caps(c).supports(QueryField::List) && query.list.is_some());
         let count = (filtered && total > 0 && c != Collection::Search).then(|| {
             div()
                 .flex_none()
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
-                .child(format!("{shown} of {total} match"))
+                .child(format!("{shown} of {total}"))
         });
         // The whole width is the filters': how the page is shown lives in its header.
         div()
@@ -504,19 +507,24 @@ impl CollectionPage {
             .children(lead);
         if caps.supports(QueryField::List) {
             let mut options = vec![
-                (ListScope::InList, "On my list".to_string()),
-                (ListScope::NotInList, "Not on my list".to_string()),
+                (ListScope::InList, "In list".to_string()),
+                (ListScope::NotInList, "Not in list".to_string()),
             ];
             options.extend(
                 ListGroup::ALL
                     .into_iter()
                     .map(|g| (ListScope::Status(g), g.name().to_string())),
             );
+            let label = if matches!(q.list, Some(ListScope::InList | ListScope::NotInList)) {
+                ""
+            } else {
+                "My list"
+            };
             bar = bar.child(self.option_pill(
                 c,
                 theme,
                 "f-list",
-                "My list",
+                label,
                 options,
                 q.list,
                 |q, v| q.list = v,
@@ -548,7 +556,7 @@ impl CollectionPage {
                 c,
                 theme,
                 "f-status",
-                "Airing",
+                "Status",
                 STATUSES.iter().map(|(s, l)| (*s, l.to_string())).collect(),
                 q.status,
                 |q, v| q.status = v,
@@ -562,21 +570,16 @@ impl CollectionPage {
             bar = bar.child(self.tag_pill(c, theme, &q, cx));
         }
         if caps.supports(QueryField::MinScore) {
-            bar = bar.child(
-                self.option_pill(
-                    c,
-                    theme,
-                    "f-score",
-                    "Score",
-                    MIN_SCORES
-                        .iter()
-                        .map(|m| (*m, format!("{m}% or higher")))
-                        .collect(),
-                    q.min_score,
-                    |q, v| q.min_score = v,
-                    cx,
-                ),
-            );
+            bar = bar.child(self.option_pill(
+                c,
+                theme,
+                "f-score",
+                "Avg score",
+                MIN_SCORES.iter().map(|m| (*m, format!("{m}%+"))).collect(),
+                q.min_score,
+                |q, v| q.min_score = v,
+                cx,
+            ));
         }
         if c != Collection::List && caps.supports(QueryField::OnDisk) {
             bar = bar.child(self.toggle_pill(
@@ -594,14 +597,17 @@ impl CollectionPage {
                 c,
                 theme,
                 "f-adult",
-                "Adult titles",
+                "Include adult",
                 q.adult,
                 |q| q.adult = !q.adult,
                 cx,
             ));
         }
-        let any = !q.removable(&caps).is_empty() || q.adult;
+        let any = !q.removable(&caps).is_empty()
+            || q.adult
+            || (caps.supports(QueryField::List) && q.list.is_some());
         bar.when(any, |el| {
+            let list_supported = caps.supports(QueryField::List);
             el.child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(theme.border))
                 .child(
                     // Pill height and text size, so it sits in the row like the filters it
@@ -612,7 +618,12 @@ impl CollectionPage {
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .id("collection-clear-filters")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_query(c, cx, AnimeQuery::clear_filters);
+                            this.update_query(c, cx, |q| {
+                                q.clear_filters();
+                                if list_supported {
+                                    q.list = None;
+                                }
+                            });
                         })),
                 )
         })

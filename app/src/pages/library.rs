@@ -101,19 +101,27 @@ fn thousands(n: usize) -> String {
 
 /// "Episodes 1-12 · 12 of 24" for a row of the Anime view.
 fn episode_summary(eps: &[u32], total: Option<u32>) -> String {
-    let range = match (eps.first(), eps.last()) {
-        (Some(a), Some(b)) if eps.len() as u32 == b - a + 1 => {
-            if a == b {
-                format!("Episode {a}")
-            } else {
-                format!("Episodes {}", format_episode_range(*a, *b))
-            }
-        }
-        _ => format!("{} episodes", eps.len()),
+    let contiguous = match (eps.first(), eps.last()) {
+        (Some(a), Some(b)) if eps.len() as u32 == b - a + 1 => Some(if a == b {
+            format!("Episode {a}")
+        } else {
+            format!("Episodes {}", format_episode_range(*a, *b))
+        }),
+        _ => None,
     };
-    match total {
-        Some(t) if t > 1 => format!("{range} \u{B7} {} of {t}", eps.len()),
-        _ => range,
+    match (contiguous, total) {
+        (Some(range), Some(t)) if t > 1 => format!("{range} \u{B7} {} of {t}", eps.len()),
+        (Some(range), _) => range,
+        (None, Some(t)) if t > 1 => format!("{} of {t} episodes", eps.len()),
+        (None, _) => format!(
+            "{} {}",
+            eps.len(),
+            if eps.len() == 1 {
+                "episode"
+            } else {
+                "episodes"
+            }
+        ),
     }
 }
 
@@ -144,10 +152,13 @@ pub(super) fn not_connected_notice(theme: &Theme, folder: &Path, kept: usize) ->
                 .text_color(theme.text)
                 .child(format!("{} is not connected", folder.display())),
         )
-        .child(format!(
-            "Its {kept} file{} and their matches are kept and come back when the drive does.",
-            if kept == 1 { "" } else { "s" }
-        ))
+        .when(kept > 0, |el| {
+            el.child(format!(
+                "{} {} saved until reconnected.",
+                thousands(kept),
+                if kept == 1 { "file" } else { "files" }
+            ))
+        })
 }
 
 impl Shell {
@@ -453,11 +464,9 @@ impl Shell {
             .text_color(theme.text_muted);
         match index.zip(counts) {
             Some((ix, &LibraryStats { anime, kept, .. })) => {
+                let n_files = ix.files().len() + ix.unmatched().len();
                 stats = stats
-                    .child(stat(
-                        ix.files().len() + ix.unmatched().len(),
-                        "episode files",
-                    ))
+                    .child(stat(n_files, if n_files == 1 { "file" } else { "files" }))
                     .child(stat(anime, "anime"))
                     .child(stat(ix.unmatched().len(), "not recognized"));
                 if kept > 0 {
@@ -736,15 +745,25 @@ impl Shell {
                     })),
             )
         });
+        let busy = self.state.read(cx).library_busy;
         for (i, folder) in folders.iter().enumerate() {
             let offline = !self.state.read(cx).lib.folders.available(folder);
             let stats = stats.map(|s| &s.by_folder[i]);
             let detail = match stats {
-                _ if offline => format!(
-                    "Not connected \u{B7} {} files kept",
-                    thousands(stats.map_or(0, |s| s.kept))
-                ),
-                Some(s) => format!("{} files \u{B7} {} anime", thousands(s.files), s.anime),
+                _ if offline => {
+                    let kept = stats.map_or(0, |s| s.kept);
+                    if kept == 0 {
+                        "Not connected".to_string()
+                    } else {
+                        let word = if kept == 1 { "file" } else { "files" };
+                        format!("Not connected \u{B7} {} {word} kept", thousands(kept))
+                    }
+                }
+                Some(s) => {
+                    let word = if s.files == 1 { "file" } else { "files" };
+                    format!("{} {word} \u{B7} {} anime", thousands(s.files), s.anime)
+                }
+                None if busy => "Scanning\u{2026}".to_string(),
                 None => "Not scanned yet".to_string(),
             };
             let menu_open = self.pages.browser.menu == Some(LibraryMenu::Folder(i));
@@ -920,7 +939,11 @@ impl Shell {
                 .py(px(24.0))
                 .text_size(ui_size(layout::TEXT_BODY))
                 .text_color(theme.text_muted)
-                .child("No anime recognized in this folder yet.");
+                .child(if scope.is_some() {
+                    "No anime recognized in this folder yet."
+                } else {
+                    "No recognized anime."
+                });
         }
 
         let swatch = |label: &'static str, el: Div| {
@@ -1205,25 +1228,33 @@ impl Shell {
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
             .child(icon(Icon::Info).size(px(14.0)).text_color(theme.text_faint))
-            .child("Match, rename, or add a rule in")
+            .child("Add a matching rule in")
             .child(
                 div()
                     .id("library-rules-link")
                     .text_color(accent)
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.8))
-                    .child("Settings > Library")
+                    .child("Settings \u{203a} Library")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_settings_at(SettingsPage::Library, cx);
                     })),
             );
-        if paths.is_empty() {
+        if index.is_none() || paths.is_empty() {
+            let busy = self.state.read(cx).library_busy;
+            let msg = if index.is_some() {
+                "No unrecognized files."
+            } else if busy {
+                "Scanning\u{2026}"
+            } else {
+                "Not scanned yet."
+            };
             return div().flex().flex_col().gap(px(16.0)).child(
                 div()
                     .py(px(24.0))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child("Nothing here. Every file was recognized."),
+                    .child(msg),
             );
         }
         let total = paths.len();

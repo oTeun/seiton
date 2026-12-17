@@ -566,10 +566,11 @@ impl SettingsView {
         // ---- cache ----
         let mut cache = Section::new("Storage").keywords("cache clear");
         for (kind, size) in sizes {
+            let word = if size.rows == 1 { "item" } else { "items" };
             cache = cache.row(
                 theme,
                 cache_label(kind),
-                &format!("{} items · {}", size.rows, human_bytes(size.bytes)),
+                &format!("{} {word} · {}", size.rows, human_bytes(size.bytes)),
                 btn_ghost(theme, "Clear")
                     .id(ElementId::from(SharedString::from(format!(
                         "cache-{kind:?}"

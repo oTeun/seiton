@@ -81,13 +81,16 @@ impl TorrentService {
             providers.extend(sources.iter().find(|s| s.id == default).cloned());
         }
         if providers.is_empty() {
-            return Err("torrent provider not found".into());
+            return Err("Torrent source not found.".into());
         }
         let main = providers[0].id.clone();
         if req.smart
             && !provider_settings(&main, providers[0].search_url.is_some()).can_smart_search
         {
-            return Err(format!("provider {main} does not support smart search"));
+            return Err(format!(
+                "{} does not support smart search.",
+                providers[0].name
+            ));
         }
         let key = format!(
             "{}|{}",

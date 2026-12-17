@@ -264,19 +264,24 @@ pub struct ScanSummary {
 
 impl ScanSummary {
     pub fn message(&self) -> String {
-        let mut s = format!(
-            "Library scanned: {} of {} files recognized",
-            self.recognized,
-            self.recognized + self.unrecognized
-        );
+        let total = self.recognized + self.unrecognized;
+        let mut s = if total == 0 {
+            "Library scanned: no video files found".to_string()
+        } else {
+            let word = if total == 1 { "file" } else { "files" };
+            format!(
+                "Library scanned: {} of {total} {word} recognized",
+                self.recognized
+            )
+        };
         if self.parsed > 0 && self.unchanged > 0 {
             s.push_str(&format!(" ({} new or changed)", self.parsed));
         }
         if self.removed > 0 {
-            s.push_str(&format!(", {} removed", self.removed));
+            s.push_str(&format!(" \u{b7} {} removed", self.removed));
         }
         if self.shelved > 0 {
-            s.push_str(&format!(", {} on unavailable drives", self.shelved));
+            s.push_str(&format!(" \u{b7} {} unavailable", self.shelved));
         }
         s
     }

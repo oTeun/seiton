@@ -360,7 +360,7 @@ impl CollectionPage {
     ) -> Div {
         let id = anime.id;
         let mut what: Vec<String> = Vec::new();
-        let format = format_name(anime.format);
+        let format = anime.format.map_or("", |f| format_name(Some(f)));
         if !format.is_empty() {
             what.push(format.to_string());
         }
@@ -525,7 +525,12 @@ impl CollectionPage {
                 seiton_core::score::format_average(anime.average_score, "-"),
                 None,
             ),
-            Column::Type => text(format_name(anime.format).to_string(), None),
+            Column::Type => text(
+                anime
+                    .format
+                    .map_or("\u{2013}".into(), |f| format_name(Some(f)).to_string()),
+                None,
+            ),
             Column::Season => text(
                 format_season(&anime.season_info(), "-"),
                 (!anime.start_date.is_empty())

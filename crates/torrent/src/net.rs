@@ -120,7 +120,11 @@ fn map_err(e: reqwest::Error) -> HttpError {
         HttpError::Timeout
     } else if e.is_connect() {
         let host = e.url().map(|u| url_host(u.as_str())).unwrap_or_default();
-        HttpError::Connect(format!("Could not connect ({host})"))
+        HttpError::Connect(if host.is_empty() {
+            "Could not connect".into()
+        } else {
+            format!("Could not connect to {host}")
+        })
     } else {
         HttpError::Other(e.to_string())
     }
@@ -235,7 +239,7 @@ pub async fn fetch_feed(
     }
     let resp = http.send(req).await.map_err(|e| FeedFetchError {
         message: match &e {
-            HttpError::Connect(_) => format!("{e} ({host})"),
+            HttpError::Connect(_) if !host.is_empty() => format!("Could not connect to {host}"),
             _ => e.to_string(),
         },
         transport: e.is_connect(),

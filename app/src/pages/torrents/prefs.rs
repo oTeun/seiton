@@ -210,6 +210,7 @@ impl TorrentsPage {
         let feed_line = match releases.len() {
             _ if counting => "Counting the releases in the feed...".to_string(),
             0 => "No release of this anime is in the feed right now.".to_string(),
+            1 => format!("{fit} of 1 release of this anime in the feed fits now."),
             n => format!("{fit} of {n} releases of this anime in the feed fit now."),
         };
         div()

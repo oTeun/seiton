@@ -1080,20 +1080,17 @@ fn search_status(theme: &Theme, d: &FindDrawer, provider_name: &str) -> AnyEleme
         quiet_label(theme, Icon::Cloud, "Offline · cached results").into_any_element()
     } else if d.broadened {
         // The smart query matched nothing, so the service ran the plain title search.
+        let n = d.results.len();
+        let word = if n == 1 { "torrent" } else { "torrents" };
         caption(
             theme,
-            format!(
-                "No exact matches, showing broader results · {} torrents · {provider_name}",
-                d.results.len()
-            ),
+            format!("No exact matches, showing broader results · {n} {word} · {provider_name}"),
         )
         .into_any_element()
     } else {
-        caption(
-            theme,
-            format!("{} torrents · {provider_name}", d.results.len()),
-        )
-        .into_any_element()
+        let n = d.results.len();
+        let word = if n == 1 { "torrent" } else { "torrents" };
+        caption(theme, format!("{n} {word} · {provider_name}")).into_any_element()
     }
 }
 
@@ -1136,7 +1133,15 @@ fn result_row(
                 )
                 .child(caption(
                     theme,
-                    format!("{} · {} · {}", t.release_group, t.formatted_size, date),
+                    [
+                        t.release_group.as_str(),
+                        t.formatted_size.as_str(),
+                        date.as_str(),
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 )),
         )
         .child(result_badges(theme, p))
@@ -1187,7 +1192,7 @@ fn no_results(
         "No torrents found for this query".to_string()
     } else if d.smart && d.batch {
         "No batch torrents found for this anime".to_string()
-    } else if d.smart {
+    } else if d.smart && !d.is_movie {
         format!(
             "No torrents found for episode {}",
             d.episode.read(cx).value().trim()
@@ -1333,10 +1338,11 @@ fn files_box(theme: &Theme, f: &FilesView, cx: &mut Context<TorrentsPage>) -> gp
             Ok(files) => {
                 let total = files.len();
                 let kept = total - f.unchecked.len().min(total);
+                let word = if total == 1 { "file" } else { "files" };
                 div()
                     .flex()
                     .flex_col()
-                    .child(caption(theme, format!("{kept} of {total} files selected")))
+                    .child(caption(theme, format!("{kept} of {total} {word} selected")))
                     .child(
                         div()
                             .id("find-files")
@@ -1638,10 +1644,10 @@ fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>)
         .child(
             sized(btn_primary_enabled(
                 theme,
-                if n == 1 {
-                    "Download 1 torrent".to_string()
-                } else {
-                    format!("Download {n} torrents")
+                match n {
+                    0 => "Download".to_string(),
+                    1 => "Download 1 torrent".to_string(),
+                    n => format!("Download {n} torrents"),
                 },
                 n > 0,
             ))

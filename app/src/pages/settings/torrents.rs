@@ -90,7 +90,7 @@ impl TorSettingsForm {
                 "https://example.org/rss (use %title% for search)",
             ),
             search_override: text_field(window, cx, "Custom search URL with %title%"),
-            fallback_folder: text_field(window, cx, "First library folder"),
+            fallback_folder: text_field(window, cx, "Optional"),
             app_path: text_field(window, cx, "Path to the torrent application"),
             app_args: text_field(window, cx, "Extra arguments"),
             archive_limit: text_field(window, cx, "1000"),
@@ -511,12 +511,17 @@ impl SettingsView {
             let r = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.tor.feed_test = Some(match r {
-                    Ok(Ok(t)) => format!(
-                        "{} items ({}), first: {}",
-                        t.item_count,
-                        t.kind.as_str(),
-                        t.first_title.unwrap_or_default()
-                    ),
+                    Ok(Ok(t)) => {
+                        let word = if t.item_count == 1 { "item" } else { "items" };
+                        match t.first_title {
+                            Some(first) if !first.is_empty() => format!(
+                                "{} {word} ({}), first: {first}",
+                                t.item_count,
+                                t.kind.label(),
+                            ),
+                            _ => format!("{} {word} ({})", t.item_count, t.kind.label()),
+                        }
+                    }
                     Ok(Err(e)) => e,
                     Err(e) => e.to_string(),
                 });
@@ -879,7 +884,7 @@ impl SettingsView {
                 theme,
                 "Notify me",
                 "When episodes download, or when new selected torrents are found while automatic \
-                 downloads are off. Also see Notifications > Torrents.",
+                 downloads are off. Also see General › Notifications › Torrents.",
                 self.tor_toggle(
                     theme,
                     "st-auto-notify",
@@ -1351,7 +1356,7 @@ impl SettingsView {
             .row(
                 theme,
                 "qBittorrent",
-                "Web UI address and login. Enable the Web UI in qBittorrent's options.",
+                "Enable Web UI in qBittorrent's settings.",
                 div()
                     .flex_1()
                     .max_w(px(560.0))
@@ -1480,7 +1485,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Transmission",
-                "RPC address and login.",
+                "",
                 div()
                     .flex_1()
                     .max_w(px(560.0))

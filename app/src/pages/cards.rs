@@ -380,11 +380,16 @@ pub(crate) trait CardHost: ItemHost {
         let now = AppState::now();
         let today = seiton_core::jst_today(now);
         let meta = [
-            format_name(a.format).to_string(),
+            a.format
+                .map(|f| format_name(Some(f)).to_string())
+                .unwrap_or_default(),
             episodes_label(a),
             next_episode_day(a, now)
                 .unwrap_or_else(|| airing_status_name(Some(a.airing_status(&today))).to_string()),
         ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
         .join(" \u{b7} ");
         let mut foot = a.genres.join(", ");
         if let Some(studio) = a.studios.first() {

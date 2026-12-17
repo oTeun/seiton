@@ -273,11 +273,6 @@ impl TorrentService {
             return;
         };
         let host = url_host(&source.latest_url);
-        if manual {
-            self.emit(TorrentEvent::Status(format!(
-                "Checking new torrents via {host}..."
-            )));
-        }
         self.emit(TorrentEvent::CheckStarted {
             host: host.clone(),
             manual,
@@ -295,7 +290,7 @@ impl TorrentService {
                 let (feed, lookup) = self.examine_with_lookup(&data);
                 let success = feed.marked().next().is_some();
                 let message = if success {
-                    "There are new torrents available!"
+                    "New torrents available."
                 } else {
                     "No new torrents found."
                 };
@@ -364,12 +359,17 @@ impl TorrentService {
                     items: crate::search::filter_latest(&l.items, &title),
                     ..l
                 }),
-                None => Err(("No feed to search.".to_string(), None)),
+                None => Err((
+                    "Check the feed first before searching this source.".to_string(),
+                    None,
+                )),
             }
         };
+        let mut had_error = false;
         let data = match result {
             Ok(d) => d,
             Err((msg, cached)) => {
+                had_error = true;
                 self.emit(TorrentEvent::Status(msg.clone()));
                 cached.map(|d| *d).unwrap_or(FeedData {
                     source_id: source.id.clone(),
@@ -381,16 +381,18 @@ impl TorrentService {
         };
         self.state().search = Some(data.clone());
         let feed = self.examine_data(&data);
-        let success = feed.marked().next().is_some();
+        let success = !feed.items.is_empty();
         self.show(feed);
-        self.emit(TorrentEvent::Status(
-            if success {
-                "There are new torrents available!"
-            } else {
-                "No new torrents found."
-            }
-            .into(),
-        ));
+        if !had_error {
+            self.emit(TorrentEvent::Status(
+                if success {
+                    "Matching torrents found."
+                } else {
+                    "No matching torrents found."
+                }
+                .into(),
+            ));
+        }
     }
 }
 

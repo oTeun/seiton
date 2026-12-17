@@ -91,6 +91,7 @@ impl Shell {
 
         let rec = now.recognized.clone()?;
         let phase = now.phase();
+        let playing = now.playing().is_some();
         let anime = state.row(rec.anime_id).map(|r| r.anime.clone());
         let source = anime.and_then(|a| self.poster_of(&a, cx));
         let total = rec.total.map_or("?".to_string(), |t| t.to_string());
@@ -108,14 +109,9 @@ impl Shell {
             ),
             Phase::Watching { percent } => (format!("Updates at {percent}% watched").into(), false),
             Phase::WaitingForClose => ("Updates when mpv closes".into(), false),
-            Phase::Confirming(ConfirmReason::SkipsAhead) => (
-                format!(
-                    "Episode {} skips ahead of your progress. Update anyway?",
-                    rec.number
-                )
-                .into(),
-                true,
-            ),
+            Phase::Confirming(ConfirmReason::SkipsAhead) => {
+                ("Skips ahead \u{2014} update anyway?".into(), true)
+            }
             Phase::Confirming(ConfirmReason::Asked) => ("Update your list?".into(), false),
             Phase::Committed => ("List updated".into(), false),
             Phase::Cancelled => ("Update cancelled".into(), false),
@@ -238,7 +234,18 @@ impl Shell {
                                     cx.listener(move |this, _, _, cx| this.open_details(id, cx)),
                                 ),
                         )
-                        .child(
+                        .child({
+                            let paused = matches!(phase, Phase::Countdown { paused: true, .. });
+                            let mut parts: Vec<String> = Vec::new();
+                            if playing && !paused {
+                                parts.push("Watching".into());
+                            }
+                            if rec.number > 0 {
+                                parts.push(format!("Episode {}/{total}", rec.number));
+                            }
+                            if !status.is_empty() {
+                                parts.push(status.to_string());
+                            }
                             div()
                                 .text_size(ui_size(layout::TEXT_SMALL))
                                 .text_color(if problem {
@@ -247,11 +254,8 @@ impl Shell {
                                     theme.text_muted
                                 })
                                 .truncate()
-                                .child(format!(
-                                    "Watching · Episode {}/{} · {status}",
-                                    rec.number, total
-                                )),
-                        ),
+                                .child(parts.join(" \u{b7} "))
+                        }),
                 )
                 .child(buttons)
                 .into_any_element(),

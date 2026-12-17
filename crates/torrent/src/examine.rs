@@ -836,7 +836,7 @@ mod tests {
 
     #[test]
     fn scenario_3_4_6() {
-        let pref = vec![presets()[9].filter.clone()];
+        let pref = vec![preset("Prefer high-resolution files")];
         let feed = run(
             &["[SubsPlease] Show A - 04 (720p)"],
             &{

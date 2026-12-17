@@ -833,7 +833,11 @@ mod tests {
             fansub("Skipped", None, FilterAction::Discard),
             fansub("%group%", None, FilterAction::Prefer),
             off,
-            presets()[1].filter.clone(), // "[Show] Anime" placeholder
+            presets()
+                .into_iter()
+                .find(|p| p.filter.name == "[Show] Anime")
+                .unwrap()
+                .filter, // "[Show] Anime" placeholder
         ];
         assert_eq!(group_queries(&filters), ["SubsPlease 1080p", "Erai-raws"]);
         assert!(group_queries(&default_filters()).is_empty());

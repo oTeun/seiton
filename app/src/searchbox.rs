@@ -428,6 +428,8 @@ fn search_key_hints(theme: &Theme) -> Div {
                     .child(label),
             )
     };
+    let local_keys = crate::keymap::display_parts("secondary-enter");
+    let local_refs: Vec<&str> = local_keys.iter().map(String::as_str).collect();
     div()
         .flex_none()
         .flex()
@@ -439,7 +441,7 @@ fn search_key_hints(theme: &Theme) -> Div {
         .border_l_1()
         .border_color(theme.hairline(0.08))
         .child(hint(&["Enter"], "AniList"))
-        .child(hint(&["Ctrl", "Enter"], "This computer"))
+        .child(hint(&local_refs, "This computer"))
 }
 
 #[cfg(test)]

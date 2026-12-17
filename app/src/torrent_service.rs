@@ -335,10 +335,10 @@ impl NextEpisode<'_> {
         let Some(n) = self.episode else {
             return if self.in_list {
                 "No episode left to download.".into()
+            } else if self.new_episodes == NewEpisodes::Always {
+                "Not in your list (skipped by default filters even with Always).".into()
             } else {
-                "Not in your list. Your filters decide; the default ones skip anime not in the \
-                 list, even with Always."
-                    .into()
+                "Not in your list (skipped by default filters).".into()
             };
         };
         if self.on_hold {

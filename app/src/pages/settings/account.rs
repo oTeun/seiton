@@ -555,7 +555,7 @@ impl SettingsView {
                     cx,
                 ),
             )
-            .row(
+            .sub(
                 theme,
                 "Synchronize at startup",
                 "",
@@ -566,28 +566,35 @@ impl SettingsView {
                     |s, v| s.account.sync_at_startup = v,
                     cx,
                 ),
+                settings.account.sync_enabled,
             )
     }
 }
 
 /// What waits to sync, in one sentence.
 fn sync_line(sum: &SyncSummary) -> String {
-    let plural = |n: usize| if n == 1 { "change" } else { "changes" };
+    let changes = |n: usize| {
+        if n == 1 {
+            "1 change".to_string()
+        } else {
+            format!("{n} changes")
+        }
+    };
     if sum.failed > 0 {
+        let pronoun = if sum.failed == 1 { "it" } else { "them" };
         format!(
-            "AniList rejected {} {}. Fix it on the anime's page, then sync again.",
-            sum.failed,
-            plural(sum.failed)
+            "AniList rejected {}. Fix {pronoun} on the anime's page, then sync again.",
+            changes(sum.failed)
         )
     } else if sum.waiting > 0 && sum.offline {
+        let pronoun = if sum.waiting == 1 { "it" } else { "them" };
         format!(
-            "{} {} waiting to sync. You're offline; Seiton sends them when the \
-             connection is back.",
-            sum.waiting,
-            plural(sum.waiting)
+            "{} waiting to sync. You're offline; Seiton sends {pronoun} when the connection is \
+             back.",
+            changes(sum.waiting)
         )
     } else if sum.waiting > 0 {
-        format!("{} {} waiting to sync.", sum.waiting, plural(sum.waiting))
+        format!("{} waiting to sync.", changes(sum.waiting))
     } else {
         "Everything is synced.".to_string()
     }

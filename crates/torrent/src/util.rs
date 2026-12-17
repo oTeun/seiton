@@ -70,7 +70,11 @@ pub fn format_size(bytes: u64) -> String {
             return format!("{:.1} {unit}", bytes as f64 / div as f64);
         }
     }
-    format!("{bytes} bytes")
+    if bytes == 1 {
+        "1 byte".into()
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 fn all_digits(s: &str) -> bool {
@@ -441,6 +445,7 @@ mod tests {
         assert_eq!(format_size(1503238553), "1.4 GiB");
         assert_eq!(format_size(734003200), "700.0 MiB");
         assert_eq!(format_size(1023), "1023 bytes");
+        assert_eq!(format_size(1), "1 byte");
         assert_eq!(format_size(1024), "1.0 KiB");
         assert_eq!(format_size(0), "0 bytes");
     }

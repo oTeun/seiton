@@ -228,7 +228,10 @@ impl AppState {
                         s.data_version += 1;
                     }
                     Ok(Err(e)) => s.flash(format!("Library scan failed: {e}"), true),
-                    Err(e) => s.flash(format!("Library scan failed: {e}"), true),
+                    Err(e) => {
+                        tracing::warn!(%e, "Library scan task failed");
+                        s.flash("Library scan failed", true);
+                    }
                 }
                 if std::mem::take(&mut s.library_rescan) {
                     let full = std::mem::take(&mut s.lib.full_pending);
@@ -336,16 +339,17 @@ impl AppState {
                     ipc_name: m.ipc_name.clone(),
                     extra_args: m.extra_args.clone(),
                 };
+                let title = self.display_title(id);
                 match seiton_player::launch::play(&cfg, path, start) {
                     Ok(()) => match start {
                         Some(at) => self.flash(
                             format!(
-                                "Resuming episode {n} at {}",
+                                "Resuming {title} \u{b7} Ep {n} at {}",
                                 seiton_player::resume::clock(at)
                             ),
                             false,
                         ),
-                        None => self.flash(format!("Playing episode {n}"), false),
+                        None => self.flash(format!("Playing {title} \u{b7} Ep {n}"), false),
                     },
                     Err(e) => self.flash(format!("Could not start mpv: {e}"), true),
                 }
@@ -397,11 +401,7 @@ impl AppState {
             })
             .collect();
         match pick::random_anime(&candidates, &mut Rng::from_time()) {
-            Some(id) => {
-                let title = self.row(id).map(|r| r.title.clone()).unwrap_or_default();
-                self.play_next(id, cx);
-                self.flash(format!("Playing {title}"), false);
-            }
+            Some(id) => self.play_next(id, cx),
             None => self.flash(
                 "No anime on your list has its next episode available.",
                 false,

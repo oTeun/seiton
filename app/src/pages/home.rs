@@ -32,7 +32,7 @@ use super::anime_item::{Collections, ItemHost, ItemScope};
 use super::cards::{CardHost as _, CardSpec, Foot};
 use super::section_title;
 use super::up_next::{Watch, section_head, text_link, watch_rows};
-use crate::nav::Page;
+use crate::nav::{ListTab, Page};
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
 use seiton_ui::anime::{RowSlots, anime_row};
@@ -401,7 +401,8 @@ impl HomePage {
             // A zero week says nothing; leave it out.
             match watched_week {
                 0 => format!("{watching_count} watching"),
-                n => format!("{watching_count} watching · {n} episode updates in the last 7 days"),
+                1 => format!("{watching_count} watching · 1 episode this week"),
+                n => format!("{watching_count} watching · {n} episodes this week"),
             },
             has_account.then_some(queued),
         );
@@ -424,11 +425,10 @@ impl HomePage {
             body = body.child(self.line_section(theme, "Airing soon", link, &airing, cx));
         }
         if !started.is_empty() {
-            let link = text_link(theme, "home-watching", "Watching list".to_string()).on_click(
+            let link = text_link(theme, "home-all-anime", "All anime".to_string()).on_click(
                 cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |s, cx| {
-                        s.navigate(Page::AnimeList(ListGroup::Watching.into()), cx)
-                    });
+                    this.state
+                        .update(cx, |s, cx| s.navigate(Page::AnimeList(ListTab::All), cx));
                 }),
             );
             body = body.child(self.line_section(theme, "Recently started", link, &started, cx));
@@ -518,11 +518,13 @@ impl HomePage {
                         .child("Playing now in mpv"),
                 )
                 .child(format!("Episode {}", w.next))
-        } else {
+        } else if w.progress > 0 && last_watched > 0 {
             eyebrow.child(format!(
                 "Up next · Last watched {}",
                 format_relative_time(last_watched, now, "a while ago")
             ))
+        } else {
+            eyebrow.child("Up next")
         };
 
         let progress = div()
@@ -697,14 +699,6 @@ impl HomePage {
             "Continue watching",
             link,
         ));
-        if watching.is_empty() {
-            return section.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .child("Nothing in Watching. Start something from Planning or Search."),
-            );
-        }
         let entrance = self.first_load();
         let cards: Vec<AnyElement> = watching
             .iter()

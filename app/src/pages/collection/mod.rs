@@ -497,12 +497,14 @@ pub(crate) fn column_layout(state: &AppState, c: Collection) -> Vec<ColumnLayout
 
 /// "TV · 84%" under a card's title.
 fn caption(c: Collection, anime: &Anime, row: Option<&Row>, state: &AppState, now: i64) -> String {
-    let format = format_name(anime.format).to_string();
+    let format = anime
+        .format
+        .map_or(String::new(), |f| format_name(Some(f)).to_string());
     let parts: Vec<String> = match c {
         Collection::List => {
             let score = match row {
-                Some(r) if r.entry.score > 0 => state.score_format().format_or(r.entry.score, "-"),
-                _ => seiton_core::score::format_average(anime.average_score, "-"),
+                Some(r) if r.entry.score > 0 => state.score_format().format_or(r.entry.score, ""),
+                _ => seiton_core::score::format_average(anime.average_score, ""),
             };
             vec![format, score]
         }
@@ -1137,11 +1139,21 @@ impl CollectionPage {
         }
         let page = self.state.read(cx).page();
         let title: SharedString = match page {
+            Page::AnimeList(ListTab::All) => "All anime".into(),
             Page::AnimeList(tab) => tab.name().into(),
             p => p.title().into(),
         };
         let (shown, _) = self.collection_counts(c);
-        let filters = self.collection_query(c, cx).filter_count();
+        let q = self.collection_query(c, cx);
+        let filters = if c == Collection::List {
+            q.removable(&caps(c))
+                .iter()
+                .filter(|(field, _)| *field != QueryField::OnDisk)
+                .count()
+        } else {
+            q.removable(&caps(c)).len()
+                + usize::from(caps(c).supports(QueryField::List) && q.list.is_some())
+        };
         let bar = SharedString::from(format!("view-{c:?}-compact"));
         let mut switch = segment_track(theme, bar.clone());
         for (ix, &mode) in modes(c).iter().enumerate() {
@@ -1188,11 +1200,16 @@ impl CollectionPage {
             )
             .when(filters > 0, |el| {
                 el.child(
-                    seiton_ui::button::btn_ghost(theme, format!("Filters ({filters})"))
+                    seiton_ui::button::btn_ghost(theme, format!("Filters {filters}"))
                         .id("compact-filters")
                         .py(px(layout::SPACE_2XS))
                         .tooltip(text_tooltip("Show the filters"))
-                        .on_click(cx.listener(move |this, _, _, cx| to_top(this, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if c == Collection::List {
+                                this.list_filters_open = true;
+                            }
+                            to_top(this, cx);
+                        })),
                 )
             })
             .child(div().flex_1())
@@ -1400,10 +1417,21 @@ impl CollectionPage {
     /// "No anime match": the filters a click drops, and the text (#111).
     fn no_match(&mut self, c: Collection, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let query = self.collection_query(c, cx);
-        let removable = query.removable(&caps(c));
+        let caps_c = caps(c);
+        let mut removable = query.removable(&caps_c);
+        if caps_c.supports(QueryField::List)
+            && let Some(scope) = query.list
+        {
+            let label = match scope {
+                ListScope::InList => "In list".to_string(),
+                ListScope::NotInList => "Not in list".to_string(),
+                ListScope::Status(g) => format!("My list: {}", g.name()),
+            };
+            removable.insert(0, (QueryField::List, label));
+        }
         let has_text = query.has_text();
-        let hint = if !removable.is_empty() {
-            "Remove a filter to widen the results."
+        let hint = if !removable.is_empty() || !has_text {
+            ""
         } else if c == Collection::List {
             "Press Enter to search AniList instead."
         } else {
@@ -1497,7 +1525,7 @@ impl CollectionPage {
             )
             .child(menu_button(
                 "batch-bar-status",
-                Some("Status"),
+                Some(if any_listed { "Status" } else { "Add to list" }),
                 Some(MenuSub::BatchStatus),
                 cx,
             ))

@@ -7,7 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use seiton_torrent::automatic::Verdict;
-use seiton_torrent::model::FilterTrace;
+use seiton_torrent::model::{FilterTrace, ItemState};
 use seiton_torrent::service::TransferAction;
 use seiton_ui::badge::{badge, badge_success};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
@@ -487,13 +487,13 @@ impl TorrentsPage {
                             .flex_row()
                             .gap(px(8.0))
                             .child(if t.matched {
-                                badge_success(&theme, "matched")
+                                badge_success(&theme, "Matched")
                             } else {
-                                badge(&theme, "no match")
+                                badge(&theme, "No match")
                             })
                             .child(SharedString::from(t.filter_name.clone()))
                             .child(div().flex_1())
-                            .child(caption(&theme, format!("{:?}", t.resulting_state))),
+                            .child(caption(&theme, item_state_label(t.resulting_state))),
                     )
                     .when(!t.note.is_empty(), |el| {
                         el.child(caption(&theme, t.note.clone()))
@@ -632,6 +632,16 @@ impl TorrentsPage {
             window.viewport_size(),
             div().child(card),
         ))
+    }
+}
+
+fn item_state_label(s: ItemState) -> &'static str {
+    match s {
+        ItemState::Blank => "",
+        ItemState::Selected => "Selected",
+        ItemState::DiscardedNormal => "Skipped",
+        ItemState::DiscardedInactive => "Skipped (dimmed)",
+        ItemState::DiscardedHidden => "Skipped (hidden)",
     }
 }
 

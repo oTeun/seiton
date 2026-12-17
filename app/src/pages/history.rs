@@ -59,10 +59,18 @@ pub fn describe_patch(p: &EntryPatch, fmt: ScoreFormat) -> String {
         parts.push(format!("Rewatched {r}x"));
     }
     if let Some(d) = p.started_at {
-        parts.push(format!("Started {}", d.display("cleared")));
+        parts.push(if d.is_empty() {
+            "Start date cleared".into()
+        } else {
+            format!("Started {}", d.display(""))
+        });
     }
     if let Some(d) = p.completed_at {
-        parts.push(format!("Completed {}", d.display("cleared")));
+        parts.push(if d.is_empty() {
+            "Completion date cleared".into()
+        } else {
+            format!("Completed {}", d.display(""))
+        });
     }
     if p.notes.is_some() {
         parts.push("Notes".into());
@@ -329,48 +337,57 @@ fn sync_state(theme: &Theme, s: &Snapshot) -> (Option<Icon>, Hsla, String, Strin
     let n = s.queue.len();
     let n_rejected = s.queue.iter().filter(|q| s.rejected(q)).count();
     let waiting = || format!("{} waiting to sync", plural(n, "change", "changes"));
-    if n == 0 {
+    if !s.signed_in && n == 0 {
+        (
+            Some(Icon::Offline),
+            theme.text_muted,
+            "Not logged in".into(),
+            "Log in to AniList to sync your list.".into(),
+        )
+    } else if n == 0 {
         (
             Some(Icon::Check),
             theme.success,
-            "Everything is on AniList".into(),
-            "Nothing is waiting to be sent.".into(),
+            "Synced with AniList".into(),
+            String::new(),
         )
     } else if s.busy() {
-        let left = s.pushing.unwrap_or(n).max(1);
         (
             None,
             theme.accent,
             format!("Sending {}…", plural(n, "change", "changes")),
-            format!("{left} left. Keep using Seiton; the rest follow automatically."),
+            String::new(),
         )
     } else if !s.online {
         (
             Some(Icon::Offline),
             theme.text_muted,
             waiting(),
-            "You're offline. They'll be sent when AniList is reachable again.".into(),
+            "Offline — syncs when reconnected.".into(),
         )
     } else if !s.signed_in {
         (
             Some(Icon::Cloud),
             theme.text_muted,
             waiting(),
-            "They're sent once you sign in to AniList.".into(),
+            "Log in to AniList to sync.".into(),
         )
     } else if n_rejected > 0 {
         (
             Some(Icon::Cloud),
             theme.text_muted,
             waiting(),
-            format!("AniList rejected {n_rejected} of them. The others are sent as usual."),
+            format!(
+                "{} rejected by AniList.",
+                plural(n_rejected, "change", "changes")
+            ),
         )
     } else {
         (
             Some(Icon::Cloud),
             theme.text_muted,
             waiting(),
-            "They're sent to AniList automatically.".into(),
+            "Syncs automatically.".into(),
         )
     }
 }
@@ -622,12 +639,14 @@ impl HistoryPage {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .child(subtitle),
-                    ),
+                    .when(!subtitle.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_muted)
+                                .child(subtitle),
+                        )
+                    }),
             )
             .child(self.queue_actions(theme, s, cx))
     }
@@ -640,17 +659,19 @@ impl HistoryPage {
             .flex_row()
             .items_center()
             .gap(px(4.0))
-            .child(
-                btn_ghost(theme, "Sync now")
-                    .text_color(theme.text)
-                    .when(busy, |el| el.opacity(0.45))
-                    .id("sync-now")
-                    .when(!busy, |el| {
-                        el.on_click(cx.listener(|this, _, _, cx| {
-                            this.state.read(cx).services.sync.synchronize();
-                        }))
-                    }),
-            )
+            .when(s.signed_in, |el| {
+                el.child(
+                    btn_ghost(theme, "Sync now")
+                        .text_color(theme.text)
+                        .when(busy, |el| el.opacity(0.45))
+                        .id("sync-now")
+                        .when(!busy, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.state.read(cx).services.sync.synchronize();
+                            }))
+                        }),
+                )
+            })
             .when(!s.queue.is_empty(), |el| {
                 el.child(self.more_menu(
                     theme,
@@ -1072,14 +1093,14 @@ impl HistoryPage {
                     .into_iter()
                     .map(|(period, rows)| period_group(theme, period, rows)),
             )
-            .when(total >= HISTORY_LIMIT, |el| {
+            .when(total > HISTORY_LIMIT, |el| {
                 el.child(
                     div()
                         .flex()
                         .justify_center()
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_faint)
-                        .child(format!("Showing the latest {HISTORY_LIMIT} changes.")),
+                        .child(format!("Showing latest {HISTORY_LIMIT} changes")),
                 )
             })
     }
@@ -1102,10 +1123,13 @@ impl Shell {
                 Ok(Some(n)) => {
                     s.queue_len = 0;
                     s.reload_list();
-                    s.flash(format!("{n} queued changes kept locally."), false);
+                    s.flash(
+                        format!("Kept {} locally", plural(n, "change", "changes")),
+                        false,
+                    );
                 }
                 Ok(None) => s.flash("Please wait until the current update is sent.", false),
-                Err(e) => s.flash(format!("Could not keep the queue: {e}"), true),
+                Err(e) => s.flash(format!("Could not keep changes locally: {e}"), true),
             }
             cx.notify();
         });

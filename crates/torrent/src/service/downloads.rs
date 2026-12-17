@@ -411,7 +411,7 @@ impl TorrentService {
                 }
                 Ok(JobStep::Done(
                     if magnet {
-                        "Found magnet link for the torrent file."
+                        "Opened magnet link."
                     } else {
                         "Successfully downloaded the torrent file."
                     }

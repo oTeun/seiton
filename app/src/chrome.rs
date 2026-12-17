@@ -63,7 +63,6 @@ impl Shell {
             .first()
             .map(|k| crate::keymap::display_parts(k))
             .unwrap_or_default();
-        let palette_open = self.palette_open();
         seiton_ui::focus::control(div(), theme)
             .id("titlebar-search")
             .occlude()
@@ -96,12 +95,6 @@ impl Shell {
                     .child("Search or jump"),
             )
             .child(seiton_ui::palette::key_combo(theme, &keys))
-            // No tooltip over the palette it opened.
-            .when(!palette_open, |el| {
-                el.tooltip(text_tooltip(
-                    "Anime, pages and commands; Enter searches AniList",
-                ))
-            })
             .on_click(cx.listener(|this, _, window, cx| {
                 if !this.palette_open() {
                     this.toggle_palette(window, cx);

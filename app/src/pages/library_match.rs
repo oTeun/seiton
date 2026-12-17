@@ -381,12 +381,17 @@ impl Shell {
             );
         }
         if m.shown.is_empty() && !m.loading {
+            let empty_text = if m.query.read(cx).value().trim().is_empty() {
+                "Type to search"
+            } else {
+                "No anime found"
+            };
             list = list.child(
                 div()
                     .p(px(layout::SPACE_SM))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child("No matches"),
+                    .child(empty_text),
             );
         }
         let can_match = chosen.is_some();

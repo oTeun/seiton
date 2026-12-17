@@ -99,16 +99,14 @@ pub fn client_offline(client: &str, jobs: usize) -> Notification {
     Notification {
         kind: NotificationKind::ClientOffline,
         title: if jobs == 1 {
-            format!("1 download is waiting for {client}")
+            format!("1 download waiting for {client}")
         } else {
-            format!("{jobs} downloads are waiting for {client}")
+            format!("{jobs} downloads waiting for {client}")
         },
         body: if client == "qBittorrent" {
-            "They go on by themselves when qBittorrent runs with its Web UI on (Tools > Options \
-             > Web UI)."
-                .into()
+            "Downloads resume automatically once qBittorrent is running with Web UI enabled.".into()
         } else {
-            format!("They go on by themselves when {client} runs.")
+            format!("Downloads resume automatically when {client} is running.")
         },
     }
 }
@@ -121,13 +119,13 @@ mod tests {
     fn waiting_for_the_client_says_how_many() {
         let one = client_offline("qBittorrent", 1);
         assert_eq!(one.kind, NotificationKind::ClientOffline);
-        assert_eq!(one.title, "1 download is waiting for qBittorrent");
+        assert_eq!(one.title, "1 download waiting for qBittorrent");
         assert!(one.body.contains("Web UI"));
         let three = client_offline("Transmission", 3);
-        assert_eq!(three.title, "3 downloads are waiting for Transmission");
+        assert_eq!(three.title, "3 downloads waiting for Transmission");
         assert_eq!(
             three.body,
-            "They go on by themselves when Transmission runs."
+            "Downloads resume automatically when Transmission is running."
         );
     }
 

@@ -299,6 +299,10 @@ Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` (
   builds without it use the implicit grant with the same client.
 - UI: Zeron theme tokens from `seiton_ui::theme`; text sizes via
   `.text_size(ui_size(layout::TEXT_*))`, never `px()` for text.
+- Keep UI render functions short: aim for at most about 100 lines (a soft limit, no lint checks
+  it). Past 150 lines, split the function into one helper per section (`fn drawer_header(theme,
+  d, cx)`), as in `app/src/pages/torrent_find.rs`. Long functions are hard to review, and every
+  change to them conflicts.
 - Budgets: cold start < 400 ms, < 120 MB RSS with 1000 entries, release exe < 30 MB
   (the release workflow fails above 30 MB). Last measured (2026-09, `seed --bulk 1000`):
   exe 16 MB; first frame 376-396 ms from `main` (~310 ms of it is gpui's D3D/DirectWrite

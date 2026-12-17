@@ -292,7 +292,7 @@ impl SettingsView {
         let input = match self.colors.hex.clone() {
             Some(input) => input,
             None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb"));
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
                 self.colors._hex_changes =
                     Some(
                         cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, _, cx| {
@@ -309,7 +309,7 @@ impl SettingsView {
             }
         };
         self.colors.open = Some(target);
-        let hex = format_hex(target.rgb(&self.state.read(cx).settings.appearance));
+        let hex = format_hex(target.rgb(&self.state.read(cx).settings.appearance)).to_uppercase();
         input.update(cx, |i, cx| i.set_value(hex, window, cx));
         self.select_open = None;
         cx.notify();
@@ -331,7 +331,9 @@ impl SettingsView {
         };
         let rgb = target.rgb(&self.state.read(cx).settings.appearance);
         if parse_hex(&input.read(cx).value()) != Some(rgb) {
-            input.update(cx, |i, cx| i.set_value(format_hex(rgb), window, cx));
+            input.update(cx, |i, cx| {
+                i.set_value(format_hex(rgb).to_uppercase(), window, cx)
+            });
         }
     }
 

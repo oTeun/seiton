@@ -26,6 +26,7 @@ type ReadText = Rc<dyn Fn(&App) -> Option<String>>;
 
 struct Bound {
     id: EntityId,
+    label: &'static str,
     text: ReadText,
     commit: Commit,
 }
@@ -43,11 +44,16 @@ pub struct FieldState {
     saved: HashMap<EntityId, String>,
 }
 
-fn register(cx: &mut App, id: EntityId, text: ReadText, commit: Commit) {
+fn register(cx: &mut App, id: EntityId, label: &'static str, text: ReadText, commit: Commit) {
     let fields = &mut cx.default_global::<BoundFields>().0;
     // Fields of a closed window are gone.
     fields.retain(|f| f.id != id);
-    fields.push(Bound { id, text, commit });
+    fields.push(Bound {
+        id,
+        label,
+        text,
+        commit,
+    });
 }
 
 /// Bind a text field to a setting: `parse` turns the text into a value or the message to
@@ -55,6 +61,7 @@ fn register(cx: &mut App, id: EntityId, text: ReadText, commit: Commit) {
 pub(crate) fn bind<T: 'static>(
     window: &mut Window,
     cx: &mut Context<SettingsView>,
+    label: &'static str,
     input: &Entity<InputState>,
     parse: fn(&str) -> Result<T, String>,
     apply: fn(&mut SettingsView, T, &mut Window, &mut Context<SettingsView>),
@@ -90,7 +97,7 @@ pub(crate) fn bind<T: 'static>(
             },
         )
     };
-    register(cx, id, text, commit.clone());
+    register(cx, id, label, text, commit.clone());
     cx.subscribe_in(
         input,
         window,
@@ -138,7 +145,7 @@ pub(crate) fn bind_text_area(
             },
         )
     };
-    register(cx, id, text, commit.clone());
+    register(cx, id, "External links", text, commit.clone());
     cx.subscribe_in(
         input,
         window,
@@ -155,19 +162,19 @@ impl SettingsView {
     /// Commit every changed field (switching the settings page, leaving Settings). A field
     /// that does not parse keeps its message; the first one is flashed.
     pub(crate) fn commit_settings_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let commits: Vec<Commit> = cx
+        let commits: Vec<(&'static str, Commit)> = cx
             .try_global::<BoundFields>()
-            .map(|g| g.0.iter().map(|f| f.commit.clone()).collect())
+            .map(|g| g.0.iter().map(|f| (f.label, f.commit.clone())).collect())
             .unwrap_or_default();
-        let mut first = None;
-        for commit in commits {
+        let mut first: Option<(&'static str, String)> = None;
+        for (label, commit) in commits {
             if let Err(e) = commit(self, window, cx) {
-                first.get_or_insert(e);
+                first.get_or_insert((label, e));
             }
         }
-        if let Some(e) = first {
+        if let Some((label, e)) = first {
             self.state.update(cx, |s, cx| {
-                s.flash(format!("A setting was not saved: {e}"), true);
+                s.flash(format!("{label} was not saved: {e}"), true);
                 cx.notify();
             });
         }
@@ -273,7 +280,7 @@ impl SettingsView {
             .gap(px(6.0))
             .child(self.field(theme, input, None))
             .child(
-                btn_ghost(theme, "Browse...")
+                btn_ghost(theme, "Browse\u{2026}")
                     .id(ElementId::from(SharedString::from(format!(
                         "browse-{}",
                         input.entity_id()
@@ -290,7 +297,14 @@ impl SettingsView {
             files: !folder,
             directories: folder,
             multiple: false,
-            prompt: Some(if folder { "Select Folder" } else { "Select" }.into()),
+            prompt: Some(
+                if folder {
+                    "Select folder"
+                } else {
+                    "Select file"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {

@@ -27,7 +27,7 @@ const ACTION_SLOT_W: f32 = 52.0;
 
 /// Keys that are not actions, so they cannot be changed (#14): label and key strings.
 const FIXED_KEYS: [(&str, &[&str]); 3] = [
-    ("Press the focused button or switch", &["enter", "space"]),
+    ("Activate focused control", &["enter", "space"]),
     ("Move between menu items", &["up", "down"]),
     ("First or last menu item", &["home", "end"]),
 ];
@@ -91,7 +91,7 @@ impl SettingsView {
                 let effective = km.effective();
                 if let Some(owner) = keymap::conflict_owner(&effective, &action, &keys) {
                     self.shortcuts.notice = Some(format!(
-                        "{} is already used by \"{}\". Press another combination or Esc.",
+                        "{} is already used by {}.",
                         keymap::display(&keys),
                         keymap::describe(owner).0
                     ));
@@ -283,14 +283,16 @@ impl SettingsView {
         }
         for (keys, owners) in conflicts {
             let names: Vec<String> = owners.iter().map(|o| keymap::describe(o).0).collect();
+            let joined = match names.as_slice() {
+                [] => String::new(),
+                [a] => a.clone(),
+                [a, b] => format!("{a} and {b}"),
+                [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+            };
             notices.push(notice_chip(
                 theme,
                 true,
-                format!(
-                    "{} is bound to {}.",
-                    keymap::display(&keys),
-                    names.join(" and ")
-                ),
+                format!("{} is used by {joined}.", keymap::display(&keys)),
             ));
         }
         // One section per action group, in keymap order.
@@ -318,7 +320,7 @@ impl SettingsView {
             let taken = std::mem::replace(last, Section::new(""));
             *last = taken.child(
                 card_actions().child(
-                    btn_ghost(theme, "Restore defaults")
+                    btn_ghost(theme, "Reset to defaults")
                         .id("sc-reset-all")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.shortcuts.stop();

@@ -239,22 +239,9 @@ impl SettingsView {
                 .gap(px(10.0))
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_BODY))
-                                .text_color(theme.text)
-                                .child(heading),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_faint)
-                                .child(names[active]),
-                        ),
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .text_color(theme.text)
+                        .child(heading),
                 )
                 .child(
                     div()

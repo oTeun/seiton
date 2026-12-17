@@ -9,7 +9,7 @@ use super::{GlowStyle, blob, smoothstep};
 type Rgb = [f32; 3];
 
 /// Named variations for [`super::GlowShape::Aurora`].
-pub const AURORA_VARIANTS: [&str; 5] = ["Silk", "Polar glass", "Afterglow", "Iris", "Noctilucent"];
+pub const AURORA_VARIANTS: [&str; 5] = ["Silk", "Polar glass", "Afterglow", "Iris", "Frost"];
 
 /// Precomputed sRGB pigment layers for one Aurora variation under a specific [`GlowStyle`].
 /// Computed once per texture so the per-pixel loop does no colour-space conversions.

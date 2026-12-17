@@ -85,7 +85,7 @@ impl SettingsView {
             .stacked(
                 theme,
                 "mpv executable",
-                "Leave empty to use mpv from PATH.",
+                "Leave empty to find mpv automatically.",
                 self.path_field(theme, &mpv_path, false, cx)
                     .into_any_element(),
             )
@@ -97,14 +97,14 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Resume episodes where I stopped",
-                "Seiton starts an unwatched episode where you left it. Off forgets every spot.",
+                "Resume playback",
+                "Turning off clears saved positions.",
                 resume,
             )
             .row(
                 theme,
-                "Detect mpv you start yourself",
-                "Adds the IPC server to mpv.conf so Seiton also sees mpv started outside Seiton.",
+                "Detect external mpv",
+                "Adds IPC config to mpv.conf so Seiton sees external mpv windows.",
                 btn_ghost(theme, "Add to mpv.conf")
                     .id("mpv-conf")
                     .on_click(cx.listener(|this, _, _, cx| this.add_to_mpv_conf(cx)))
@@ -113,14 +113,18 @@ impl SettingsView {
             .row(
                 theme,
                 "IPC name",
-                "Pipe (Windows) or socket name Seiton connects to.",
+                if cfg!(windows) {
+                    "Named pipe name."
+                } else {
+                    "Socket name."
+                },
                 self.field(theme, &mpv_ipc, Some(220.0)).into_any_element(),
             )
             .advanced()
             .row(
                 theme,
-                "Check for mpv every (seconds)",
-                "How often Seiton looks for a running mpv, 1-60.",
+                "mpv poll interval (seconds)",
+                "",
                 self.field(theme, &poll, Some(90.0)).into_any_element(),
             )
             .advanced()
@@ -148,14 +152,14 @@ impl SettingsView {
             .sub(
                 theme,
                 "Update after watching (percent)",
-                "Update the list once this much of the episode was watched.",
+                "",
                 self.field(theme, &percent, Some(90.0)).into_any_element(),
                 on,
             )
             .sub(
                 theme,
-                "Or after (seconds)",
-                "Optional countdown that also updates; empty is off, 0 updates at once.",
+                "Update after delay (seconds)",
+                "Empty to disable; 0 updates immediately.",
                 self.field(theme, &delay, Some(90.0)).into_any_element(),
                 on,
             )
@@ -174,7 +178,7 @@ impl SettingsView {
             )
             .sub(
                 theme,
-                "Pause the countdown while paused",
+                "Pause update timer while video is paused",
                 "",
                 self.setting_toggle(
                     theme,
@@ -188,7 +192,7 @@ impl SettingsView {
             .sub(
                 theme,
                 "Ask before updating",
-                "Show Update / Cancel instead of updating automatically.",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-confirm",
@@ -213,8 +217,8 @@ impl SettingsView {
             )
             .sub(
                 theme,
-                "Episode ahead of the next one",
-                "When the playing episode skips ahead of your progress.",
+                "When skipping ahead",
+                "When playing past your next unwatched episode.",
                 self.choice(
                     theme,
                     "rec-ahead",
@@ -243,7 +247,7 @@ impl SettingsView {
             .keywords("notification notify window")
             .row(
                 theme,
-                "Recognized episodes",
+                "Notify when recognized",
                 "",
                 self.setting_toggle(
                     theme,
@@ -256,14 +260,14 @@ impl SettingsView {
             .sub_stacked(
                 theme,
                 "Notification text",
-                "%title%, %episode%, %total%, %group%, %resolution% and %file% are replaced.",
+                "Variables: %title%, %episode%, %total%, %group%, %resolution%, %file%.",
                 self.field(theme, &format, None).into_any_element(),
                 s.recognition.notify_recognized,
             )
             .row(
                 theme,
-                "Unrecognized media",
-                "Show a notification when a playing file matches nothing on your list.",
+                "Notify when unrecognized",
+                "When a playing file doesn't match your list.",
                 self.setting_toggle(
                     theme,
                     "rec-notify-fail",
@@ -274,8 +278,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Show Seiton when recognized",
-                "Bring the window forward to the now-playing bar.",
+                "Focus Seiton when recognized",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-show-ok",
@@ -286,8 +290,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Show Seiton when not recognized",
-                "Bring the window forward to pick the right anime.",
+                "Focus Seiton when unrecognized",
+                "Lets you pick the right anime.",
                 self.setting_toggle(
                     theme,
                     "rec-show-fail",

@@ -162,8 +162,9 @@ impl SettingsView {
                 match result {
                     Ok(Ok(v)) => {
                         if let Err(e) = seiton_platform::secrets::save_token(&stored) {
-                            this.form.login_error =
-                                Some(format!("Logged in, but the token could not be stored: {e}"));
+                            this.form.login_error = Some(format!(
+                                "Logged in, but could not save your login to the keyring: {e}"
+                            ));
                         }
                         this.state.update(cx, |s, cx| {
                             s.viewer = Some(v.clone());
@@ -340,23 +341,18 @@ impl SettingsView {
             .when_some(error.or(expired_hint), |s, e| {
                 s.child(div().p(px(12.0)).child(notice_chip(theme, false, e)))
             })
-            .stacked(
-                theme,
-                "Access token",
-                "Alternative to the browser login: paste an AniList access token.",
-                token_field,
-            )
+            .stacked(theme, "Access token", "", token_field)
             .advanced()
             .stacked(
                 theme,
                 "Public list",
-                "Without logging in, read this user's public list (read-only).",
+                "View a user's list without logging in (read-only).",
                 self.field(theme, &username, None).into_any_element(),
             )
             .advanced()
             .fold(
                 other_open,
-                "Other ways to connect",
+                "Other login options",
                 Some("Access token, public list".to_string()),
                 other,
             );
@@ -438,21 +434,9 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w(px(160.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_TITLE + 1.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(v.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .child("Logged in with AniList"),
-                    ),
+                    .text_size(ui_size(layout::TEXT_TITLE + 1.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(v.name.clone()),
             )
             .child(
                 btn_ghost(theme, "Sync now")
@@ -490,22 +474,19 @@ impl SettingsView {
                     .child(if sum.expired {
                         "Log in to AniList again"
                     } else {
-                        "Connect AniList"
+                        "Log in to AniList"
                     }),
             )
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child(
-                        "Seiton works fully offline. Log in to keep your list in sync with \
-                         AniList.",
-                    ),
+                    .child("Works offline; log in to sync your list."),
             )
             .child(login_buttons)
     }
 
-    /// Log in with AniList (busy while the browser login runs) and Create an account.
+    /// Log in to AniList (busy while the browser login runs) and Create an account.
     fn login_buttons(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let busy = self.form.login_busy;
         div()
@@ -517,9 +498,9 @@ impl SettingsView {
                 btn_primary(
                     theme,
                     if busy {
-                        "Waiting for the browser..."
+                        "Waiting for browser\u{2026}"
                     } else {
-                        "Log in with AniList"
+                        "Log in"
                     },
                 )
                 .id("login")
@@ -542,10 +523,10 @@ impl SettingsView {
         settings: &seiton_store::Settings,
         cx: &mut Context<Self>,
     ) -> Section {
-        Section::new("Synchronization")
+        Section::new("Sync")
             .row(
                 theme,
-                "Synchronize automatically",
+                "Sync automatically",
                 "",
                 self.setting_toggle(
                     theme,
@@ -557,7 +538,7 @@ impl SettingsView {
             )
             .sub(
                 theme,
-                "Synchronize at startup",
+                "Sync at startup",
                 "",
                 self.setting_toggle(
                     theme,

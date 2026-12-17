@@ -8,8 +8,7 @@ pub(crate) fn number(text: &str, lo: u32, hi: u32) -> Result<u32, String> {
     let text = text.trim();
     match text.parse::<u32>() {
         Ok(v) if (lo..=hi).contains(&v) => Ok(v),
-        _ if text.is_empty() => Err(format!("Enter a number from {lo} to {hi}.")),
-        _ => Err(format!("Use a whole number from {lo} to {hi}.")),
+        _ => Err(format!("Enter a whole number from {lo} to {hi}.")),
     }
 }
 
@@ -56,7 +55,7 @@ pub(crate) fn http_url(text: &str) -> Result<String, String> {
         .or_else(|| text.strip_prefix("http://"))
         .ok_or("Enter an address starting with http:// or https://.")?;
     if rest.is_empty() || rest.starts_with('/') || text.chars().any(char::is_whitespace) {
-        return Err("Enter a complete address, like https://example.org/rss.".into());
+        return Err("Enter a valid URL (e.g. https://example.org/...).".into());
     }
     Ok(text.to_string())
 }
@@ -79,7 +78,7 @@ pub(crate) fn optional_file(text: &str) -> Result<String, String> {
     if text.is_empty() || Path::new(text).is_file() {
         Ok(text.to_string())
     } else {
-        Err("No file at this path.".into())
+        Err("File not found.".into())
     }
 }
 
@@ -89,7 +88,7 @@ pub(crate) fn optional_folder(text: &str) -> Result<String, String> {
     if text.is_empty() || Path::new(text).is_dir() {
         Ok(text.to_string())
     } else {
-        Err("No folder at this path.".into())
+        Err("Folder not found.".into())
     }
 }
 

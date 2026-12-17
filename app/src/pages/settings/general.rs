@@ -91,8 +91,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Check for updates",
-                "Look for a new Seiton release on GitHub at startup. Nothing is downloaded.",
+                "Check for updates at startup",
+                "Never downloads automatically.",
                 self.setting_toggle(
                     theme,
                     "check-updates",
@@ -106,7 +106,7 @@ impl SettingsView {
             .row(
                 theme,
                 "New episodes",
-                "Notify when an episode of an anime you are watching airs (from the cached schedule).",
+                "When an episode you're watching airs.",
                 self.setting_toggle(
                     theme,
                     "notify-airing",
@@ -117,8 +117,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Failed updates",
-                "Notify when AniList rejects a change; click the notification to retry.",
+                "Failed syncs",
+                "When AniList rejects a change. Click to retry.",
                 self.setting_toggle(
                     theme,
                     "notify-failed",
@@ -130,8 +130,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Torrents",
-                "Notify about new torrents, automatic downloads, download errors and an \
-                 unreachable torrent client.",
+                "New releases, automatic downloads, and client errors.",
                 self.setting_toggle(
                     theme,
                     "notify-torrents",
@@ -144,7 +143,7 @@ impl SettingsView {
         let content = Section::new("Content").row(
             theme,
             "Show adult content",
-            "Include adult (18+) anime in search, seasons and the airing schedule.",
+            "Include 18+ anime in search, seasons, and schedule.",
             self.setting_toggle(
                 theme,
                 "show-adult",

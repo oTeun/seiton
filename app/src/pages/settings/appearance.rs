@@ -375,14 +375,14 @@ impl SettingsView {
             cx,
         );
         let os_motion = if crate::appearance::system_reduces_motion(cx) {
-            "Windows animations are off, so System reduces motion."
+            "Reduced by your OS setting."
         } else {
-            "System follows Windows' animation effects setting."
+            ""
         };
         let background = self.colour_control(theme, PickTarget::Background, cx);
         let accent = self.colour_control(theme, PickTarget::Accent, cx);
         let font = self.font_picker(theme, &a.font_family, cx);
-        let colours = Section::new("Colours")
+        let colours = Section::new("Colors")
             .keywords(
                 "theme dark light mode tint background colour color picker custom saturation \
                  vivid grey hue brightness hex surface frosted opaque midnight graphite crimson forest ember paper sky rose",
@@ -394,8 +394,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Background",
-                "Any colour. A dark one makes a dark theme, a light one a light theme; text \
-                 and panels follow it.",
+                "Light or dark theme adapts automatically.",
                 background,
             )
             .row(theme, "Accent", "", accent)
@@ -403,7 +402,7 @@ impl SettingsView {
         let mut backdrop_section = Section::new("Backdrop")
             .keywords(
                 "glow light leak aurora lamp dot grid stars silk polar glass afterglow \
-                 iris noctilucent density width fold depth backdrop background style variant strength",
+                 iris frost noctilucent density width fold depth backdrop background style variant strength",
             )
             .row_el(
                 "Backdrop none light leak aurora lamp dot grid stars",
@@ -411,7 +410,7 @@ impl SettingsView {
             );
         if let Some(variant_row) = self.backdrop_variant_row(theme, &a, cx) {
             backdrop_section = backdrop_section.row_el(
-                "Style variation silk polar glass afterglow iris noctilucent",
+                "Style variation silk polar glass afterglow iris frost",
                 variant_row,
             );
         }
@@ -422,31 +421,23 @@ impl SettingsView {
                 self.backdrop_tuning_row(theme, &a, strength, cx),
             );
         }
-        let text = Section::new("Text").keywords("font size").row(
-            theme,
-            "Font",
-            "Geist and Libron ship with Seiton; System UI uses the Windows font.",
-            font,
-        );
+        let text = Section::new("Text")
+            .keywords("font size")
+            .row(theme, "Font", "", font);
         let text = text.row(theme, "UI size", "", size);
         let motion = Section::new("Motion")
             .keywords("animation")
             .row(theme, "Reduce motion", os_motion, motion)
-            .row(theme, "Pause animations in the background", "", pause);
+            .row(theme, "Pause animations when unfocused", "", pause);
         // #145, #147
         let episodes = Section::new("Episodes")
             .keywords("stills pictures images thumbnails spoilers blur mpv")
-            .row(
-                theme,
-                "Episode stills",
-                "Pictures on the episode cards, from AniZip. Each is downloaded once.",
-                stills,
-            )
+            .row(theme, "Episode stills", "", stills)
             .row(theme, "Blur until watched", "", blur)
             .row(
                 theme,
-                "Make thumbnails from my files with mpv",
-                "For episodes without a still. mpv saves one frame per file; needs mpv.",
+                "Generate local thumbnails",
+                "Fallback for episodes without stills; requires mpv.",
                 thumbs,
             );
         vec![colours, backdrop_section, text, motion, episodes]

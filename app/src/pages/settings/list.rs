@@ -20,8 +20,8 @@ impl SettingsView {
             .keywords("highlight progress")
             .row(
                 theme,
-                "Highlight available episodes",
-                "Rows whose next episode is in the library are highlighted.",
+                "Highlight when next episode is in library",
+                "",
                 self.lib_toggle(
                     theme,
                     "lib-highlight",
@@ -32,7 +32,7 @@ impl SettingsView {
             )
             .sub(
                 theme,
-                "List them first",
+                "Show available first",
                 "",
                 self.lib_toggle(
                     theme,
@@ -45,8 +45,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Show episodes in the library",
-                "Progress bars mark the episodes you have.",
+                "Mark library episodes on progress bar",
+                "",
                 self.lib_toggle(
                     theme,
                     "lib-progress-avail",
@@ -57,8 +57,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Show aired episodes",
-                "Progress bars show how far a current anime has aired.",
+                "Mark aired episodes on progress bar",
+                "",
                 self.lib_toggle(
                     theme,
                     "lib-progress-aired",
@@ -85,21 +85,18 @@ impl SettingsView {
                 "External links Name|URL",
                 card_hint(
                     theme,
-                    "One link per line as Name|URL; a line with only - adds a separator. \
-                     The links appear in the list's More menu and the anime menu.",
+                    "One per line: Name|URL (or - for a separator). Shown in list and anime menus.",
                 ),
             )
             .child(editor)
             .child(
-                card_actions().child(
-                    btn_ghost(theme, "Reset to defaults")
-                        .id("links-reset")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let text = seiton_core::links::DEFAULT_EXTERNAL_LINKS;
-                            this.sync_links(text, window, cx);
-                            this.update_settings(cx, |s| s.list.external_links = text.into());
-                        })),
-                ),
+                card_actions().child(btn_ghost(theme, "Reset links").id("links-reset").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        let text = seiton_core::links::DEFAULT_EXTERNAL_LINKS;
+                        this.sync_links(text, window, cx);
+                        this.update_settings(cx, |s| s.list.external_links = text.into());
+                    }),
+                )),
             );
 
         vec![display, links]

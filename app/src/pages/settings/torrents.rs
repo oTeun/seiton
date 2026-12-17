@@ -10,10 +10,10 @@ use gpui::{
     px,
 };
 use gpui_base::input::{InputEvent, InputState};
+use seiton_core::stats::format_bytes;
 use seiton_torrent::TorrentSettings;
 use seiton_torrent::model::FeedSource;
 use seiton_torrent::settings::{ClientKind, ExternalMode, QueueStart, SortBy, SortOrder};
-use seiton_torrent::util::format_size;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, ink, layout};
@@ -80,34 +80,35 @@ fn masked(
 }
 
 impl TorSettingsForm {
+    pub fn clear_transient(&mut self) {
+        self.message = None;
+        self.open = None;
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let f = Self {
             interval: text_field(window, cx, "60"),
             custom_name: text_field(window, cx, "Name"),
-            custom_url: text_field(
-                window,
-                cx,
-                "https://example.org/rss (use %title% for search)",
-            ),
-            search_override: text_field(window, cx, "Custom search URL with %title%"),
+            custom_url: text_field(window, cx, "https://example.org/rss"),
+            search_override: text_field(window, cx, "https://example.org/?q=%title%"),
             fallback_folder: text_field(window, cx, "Optional"),
-            app_path: text_field(window, cx, "Path to the torrent application"),
-            app_args: text_field(window, cx, "Extra arguments"),
+            app_path: text_field(window, cx, "Path to executable"),
+            app_args: text_field(window, cx, ""),
             archive_limit: text_field(window, cx, "1000"),
-            torrent_dir: text_field(window, cx, "Default: the data folder"),
+            torrent_dir: text_field(window, cx, ""),
             subfolder_template: text_field(window, cx, "%romaji%"),
             qbt_host: text_field(window, cx, "127.0.0.1"),
             qbt_port: text_field(window, cx, "8080"),
             qbt_user: text_field(window, cx, "Username"),
-            qbt_pass: masked(window, cx, "Password (stored in the system keyring)"),
+            qbt_pass: masked(window, cx, "Password"),
             qbt_category: text_field(window, cx, "Category"),
             qbt_tag_new: text_field(window, cx, "Add a tag"),
-            qbt_path: text_field(window, cx, "qbittorrent executable (optional)"),
+            qbt_path: text_field(window, cx, "Auto-detected"),
             tr_host: text_field(window, cx, "127.0.0.1"),
             tr_port: text_field(window, cx, "9091"),
             tr_user: text_field(window, cx, "Username"),
-            tr_pass: masked(window, cx, "Password (stored in the system keyring)"),
-            tr_path: text_field(window, cx, "transmission executable (optional)"),
+            tr_pass: masked(window, cx, "Password"),
+            tr_path: text_field(window, cx, "Auto-detected"),
             feed_test: None,
             qbt_test: None,
             tr_test: None,
@@ -126,6 +127,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Check interval",
             &self.interval,
             |t: &str| validate::number(t, 10, 3600),
             |this, v, _, cx| this.tor_set(cx, |s| s.discovery.check_interval_min = v),
@@ -133,6 +135,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Custom search URL",
             &self.search_override,
             validate::search_url,
             |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_url_override = v),
@@ -140,6 +143,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Fallback download folder",
             &self.fallback_folder,
             validate::optional_folder,
             |this, v, _, cx| this.tor_set(cx, |s| s.download.fallback_folder = v),
@@ -147,6 +151,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Application path",
             &self.app_path,
             validate::optional_file,
             |this, v, _, cx| this.tor_set(cx, |s| s.download.external.path = v),
@@ -154,6 +159,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Extra arguments",
             &self.app_args,
             validate::trimmed,
             |this, v, _, cx| this.tor_set(cx, |s| s.download.external.extra_args = v),
@@ -161,6 +167,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "History limit",
             &self.archive_limit,
             |t: &str| validate::number(t, 0, 1_000_000),
             |this, v, _, cx| this.tor_set(cx, |s| s.filter.archive_limit = v),
@@ -168,6 +175,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            ".torrent files folder",
             &self.torrent_dir,
             validate::optional_folder,
             |this, v, _, cx| this.tor_set(cx, |s| s.download.torrent_file_dir = v),
@@ -175,6 +183,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Subfolder template",
             &self.subfolder_template,
             validate::trimmed,
             |this, v, _, cx| {
@@ -186,6 +195,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "qBittorrent host",
             &self.qbt_host,
             validate::host,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.host = v),
@@ -193,6 +203,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "qBittorrent port",
             &self.qbt_port,
             validate::port,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.port = v),
@@ -200,6 +211,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "qBittorrent username",
             &self.qbt_user,
             validate::trimmed,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.username = v),
@@ -207,6 +219,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "qBittorrent category",
             &self.qbt_category,
             validate::trimmed,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.category = v),
@@ -224,6 +237,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "qBittorrent executable",
             &self.qbt_path,
             validate::optional_file,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.path = v),
@@ -231,6 +245,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "qBittorrent password",
             &self.qbt_pass,
             validate::raw,
             |this, v, window, cx| this.store_client_password(QBT_SECRET, v, window, cx),
@@ -238,6 +253,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Transmission host",
             &self.tr_host,
             validate::host,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.transmission.host = v),
@@ -245,6 +261,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Transmission port",
             &self.tr_port,
             validate::port,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.transmission.port = v),
@@ -252,6 +269,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Transmission username",
             &self.tr_user,
             validate::trimmed,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.transmission.username = v),
@@ -259,6 +277,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Transmission executable",
             &self.tr_path,
             validate::optional_file,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.transmission.path = v),
@@ -266,6 +285,7 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
+            "Transmission password",
             &self.tr_pass,
             validate::raw,
             |this, v, window, cx| this.store_client_password(TRANSMISSION_SECRET, v, window, cx),
@@ -429,8 +449,8 @@ impl SettingsView {
             return;
         }
         let msg = match seiton_platform::secrets::save_secret(account, &password) {
-            Ok(()) => "Password stored in the system keyring.".to_string(),
-            Err(e) => format!("Could not store the password in the keyring: {e}"),
+            Ok(()) => "Password saved".to_string(),
+            Err(e) => format!("Could not save password: {e}"),
         };
         self.state
             .read(cx)
@@ -505,7 +525,7 @@ impl SettingsView {
         if url.is_empty() {
             return;
         }
-        self.tor.feed_test = Some("Testing...".into());
+        self.tor.feed_test = Some("Testing\u{2026}".into());
         let task = gpui_tokio::Tokio::spawn(cx, async move { svc.test_feed(&url).await });
         cx.spawn(async move |this, cx| {
             let r = task.await;
@@ -553,7 +573,7 @@ impl SettingsView {
             ClientKind::QBittorrent => this.tor.qbt_test = v,
             _ => this.tor.tr_test = v,
         };
-        slot(self, Some("Testing...".into()));
+        slot(self, Some("Testing\u{2026}".into()));
         let probe = svc.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move { svc.test_client(kind).await });
         cx.spawn(async move |this, cx| {
@@ -603,41 +623,45 @@ impl SettingsView {
                 }))
                 .into_any_element()
         };
+        let items_label = |n: usize| {
+            let word = if n == 1 { "item" } else { "items" };
+            format!("{n} {word}")
+        };
         Section::new("Torrent caches")
             .keywords("clear")
             .row(
                 theme,
-                "Torrent files",
+                ".torrent files",
                 &format!(
-                    "{} item(s), {}",
-                    stats.torrent_files.0,
-                    format_size(stats.torrent_files.1)
+                    "{} \u{b7} {}",
+                    items_label(stats.torrent_files.0),
+                    format_bytes(stats.torrent_files.1)
                 ),
                 clear("st-clear-files", 0, cx),
             )
             .row(
                 theme,
-                "Torrent history",
-                &format!("{} item(s)", stats.history),
+                "History",
+                &items_label(stats.history),
                 clear("st-clear-history", 1, cx),
             )
             .row(
                 theme,
-                "Torrent feed cache",
+                "Feed",
                 &format!(
-                    "{} item(s), {}. Offline, this is the only copy of the feed.",
-                    stats.feed_cache.0,
-                    format_size(stats.feed_cache.1)
+                    "{} \u{b7} {} \u{b7} Used while offline.",
+                    items_label(stats.feed_cache.0),
+                    format_bytes(stats.feed_cache.1)
                 ),
                 clear("st-clear-feeds", 2, cx),
             )
             .row(
                 theme,
-                "Torrent search cache",
+                "Search",
                 &format!(
-                    "{} item(s), {}",
-                    stats.search_cache.0,
-                    format_size(stats.search_cache.1)
+                    "{} \u{b7} {}",
+                    items_label(stats.search_cache.0),
+                    format_bytes(stats.search_cache.1)
                 ),
                 clear("st-clear-search", 3, cx),
             )
@@ -693,10 +717,10 @@ impl SettingsView {
         let mut section = Section::new("What gets downloaded")
             .keywords("filters select prefer rank skip discard folder client where")
             .description(if s.filter.enabled {
-                "A torrent downloads when a Select filter matches and no Skip filter does; Prefer and \
-                 Rank pick the best release of an episode."
+                "Downloads when a Select filter matches and no Skip filter does; Prefer and \
+                 Rank pick the best release."
             } else {
-                "Torrent filters are turned off, so nothing is selected or downloaded."
+                "Filters are off, so nothing is selected or downloaded."
             });
         for action in [
             FilterAction::Select,
@@ -713,7 +737,10 @@ impl SettingsView {
                 div()
                     .px(px(layout::SPACE_LG))
                     .py(px(layout::SPACE_SM))
-                    .child(caption(theme, "No filters are on, so nothing is selected.")),
+                    .child(caption(
+                        theme,
+                        "No filters are enabled, so nothing is selected.",
+                    )),
             );
         }
         let client = s.download.client;
@@ -721,9 +748,9 @@ impl SettingsView {
         // Mirrors seiton_torrent::download::download_path.
         let folder = match (s.download.use_anime_folder, custom, has_library) {
             (false, _, _) => "the client's default folder",
-            (true, true, _) => "the anime's folder, else your download folder",
-            (true, false, true) => "the anime's folder, else a new folder in your library",
-            (true, false, false) => "the anime's folder, else the client's default folder",
+            (true, true, _) => "the anime's folder, or your download folder",
+            (true, false, true) => "the anime's folder, or a new folder in your library",
+            (true, false, false) => "the anime's folder, or the client's default folder",
         };
         let tab_button = |label: &'static str, id: &'static str, tab: TorrentTab| {
             btn_ghost(theme, label)
@@ -731,7 +758,7 @@ impl SettingsView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.commit_settings_fields(window, cx);
                     this.form.torrent_tab = tab;
-                    this.tor.open = None;
+                    this.tor.clear_transient();
                     cx.notify();
                 }))
                 .into_any_element()
@@ -739,8 +766,8 @@ impl SettingsView {
         section
             .row(
                 theme,
-                "Change what gets downloaded",
-                "Turn filters on or off, reorder them, or add one.",
+                "Filters",
+                "",
                 tab_button("Edit filters", "st-auto-edit-filters", TorrentTab::Filters),
             )
             .row(
@@ -751,7 +778,6 @@ impl SettingsView {
             )
     }
 
-    /// The sections of every tab, each with its tab.
     /// Settings > Torrents, each section with its tab.
     pub(super) fn settings_torrents(
         &mut self,
@@ -767,7 +793,7 @@ impl SettingsView {
         let wanted = self.what_gets_downloaded(theme, &s, cx);
         let discovery = self.tor_feeds_section(theme, &s, &sources, message.clone(), cx);
         let downloads = self.tor_downloads_section(theme, &s, message.clone(), cx);
-        let clients = self.tor_clients_section(theme, &s, message, cx);
+        let clients = self.tor_clients_sections(theme, &s, message, cx);
         let filters = Section::new("Filters")
             .keywords("filter prefer discard")
             .bare()
@@ -775,14 +801,15 @@ impl SettingsView {
                 self.torrents
                     .update(cx, |t, cx| t.torrent_filters_section(theme, cx)),
             );
-        vec![
+        let mut out = vec![
             (TorrentTab::Automatic, automatic),
             (TorrentTab::Automatic, wanted),
             (TorrentTab::Discovery, discovery),
             (TorrentTab::Downloads, downloads),
-            (TorrentTab::Clients, clients),
-            (TorrentTab::Filters, filters),
-        ]
+        ];
+        out.extend(clients.into_iter().map(|s| (TorrentTab::Clients, s)));
+        out.push((TorrentTab::Filters, filters));
+        out
     }
 
     /// Automatic downloads (8.11, #165): the switch, waiting for a better release, group
@@ -828,8 +855,8 @@ impl SettingsView {
             .row(
                 theme,
                 "Download new episodes automatically",
-                "Download what your filters select as soon as a check finds it. Off: it is only \
-                 checked in the feed, for you to download.",
+                "Download releases matched by your filters automatically; when off, only select \
+                 them in the feed.",
                 self.tor_toggle(
                     theme,
                     "st-automatic",
@@ -841,16 +868,15 @@ impl SettingsView {
             .sub(
                 theme,
                 "Wait for a better release",
-                "Wait this long after an episode's first release, then download the best one \
-                 your filters prefer.",
+                "Wait after an episode's first release, then download the best match.",
                 wait,
                 on,
             )
             .sub(
                 theme,
                 "Also search for groups your filters name",
-                "For example \u{201c}SubsPlease 1080p\u{201d}, so releases that already left the \
-                 newest page are found.",
+                "Example: \"SubsPlease 1080p\" \u{2014} catches releases that fell off the main \
+                 feed.",
                 self.tor_toggle(
                     theme,
                     "st-group-searches",
@@ -863,7 +889,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Check for new torrents in the background",
-                "Off: the feed is only checked when you press Check now.",
+                "",
                 self.tor_toggle(
                     theme,
                     "st-auto",
@@ -874,17 +900,16 @@ impl SettingsView {
             )
             .sub(
                 theme,
-                "Check every (minutes)",
-                "10 to 3600 minutes.",
+                "Check interval (minutes)",
+                "",
                 self.field(theme, &self.tor.interval, Some(100.0))
                     .into_any_element(),
                 s.discovery.auto_check,
             )
             .row(
                 theme,
-                "Notify me",
-                "When episodes download, or when new selected torrents are found while automatic \
-                 downloads are off. Also see General › Notifications › Torrents.",
+                "Download notifications",
+                "For downloads and new matches. Requires General \u{203a} Notifications \u{203a} Torrents.",
                 self.tor_toggle(
                     theme,
                     "st-auto-notify",
@@ -942,13 +967,12 @@ impl SettingsView {
             .when_some(message.clone(), |s, m| s.notice(caption(theme, m)))
             .notice(caption(
                 theme,
-                "Feeds are third-party sites. Seiton does not host, index or endorse them. You \
-                 are responsible for what you download and for following the law where you live.",
+                "Feeds are third-party sites not hosted or verified by Seiton.",
             ))
             .row(
                 theme,
-                "RSS feed for checking new releases",
-                "Nothing is contacted until you choose a feed. Test fetches it once.",
+                "New releases feed",
+                "Nothing is contacted until a feed is chosen.",
                 div()
                     .flex()
                     .flex_row()
@@ -967,16 +991,11 @@ impl SettingsView {
                     .py(px(6.0))
                     .child(caption(theme, t))
             }))
-            .row(
-                theme,
-                "RSS feed for searching releases for a title",
-                "Used by the search box on the Torrents page.",
-                search_sel,
-            )
+            .row(theme, "Search feed", "", search_sel)
             .row(
                 theme,
                 "Custom search URL",
-                "Overrides the search feed when set; %title% is replaced by the title.",
+                "Overrides the search feed. Use %title% for the query.",
                 self.field(theme, &self.tor.search_override, None)
                     .into_any_element(),
             );
@@ -1000,8 +1019,8 @@ impl SettingsView {
         }
         discovery = discovery.row(
             theme,
-            "Add a custom feed",
-            "Any RSS feed; a URL with %title% can also search.",
+            "Add custom feed",
+            "RSS URL; include %title% to enable search.",
             div()
                 .flex_1()
                 .max_w(px(560.0))
@@ -1052,8 +1071,8 @@ impl SettingsView {
             200.0,
             &s.download.sort_by,
             vec![
-                (SortBy::EpisodeNumber, "Sort by episode number".into()),
-                (SortBy::ReleaseDate, "Sort by release date".into()),
+                (SortBy::EpisodeNumber, "Episode number".into()),
+                (SortBy::ReleaseDate, "Release date".into()),
             ],
             |this, v, _, cx| this.tor_set(cx, |s| s.download.sort_by = v),
             cx,
@@ -1065,8 +1084,8 @@ impl SettingsView {
             180.0,
             &s.download.sort_order,
             vec![
-                (SortOrder::Ascending, "In ascending order".into()),
-                (SortOrder::Descending, "In descending order".into()),
+                (SortOrder::Ascending, "Ascending".into()),
+                (SortOrder::Descending, "Descending".into()),
             ],
             |this, v, _, cx| this.tor_set(cx, |s| s.download.sort_order = v),
             cx,
@@ -1080,7 +1099,7 @@ impl SettingsView {
             &s.download.queue_start,
             vec![
                 (QueueStart::Immediately, "Right away".into()),
-                (QueueStart::Manual, "When I press Start".into()),
+                (QueueStart::Manual, "Manually".into()),
             ],
             |this, v, _, cx| this.tor_set(cx, |s| s.download.queue_start = v),
             cx,
@@ -1089,8 +1108,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Start downloads",
-                "When I press Start: every new download, automatic ones too, waits on hold in \
-                 Torrents > Downloads.",
+                "Manual mode holds new downloads in Torrents \u{203a} Downloads.",
                 queue_start_sel,
             )
             .row(
@@ -1122,8 +1140,8 @@ impl SettingsView {
         section
             .row(
                 theme,
-                "Use anime folders as the download folder",
-                "Off: the client's default folder for every torrent.",
+                "Download to anime folder",
+                "When off, uses the client's default folder.",
                 self.tor_toggle(
                     theme,
                     "st-anime-folder",
@@ -1135,13 +1153,12 @@ impl SettingsView {
             .when(use_folder, |el| {
                 el.row(
                     theme,
-                    "Download folder",
+                    "Fallback download folder",
                     if has_library {
-                        "For anime without a folder. Empty: a new folder per anime in your \
-                         first library folder."
+                        "When an anime has no folder. Empty creates one in your first library \
+                         folder."
                     } else {
-                        "For anime without a folder. Empty: the client's default folder, \
-                         until you add a library folder."
+                        "When an anime has no folder. Empty uses the client's default folder."
                     },
                     self.path_field(theme, &folder_input, true, cx)
                         .into_any_element(),
@@ -1150,8 +1167,8 @@ impl SettingsView {
             .when(custom_folder, |el| {
                 el.row(
                     theme,
-                    "Create a subfolder using the anime title as its name",
-                    "Template below (default %romaji%).",
+                    "Create anime subfolder",
+                    "",
                     self.tor_toggle(
                         theme,
                         "st-subfolder",
@@ -1189,8 +1206,7 @@ impl SettingsView {
         let section = section.row(
             theme,
             "BitTorrent client",
-            "qBittorrent (recommended) and Transmission are reached over their web \
-             interfaces, so downloads start right away in the anime folder.",
+            "qBittorrent (recommended) and Transmission connect via web API.",
             client_sel,
         );
         if client == ClientKind::External {
@@ -1216,10 +1232,7 @@ impl SettingsView {
             260.0,
             &s.download.external.mode,
             vec![
-                (
-                    ExternalMode::Default,
-                    "Default application for .torrent files".into(),
-                ),
+                (ExternalMode::Default, "System default".into()),
                 (ExternalMode::Custom, "Custom application".into()),
             ],
             |this, v, _, cx| this.tor_set(cx, |s| s.download.external.mode = v),
@@ -1244,23 +1257,22 @@ impl SettingsView {
             .when(s.download.external.mode == ExternalMode::Custom, |el| {
                 el.row(
                     theme,
-                    "Custom application",
-                    "The executable that opens .torrent files.",
+                    "Application path",
+                    "",
                     self.path_field(theme, &app_input, false, cx)
                         .into_any_element(),
                 )
                 .row(
                     theme,
                     "Extra arguments",
-                    "Passed to the application before the torrent.",
+                    "Passed before the torrent path.",
                     self.field(theme, &app_args, None).into_any_element(),
                 )
             })
             .child(div().px(px(16.0)).py(px(6.0)).child(caption(
                 theme,
-                "Note: The download folder is only supported by aria2, Deluge \
-                 (deluge-console), PicoTorrent, qBittorrent, Transmission \
-                 (transmission-remote) and uTorrent.",
+                "Folder selection is supported by aria2, Deluge (deluge-console), PicoTorrent, \
+                 qBittorrent, Transmission (transmission-remote), and \u{b5}Torrent.",
             )))
     }
 
@@ -1272,11 +1284,12 @@ impl SettingsView {
         s: &TorrentSettings,
         cx: &mut Context<Self>,
     ) -> Section {
+        let (advanced_open, advanced) = self.fold_trigger("tor-dl-advanced", cx);
         section
             .row(
                 theme,
                 "Use magnet links if available",
-                "Advanced: prefer magnets over .torrent files.",
+                "",
                 self.tor_toggle(
                     theme,
                     "st-magnet",
@@ -1285,49 +1298,54 @@ impl SettingsView {
                     cx,
                 ),
             )
+            .advanced()
             .row(
                 theme,
-                "Download path for .torrent files",
-                "Advanced: empty keeps them in the data folder.",
+                ".torrent files folder",
+                "Leave empty to use the data folder.",
                 self.path_field(theme, &self.tor.torrent_dir, true, cx)
                     .into_any_element(),
             )
+            .advanced()
             .row(
                 theme,
-                "Subfolder name",
-                "Advanced: format string for the anime subfolder.",
+                "Subfolder template",
+                "Variables: %title%, %romaji%, %english%, %native%, %year%.",
                 self.field(theme, &self.tor.subfolder_template, None)
                     .into_any_element(),
             )
+            .advanced()
             .row(
                 theme,
-                "Archive limit",
-                "Advanced: how many handled torrents to remember (0 = this session only).",
+                "History limit",
+                "Maximum downloaded torrents to remember (0 = this session only).",
                 self.field(theme, &self.tor.archive_limit, Some(100.0))
                     .into_any_element(),
             )
+            .advanced()
+            .fold(advanced_open, "Advanced", None, advanced)
     }
 
-    /// Clients (11.4): starting the client, qBittorrent and Transmission.
-    fn tor_clients_section(
+    /// Clients (11.4): client startup, qBittorrent and Transmission.
+    fn tor_clients_sections(
         &mut self,
         theme: &Theme,
         s: &TorrentSettings,
         message: Option<String>,
         cx: &mut Context<Self>,
-    ) -> Section {
+    ) -> Vec<Section> {
         let client = s.download.client;
         let start_label = match client {
-            ClientKind::External => "Start the client when a download needs it".to_string(),
-            c => format!("Start {} when a download needs it", c.label()),
+            ClientKind::External => "Start client automatically".to_string(),
+            c => format!("Start {} automatically", c.label()),
         };
-        let clients = Section::new("Clients")
-            .keywords("qbittorrent transmission web ui rpc password start executable")
+        let startup = Section::new("Client")
+            .keywords("start launch executable")
             .when_some(message, |s, m| s.notice(caption(theme, m)))
             .row(
                 theme,
                 &start_label,
-                "Off: downloads wait until you start it, or press Start in Torrents > Downloads.",
+                "When off, downloads wait until the client is running.",
                 self.tor_toggle(
                     theme,
                     "st-start-client",
@@ -1336,26 +1354,27 @@ impl SettingsView {
                     cx,
                 ),
             );
-        let clients = self.qbt_login_rows(clients, theme, s, cx);
-        let clients = self.qbt_option_rows(clients, theme, s, cx);
-        self.transmission_rows(clients, theme, s, cx)
+        let qbt = self.qbt_section(theme, s, cx);
+        let tr = self.transmission_section(theme, s, cx);
+        vec![startup, qbt, tr]
     }
 
-    /// qBittorrent: address, login, category, tags and executable.
-    fn qbt_login_rows(
+    /// qBittorrent: address, login, category, tags, executable, options and test.
+    fn qbt_section(
         &mut self,
-        section: Section,
         theme: &Theme,
         s: &TorrentSettings,
         cx: &mut Context<Self>,
     ) -> Section {
         let f = self.tor.clone();
         let qbt = &s.clients.qbittorrent;
-        let qbt_exe_hint = exe_hint(&qbt.path, &f.qbt_found, "the Web UI");
-        section
+        let qbt_test = self.tor.qbt_test.clone();
+        let qbt_exe_hint = exe_hint(&qbt.path, &f.qbt_found, "Web UI");
+        Section::new("qBittorrent")
+            .keywords("qbittorrent web ui password executable category tags")
             .row(
                 theme,
-                "qBittorrent",
+                "Web UI address",
                 "Enable Web UI in qBittorrent's settings.",
                 div()
                     .flex_1()
@@ -1370,8 +1389,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "qBittorrent login",
-                "The password is kept in the system keyring.",
+                "Login",
+                "Stored in the system keyring.",
                 div()
                     .flex_1()
                     .max_w(px(560.0))
@@ -1381,43 +1400,34 @@ impl SettingsView {
                     .gap(px(6.0))
                     .child(self.field(theme, &f.qbt_user, None))
                     .child(self.field(theme, &f.qbt_pass, None))
-                    .child(btn_ghost(theme, "Clear").id("st-qbt-clear").on_click(
-                        cx.listener(|this, _, _, cx| this.clear_client_password(QBT_SECRET, cx)),
-                    ))
+                    .child(
+                        btn_ghost(theme, "Clear password")
+                            .id("st-qbt-clear")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_client_password(QBT_SECRET, cx)
+                            })),
+                    )
                     .into_any_element(),
             )
             .row(
                 theme,
-                "qBittorrent category",
+                "Category",
                 "Optional.",
                 self.field(theme, &f.qbt_category, None).into_any_element(),
             )
             .row(
                 theme,
-                "qBittorrent tags",
-                "Optional. Press Enter to add a tag.",
+                "Tags",
+                "Optional.",
                 self.qbt_tag_editor(theme, &qbt.tags, cx),
             )
             .row(
                 theme,
-                "qBittorrent executable",
+                "Executable",
                 &qbt_exe_hint,
                 self.path_field(theme, &f.qbt_path, false, cx)
                     .into_any_element(),
             )
-    }
-
-    /// qBittorrent: how torrents are added, and the connection test.
-    fn qbt_option_rows(
-        &mut self,
-        section: Section,
-        theme: &Theme,
-        s: &TorrentSettings,
-        cx: &mut Context<Self>,
-    ) -> Section {
-        let qbt_test = self.tor.qbt_test.clone();
-        let qbt = &s.clients.qbittorrent;
-        section
             .row(
                 theme,
                 "Add paused",
@@ -1432,7 +1442,7 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Automatic Torrent Management",
+                "Automatic torrent management",
                 "Let qBittorrent choose the save path by category.",
                 self.tor_toggle(
                     theme,
@@ -1457,9 +1467,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Test connection",
-                qbt_test
-                    .as_deref()
-                    .unwrap_or("Saves what you typed above, then connects."),
+                qbt_test.as_deref().unwrap_or(""),
                 btn_ghost(theme, "Test")
                     .id("st-qbt-test")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1469,10 +1477,9 @@ impl SettingsView {
             )
     }
 
-    /// Transmission: address, login, executable, HTTPS and the connection test.
-    fn transmission_rows(
+    /// Transmission: address, login, executable, HTTPS and test.
+    fn transmission_section(
         &mut self,
-        section: Section,
         theme: &Theme,
         s: &TorrentSettings,
         cx: &mut Context<Self>,
@@ -1481,10 +1488,11 @@ impl SettingsView {
         let f = self.tor.clone();
         let tr = &s.clients.transmission;
         let tr_exe_hint = exe_hint(&tr.path, &f.tr_found, "RPC");
-        section
+        Section::new("Transmission")
+            .keywords("transmission rpc password executable https")
             .row(
                 theme,
-                "Transmission",
+                "RPC address",
                 "",
                 div()
                     .flex_1()
@@ -1499,8 +1507,8 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Transmission login",
-                "The password is kept in the system keyring.",
+                "Login",
+                "Stored in the system keyring.",
                 div()
                     .flex_1()
                     .max_w(px(560.0))
@@ -1511,7 +1519,7 @@ impl SettingsView {
                     .child(self.field(theme, &f.tr_user, None))
                     .child(self.field(theme, &f.tr_pass, None))
                     .child(
-                        btn_ghost(theme, "Clear")
+                        btn_ghost(theme, "Clear password")
                             .id("st-tr-clear")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.clear_client_password(TRANSMISSION_SECRET, cx)
@@ -1521,7 +1529,7 @@ impl SettingsView {
             )
             .row(
                 theme,
-                "Transmission executable",
+                "Executable",
                 &tr_exe_hint,
                 self.path_field(theme, &f.tr_path, false, cx)
                     .into_any_element(),
@@ -1541,9 +1549,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Test connection",
-                tr_test
-                    .as_deref()
-                    .unwrap_or("Saves what you typed above, then connects."),
+                tr_test.as_deref().unwrap_or(""),
                 btn_ghost(theme, "Test")
                     .id("st-tr-test")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1558,11 +1564,11 @@ impl SettingsView {
 /// on this computer.
 fn exe_hint(typed: &str, found: &Option<String>, unreachable: &str) -> String {
     if !typed.trim().is_empty() {
-        return format!("Started when {unreachable} cannot be reached.");
+        return format!("Launched automatically if {unreachable} is unreachable.");
     }
     match found {
-        Some(p) => format!("Found: {p}. Type a path to use another one."),
-        None => "Not found on this computer. Choose it so Seiton can start it.".into(),
+        Some(p) => format!("Auto-detected: {p}"),
+        None => "Not found automatically. Choose an executable so Seiton can launch it.".into(),
     }
 }
 

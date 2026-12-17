@@ -62,6 +62,8 @@ pub struct Shell {
     pub(crate) schedule: Entity<crate::pages::schedule::SchedulePage>,
     /// The anime page, its own view (#301).
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
+    /// The Now Playing page, its own view (#299).
+    pub(crate) now_playing: Entity<crate::pages::now_playing::NowPlayingPage>,
     /// The Anime List, Search and Seasons pages, their own view (#302).
     pub(crate) collections: Entity<crate::pages::CollectionPage>,
     /// Home, its own view (#299).
@@ -239,6 +241,13 @@ impl Shell {
             this.on_anime_page_event(ev, window, cx)
         })
         .detach();
+        let now_playing = cx.new(|cx| {
+            crate::pages::now_playing::NowPlayingPage::new(state.clone(), scroll.clone(), cx)
+        });
+        cx.subscribe_in(&now_playing, window, |this, _, ev, window, cx| {
+            this.on_now_playing_event(ev, window, cx)
+        })
+        .detach();
         let collections = {
             let (state, search) = (state.clone(), search.clone());
             cx.new(|cx| crate::pages::CollectionPage::new(state, search, window, cx))
@@ -281,6 +290,7 @@ impl Shell {
             settings,
             schedule,
             anime,
+            now_playing,
             collections,
             home,
             sidebar_body: None,

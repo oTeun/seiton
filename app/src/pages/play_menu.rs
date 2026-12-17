@@ -1,15 +1,11 @@
-//! Now Playing helpers: the page's open sections and the candidate picker for unrecognized
-//! media (NP-12) with its confidence meter. The context menu's single Play entry is in
+//! The Now Playing candidate picker for unrecognized media (NP-12) with its confidence meter. The context menu's single Play entry is in
 //! `pages/mod.rs` (#303).
-
-use std::sync::Arc;
 
 use gpui::{
     Context, Div, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use seiton_core::AnimeId;
-use seiton_mapping::AnimeMapping;
 use seiton_matching::THRESHOLD_MATCH;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
@@ -17,16 +13,11 @@ use seiton_ui::typography::ui_size;
 
 use crate::shell::Shell;
 
-/// Open parts of the Now Playing page and its candidate picker.
+/// Open state of the Now Playing candidate picker.
 #[derive(Default)]
 pub struct PlayMenuState {
     /// NP-12: the now-playing candidate picker is open.
     pub candidates_open: bool,
-    /// Now Playing page: the Details section is expanded.
-    pub details_open: bool,
-    /// Now Playing page: AniZip episode titles of the anime playing (`None` while loading
-    /// or when there is no mapping).
-    pub mapping: Option<(AnimeId, Option<Arc<AnimeMapping>>)>,
 }
 
 /// How likely a candidate is, from its matcher score (#12). The matcher accepts a match at

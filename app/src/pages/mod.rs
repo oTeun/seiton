@@ -9,6 +9,7 @@ mod history;
 mod home;
 mod library;
 mod library_browser;
+mod library_match;
 mod list;
 mod list_actions;
 mod list_library;
@@ -371,6 +372,7 @@ impl Shell {
         // longer drawn instead of clearing the new page's search.
         self.collections.update(cx, |p, cx| p.page_changed(cx));
         self.pages.browser.menu = None;
+        self.pages.browser.matching = None;
         self.close_settings_overlays(cx);
         self.pages.list.batch = None;
         self.torrents.update(cx, |t, cx| {
@@ -571,6 +573,7 @@ impl Shell {
         let pages = &mut self.pages;
         self.collections.update(cx, |p, cx| p.close_on_escape(cx))
             || pages.browser.menu.take().is_some()
+            || pages.browser.matching.take().is_some()
             || self.close_settings_fonts(cx)
             || self.torrents.update(cx, |t, cx| t.close_on_escape(cx))
             || self
@@ -811,6 +814,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if let Some(el) = self.render_batch_dialog(window, cx) {
+            return Some(el);
+        }
+        if let Some(el) = self.render_match_dialog(window, cx) {
             return Some(el);
         }
         let (shown, moving) = self

@@ -813,8 +813,11 @@ mod tests {
     fn manual_match_survives_scans_until_unmatched() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
-        let frieren = root.join("Sousou no Frieren/[SubsPlease] Sousou no Frieren - 03.mkv");
-        let unknown = root.join("Other/Completely Unknown - 01.mkv");
+        // Joined per part: the store looks paths up as text, and the scan writes `\` on Windows.
+        let frieren = root
+            .join("Sousou no Frieren")
+            .join("[SubsPlease] Sousou no Frieren - 03.mkv");
+        let unknown = root.join("Other").join("Completely Unknown - 01.mkv");
         write(&frieren);
         write(&unknown);
         let media = |id: u32, romaji: &str, episodes: u32| MatchMedia {

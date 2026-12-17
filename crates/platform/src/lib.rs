@@ -2,7 +2,8 @@
 //!
 //! * [`secrets`]: the AniList token in the OS credential store (Windows Credential Manager,
 //!   macOS Keychain, Linux keyutils); never on disk in plain text.
-//! * [`tray`]: tray icon, menu and recognized badge (Windows/macOS; no-op on Linux for now).
+//! * [`tray`]: tray icon, menu and recognized badge (Windows/macOS via `tray-icon`, Linux via
+//!   StatusNotifierItem + DBusMenu over `zbus`).
 //! * [`instance`]: single instance via a named pipe / Unix socket.
 //! * [`shell`]: desktop notifications and "open folder".
 //! * [`autostart`]: start at login (Run key / XDG autostart / LaunchAgent).

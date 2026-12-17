@@ -5,13 +5,15 @@ mod anime_episodes;
 mod anime_item;
 mod cards;
 mod collection;
-mod history;
+pub(crate) mod history;
 mod home;
 mod library;
 mod library_browser;
+mod library_match;
 mod list;
 mod list_actions;
 mod list_library;
+mod menu_items;
 mod now_playing;
 mod play_menu;
 pub(crate) mod schedule;
@@ -19,7 +21,7 @@ mod search;
 mod seasons;
 mod selection;
 pub(crate) mod settings;
-mod statistics;
+pub(crate) mod statistics;
 mod torrent_find;
 mod torrent_prefs;
 pub(crate) mod torrents;
@@ -55,7 +57,6 @@ const REMOVE_TITLES_SHOWN: usize = 5;
 
 /// Per-page UI state that is not shared through `AppState`.
 pub struct PageState {
-    pub stats: statistics::StatsState,
     /// Context menu submenus, the batch dialog and the external links editor (MEDIA-05..07,
     /// SET-APP-06).
     pub list: list_actions::ListUi,
@@ -63,8 +64,6 @@ pub struct PageState {
     pub browser: library_browser::LibraryBrowser,
     /// Play submenu of the context menu and the now-playing candidate picker (LIBR-06, NP-12).
     pub play: play_menu::PlayMenuState,
-    /// HIST-02: history row whose inline "Remove?" confirmation is showing.
-    pub history_remove: Option<i64>,
     /// Selection, displayed order and keyboard focus of the Library (#104). The Anime List,
     /// Search and Seasons keep theirs in their own view, [`CollectionPage`] (#302).
     pub items: anime_item::Collections,
@@ -80,11 +79,9 @@ pub struct PageState {
 impl PageState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
-            stats: statistics::StatsState::default(),
             list: list_actions::ListUi::new(window, cx),
             browser: Default::default(),
             play: Default::default(),
-            history_remove: None,
             items: Default::default(),
             anime_loading: HashSet::new(),
             home_shelf: gpui::ScrollHandle::new(),
@@ -254,6 +251,25 @@ pub(crate) fn page_frame(
         .child(div().flex_1().min_h_0().child(body))
 }
 
+/// [`page_frame`] without a subtitle, its body in one scrolling column with the page gutter.
+pub(crate) fn scrolled_page(
+    theme: &Theme,
+    title: &'static str,
+    scroll: &gpui::ScrollHandle,
+    body: Div,
+) -> Div {
+    page_frame(
+        theme,
+        title,
+        "",
+        seiton_ui::scroll::scroll_column(
+            "page-scroll",
+            scroll,
+            div().px(px(layout::PAGE_GUTTER)).pb(px(24.0)).child(body),
+        ),
+    )
+}
+
 pub(crate) fn section_title(theme: &Theme, title: &str) -> Div {
     menu_heading(theme, title).px(px(0.0))
 }
@@ -265,7 +281,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = Theme::of(cx).clone();
         let page = self.state.read(cx).page();
         // The anime page is its own view (#301) with its own banner header, cached like
         // Torrents: hover and episode image loads redraw only the page.
@@ -316,17 +331,11 @@ impl Shell {
         if page == Page::Library {
             return self.library_page(window, cx);
         }
-        let (subtitle, body, scrolls): (SharedString, AnyElement, bool) = match page {
-            Page::Statistics => (
-                "".into(),
-                self.statistics_body(&theme, cx).into_any_element(),
-                true,
-            ),
-            Page::History => (
-                "".into(),
-                self.history_body(&theme, cx).into_any_element(),
-                true,
-            ),
+        // History and Statistics are their own views (#299), cached like Torrents.
+        let style = gpui::StyleRefinement::default().size_full();
+        match page {
+            Page::History => self.history.clone().cached(style).into_any_element(),
+            Page::Statistics => self.statistics.clone().cached(style).into_any_element(),
             Page::Home
             | Page::Torrents
             | Page::Anime(_)
@@ -339,23 +348,7 @@ impl Shell {
             | Page::AnimeList(_) => {
                 unreachable!("drawn above")
             }
-        };
-        let body = if scrolls {
-            seiton_ui::scroll::scroll_column(
-                "page-scroll",
-                &self.scroll,
-                div().px(px(layout::PAGE_GUTTER)).pb(px(24.0)).child(body),
-            )
-            .into_any_element()
-        } else {
-            div()
-                .size_full()
-                .px(px(layout::PAGE_GUTTER))
-                .pb(px(8.0))
-                .child(body)
-                .into_any_element()
-        };
-        page_frame(&theme, page.title(), subtitle, body).into_any_element()
+        }
     }
 
     /// Work to do when a page is shown (lazy loads, cache refreshes).
@@ -369,9 +362,11 @@ impl Shell {
         // longer drawn instead of clearing the new page's search.
         self.collections.update(cx, |p, cx| p.page_changed(cx));
         self.pages.browser.menu = None;
+        self.pages.browser.matching = None;
         self.close_settings_overlays(cx);
         self.schedule.update(cx, |p, cx| p.close_overlays(cx));
         self.pages.list.batch = None;
+        self.history.update(cx, |p, cx| p.close_select(cx));
         self.torrents.update(cx, |t, cx| {
             t.ui.close_overlays();
             cx.notify();
@@ -387,14 +382,17 @@ impl Shell {
                 .update(cx, |t, cx| t.release_feed_focus(window, cx));
         }
         // Episode stills and thumbnails not started yet are for a page no longer shown.
-        self.state.update(cx, |s, _| s.cancel_episode_images());
+        self.state.update(cx, |s, cx| {
+            s.cancel_episode_images();
+            s.recheck_shown_folders(cx);
+        });
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
             Page::Home => self.load_home(cx),
             Page::Schedule => self.schedule.update(cx, |p, cx| p.opened(cx)),
             Page::Seasons => self.load_season(false, cx),
-            Page::Statistics => self.load_stats(cx),
+            Page::Statistics => self.statistics.update(cx, |p, cx| p.measure(cx)),
             Page::History => {}
             Page::Search => self.search_page_opened(window, cx),
             Page::Library | Page::NowPlaying => {}
@@ -414,12 +412,8 @@ impl Shell {
     ) {
         let state = self.state.read(cx);
         let loading = &mut self.pages.anime_loading;
-        let missing: Vec<AnimeId> = ids
-            .into_iter()
-            .filter(|&id| {
-                state.row(id).is_none() && !state.off_list.contains_key(&id) && loading.insert(id)
-            })
-            .collect();
+        let mut missing = state.unknown_anime(ids);
+        missing.retain(|&id| loading.insert(id));
         if missing.is_empty() {
             return;
         }
@@ -446,6 +440,7 @@ impl Shell {
                     for a in found {
                         s.off_list.insert(a.id, Some(a));
                     }
+                    s.titles_version += 1;
                     cx.notify();
                 });
             });
@@ -487,7 +482,7 @@ impl Shell {
             }
             Page::Search => self.search_filters_changed(cx),
             Page::Seasons => self.load_season(true, cx),
-            Page::Statistics => self.load_stats(cx),
+            Page::Statistics => self.statistics.update(cx, |p, cx| p.measure(cx)),
             // NAV-07: F5 on the list and the library scans for episodes (LIBR-05).
             Page::AnimeList(_) | Page::Library => {
                 self.state.update(cx, |s, cx| s.scan_library(false, cx));
@@ -572,6 +567,7 @@ impl Shell {
         let pages = &mut self.pages;
         self.collections.update(cx, |p, cx| p.close_on_escape(cx))
             || pages.browser.menu.take().is_some()
+            || pages.browser.matching.take().is_some()
             || self.close_settings_fonts(cx)
             || self.torrents.update(cx, |t, cx| t.close_on_escape(cx))
             || self
@@ -613,12 +609,24 @@ impl Shell {
             return (!phase.is_closing()).then_some(el);
         }
         let theme = Theme::of(cx).clone();
-        let state = self.state.read(cx);
-        let row = state.row(menu.anime).cloned();
-        let anime = self.shell_anime(menu.anime, cx);
-        let in_list = row.is_some();
         let id = menu.anime;
+        let anime = self.shell_anime(id, cx);
+        let state = self.state.read(cx);
+        let row = state.row(id).cloned();
+        let in_list = row.is_some();
         let unrecognized = state.now.unrecognized.is_some();
+        let available = state.available_episodes(id);
+        // #303: only the items that apply in this state.
+        let shows = menu_items::AnimeMenuFacts {
+            in_list,
+            progress: row.as_ref().map_or(0, |r| r.entry.progress),
+            total: anime.as_ref().and_then(|a| a.total_episodes()),
+            status: anime.as_ref().and_then(|a| a.status),
+            available: &available,
+            has_folder: state.has_anime_folder(id),
+            on_anime_page: matches!(state.page(), Page::Anime(p) if p == id),
+        }
+        .items();
 
         let item = |key: &'static str, glyph: Option<Icon>, label: SharedString| {
             menu_row(&theme, false)
@@ -633,57 +641,50 @@ impl Shell {
                 .child(label)
         };
 
-        let mut card = popover_card(&theme)
-            .w(px(220.0))
-            .child(
+        // Primary (N7): open, play, mark the next episode. MEDIA-01 / LIBR-04.
+        let mut primary: Vec<AnyElement> = Vec::new();
+        if shows.details {
+            primary.push(
                 item("details", Some(Icon::Info), "Details".into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
-            )
-            // MEDIA-01: search AniList for the title; refetch the anime from AniList.
-            .child(
-                item("search", Some(Icon::Search), "Search".into()).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.menu = None;
-                        let title = this.state.read(cx).display_title(id);
-                        this.search_for(title, false, window, cx);
-                    },
-                )),
-            )
-            .child(
-                item("refresh", Some(Icon::Sync), "Refresh".into()).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.menu = None;
-                        this.refresh_anime(id, cx);
-                        cx.notify();
-                    },
-                )),
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
+                    .into_any_element(),
             );
-        // Primary (N7): open, play, mark the next episode.
-        if in_list {
-            // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).
-            card = self.play_menu_items(&theme, card, id, cx);
-            card = card
-                .child(
-                    item("inc", Some(Icon::Plus), "Watched next episode".into()).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.state.update(cx, |s, cx| s.increment(id, 1, cx));
-                        }),
-                    ),
-                )
-                .child(
-                    item("dec", Some(Icon::Minus), "Undo last episode".into()).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.state.update(cx, |s, cx| s.increment(id, -1, cx));
-                        }),
-                    ),
-                );
         }
-        card = card.child(menu_separator()).child(menu_heading(
-            &theme,
-            if in_list { "Move to" } else { "Add to list" },
-        ));
+        if let Some(n) = shows.play {
+            primary.push(
+                item("play", Some(Icon::Play), "Play".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if shows.watched_next {
+            primary.push(
+                item("inc", Some(Icon::Plus), "Watched next episode".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.increment(id, 1, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if shows.undo_last {
+            primary.push(
+                item("dec", Some(Icon::Minus), "Undo last episode".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.increment(id, -1, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let mut groups_section: Vec<AnyElement> = vec![
+            menu_heading(&theme, if in_list { "Move to" } else { "Add to list" })
+                .into_any_element(),
+        ];
         let current = row.as_ref().map(|r| r.entry.status.group());
         // Adding offers only the common two; the status can be changed right after.
         let groups: &[ListGroup] = if in_list {
@@ -695,7 +696,7 @@ impl Shell {
             let anime = anime.clone();
             // The current status carries a check, not a hover-like wash (N7).
             let is_current = current == Some(group);
-            card = card.child(
+            groups_section.push(
                 menu_row(&theme, false)
                     .id(ElementId::from(SharedString::from(format!(
                         "menu-group-{}",
@@ -719,33 +720,36 @@ impl Shell {
                                 (Some(a), false) => s.add_to_list(a, status, cx),
                                 (None, false) => {}
                             });
-                    })),
+                    }))
+                    .into_any_element(),
             );
         }
-        // LIBR-04 / MEDIA-01 / MEDIA-04: playback entries.
-        // Files and playback, then torrents.
-        card = card.child(menu_separator());
-        card = card.child(
-            item("open-folder", Some(Icon::Folder), "Open folder".into()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.menu = None;
-                    this.state.update(cx, |s, cx| s.open_folder(id, cx));
-                },
-            )),
-        );
+
+        // LIBR-04 / MEDIA-04: files and playback, then torrents.
+        let mut files: Vec<AnyElement> = Vec::new();
+        if shows.open_folder {
+            files.push(
+                item("open-folder", Some(Icon::Folder), "Open folder".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.open_folder(id, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
         if let Some(url) = anime.as_ref().and_then(|a| a.trailer_url()) {
-            card = card.child(
-                item("trailer", Some(Icon::Play), "Watch trailer".into()).on_click(cx.listener(
-                    move |this, _, _, cx| {
+            files.push(
+                item("trailer", Some(Icon::Play), "Watch trailer".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         cx.open_url(&url);
                         cx.notify();
-                    },
-                )),
+                    }))
+                    .into_any_element(),
             );
         }
         if unrecognized {
-            card = card.child(
+            files.push(
                 item(
                     "now-playing",
                     Some(Icon::Check),
@@ -754,32 +758,45 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
-                })),
+                }))
+                .into_any_element(),
             );
         }
         // TOR 9.7: per-anime "Find torrents" drawer.
-        card = card.child(
-            item(
-                "find-torrents",
-                Some(Icon::Magnet),
-                "Find torrents...".into(),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.menu = None;
-                this.open_find_torrents(id, None, window, cx);
-            })),
-        );
-        card = self.menu_extra_rows(card, &theme, id, cx);
-        if row.is_some() {
-            card = card.child(menu_separator()).child(
+        if shows.find_torrents {
+            files.push(
+                item(
+                    "find-torrents",
+                    Some(Icon::Magnet),
+                    "Find torrents...".into(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.open_find_torrents(id, None, window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+
+        let links = self.menu_extra_rows(&theme, id, anime.is_some(), cx);
+        let mut remove: Vec<AnyElement> = Vec::new();
+        if in_list {
+            remove.push(
                 item("remove", Some(Icon::Trash), "Remove from list".into())
                     .text_color(theme.danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.state.update(cx, |s, cx| s.remove(id, cx));
-                    })),
+                    }))
+                    .into_any_element(),
             );
         }
+        let card = popover_card(&theme)
+            .w(px(220.0))
+            .children(menu_items::join_sections(
+                vec![primary, groups_section, files, links, remove],
+                || menu_separator().into_any_element(),
+            ));
         Some(
             deferred(
                 anchored()
@@ -812,6 +829,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if let Some(el) = self.render_batch_dialog(window, cx) {
+            return Some(el);
+        }
+        if let Some(el) = self.render_match_dialog(window, cx) {
             return Some(el);
         }
         let (shown, moving) = self

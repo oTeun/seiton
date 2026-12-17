@@ -61,6 +61,21 @@ pub fn window_title(playing: Option<(&str, u32, Option<u32>)>) -> String {
     }
 }
 
+/// Apply the current playing title to the main window (used after reopening from tray on Wayland).
+pub fn sync_window_title(state: &Entity<AppState>, cx: &mut App) {
+    let title = {
+        let s = state.read(cx);
+        window_title(
+            s.now
+                .playing()
+                .map(|r| (r.title.as_ref(), r.number, r.total)),
+        )
+    };
+    if let Some(h) = cx.windows().first().copied() {
+        let _ = h.update(cx, |_, window, _| window.set_window_title(&title));
+    }
+}
+
 /// SHELL-06 helper for autostart: the arguments worth forwarding (`--data-dir <dir>`).
 pub fn autostart_args(args: &[String]) -> Vec<String> {
     args.iter()
@@ -148,9 +163,7 @@ fn route_click(state: &Entity<AppState>, action: Option<&str>, cx: &mut App) {
             if let Ok(id) = id.parse::<u32>() {
                 state.update(cx, |s, cx| {
                     let id = AnimeId(id);
-                    let title = s
-                        .row(id)
-                        .map_or_else(|| format!("#{id}"), |r| r.title.to_string());
+                    let title = s.display_title(id);
                     if s.services.sync.retry_now(id) {
                         s.flash(format!("Retrying the update for {title}..."), false);
                     } else {
@@ -206,9 +219,7 @@ pub fn on_update_failed(s: &mut AppState, id: AnimeId, error: &str, cx: &mut Con
     cx.update_global::<SystemState, _>(|g, _| {
         g.failed_notified.insert(id);
     });
-    let title = s
-        .row(id)
-        .map_or_else(|| format!("#{id}"), |r| r.title.to_string());
+    let title = s.display_title(id);
     seiton_platform::shell::notify_with_action(
         "Update failed",
         &format!("{title}: {error}"),

@@ -101,10 +101,34 @@ fn file_row(r: &Row<'_>) -> rusqlite::Result<LocalFileRow> {
 const FILE_COLS: &str =
     "path, parsed, media_id, episode, kind, locked, ignored, mtime, size, root, shelved";
 
-fn put_file(tx: &rusqlite::Transaction<'_>, f: &LocalFileRow) -> Result<()> {
+/// How a scan's row replaces the stored one. A scan never locks or ignores a file itself: it
+/// hands back the rows it read when it started. So where either side is locked or ignored, the
+/// stored match is at least as new (the user may have matched, unlocked or unmatched the file
+/// while the scan ran, #241) and only the facts from the disk are updated.
+fn scan_upsert() -> String {
+    let matched = ["parsed", "media_id", "episode", "kind", "locked", "ignored"].map(|c| {
+        format!(
+            "{c} = CASE WHEN local_file.locked OR local_file.ignored OR excluded.locked
+             OR excluded.ignored THEN local_file.{c} ELSE excluded.{c} END"
+        )
+    });
+    format!(
+        "ON CONFLICT(path) DO UPDATE SET {}, mtime = excluded.mtime, size = excluded.size,
+         root = excluded.root, shelved = excluded.shelved",
+        matched.join(", ")
+    )
+}
+
+/// Store `f`. `on_conflict` says what happens to a stored row of the same path.
+fn put_file(
+    tx: &rusqlite::Transaction<'_>,
+    f: &LocalFileRow,
+    verb: &str,
+    on_conflict: &str,
+) -> Result<()> {
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO local_file({FILE_COLS})
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+        "{verb} INTO local_file({FILE_COLS})
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) {on_conflict}"
     ))?
     .execute(params![
         f.path,
@@ -291,14 +315,16 @@ impl Store {
 
     // local files
     pub fn local_file_put(&self, f: &LocalFileRow) -> Result<()> {
-        self.write(|tx| put_file(tx, f))
+        self.write(|tx| put_file(tx, f, "INSERT OR REPLACE", ""))
     }
 
-    /// One scan's result in one transaction: upsert `put`, delete `remove` (LIBR-05).
+    /// One scan's result in one transaction: upsert `put`, delete `remove` (LIBR-05). What the
+    /// user did to a file while the scan ran stays (see [`scan_upsert`]).
     pub fn local_files_apply(&self, put: &[LocalFileRow], remove: &[String]) -> Result<()> {
+        let on_conflict = scan_upsert();
         self.write(|tx| {
             for f in put {
-                put_file(tx, f)?;
+                put_file(tx, f, "INSERT", &on_conflict)?;
             }
             let mut del = tx.prepare_cached("DELETE FROM local_file WHERE path = ?1")?;
             for p in remove {
@@ -354,7 +380,8 @@ impl Store {
         })
     }
 
-    /// Manual match (MATCH-11/16): sets media/episode and locks the file.
+    /// Manual match (MATCH-11/16, #241): this file is main episode `episode` of `media`, locked
+    /// so scans keep it. `None` clears the match and the lock.
     pub fn local_file_set_match(
         &self,
         path: &str,
@@ -364,7 +391,7 @@ impl Store {
         self.write(|tx| {
             Ok(tx.execute(
                 "UPDATE local_file SET media_id = ?2, episode = ?3, locked = ?4, ignored = 0,
-                 kind = CASE WHEN ?2 IS NULL THEN '' WHEN kind = '' THEN 'main' ELSE kind END
+                 kind = CASE WHEN ?2 IS NULL THEN '' ELSE 'main' END
                  WHERE path = ?1",
                 params![path, media.map(|m| m.0), episode, media.is_some()],
             )? > 0)
@@ -395,12 +422,14 @@ impl Store {
         self.write(|tx| Ok(tx.execute(sql, [path])? > 0))
     }
 
-    /// A file was renamed on disk: move its row (match and flags kept).
+    /// A file or folder was renamed on disk: move its row, or the rows of every file inside
+    /// the folder (match and flags kept).
     pub fn local_file_rename(&self, from: &str, to: &str) -> Result<bool> {
         self.write(|tx| {
             tx.execute("DELETE FROM local_file WHERE path = ?1", [to])?;
             Ok(tx.execute(
-                "UPDATE local_file SET path = ?2 WHERE path = ?1",
+                "UPDATE OR REPLACE local_file SET path = ?2 || substr(path, length(?1) + 1)
+                 WHERE path = ?1 OR substr(path, 1, length(?1) + 1) IN (?1 || '/', ?1 || '\\')",
                 params![from, to],
             )? > 0)
         })

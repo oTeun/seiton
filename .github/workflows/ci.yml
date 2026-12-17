@@ -52,7 +52,7 @@ jobs:
           "$RUNNER_TEMP/$dir/cargo-deny" --locked check --hide-inclusion-graph
 
   windows:
-    name: Windows (fmt, clippy, build, test)
+    name: Windows (fmt, clippy, test)
     # Same image as the Release workflow: MSVC build tools and the Windows SDK (gpui's fxc.exe).
     runs-on: windows-2025
     steps:
@@ -64,5 +64,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo build --workspace
       - run: cargo test --workspace

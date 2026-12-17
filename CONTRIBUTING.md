@@ -245,7 +245,7 @@ uv pip install --python ~/.cache/seiton-icon-venv resvg-py pillow
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`, and can be
 started by hand (**Actions > CI > Run workflow**). It has two jobs on GitHub-hosted runners:
-`Linux (fmt, clippy, test)` on `ubuntu-latest` and `Windows (fmt, clippy, build, test)` on
+`Linux (fmt, clippy, test)` on `ubuntu-latest` and `Windows (fmt, clippy, test)` on
 `windows-2025`, the same image the Release workflow builds on. Both are required to merge into
 `main`. The Linux job also runs `cargo deny` (see "Checking dependencies"), with a pinned
 cargo-deny release checked against its sha256.

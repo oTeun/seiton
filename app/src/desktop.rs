@@ -256,8 +256,12 @@ pub fn init(
     attach_window(state, cx);
 
     let start_min = state.read(cx).settings.app.start_minimized;
-    // SHELL-08 start minimized (only when a live tray host can bring the window back).
+    // SHELL-08 start minimized (only when a live tray host can bring the window back). Decided
+    // before the window shows, so this is the one place that waits for the first host probe.
     if start_min && let Some(handle) = cx.windows().first().copied() {
+        if let Some(tray) = &state.read(cx).tray {
+            tray.wait_ready();
+        }
         let st = state.clone();
         let _ = handle.update(cx, move |_, window, cx| {
             match decide_close(true, tray_available(&st, cx), window_capability(window)) {
@@ -282,9 +286,11 @@ pub fn init(
 /// Linux X11; Wayland `xdg-shell` does not report minimized state to clients).
 pub fn after_activation_change(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     if window.is_window_active() {
-        // Guard against a stale FocusIn arriving right after an X11 unmap.
-        let still_hidden = raw(window).is_some_and(|h| seiton_platform::window::is_hidden(&h));
-        if !still_hidden {
+        // Guard against a stale FocusIn arriving right after an X11 unmap. Asked only while
+        // hidden: it opens an X11 connection.
+        if is_hidden_in_tray(cx)
+            && !raw(window).is_some_and(|h| seiton_platform::window::is_hidden(&h))
+        {
             set_hidden_in_tray(false, cx);
         }
         return;

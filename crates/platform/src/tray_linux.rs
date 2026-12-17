@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
@@ -30,7 +31,7 @@ const MENU_PATH: &str = "/MenuBar";
 
 /// Cap initial D-Bus calls so a stalled watcher never blocks app startup.
 const WATCHER_CALL_TIMEOUT: Duration = Duration::from_millis(500);
-/// Cap waiting for the background thread's initial bus setup.
+/// Cap waiting for the first host probe ([`Tray::wait_ready`]).
 const STARTUP_WAIT: Duration = Duration::from_millis(1200);
 
 const MENU_ROOT: i32 = 0;
@@ -441,16 +442,21 @@ impl DbusMenu {
 pub struct Tray {
     commands: Sender<TrayCommand>,
     host_available: Arc<AtomicBool>,
+    /// One message after the first host probe; closed without one when there is no tray.
+    ready: std::sync::mpsc::Receiver<()>,
     badge: TrayBadge,
     tooltip: String,
 }
 
 impl Tray {
+    /// Starts the tray on its own thread and returns at once, so a slow session bus does not
+    /// hold up startup. [`Self::is_available`] is `false` until the thread found a host, and
+    /// stays so without a session bus.
     pub fn new() -> Result<(Tray, Receiver<TrayEvent>), String> {
         let (event_tx, event_rx) = async_channel::unbounded();
         let (cmd_tx, cmd_rx) = async_channel::unbounded();
         let host_available = Arc::new(AtomicBool::new(false));
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
 
         let thread_avail = host_available.clone();
         std::thread::Builder::new()
@@ -458,31 +464,23 @@ impl Tray {
             .spawn(move || run_tray_thread(event_tx, cmd_rx, thread_avail, ready_tx))
             .map_err(|e| format!("could not spawn tray thread: {e}"))?;
 
-        match ready_rx.recv_timeout(STARTUP_WAIT) {
-            Ok(Ok(())) => Ok((
-                Tray {
-                    commands: cmd_tx,
-                    host_available,
-                    badge: TrayBadge::None,
-                    tooltip: START_TOOLTIP.to_owned(),
-                },
-                event_rx,
-            )),
-            Ok(Err(e)) => Err(e),
-            Err(_) => {
-                // Bus connection took longer than STARTUP_WAIT; keep watching in the background
-                // with host_available = false so the window is never hidden prematurely.
-                tracing::warn!("StatusNotifierItem startup probe timed out; continuing safely");
-                Ok((
-                    Tray {
-                        commands: cmd_tx,
-                        host_available,
-                        badge: TrayBadge::None,
-                        tooltip: START_TOOLTIP.to_owned(),
-                    },
-                    event_rx,
-                ))
-            }
+        Ok((
+            Tray {
+                commands: cmd_tx,
+                host_available,
+                ready: ready_rx,
+                badge: TrayBadge::None,
+                tooltip: START_TOOLTIP.to_owned(),
+            },
+            event_rx,
+        ))
+    }
+
+    /// Wait until [`Self::is_available`] holds the result of the first host probe, at most
+    /// [`STARTUP_WAIT`]. Blocks: only for a decision that cannot wait, like start minimized.
+    pub fn wait_ready(&self) {
+        if let Err(RecvTimeoutError::Timeout) = self.ready.recv_timeout(STARTUP_WAIT) {
+            tracing::warn!("the first tray host probe timed out; the window stays visible");
         }
     }
 
@@ -517,7 +515,7 @@ fn run_tray_thread(
     events: Sender<TrayEvent>,
     commands: Receiver<TrayCommand>,
     host_available: Arc<AtomicBool>,
-    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
+    ready: SyncSender<()>,
 ) {
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -525,11 +523,13 @@ fn run_tray_thread(
     {
         Ok(rt) => rt,
         Err(e) => {
-            let _ = ready.send(Err(format!("tray runtime: {e}")));
+            tracing::info!("no tray: tray runtime: {e}");
             return;
         }
     };
-    rt.block_on(run_tray_loop(events, commands, host_available, ready));
+    if let Err(e) = rt.block_on(run_tray_loop(events, commands, host_available, ready)) {
+        tracing::info!("no tray: {e}");
+    }
 }
 
 async fn probe_watcher(
@@ -580,13 +580,12 @@ async fn run_tray_loop(
     events: Sender<TrayEvent>,
     commands: Receiver<TrayCommand>,
     host_available: Arc<AtomicBool>,
-    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
-) {
+    ready: SyncSender<()>,
+) -> Result<(), String> {
     let conn = match zbus::Connection::session().await {
         Ok(c) => c,
         Err(e) => {
-            let _ = ready.send(Err(format!("session D-Bus unavailable: {e}")));
-            return;
+            return Err(format!("session D-Bus unavailable: {e}"));
         }
     };
 
@@ -599,12 +598,10 @@ async fn run_tray_loop(
         events: events.clone(),
     };
     if let Err(e) = conn.object_server().at(ITEM_PATH, item).await {
-        let _ = ready.send(Err(format!("export StatusNotifierItem: {e}")));
-        return;
+        return Err(format!("export StatusNotifierItem: {e}"));
     }
     if let Err(e) = conn.object_server().at(MENU_PATH, menu).await {
-        let _ = ready.send(Err(format!("export DBusMenu: {e}")));
-        return;
+        return Err(format!("export DBusMenu: {e}"));
     }
 
     let seq = ITEM_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -612,20 +609,17 @@ async fn run_tray_loop(
     let well_known = match WellKnownName::try_from(service.as_str()) {
         Ok(name) => name,
         Err(e) => {
-            let _ = ready.send(Err(format!("invalid tray bus name: {e}")));
-            return;
+            return Err(format!("invalid tray bus name: {e}"));
         }
     };
     if let Err(e) = conn.request_name(well_known).await {
-        let _ = ready.send(Err(format!("request tray bus name {service}: {e}")));
-        return;
+        return Err(format!("request tray bus name {service}: {e}"));
     }
 
     let dbus = match zbus::fdo::DBusProxy::new(&conn).await {
         Ok(p) => p,
         Err(e) => {
-            let _ = ready.send(Err(format!("DBus proxy: {e}")));
-            return;
+            return Err(format!("DBus proxy: {e}"));
         }
     };
     // Disable zbus's property cache: SNI watchers emit StatusNotifierHostRegistered /
@@ -640,13 +634,11 @@ async fn run_tray_loop(
         Ok(builder) => match builder.build().await {
             Ok(p) => p,
             Err(e) => {
-                let _ = ready.send(Err(format!("StatusNotifierWatcher proxy: {e}")));
-                return;
+                return Err(format!("StatusNotifierWatcher proxy: {e}"));
             }
         },
         Err(e) => {
-            let _ = ready.send(Err(format!("StatusNotifierWatcher proxy builder: {e}")));
-            return;
+            return Err(format!("StatusNotifierWatcher proxy builder: {e}"));
         }
     };
 
@@ -657,15 +649,13 @@ async fn run_tray_loop(
     {
         Ok(s) => s,
         Err(e) => {
-            let _ = ready.send(Err(format!("subscribe NameOwnerChanged: {e}")));
-            return;
+            return Err(format!("subscribe NameOwnerChanged: {e}"));
         }
     };
     let mut host_registered = match watcher.receive_signal("StatusNotifierHostRegistered").await {
         Ok(s) => s,
         Err(e) => {
-            let _ = ready.send(Err(format!("subscribe StatusNotifierHostRegistered: {e}")));
-            return;
+            return Err(format!("subscribe StatusNotifierHostRegistered: {e}"));
         }
     };
     let mut host_unregistered = match watcher
@@ -674,10 +664,7 @@ async fn run_tray_loop(
     {
         Ok(s) => s,
         Err(e) => {
-            let _ = ready.send(Err(format!(
-                "subscribe StatusNotifierHostUnregistered: {e}"
-            )));
-            return;
+            return Err(format!("subscribe StatusNotifierHostUnregistered: {e}"));
         }
     };
 
@@ -705,7 +692,7 @@ async fn run_tray_loop(
             "no StatusNotifierWatcher on session bus; tray stays inactive until one appears"
         );
     }
-    let _ = ready.send(Ok(()));
+    let _ = ready.send(());
 
     let item_ref = match conn
         .object_server()
@@ -714,8 +701,10 @@ async fn run_tray_loop(
     {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!("StatusNotifierItem interface lookup failed: {e}");
-            return;
+            // Nothing answers the icon any more, so nothing may hide into it.
+            host_available.store(false, Ordering::Release);
+            let _ = events.try_send(TrayEvent::HostLost);
+            return Err(format!("StatusNotifierItem interface lookup: {e}"));
         }
     };
 
@@ -799,6 +788,7 @@ async fn run_tray_loop(
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -889,6 +879,23 @@ mod tests {
         assert!(!t.is_available());
         // Second disappearance is a no-op.
         assert_eq!(t.update(false), HostTransition::Unchanged);
+    }
+
+    #[test]
+    fn waiting_ends_early_when_the_tray_thread_gave_up() {
+        let (ready_tx, ready) = std::sync::mpsc::sync_channel(1);
+        let tray = Tray {
+            commands: async_channel::unbounded().0,
+            host_available: Arc::default(),
+            ready,
+            badge: TrayBadge::None,
+            tooltip: String::new(),
+        };
+        drop(ready_tx);
+        let start = std::time::Instant::now();
+        tray.wait_ready();
+        assert!(start.elapsed() < STARTUP_WAIT / 2);
+        assert!(!tray.is_available());
     }
 
     #[test]

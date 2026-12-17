@@ -125,6 +125,9 @@ mod imp {
             true
         }
 
+        /// Availability is known from the start here; only Linux has to wait for it.
+        pub fn wait_ready(&self) {}
+
         /// Tooltip text, e.g. "Watching: Frieren #14" (v1).
         pub fn set_tooltip(&mut self, text: &str) {
             let _ = self.icon.set_tooltip(Some(text));
@@ -157,6 +160,7 @@ mod imp {
         pub fn is_available(&self) -> bool {
             false
         }
+        pub fn wait_ready(&self) {}
         pub fn set_tooltip(&mut self, _text: &str) {}
         pub fn set_badge(&mut self, _badge: TrayBadge) {}
     }

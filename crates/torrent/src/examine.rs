@@ -718,7 +718,7 @@ mod tests {
     #[test]
     fn one_release_per_episode_follows_prefer_filters() {
         let high_res = preset("Prefer high-resolution files");
-        let new_versions = preset("Prefer new versions");
+        let new_versions = preset("Prefer newer versions");
         let items = [
             ("[SubsPlease] Show A - 04 (720p)", Some(500)),
             ("[ASW] Show A - 04 (1080p)", Some(5)),
@@ -782,7 +782,7 @@ mod tests {
         // A Prefer filter counts before any Rank filter.
         let v2 = [items[1], ("[Old] Show A - 07v2 (720p)", Some(1))];
         assert_eq!(
-            selected_with(&v2, vec![high_res, preset("Prefer new versions")]),
+            selected_with(&v2, vec![high_res, preset("Prefer newer versions")]),
             vec![v2[1].0.to_string()]
         );
     }

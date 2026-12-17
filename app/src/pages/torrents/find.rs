@@ -41,8 +41,7 @@ use crate::state::AppState;
 const ALL_PROVIDERS: &str = "*all";
 
 /// Shown instead of results when no source can search.
-const NO_PROVIDERS: &str =
-    "No search providers. Choose a feed or add your own in Settings > Torrents.";
+const NO_PROVIDERS: &str = "Choose or add a feed in Settings \u{203a} Torrents.";
 
 /// Ids of the sources the drawer can search, in source order.
 ///
@@ -260,8 +259,10 @@ fn custom_query(d: &FindDrawer, cx: &gpui::App) -> String {
 fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
     let text = if n < 0 {
         "?".to_string()
+    } else if n == 1 {
+        "1 seed".to_string()
     } else {
-        n.to_string()
+        format!("{n} seeds")
     };
     let b = badge(theme, text);
     if n >= 20 {
@@ -298,7 +299,7 @@ impl TorrentsPage {
         });
         let Some(view) = view else {
             self.state.update(cx, |s, cx| {
-                s.flash("This anime is not cached yet; open its page first.", true);
+                s.flash("Open this anime's page first to load its details.", true);
                 cx.notify();
             });
             return;
@@ -735,7 +736,7 @@ fn drawer_header(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>) 
                 .border_1()
                 .border_color(theme.border)
                 .id("find-close")
-                .tooltip(text_tooltip("Close (Esc or click outside)"))
+                .tooltip(text_tooltip("Close (Esc)"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.ui.find = None;
                     cx.notify();
@@ -1062,7 +1063,7 @@ fn well_header(
         .child(
             icon_button(theme, Icon::Sync, true)
                 .id("find-refresh")
-                .tooltip(text_tooltip("Search again, bypassing the cache"))
+                .tooltip(text_tooltip("Refresh results"))
                 .on_click(cx.listener(|this, _, _, cx| this.run_find(true, cx))),
         )
 }
@@ -1070,7 +1071,7 @@ fn well_header(
 /// What the last search gave: searching, an error, offline or the number of results.
 fn search_status(theme: &Theme, d: &FindDrawer, provider_name: &str) -> AnyElement {
     if d.loading {
-        caption(theme, "Searching...").into_any_element()
+        caption(theme, "Searching\u{2026}").into_any_element()
     } else if let Some(e) = &d.error {
         notice_chip(theme, true, e.clone()).into_any_element()
     } else if d.results.is_empty() {
@@ -1084,7 +1085,7 @@ fn search_status(theme: &Theme, d: &FindDrawer, provider_name: &str) -> AnyEleme
         let word = if n == 1 { "torrent" } else { "torrents" };
         caption(
             theme,
-            format!("No exact matches, showing broader results · {n} {word} · {provider_name}"),
+            format!("Broader results \u{b7} {n} {word} \u{b7} {provider_name}"),
         )
         .into_any_element()
     } else {
@@ -1144,7 +1145,7 @@ fn result_row(
                     .join(" · "),
                 )),
         )
-        .child(result_badges(theme, p))
+        .child(result_badges(theme, i, p))
         .child(seeders_badge(theme, t.seeders))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(d) = this.ui.find.as_mut() {
@@ -1159,7 +1160,7 @@ fn result_row(
 }
 
 /// Resolution, batch, best release, confirmed and episode of a result.
-fn result_badges(theme: &Theme, p: &TorrentPreview) -> gpui::Div {
+fn result_badges(theme: &Theme, i: usize, p: &TorrentPreview) -> gpui::Div {
     let t = &p.torrent;
     let mut badges = div().flex().flex_row().gap(px(4.0)).flex_none();
     if !t.resolution.is_empty() {
@@ -1169,10 +1170,18 @@ fn result_badges(theme: &Theme, p: &TorrentPreview) -> gpui::Div {
         badges = badges.child(badge_accent(theme, "Batch"));
     }
     if t.is_best_release {
-        badges = badges.child(badge_success(theme, "Best"));
+        badges = badges.child(
+            badge_success(theme, "Best")
+                .id(("find-best", i))
+                .tooltip(text_tooltip("Preferred release")),
+        );
     }
     if t.confirmed {
-        badges = badges.child(badge_accent(theme, "Confirmed"));
+        badges = badges.child(
+            badge_accent(theme, "Confirmed")
+                .id(("find-conf", i))
+                .tooltip(text_tooltip("Confirmed episode match")),
+        );
     }
     if let Some(e) = p.episode {
         badges = badges.child(badge(theme, format!("Ep {e}")));
@@ -1189,16 +1198,16 @@ fn no_results(
 ) -> gpui::Div {
     let typed = custom_query(d, cx);
     let what = if !typed.is_empty() {
-        "No torrents found for this query".to_string()
+        "No results".to_string()
     } else if d.smart && d.batch {
-        "No batch torrents found for this anime".to_string()
+        "No batches found".to_string()
     } else if d.smart && !d.is_movie {
         format!(
-            "No torrents found for episode {}",
+            "No results for episode {}",
             d.episode.read(cx).value().trim()
         )
     } else {
-        "No torrents found for this anime's title".to_string()
+        "No results for this title".to_string()
     };
     // "All providers" is only offered with more than one search provider (review).
     let all = d.provider == ALL_PROVIDERS || sources.len() < 2;
@@ -1236,22 +1245,22 @@ fn no_results(
                 .text_color(theme.text_muted)
                 .child(SharedString::from(searched)),
         )
-        .child(caption(theme, SharedString::new_static(hint)))
+        .when(!hint.is_empty(), |el| {
+            el.child(caption(theme, SharedString::new_static(hint)))
+        })
 }
 
 /// What to try when a search found nothing.
 fn empty_hint(smart: bool, batch: bool, all: bool) -> &'static str {
     match (smart, batch, all) {
         (true, true, false) => {
-            "Try Episode instead of Batch, turning Smart search off, or \u{201c}All providers\u{201d}."
+            "Try Episode instead of Batch, turn Smart search off, or pick \"All providers\"."
         }
-        (true, true, true) => "Try Episode instead of Batch, or turning Smart search off.",
-        (true, false, false) => {
-            "Try turning Smart search off, or pick \u{201c}All providers\u{201d}."
-        }
+        (true, true, true) => "Try Episode instead of Batch, or turn Smart search off.",
+        (true, false, false) => "Try turning Smart search off, or pick \"All providers\".",
         (true, false, true) => "Try turning Smart search off.",
-        (false, _, false) => "Try another query, or pick \u{201c}All providers\u{201d}.",
-        (false, _, true) => "Try another query.",
+        (false, _, false) => "Try \"All providers\".",
+        (false, _, true) => "",
     }
 }
 
@@ -1283,7 +1292,7 @@ fn download_options(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage
             el.child(find_switch(
                 theme,
                 "find-smart-select",
-                "Smart select: automatically select the missing episodes",
+                "Select missing episodes only",
                 d.smart_select,
                 true,
                 |d| d.smart_select = !d.smart_select,
@@ -1293,7 +1302,7 @@ fn download_options(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage
         .when(can_pick_files && files_view.is_none(), |el| {
             el.child(
                 div().flex().flex_row().child(
-                    btn_ghost(theme, SharedString::new_static("Select files..."))
+                    btn_ghost(theme, SharedString::new_static("Select files"))
                         .id("find-select-files")
                         .on_click(cx.listener(|this, _, _, cx| this.load_find_files(cx))),
                 ),
@@ -1312,7 +1321,7 @@ fn download_options(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage
                     .child(checkbox(theme, d.add_to_list))
                     .child(caption(
                         theme,
-                        SharedString::new_static("Add to my list (Planning)"),
+                        SharedString::new_static("Add to list (Planning)"),
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(d) = this.ui.find.as_mut() {
@@ -1327,11 +1336,7 @@ fn download_options(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage
 /// The files of the single selected torrent, to pick from.
 fn files_box(theme: &Theme, f: &FilesView, cx: &mut Context<TorrentsPage>) -> gpui::Div {
     let body: AnyElement = if f.loading {
-        caption(
-            theme,
-            SharedString::new_static("Reading the torrent file..."),
-        )
-        .into_any_element()
+        caption(theme, SharedString::new_static("Loading files\u{2026}")).into_any_element()
     } else {
         match &f.files {
             Err(e) => notice_chip(theme, true, e.clone()).into_any_element(),
@@ -1527,7 +1532,7 @@ fn selected_row(
                 .id(ElementId::from(SharedString::from(format!(
                     "find-sel-x-{i}"
                 ))))
-                .tooltip(text_tooltip("Remove from the selection"))
+                .tooltip(text_tooltip("Remove"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(d) = this.ui.find.as_mut() {
                         toggle_selected(&mut d.selected, &pick);
@@ -1575,7 +1580,7 @@ fn destination_row(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>
                                 files: false,
                                 directories: true,
                                 multiple: false,
-                                prompt: Some("Destination".into()),
+                                prompt: Some("Save to".into()),
                             });
                             let dest_e = dest_e.clone();
                             cx.spawn(async move |this, cx| {
@@ -1608,14 +1613,12 @@ fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>)
         .items_center()
         .gap(px(layout::SPACE_SM))
         .child(
-            sized(btn_ghost(theme, "Search the feed for this anime"))
+            sized(btn_ghost(theme, "Search in feed"))
                 .px(px(8.0))
                 .font_weight(gpui::FontWeight::NORMAL)
                 .child(icon(Icon::ArrowRight).size(px(14.0)))
                 .id("find-feed")
-                .tooltip(text_tooltip(
-                    "Search the latest feed with this query; edit it in the Feed tab's search field",
-                ))
+                .tooltip(text_tooltip("Open this query in the Feed tab"))
                 .on_click(cx.listener(|this, _, window, cx| this.find_in_feed(window, cx))),
         )
         .child(div().flex_1())
@@ -1624,11 +1627,10 @@ fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>)
             // preferences, set to Always.
             let media_id = d.media_id;
             el.child(
-                sized(btn_ghost(theme, "Get future episodes like this"))
+                sized(btn_ghost(theme, "Follow this release"))
                     .id("find-prefs")
                     .tooltip(text_tooltip(
-                        "Open Torrent preferences with this release's group and resolution, \
-                         so new episodes download automatically",
+                        "Save group & resolution to Torrent preferences",
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let seed = super::prefs::PrefsSeed {

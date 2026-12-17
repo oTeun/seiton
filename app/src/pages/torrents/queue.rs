@@ -68,7 +68,7 @@ fn download_pill(
     client: seiton_torrent::ClientKind,
 ) -> (String, PillTone) {
     let (text, tone) = match state {
-        DownloadState::HandedOff => ("Done", PillTone::Success),
+        DownloadState::HandedOff => ("Sent", PillTone::Success),
         DownloadState::Failed => ("Failed", PillTone::Danger),
         DownloadState::Cancelled => ("Cancelled", PillTone::Plain),
         DownloadState::Held => ("On hold", PillTone::Plain),
@@ -88,18 +88,13 @@ fn download_pill(
     (text.to_string(), tone)
 }
 
-/// "qBittorrent is not running · 3 downloads wait" (#285).
+/// "qBittorrent is not reachable · 3 waiting" (#285).
 fn client_wait_text(w: &seiton_torrent::ClientWait) -> String {
     let name = client_short(w.client);
     if w.starting {
-        return format!("Starting {name}...");
+        return format!("Starting {name}\u{2026}");
     }
-    let jobs = if w.jobs == 1 {
-        "1 download waits".to_string()
-    } else {
-        format!("{} downloads wait", w.jobs)
-    };
-    format!("{name} is not running · {jobs}")
+    format!("{name} is not reachable \u{b7} {} waiting", w.jobs)
 }
 
 /// Who started a download, for the Downloads tab (8.11.4).
@@ -107,9 +102,9 @@ fn origin_label(o: seiton_torrent::download::DownloadOrigin) -> &'static str {
     use seiton_torrent::download::DownloadOrigin;
     match o {
         DownloadOrigin::FilterAuto => "Automatic",
-        DownloadOrigin::Manual => "You, from the feed",
-        DownloadOrigin::Search => "You, from search",
-        DownloadOrigin::Rule => "Auto-downloader rule",
+        DownloadOrigin::Manual => "Feed",
+        DownloadOrigin::Search => "Search",
+        DownloadOrigin::Rule => "Rule",
     }
 }
 
@@ -182,7 +177,7 @@ impl TorrentsPage {
         let (dot, tip, word) = match (client, &status) {
             (seiton_torrent::ClientKind::External, _) => (
                 ink(0.25),
-                "Torrents open in the default or a custom application.".to_string(),
+                "Opens torrents in external app".to_string(),
                 None,
             ),
             (_, Some((true, v, _))) => (
@@ -193,11 +188,11 @@ impl TorrentsPage {
             (_, Some((false, e, _))) => (
                 theme.danger,
                 format!("{}: {e}", client.label()),
-                Some("not running"),
+                Some("unreachable"),
             ),
             (_, None) => (
                 ink(0.25),
-                format!("{}: checking...", client.label()),
+                format!("{}: checking\u{2026}", client.label()),
                 Some("checking"),
             ),
         };
@@ -257,7 +252,6 @@ impl TorrentsPage {
             let start_all = (held > 0).then(|| {
                 btn_ghost(theme, "Start all")
                     .id("tor-dl-pop-start-all")
-                    .tooltip(text_tooltip("Start the downloads on hold"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tor_svc(cx).start_held_downloads();
                     }))
@@ -278,7 +272,7 @@ impl TorrentsPage {
                         .p(px(6.0))
                         .children(start_all)
                         .child(
-                            btn_ghost(theme, SharedString::new_static("Show all downloads"))
+                            btn_ghost(theme, SharedString::new_static("All downloads"))
                                 .id("tor-dl-pop-all")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ui.open = None;
@@ -331,7 +325,7 @@ impl TorrentsPage {
             btn_ghost(theme, format!("Set up {}", client_short(kind)))
                 .id(id)
                 .tooltip(text_tooltip(format!(
-                    "Seiton could not find {}: choose its executable",
+                    "{} not found \u{2014} set executable in Settings",
                     kind.label()
                 )))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -356,11 +350,11 @@ impl TorrentsPage {
         let start =
             (!w.starting).then(|| self.start_client_button(theme, id, w.client, w.can_start, cx));
         let hint = if w.starting {
-            "Waiting downloads go on as soon as it answers."
+            "Resumes once the client responds."
         } else if w.client == seiton_torrent::ClientKind::QBittorrent {
-            "Downloads go on by themselves when it runs with its Web UI on."
+            "Resumes automatically once qBittorrent is running with Web UI enabled."
         } else {
-            "Downloads go on by themselves when it runs."
+            "Resumes automatically once running."
         };
         div()
             .flex()
@@ -464,7 +458,7 @@ impl TorrentsPage {
         if matches!(d.state, DownloadState::Failed | DownloadState::Cancelled)
             || (d.state == DownloadState::Queued && d.next_attempt_at.is_some() && !client_wait)
         {
-            actions = actions.child(btn_ghost(theme, "Retry now").id(eid("retry")).on_click(
+            actions = actions.child(btn_ghost(theme, "Retry").id(eid("retry")).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.tor_svc(cx).retry_download(id);
                 }),
@@ -614,17 +608,7 @@ impl TorrentsPage {
                     .child(section_head(
                         theme,
                         &format!("Sending to {}", client_short(client)),
-                        Some(
-                            caption(
-                                theme,
-                                if offline {
-                                    "Offline"
-                                } else {
-                                    "Failed downloads are retried with increasing delays."
-                                },
-                            )
-                            .into_any_element(),
-                        ),
+                        offline.then(|| caption(theme, "Offline").into_any_element()),
                     ))
                     .child(list),
             );
@@ -635,7 +619,7 @@ impl TorrentsPage {
             for d in done {
                 list = list.child(self.download_row(theme, d, now, "dl", false, cx));
             }
-            let remove = btn_ghost(theme, "Remove finished")
+            let remove = btn_ghost(theme, "Clear")
                 .id("dl-remove-finished")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let svc = this.tor_svc(cx);
@@ -648,11 +632,7 @@ impl TorrentsPage {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(section_head(
-                        theme,
-                        "Finished",
-                        Some(remove.into_any_element()),
-                    ))
+                    .child(section_head(theme, "Sent", Some(remove.into_any_element())))
                     .child(list),
             );
         }
@@ -699,9 +679,7 @@ impl TorrentsPage {
                 .child(
                     btn_ghost(theme, "Skip")
                         .id(eid("skip"))
-                        .tooltip(text_tooltip(
-                            "Don't download this episode; it is archived as skipped",
-                        ))
+                        .tooltip(text_tooltip("Archive as skipped"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tor_svc(cx).skip_waiting(id);
                         })),
@@ -739,17 +717,7 @@ impl TorrentsPage {
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(section_head(
-                    theme,
-                    "Waiting for a better release",
-                    Some(
-                        caption(
-                            theme,
-                            "When the time is up, the best release your filters prefer downloads.",
-                        )
-                        .into_any_element(),
-                    ),
-                ))
+                .child(section_head(theme, "Waiting for a better release", None))
                 .child(list),
         )
     }
@@ -811,14 +779,14 @@ impl TorrentsPage {
                 list = list.child(
                     div()
                         .p(px(12.0))
-                        .child(caption(theme, SharedString::new_static("Loading..."))),
+                        .child(caption(theme, SharedString::new_static("Loading\u{2026}"))),
                 )
             }
             Some(Err(e)) => list = list.child(div().p(px(12.0)).child(notice_chip(theme, true, e))),
             Some(Ok(v)) if v.is_empty() => {
                 list = list.child(div().p(px(12.0)).child(caption(
                     theme,
-                    SharedString::new_static("The client has no torrents."),
+                    SharedString::new_static("No active transfers."),
                 )))
             }
             Some(Ok(v)) => {
@@ -1023,7 +991,7 @@ mod tests {
 
         assert_eq!(
             client_wait_text(&wait(false)),
-            "qBittorrent is not running · 3 downloads wait"
+            "qBittorrent is not reachable · 3 waiting"
         );
         let one = seiton_torrent::ClientWait {
             jobs: 1,
@@ -1031,23 +999,26 @@ mod tests {
         };
         assert_eq!(
             client_wait_text(&one),
-            "qBittorrent is not running · 1 download waits"
+            "qBittorrent is not reachable · 1 waiting"
         );
-        assert_eq!(client_wait_text(&wait(true)), "Starting qBittorrent...");
+        assert_eq!(
+            client_wait_text(&wait(true)),
+            "Starting qBittorrent\u{2026}"
+        );
     }
 
     #[test]
     fn held_downloads_say_where_they_went() {
         use crate::torrent_service::queued_text;
-        assert_eq!(queued_text(1, false), "Queued 1 torrent.");
-        assert_eq!(queued_text(3, false), "Queued 3 torrents.");
+        assert_eq!(queued_text(1, false), "Queued 1 torrent");
+        assert_eq!(queued_text(3, false), "Queued 3 torrents");
         assert_eq!(
             queued_text(2, true),
-            "Added 2 torrents to the queue. Start them in Torrents > Downloads."
+            "Added 2 torrents to queue \u{2014} start them in Torrents \u{203a} Downloads"
         );
         assert_eq!(
             queued_text(1, true),
-            "Added 1 torrent to the queue. Start it in Torrents > Downloads."
+            "Added 1 torrent to queue \u{2014} start it in Torrents \u{203a} Downloads"
         );
     }
 }

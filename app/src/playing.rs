@@ -598,7 +598,7 @@ impl AppState {
     /// tree nodes first when online.
     /// LIBR-05: the scan is incremental over the persistent index (see `library_ops`).
     pub fn rebuild_library(&mut self, cx: &mut Context<Self>) {
-        self.scan_library(false, cx);
+        self.scan_library(false, false, cx);
     }
 
     /// LIBR-01: add folders (deduplicated case-insensitively) and rescan.

@@ -80,7 +80,7 @@ impl ClientKind {
     }
     pub fn label(self) -> &'static str {
         match self {
-            ClientKind::External => "Default application / custom application",
+            ClientKind::External => "External app",
             ClientKind::QBittorrent => "qBittorrent",
             ClientKind::Transmission => "Transmission",
         }

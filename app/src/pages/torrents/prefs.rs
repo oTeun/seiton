@@ -19,7 +19,7 @@ use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::filters::new_input;
-use super::widgets::{caption, input_field, labeled, read_input, split_list};
+use super::widgets::{caption, input_field, labeled, read_input, set_input, split_list};
 use super::{PageEvent, TorrentsPage};
 
 /// Resolution choices: (stored value, label). "" = any.
@@ -62,22 +62,33 @@ fn resolution_choice(v: &str) -> &'static str {
 }
 
 /// One sentence on what the "Download new episodes" choice means.
-fn new_episodes_caption(n: NewEpisodes) -> &'static str {
+fn new_episodes_caption(n: NewEpisodes) -> Option<&'static str> {
     match n {
-        NewEpisodes::LikeOthers => {
-            "Your other filters decide, as for every anime. These preferences only pick which \
-             release."
-        }
+        NewEpisodes::LikeOthers => Some("Uses your filters; these preferences pick the release."),
         NewEpisodes::Always => {
-            "Releases that fit are picked even when no other filter selects this anime. Skip \
-             filters and episodes you have still win."
+            Some("Downloads matching releases unless a Skip filter or watched episode applies.")
         }
-        NewEpisodes::Never => "Every release of this anime is skipped.",
+        NewEpisodes::Never => None,
     }
 }
 
 fn input<V: 'static>(window: &mut Window, cx: &mut Context<V>, v: &str) -> Entity<InputState> {
-    let e = new_input(window, cx, v);
+    input_placeholder(window, cx, v, "")
+}
+
+fn input_placeholder<V: 'static>(
+    window: &mut Window,
+    cx: &mut Context<V>,
+    v: &str,
+    placeholder: &str,
+) -> Entity<InputState> {
+    let e = if placeholder.is_empty() {
+        new_input(window, cx, v)
+    } else {
+        let e = crate::pages::text_field(window, cx, placeholder);
+        set_input(&e, v.to_string(), window, cx);
+        e
+    };
     // The preview follows the typing.
     cx.subscribe(&e, |_, _, _: &InputEvent, cx| cx.notify())
         .detach();
@@ -118,7 +129,7 @@ impl TorrentsPage {
         self.ui.prefs = Some(PrefsDialog {
             id,
             title: title.into(),
-            group: input(window, cx, &p.group),
+            group: input_placeholder(window, cx, &p.group, "Any (e.g. SubsPlease)"),
             resolution: resolution_choice(&p.resolution),
             exclude: input(window, cx, &p.exclude.join(", ")),
             require: input(window, cx, &p.require.join(", ")),
@@ -153,7 +164,7 @@ impl TorrentsPage {
         cx.spawn(async move |_, cx| {
             if saved.recv().await == Ok(true) {
                 state.update(cx, |s, cx| {
-                    s.flash("Torrent preferences saved.", false);
+                    s.flash("Torrent preferences saved", false);
                     cx.notify();
                 });
             }
@@ -181,10 +192,7 @@ impl TorrentsPage {
         let title = self.ui.prefs.as_ref().map(|d| d.title.clone());
         let title = title.unwrap_or_default();
         let Some(f) = p.to_filter(id, &title) else {
-            return caption(
-                theme,
-                "No preferences: any release can download, as your other filters decide.",
-            );
+            return caption(theme, "No per-anime preferences set.");
         };
         let ctx = filter::EvalCtx {
             lookup: lookup.as_ref(),
@@ -208,10 +216,10 @@ impl TorrentsPage {
             })
             .count();
         let feed_line = match releases.len() {
-            _ if counting => "Counting the releases in the feed...".to_string(),
-            0 => "No release of this anime is in the feed right now.".to_string(),
-            1 => format!("{fit} of 1 release of this anime in the feed fits now."),
-            n => format!("{fit} of {n} releases of this anime in the feed fit now."),
+            _ if counting => "Counting matches\u{2026}".to_string(),
+            0 => "No releases in current feed.".to_string(),
+            1 => format!("{fit} of 1 in feed match"),
+            n => format!("{fit} of {n} in feed match"),
         };
         div()
             .flex()
@@ -224,11 +232,7 @@ impl TorrentsPage {
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .child(SharedString::from(format!(
-                        "Saved as the filter \"{}\": {}.",
-                        f.name,
-                        filter_sentence(&f, lookup.as_ref())
-                    ))),
+                    .child(SharedString::from(filter_sentence(&f, lookup.as_ref()))),
             )
             .child(caption(theme, feed_line))
     }
@@ -277,33 +281,30 @@ impl TorrentsPage {
             cx,
         );
         let preview = self.prefs_preview(&theme, cx);
-        let release =
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(layout::SPACE_MD))
-                        .child(input_field(&theme, "Release group", &group).flex_1().child(
-                            caption(&theme, "For example SubsPlease. Empty = any group."),
-                        ))
-                        .child(labeled(&theme, "Resolution", res_picker)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(layout::SPACE_MD))
-                        .child(input_field(&theme, "Words to leave out", &exclude).flex_1())
-                        .child(input_field(&theme, "Words that must appear", &require).flex_1()),
-                )
-                .child(caption(
-                    &theme,
-                    "Separate words with commas; they are looked for in the torrent name.",
-                ));
+        let release = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(layout::SPACE_MD))
+                    .child(input_field(&theme, "Release group", &group).flex_1())
+                    .child(labeled(&theme, "Resolution", res_picker)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(layout::SPACE_MD))
+                    .child(input_field(&theme, "Exclude words", &exclude).flex_1())
+                    .child(input_field(&theme, "Require words", &require).flex_1()),
+            )
+            .child(caption(
+                &theme,
+                "Comma-separated, matched in torrent names.",
+            ));
         let card = dialog_card(&theme)
             .w(px(600.0))
             .id("tor-prefs")
@@ -311,7 +312,7 @@ impl TorrentsPage {
             .child(caption(&theme, title))
             .child(
                 labeled(&theme, "Download new episodes", mode_picker)
-                    .child(caption(&theme, new_episodes_caption(new_episodes))),
+                    .children(new_episodes_caption(new_episodes).map(|c| caption(&theme, c))),
             )
             .when(picks, |el| el.child(release))
             .child(preview)
@@ -323,14 +324,8 @@ impl TorrentsPage {
                         .items_center()
                         .gap(px(layout::SPACE_SM))
                         .child(
-                            caption(
-                                &theme,
-                                format!(
-                                    "Other filters also decide for this anime: {}.",
-                                    others.join(", ")
-                                ),
-                            )
-                            .flex_1(),
+                            caption(&theme, format!("Also matched by: {}", others.join(", ")))
+                                .flex_1(),
                         )
                         .child(
                             btn_ghost(&theme, "Edit filters")

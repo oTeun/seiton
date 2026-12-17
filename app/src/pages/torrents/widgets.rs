@@ -126,7 +126,7 @@ pub(super) fn feed_search_field(
     window: &mut Window,
     cx: &mut Context<TorrentsPage>,
 ) -> Entity<InputState> {
-    let field = text_field(window, cx, "Search the feed for a title");
+    let field = text_field(window, cx, "Search feed");
     cx.subscribe_in(&field, window, |this, field, ev: &InputEvent, _, cx| {
         if let InputEvent::PressEnter { .. } = ev {
             let text = read_input(field, cx);
@@ -199,13 +199,41 @@ pub(crate) fn select_box<V: SelectHost, T: Clone + PartialEq + 'static>(
     on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    select_box_with(
+    select_box_with_placeholder(
         theme,
         open_key,
         key,
         width,
         current,
         options,
+        "Select\u{2026}",
+        on_pick,
+        select_trigger,
+        MenuAnchor::Below(34.0),
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn select_box_placeholder<V: SelectHost, T: Clone + PartialEq + 'static>(
+    theme: &Theme,
+    open_key: Option<&str>,
+    key: impl Into<SharedString>,
+    width: f32,
+    current: &T,
+    options: Vec<(T, SharedString)>,
+    placeholder: &'static str,
+    on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    select_box_with_placeholder(
+        theme,
+        open_key,
+        key,
+        width,
+        current,
+        options,
+        placeholder,
         on_pick,
         select_trigger,
         MenuAnchor::Below(34.0),
@@ -239,13 +267,42 @@ pub(super) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
     anchor: MenuAnchor,
     cx: &mut Context<V>,
 ) -> AnyElement {
+    select_box_with_placeholder(
+        theme,
+        open_key,
+        key,
+        width,
+        current,
+        options,
+        "Select\u{2026}",
+        on_pick,
+        trigger,
+        anchor,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_box_with_placeholder<V: SelectHost, T: Clone + PartialEq + 'static>(
+    theme: &Theme,
+    open_key: Option<&str>,
+    key: impl Into<SharedString>,
+    width: f32,
+    current: &T,
+    options: Vec<(T, SharedString)>,
+    placeholder: &'static str,
+    on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+    trigger: impl FnOnce(&Theme, SharedString, bool) -> Div,
+    anchor: MenuAnchor,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let key: SharedString = key.into();
     let open = open_key == Some(key.as_ref());
     let label = options
         .iter()
         .find(|(v, _)| v == current)
         .map(|(_, l)| l.clone())
-        .unwrap_or_else(|| "Select...".into());
+        .unwrap_or_else(|| placeholder.into());
     let on_pick: PickFn<V, T> = std::rc::Rc::new(on_pick);
     let k2 = key.clone();
     let mut el = div().relative().w(px(width)).child(
@@ -315,7 +372,7 @@ pub(super) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
 /// Short client name for the header chip and section titles.
 pub(super) fn client_short(c: seiton_torrent::ClientKind) -> &'static str {
     match c {
-        seiton_torrent::ClientKind::External => "Default app",
+        seiton_torrent::ClientKind::External => "External app",
         c => c.label(),
     }
 }

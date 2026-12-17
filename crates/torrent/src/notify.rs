@@ -42,6 +42,9 @@ pub fn new_torrents(items: &[&ExaminedItem], lookup: &dyn AnimeLookup) -> Option
     }
     let mut body = String::new();
     for (title, mut eps) in found {
+        if !body.is_empty() {
+            body.push('\n');
+        }
         eps.sort();
         body.push_str("» ");
         body.push_str(&limit_text(&title, 32));
@@ -55,9 +58,7 @@ pub fn new_torrents(items: &[&ExaminedItem], lookup: &dyn AnimeLookup) -> Option
                 body.push_str(&format!(" #{high}"));
             }
         }
-        body.push('\n');
     }
-    body.push_str("Click to see all.");
     Some(Notification {
         kind: NotificationKind::NewTorrents,
         title: "New torrents available".into(),

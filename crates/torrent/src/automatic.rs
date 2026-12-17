@@ -85,9 +85,9 @@ impl Held {
     pub fn label(self) -> &'static str {
         match self {
             Held::Watched => "Already watched",
-            Held::InLibrary => "Already in your library",
+            Held::InLibrary => "In library",
             Held::Downloading => "Already downloading",
-            Held::InClient => "Already in your torrent client",
+            Held::InClient => "In torrent client",
             Held::Duplicate => "Another release picked",
         }
     }
@@ -404,7 +404,7 @@ pub const VIA_SEARCH: &str = "seiton:via_search";
 /// filters get plain words; other filters show their name.
 pub fn reason_label(decision: Option<&Decision>, filters: &[Filter]) -> String {
     let Some(d) = decision else {
-        return "No filter selected it".into();
+        return "Not matched by any filter".into();
     };
     match d {
         Decision::Archived => "Already downloaded or skipped".into(),
@@ -440,13 +440,13 @@ fn filter_words(f: &Filter) -> Option<String> {
         Operator::IsLessThanOrEqualTo,
         "%watched%",
     ) {
-        return Some("Already watched or have".into());
+        return Some("Already watched or in library".into());
     }
     if f.conditions.len() == 1 && f.anime_ids.is_empty() {
         let words = [
-            ("0", "Not in your list"),
+            ("0", "Not in list"),
             ("2", "Completed"),
-            ("3", "On hold"),
+            ("3", "Paused"),
             ("4", "Dropped"),
         ];
         for (v, w) in words {
@@ -878,27 +878,21 @@ mod tests {
                 &filters,
             )
         };
-        assert_eq!(by_name("Discard dropped"), "Dropped");
+        assert_eq!(by_name("Skip dropped"), "Dropped");
+        assert_eq!(by_name("Skip and dim anime not in list"), "Not in list");
         assert_eq!(
-            by_name("Discard and deactivate not-in-list anime"),
-            "Not in your list"
+            by_name("Skip watched and downloaded"),
+            "Already watched or in library"
         );
-        assert_eq!(
-            by_name("Discard watched and available episodes"),
-            "Already watched or have"
-        );
-        assert_eq!(
-            by_name("Select currently watching"),
-            "Select currently watching"
-        );
-        assert_eq!(reason_label(None, &filters), "No filter selected it");
+        assert_eq!(by_name("Select watching"), "Select watching");
+        assert_eq!(reason_label(None, &filters), "Not matched by any filter");
         assert_eq!(
             reason_label(Some(&Decision::OtherRelease), &filters),
             "Another release picked"
         );
         let bad = presets()
             .into_iter()
-            .find(|p| p.filter.name == "Discard bad video keywords")
+            .find(|p| p.filter.name == "Skip bad video formats")
             .unwrap()
             .filter;
         assert_eq!(
@@ -1006,7 +1000,7 @@ mod tests {
         let l = lookup();
         let watched = default_filters()
             .into_iter()
-            .find(|f| filter_words(f).as_deref() == Some("Already watched or have"))
+            .find(|f| filter_words(f).as_deref() == Some("Already watched or in library"))
             .unwrap();
         let s = filter_sentence(&watched, &l);
         assert!(s.starts_with("Skip torrents when "), "{s}");

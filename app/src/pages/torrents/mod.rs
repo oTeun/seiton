@@ -38,6 +38,7 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use filters::action_pill;
+use widgets::select_box_placeholder;
 pub(crate) use widgets::{SelectHost, caption, clock_time, read_input, select_box, set_input};
 
 use feed::Col;
@@ -124,7 +125,7 @@ impl TorrentsUi {
             explain: None,
             explain_seq: 0,
             confirm: None,
-            archive_filter: text_field(window, cx, "Filter the archive"),
+            archive_filter: text_field(window, cx, "Filter archive"),
             feed_search: feed_search_field(window, cx),
             archive_reason: None,
             filters: Default::default(),
@@ -378,17 +379,16 @@ impl TorrentsPage {
     fn rules_notice_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let n = self.state.read(cx).torrent.rules_notice.clone()?;
         let mut text = match n.converted.as_slice() {
-            [] => "The auto-downloader is gone: your filters now decide what downloads, and \
-                   Automatic downloads (Settings > Torrents) download it."
-                .to_string(),
+            [] => {
+                "Auto-downloader was replaced by filters in Settings \u{203a} Torrents.".to_string()
+            }
             titles => format!(
-                "The auto-downloader is gone. Its rules became Torrent preferences for {}: \
-                 right-click a torrent of the anime, or open the anime's page, to change them.",
+                "Auto-downloader rules for {} moved to Torrent preferences.",
                 titles.join(", ")
             ),
         };
         if n.turned_on {
-            text.push_str(" Automatic downloads are on, as the auto-downloader was.");
+            text.push_str(" Automatic downloads stay on.");
         }
         let got_it = btn_primary(theme, "Got it")
             .id("tor-rules-notice-ok")
@@ -468,16 +468,18 @@ impl TorrentsPage {
             let t = &self.state.read(cx);
             !t.torrent.settings.automatic.enabled && !t.session.torrents.automatic_intro_dismissed
         };
-        let check_label = if checking { "Checking..." } else { "Check now" };
+        let check_label = if checking {
+            "Checking\u{2026}"
+        } else {
+            "Check now"
+        };
         let check = if intro_up {
             btn_ghost(theme, check_label)
         } else {
             btn_primary(theme, check_label)
         }
         .id("tor-check")
-        .tooltip(text_tooltip(
-            "Ctrl+click: reload the cached feed without the network",
-        ))
+        .tooltip(text_tooltip("Ctrl+click to reload cached feed"))
         .when(checking, |el| el.opacity(0.6))
         .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
             let svc = this.tor_svc(cx);
@@ -494,13 +496,14 @@ impl TorrentsPage {
             set_input(&field, "", window, cx);
             cx.notify();
         }));
-        let source = select_box(
+        let source = select_box_placeholder(
             theme,
             self.ui.open.as_deref(),
             "tor-source",
             120.0,
             &source_id,
             source_options,
+            "Choose feed\u{2026}",
             |this, id, _, cx| {
                 this.state.update(cx, |s, _| {
                     s.update_torrent_settings(|t| t.discovery.source_id = id);
@@ -569,11 +572,6 @@ impl TorrentsPage {
         };
         let switch = seiton_ui::toggle::toggle_switch(theme, "tor-auto", on)
             .id("tor-auto-sw")
-            .tooltip(text_tooltip(if on {
-                "Turn automatic downloads off"
-            } else {
-                "Turn automatic downloads on"
-            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.state.update(cx, |s, _| {
                     s.update_torrent_settings(|t| t.automatic.enabled = !on);
@@ -595,21 +593,17 @@ impl TorrentsPage {
         // What the last check did.
         let mut outcome: Vec<String> = Vec::new();
         if checking {
-            outcome.push("Checking now...".into());
+            outcome.push("Checking\u{2026}".into());
         } else if let Some(c) = &last {
             outcome.push(format!("Last check {}", clock_time(c.at, now)));
             if c.automatic && !c.downloaded.is_empty() {
                 // #285: a queue that starts on a button has not downloaded them yet.
-                let what = if c.held {
-                    "added to the queue"
-                } else {
-                    "downloading"
-                };
+                let what = if c.held { "on hold" } else { "downloading" };
                 outcome.push(format!("{} {what}", c.downloaded.len()));
             }
             // Waiting releases now, not at the check: Download now and Skip remove them.
             if on && waiting > 0 {
-                outcome.push(format!("{waiting} waiting"));
+                outcome.push(format!("{waiting} delayed"));
             }
             if c.skipped_total() > 0 {
                 outcome.push(format!("{} skipped", c.skipped_total()));
@@ -627,7 +621,7 @@ impl TorrentsPage {
             && client != seiton_torrent::ClientKind::External
             && (wait.is_some() || matches!(client_status, Some((false, _, _))));
         let next: Option<AnyElement> = if offline {
-            Some(caption(theme, "Waiting for a connection").into_any_element())
+            Some(caption(theme, "Offline").into_any_element())
         } else if on && !auto_check {
             Some(
                 div()
@@ -635,7 +629,7 @@ impl TorrentsPage {
                     .cursor_pointer()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.warning)
-                    .child("Background checks are off: only Check now downloads")
+                    .child("Background checks off \u{2014} click to enable")
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(PageEvent::OpenTorrentSettings(
                             super::settings::TorrentTab::Automatic,
@@ -644,7 +638,10 @@ impl TorrentsPage {
                     .into_any_element(),
             )
         } else if on && starting {
-            Some(caption(theme, format!("Starting {}...", client_short(client))).into_any_element())
+            Some(
+                caption(theme, format!("Starting {}\u{2026}", client_short(client)))
+                    .into_any_element(),
+            )
         } else if on && client_down {
             // #285: the way out next to the problem.
             let can_start = wait.as_ref().is_none_or(|w| w.can_start);
@@ -660,7 +657,7 @@ impl TorrentsPage {
                             .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.danger)
                             .child(SharedString::from(format!(
-                                "{} is not reachable: downloads wait for it",
+                                "{} is not reachable",
                                 client_short(client)
                             ))),
                     )
@@ -775,17 +772,10 @@ impl TorrentsPage {
             .p(px(layout::SPACE_MD))
             .child(caption(theme, intro));
         if !c.automatic {
-            body = body.child(caption(
-                theme,
-                "Automatic downloads were off: selected torrents stayed in the feed.",
-            ));
+            body = body.child(caption(theme, "Automatic downloads were off."));
         }
         if !c.downloaded.is_empty() {
-            let what = if c.held {
-                "Added to the queue"
-            } else {
-                "Downloading"
-            };
+            let what = if c.held { "On hold" } else { "Downloading" };
             body = body.child(heading(format!("{what} ({})", c.downloaded.len())));
             for t in c.downloaded.iter().take(12) {
                 body = body.child(line(t.clone(), String::new()));
@@ -820,7 +810,7 @@ impl TorrentsPage {
                     .gap(px(layout::SPACE_XS))
                     .p(px(6.0))
                     .child(
-                        btn_ghost(theme, "Automatic download settings")
+                        btn_ghost(theme, "Settings")
                             .id("tor-check-pop-settings")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ui.open = None;

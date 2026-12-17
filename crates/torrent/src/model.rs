@@ -432,11 +432,11 @@ impl MyStatus {
     pub fn label(self) -> &'static str {
         match self {
             MyStatus::NotInList => "Not in list",
-            MyStatus::Watching => "Currently watching",
+            MyStatus::Watching => "Watching",
             MyStatus::Completed => "Completed",
-            MyStatus::OnHold => "On hold",
+            MyStatus::OnHold => "Paused",
             MyStatus::Dropped => "Dropped",
-            MyStatus::PlanToWatch => "Plan to watch",
+            MyStatus::PlanToWatch => "Planning",
         }
     }
 }
@@ -464,8 +464,8 @@ impl SeriesStatus {
     pub fn label(self) -> &'static str {
         match self {
             SeriesStatus::Unknown => "Unknown",
-            SeriesStatus::FinishedAiring => "Finished airing",
-            SeriesStatus::Airing => "Currently airing",
+            SeriesStatus::FinishedAiring => "Finished",
+            SeriesStatus::Airing => "Airing",
             SeriesStatus::NotYetAired => "Not yet aired",
         }
     }

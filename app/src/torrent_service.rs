@@ -342,39 +342,37 @@ impl NextEpisode<'_> {
             };
         };
         if self.on_hold {
-            return format!("Episode {n} is in the queue: start it in Torrents > Downloads.");
+            return format!("Episode {n} is on hold in Torrents \u{203a} Downloads.");
         }
         if self.downloading {
             return format!("Episode {n} is downloading.");
         }
         if let Some(at) = self.waiting {
             return format!(
-                "Episode {n} waits for a better release until {}.",
+                "Episode {n} waiting until {}.",
                 crate::pages::torrents::clock_time(at, now)
             );
         }
         let any = |f: &dyn Fn(&Verdict) -> bool| self.verdicts.iter().find(|v| f(v));
         if any(&|v| *v == Verdict::WillDownload).is_some() {
-            return format!("Episode {n} is in the feed and downloads at the next check.");
+            return format!("Episode {n} downloads at next check.");
         }
         if any(&|v| *v == Verdict::Selected).is_some() {
-            return format!(
-                "Episode {n} is in the feed and selected; automatic downloads are off."
-            );
+            return format!("Episode {n} selected; automatic downloads are off.");
         }
         if let Some(Verdict::Held(h)) = any(&|v| matches!(v, Verdict::Held(_))) {
             return format!("Episode {n}: {}.", h.label());
         }
         if let Some(Verdict::Skipped(r)) = any(&|v| matches!(v, Verdict::Skipped(_))) {
-            return format!("Episode {n} is in the feed but skipped: {r}.");
+            return format!("Episode {n} skipped: {r}.");
         }
         if let Some(Verdict::Outranked(r)) = any(&|v| matches!(v, Verdict::Outranked(_))) {
-            return format!("Episode {n} is in the feed but not picked: {r}.");
+            return format!("Episode {n} not picked: {r}.");
         }
         if self.automatic {
-            format!("Episode {n} is not in the feed yet.")
+            format!("Episode {n} not in feed yet.")
         } else {
-            format!("Episode {n} is not in the feed yet. Automatic downloads are off.")
+            format!("Episode {n} not in feed yet; automatic downloads are off.")
         }
     }
 }
@@ -455,9 +453,9 @@ pub fn queued_text(n: usize, held: bool) -> String {
     };
     if held {
         let them = if n == 1 { "it" } else { "them" };
-        format!("Added {torrents} to the queue. Start {them} in Torrents > Downloads.")
+        format!("Added {torrents} to queue \u{2014} start {them} in Torrents \u{203a} Downloads")
     } else {
-        format!("Queued {torrents}.")
+        format!("Queued {torrents}")
     }
 }
 
@@ -662,7 +660,7 @@ impl AppState {
         let svc = self.services.torrents.clone();
         let started = match svc.start_client(kind) {
             Ok(()) => {
-                self.flash(format!("Starting {}...", kind.label()), false);
+                self.flash(format!("Starting {}\u{2026}", kind.label()), false);
                 true
             }
             Err(e) => {
@@ -692,7 +690,7 @@ impl AppState {
             TorrentEvent::Status(s) => self.torrent_status(s, true),
             TorrentEvent::CheckStarted { host, manual } => {
                 self.torrent.checking = true;
-                self.torrent_status(format!("Checking new torrents via {host}..."), manual);
+                self.torrent_status(format!("Checking {host}\u{2026}"), manual);
             }
             TorrentEvent::CheckFinished { ok, message } => {
                 self.torrent.checking = false;
@@ -973,19 +971,15 @@ mod tests {
         assert!(
             next(vec![&skipped, &will])
                 .line(0)
-                .contains("downloads at the next check")
+                .contains("downloads at next check")
         );
-        assert!(
-            next(vec![&skipped, &held])
-                .line(0)
-                .contains("Already in your library")
-        );
+        assert!(next(vec![&skipped, &held]).line(0).contains("In library"));
         assert!(
             next(vec![&skipped])
                 .line(0)
                 .contains("skipped: Not your preferred release")
         );
-        assert_eq!(next(vec![]).line(0), "Episode 5 is not in the feed yet.");
+        assert_eq!(next(vec![]).line(0), "Episode 5 not in feed yet.");
         let mut n = next(vec![&will]);
         n.downloading = true;
         assert_eq!(n.line(0), "Episode 5 is downloading.");
@@ -993,7 +987,7 @@ mod tests {
         n.on_hold = true;
         assert_eq!(
             n.line(0),
-            "Episode 5 is in the queue: start it in Torrents > Downloads."
+            "Episode 5 is on hold in Torrents \u{203a} Downloads."
         );
         n.new_episodes = NewEpisodes::Never;
         assert!(n.line(0).starts_with("Never"));

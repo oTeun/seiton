@@ -604,7 +604,7 @@ impl SettingsView {
                         s.restart_watcher(cx);
                     }
                     if before.library.min_file_size_mb != after.library.min_file_size_mb {
-                        s.scan_library(false, cx);
+                        s.scan_library(false, false, cx);
                     }
                     if before.app.title_language != after.app.title_language {
                         s.reload_list();

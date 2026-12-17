@@ -119,6 +119,16 @@ impl FileMatch {
     }
 }
 
+/// Give the chosen anime the title and episode count `pool` has for it. A matched anime that is
+/// not on the list is only known by its id until the saved anime are read.
+fn fill_in_chosen(chosen: &mut Option<Chosen>, pool: &[Choice]) {
+    if let Some(c) = chosen
+        && let Some(known) = pool.iter().find(|p| p.id == c.id)
+    {
+        *c = Chosen::from(known);
+    }
+}
+
 /// What the list shows for `query`: the matcher's guesses (in their order) while it is
 /// empty, else every choice with a name that matches (palette tiers: prefix, word start,
 /// inside, loose), best tier first, then guesses, then anime on the list, then pool order.
@@ -305,6 +315,7 @@ impl Shell {
                         .filter(|a| !listed.contains(&a.id))
                         .map(|a| Choice::new(a, state.title_of(a), &[])),
                 );
+                fill_in_chosen(&mut m.chosen, &m.pool);
                 m.suggested = suggested;
                 m.loading = false;
                 m.refresh(cx);
@@ -513,6 +524,35 @@ mod tests {
         for q in ["sousou", "funeral", "elf"] {
             assert_eq!(ids(&pool, &rank_choices(q, &pool, &[], 5)), [1], "{q}");
         }
+    }
+
+    #[test]
+    fn saved_anime_fill_in_the_chosen_one() {
+        let mut saved = Anime::new(AnimeId(2));
+        saved.episodes = Some(12);
+        let pool = [
+            choice(1, "Frieren", true),
+            Choice::new(&saved, "Dandadan".into(), &[]),
+        ];
+        let by_id = |id: u32| {
+            Some(Chosen {
+                id: AnimeId(id),
+                title: format!("#{id}").into(),
+                total: None,
+            })
+        };
+        let mut chosen = by_id(2);
+        fill_in_chosen(&mut chosen, &pool);
+        let c = chosen.unwrap();
+        assert_eq!((c.id, c.title.as_ref()), (AnimeId(2), "Dandadan"));
+        assert!(check_episode("13", c.total).is_err());
+        // Not saved: it keeps its id.
+        let mut chosen = by_id(3);
+        fill_in_chosen(&mut chosen, &pool);
+        assert_eq!(chosen.unwrap().title, "#3");
+        let mut none = None;
+        fill_in_chosen(&mut none, &pool);
+        assert!(none.is_none());
     }
 
     #[test]

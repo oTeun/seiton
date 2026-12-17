@@ -783,9 +783,12 @@ impl Shell {
             )),
         );
         // #241: match by hand, and give a locked file back to the matcher.
+        if menu.ignored.is_some() || menu.locked {
+            card = card.child(menu_separator());
+        }
         if menu.ignored == Some(false) {
             let p = menu.path.clone();
-            card = card.child(menu_separator()).child(
+            card = card.child(
                 item("lib-menu-match", Icon::Link, "Match...".into()).on_click(cx.listener(
                     move |this, _, window, cx| {
                         close(this);

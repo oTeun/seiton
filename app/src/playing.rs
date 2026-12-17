@@ -528,13 +528,13 @@ impl AppState {
         if self.lib.keep_status {
             // NP-10 "keep status": only the progress changes.
             self.edit_entry(anime_id, |e| e.progress = number, cx);
+            let title = self
+                .row(anime_id)
+                .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());
+            self.flash(format!("Updated {title} to episode {number}"), false);
         } else {
             self.set_episode(anime_id, number, cx);
         }
-        let title = self
-            .row(anime_id)
-            .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());
-        self.flash(format!("Updated {title} to episode {number}"), false);
     }
 
     /// "Update now" / "Update to N".
@@ -681,7 +681,11 @@ impl AppState {
     pub fn update_tray(&mut self) {
         let (tip, badge) = match (self.now.playing(), &self.now.unrecognized) {
             (Some(r), _) => (
-                format!("Watching: {} #{}", r.title, r.number),
+                if r.number > 0 {
+                    format!("Watching: {} #{}", r.title, r.number)
+                } else {
+                    format!("Watching: {}", r.title)
+                },
                 seiton_platform::tray::TrayBadge::Recognized,
             ),
             (None, Some(t)) => (

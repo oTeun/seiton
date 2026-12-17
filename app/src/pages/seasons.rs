@@ -563,8 +563,12 @@ impl CollectionPage {
         } else {
             (
                 Icon::Grid,
-                "No anime announced yet".to_string(),
-                format!("AniList lists nothing for {season_label} so far."),
+                if shown > current_season() {
+                    "No anime announced yet".to_string()
+                } else {
+                    format!("No anime in {season_label}")
+                },
+                String::new(),
             )
         };
         Some(empty_state(theme, glyph, &title, &hint).into_any_element())

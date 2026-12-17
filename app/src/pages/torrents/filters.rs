@@ -498,9 +498,7 @@ impl TorrentsPage {
         let header = match page {
             0 => "Choose one of the preset filters, or create a custom one",
             1 => "Change filter options and add conditions",
-            _ => {
-                "Limit this filter to one or more anime title, or leave it blank to apply to all items"
-            }
+            _ => "Optional: limit to specific anime (unchecked applies to all).",
         };
         let body: AnyElement = match page {
             0 => self.filter_presets_page(&theme, cx).into_any_element(),
@@ -638,12 +636,7 @@ impl TorrentsPage {
             1 => {
                 if let Some(ed) = self.ui.filters.editor.as_mut() {
                     if ed.filter.conditions.is_empty() && ed.filter.action != FilterAction::Rank {
-                        ed.error = Some(
-                            "There must be at least one condition in order to create a filter. \
-                             You may add a condition using the Add New Condition button, or by \
-                             choosing a preset from the previous page."
-                                .into(),
-                        );
+                        ed.error = Some("Add at least one condition.".into());
                     } else {
                         ed.error = None;
                         ed.page = 2;
@@ -657,10 +650,7 @@ impl TorrentsPage {
 
     fn filter_presets_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let current = self.ui.filters.editor.as_ref().map_or(0, |e| e.preset);
-        let mut tiles = vec![(
-            "(Custom)".to_string(),
-            "Create a filter from scratch.".to_string(),
-        )];
+        let mut tiles = vec![("Custom".to_string(), "Start from scratch".to_string())];
         tiles.extend(
             filter::presets()
                 .into_iter()
@@ -935,9 +925,9 @@ impl TorrentsPage {
             }
         }
         let limited = if titles.is_empty() {
-            "Currently limited to: (nothing)".to_string()
+            "Applies to all anime".to_string()
         } else {
-            format!("Currently limited to: {}", titles.join(", "))
+            format!("Limited to: {}", titles.join(", "))
         };
         div()
             .flex()

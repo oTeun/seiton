@@ -75,15 +75,25 @@ pub fn heading(q: &AnimeQuery) -> String {
         (None, None) => {}
     }
     parts.extend(q.genres.iter().cloned());
+    parts.extend(q.tags.iter().cloned());
     match q.format {
         Some(f) => parts.push(format_name(Some(f)).to_string()),
-        None if parts.is_empty() => parts.push("All anime".into()),
-        None => parts.push("anime".into()),
+        None if !parts.is_empty() => parts.push("anime".into()),
+        None => {}
     }
     if let Some(s) = q.status {
         parts.push(format!("({})", airing_status_name(Some(s)).to_lowercase()));
     }
-    parts.join(" ")
+    if let Some(m) = q.min_score {
+        parts.push(format!("{m}%+"));
+    }
+    if !parts.is_empty() {
+        parts.join(" ")
+    } else if has_criteria(q) || q.list.is_some() || q.adult || q.on_disk {
+        "Search results".into()
+    } else {
+        "All anime".into()
+    }
 }
 
 /// The small label above the heading.
@@ -647,12 +657,6 @@ impl CollectionPage {
                         this.load_more_results(cx);
                     })),
             )
-        } else if st.local_only {
-            foot.child(quiet_label(
-                theme,
-                Icon::Folder,
-                "Every match on this computer",
-            ))
         } else if st.has_next {
             // Under an empty state (everything loaded is filtered out) only the button shows.
             foot.when(shown > 0, |el| el.child(format!("Showing {shown}")))
@@ -755,6 +759,21 @@ mod tests {
         assert_eq!(heading(&q), "2023 Fantasy anime (airing)");
         q.text = "frieren".into();
         assert_eq!(heading(&q), "\u{201c}frieren\u{201d}");
+        let tagged = AnimeQuery {
+            tags: vec!["Isekai".into()],
+            ..Default::default()
+        };
+        assert_eq!(heading(&tagged), "Isekai anime");
+        let scored = AnimeQuery {
+            min_score: Some(80),
+            ..Default::default()
+        };
+        assert_eq!(heading(&scored), "80%+");
+        let adult_only = AnimeQuery {
+            adult: true,
+            ..Default::default()
+        };
+        assert_eq!(heading(&adult_only), "Search results");
         assert_eq!(eyebrow(false, true), "Search AniList");
         assert_eq!(
             sort_caption(Sort::by(SortKey::Relevance)),

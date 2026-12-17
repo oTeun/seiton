@@ -751,8 +751,13 @@ impl TorrentsPage {
                 )
                 .child(caption(theme, right))
         };
+        let torrent_word = if c.looked_at == 1 {
+            "torrent"
+        } else {
+            "torrents"
+        };
         let mut intro = format!(
-            "Checked {} · {} torrents",
+            "Checked {} · {} {torrent_word}",
             clock_time(c.at, now),
             c.looked_at
         );

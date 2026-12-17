@@ -213,9 +213,14 @@ impl TorrentsPage {
             } else {
                 list
             })
-            .child(caption(
-                theme,
-                format!("{total} handled torrents. Archived torrents stay discarded in the feed."),
-            ))
+            .when(total > 0, |el| {
+                let word = if total == 1 { "torrent" } else { "torrents" };
+                el.child(caption(
+                    theme,
+                    format!(
+                        "{total} handled {word}. Archived torrents stay discarded in the feed."
+                    ),
+                ))
+            })
     }
 }

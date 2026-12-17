@@ -443,7 +443,7 @@ impl TorrentsPage {
             origin_label(d.origin),
             client_short(d.client)
         )];
-        if d.attempts > 0 {
+        if d.attempts > 1 {
             details.push(format!("{} attempts", d.attempts));
         }
         let retrying = d.state == DownloadState::Queued && !waiting;
@@ -677,7 +677,11 @@ impl TorrentsPage {
             let title = seiton_torrent::automatic::episode_title(&w.item, lookup.as_ref());
             let mut details = vec![format!("Best so far: {}", w.item.item.title)];
             if let Some(n) = w.item.item.seeders {
-                details.push(format!("{n} seeders"));
+                details.push(if n == 1 {
+                    "1 seed".to_string()
+                } else {
+                    format!("{n} seeds")
+                });
             }
             let actions = div()
                 .flex()
@@ -842,7 +846,11 @@ impl TorrentsPage {
                         seiton_torrent::util::format_size(t.size),
                         format!("↓ {}", speed(t.download_speed)),
                         format!("↑ {}", speed(t.upload_speed)),
-                        format!("{} seeds", t.seeds),
+                        if t.seeds == 1 {
+                            "1 seed".to_string()
+                        } else {
+                            format!("{} seeds", t.seeds)
+                        },
                     ];
                     if t.eta > 0 && t.eta < 8_640_000 {
                         details.push(format!("ETA {}", countdown(t.eta)));

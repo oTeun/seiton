@@ -976,15 +976,6 @@ pub fn presets() -> Vec<FilterPreset> {
         .collect();
     vec![
         preset(
-            "(Custom)",
-            "Lets you create a custom filter from scratch",
-            A::Discard,
-            M::All,
-            O::Default,
-            false,
-            vec![],
-        ),
-        preset(
             "[Show] Anime",
             "Lets you choose the release group of an anime (Torrent preferences do the same)",
             A::Prefer,

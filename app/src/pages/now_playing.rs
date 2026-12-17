@@ -416,8 +416,9 @@ impl NowPlayingPage {
                     .size(px(28.0))
                     .text_color(theme.text_faint),
             );
+        let paused = matches!(p.phase, Phase::Countdown { paused: true, .. });
         let ident = ident_column()
-            .child(live_line(theme, true, false))
+            .child(live_line(theme, p.open, paused))
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
@@ -728,7 +729,7 @@ impl NowPlayingPage {
                             .total_episodes()
                             .map_or("?".to_string(), |t| t.to_string());
                         let status = format!(
-                            "{} {} / {total}",
+                            "{} \u{b7} {} / {total}",
                             list_status_name(row.entry.status),
                             row.entry.progress
                         );
@@ -814,7 +815,7 @@ impl NowPlayingPage {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(section_title(theme, "Is it one of these?"))
+            .child(section_title(theme, "Possible matches"))
             .child(list)
     }
 
@@ -853,7 +854,11 @@ impl NowPlayingPage {
                             .truncate()
                             .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_faint)
-                            .child(format!("{mpv} · {}", p.name)),
+                            .child(if p.name.is_empty() {
+                                mpv.to_string()
+                            } else {
+                                format!("{mpv} \u{b7} {}", p.name)
+                            }),
                     ),
             )
             .child(

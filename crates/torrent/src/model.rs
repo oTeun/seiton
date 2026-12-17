@@ -32,6 +32,16 @@ impl SourceKind {
             SourceKind::Generic => "generic",
         }
     }
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceKind::NyaaSi => "Nyaa",
+            SourceKind::AnimeTosho => "AnimeTosho",
+            SourceKind::SubsPlease => "SubsPlease",
+            SourceKind::TokyoTosho => "TokyoTosho",
+            SourceKind::AniDex => "AniDex",
+            SourceKind::Generic => "Generic RSS",
+        }
+    }
     pub fn parse(s: &str) -> Option<Self> {
         [
             SourceKind::NyaaSi,

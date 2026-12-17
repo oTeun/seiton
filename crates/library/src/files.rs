@@ -25,7 +25,10 @@ pub fn validate_file_name(name: &str) -> Result<(), String> {
     if let Some(c) = name.chars().find(|c| {
         matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
     }) {
-        return Err(format!("A file name cannot contain {c:?}."));
+        if c.is_control() {
+            return Err("File names cannot contain control characters.".into());
+        }
+        return Err(format!("File names cannot contain \"{c}\"."));
     }
     if name.ends_with('.') || name.ends_with(' ') {
         return Err("A file name cannot end with a dot or a space.".into());

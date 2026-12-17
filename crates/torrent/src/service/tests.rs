@@ -1281,7 +1281,7 @@ async fn client_start_is_awaited_across_passes() {
     let events = drain(&rx);
     assert!(
         events.iter().any(|e| matches!(e, TorrentEvent::Notify(n)
-            if n.title == "1 download is waiting for qBittorrent")),
+            if n.title == "1 download waiting for qBittorrent")),
         "{events:?}"
     );
     assert!(events.contains(&TorrentEvent::ClientWaitChanged));

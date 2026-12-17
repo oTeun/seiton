@@ -168,7 +168,16 @@ pub fn display_parts_for(keys: &str, mac: bool) -> Vec<String> {
             out.push(if mac { "⇧" } else { "Shift" }.into());
         }
         if m.platform {
-            out.push(if mac { "⌘" } else { "Win" }.into());
+            out.push(
+                if mac {
+                    "⌘"
+                } else if cfg!(windows) {
+                    "Win"
+                } else {
+                    "Super"
+                }
+                .into(),
+            );
         }
         if m.function {
             out.push("Fn".into());
@@ -325,8 +334,8 @@ pub fn describe(name: &str) -> (String, &'static str) {
         "ToggleSelected" => Some(("Select or deselect focused anime", "Anime")),
         "OpenItemMenu" => Some(("Open anime menu", "Anime")),
         "PlayNext" => Some(("Play next episode", "Anime")),
-        "IncrementEpisode" => Some(("Watched next episode", "Anime")),
-        "DecrementEpisode" => Some(("Undo last episode", "Anime")),
+        "IncrementEpisode" => Some(("Increment episode", "Anime")),
+        "DecrementEpisode" => Some(("Decrement episode", "Anime")),
         "OpenDetails" => Some(("Open details", "Anime")),
         "RemoveSelected" => Some(("Remove from list", "Anime")),
         "OpenFolder" => Some(("Open folder", "Anime")),
@@ -351,7 +360,14 @@ pub fn describe(name: &str) -> (String, &'static str) {
         && d.len() == 1
         && d.chars().all(|c| c.is_ascii_digit())
     {
-        return (format!("Set score {d}"), "Score");
+        return (
+            if d == "0" {
+                "Clear score".to_string()
+            } else {
+                format!("Set score {d}")
+            },
+            "Score",
+        );
     }
     (humanize(short), "Other")
 }

@@ -115,9 +115,21 @@ pub fn relative_airing(at: i64, now: i64) -> String {
     let d = at - now;
     let (abs, future) = (d.abs(), d >= 0);
     let text = if abs >= 86_400 {
-        format!("{}d {}h", abs / 86_400, (abs % 86_400) / 3600)
+        let d = abs / 86_400;
+        let h = (abs % 86_400) / 3600;
+        if h == 0 {
+            format!("{d}d")
+        } else {
+            format!("{d}d {h}h")
+        }
     } else if abs >= 3600 {
-        format!("{}h {}m", abs / 3600, (abs % 3600) / 60)
+        let h = abs / 3600;
+        let m = (abs % 3600) / 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
     } else {
         format!("{}m", (abs / 60).max(1))
     };
@@ -641,11 +653,11 @@ impl SchedulePage {
                 notice(
                     theme,
                     Severity::Info,
-                    "All airing needs a connection",
-                    Some("Showing the shows on your list from the saved schedule.".into()),
+                    "All airing is unavailable offline",
+                    Some("Showing your saved list instead.".into()),
                 )
                 .child(
-                    btn_ghost(theme, "Show my list")
+                    btn_ghost(theme, "Switch to My list")
                         .id("schedule-my-list")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_all = false;
@@ -750,7 +762,11 @@ impl SchedulePage {
             if let Some(n) = next {
                 summary.push(
                     div()
-                        .child(format!("Next: {} {}", n.title, relative_airing(n.at, now)))
+                        .child(format!(
+                            "Next: {} \u{b7} {}",
+                            n.title,
+                            relative_airing(n.at, now)
+                        ))
                         .into_any_element(),
                 );
             }
@@ -897,10 +913,13 @@ impl SchedulePage {
         let busy = self.all_airing_busy;
 
         let stamp_text = if offline {
-            let when = fetched.map_or("never".to_string(), |f| {
-                seiton_core::format::format_relative_time(f, now, "never")
-            });
-            format!("Offline · schedule from {when}")
+            match fetched {
+                Some(f) => format!(
+                    "Offline \u{b7} saved {}",
+                    seiton_core::format::format_relative_time(f, now, "earlier")
+                ),
+                None => "Offline \u{b7} not saved".to_string(),
+            }
         } else if busy {
             "Updating…".to_string()
         } else {
@@ -1038,6 +1057,7 @@ impl SchedulePage {
 
     /// Nothing to show this week: the title, and the two ways out as buttons.
     fn empty_week(&self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
+        let offline = self.state.read(cx).connectivity == Connectivity::Offline;
         let filtered = !self.filter.is_empty();
         let (title, hint) = if filtered {
             (
@@ -1056,7 +1076,7 @@ impl SchedulePage {
                     .flex_row()
                     .gap(px(6.0))
                     .mt(px(6.0))
-                    .when(!all, |el| {
+                    .when(!all && !offline, |el| {
                         el.child(
                             btn_ghost(theme, "Show all airing")
                                 .id("empty-all")
@@ -1626,7 +1646,9 @@ mod tests {
     #[test]
     fn relative() {
         assert_eq!(relative_airing(3700, 0), "in 1h 1m");
+        assert_eq!(relative_airing(10_800, 0), "in 3h");
         assert_eq!(relative_airing(0, 90_000), "1d 1h ago");
+        assert_eq!(relative_airing(0, 172_800), "2d ago");
         assert_eq!(relative_airing(10, 0), "in 1m");
     }
 }

@@ -44,6 +44,18 @@ fn kind_of(s: &str) -> FileKind {
     }
 }
 
+fn short_regex_error(e: &regex::Error) -> String {
+    let msg = e.to_string();
+    let line = msg
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(msg.trim());
+    let clean = line.strip_prefix("error: ").unwrap_or(line);
+    format!("invalid pattern ({clean})")
+}
+
 impl CompiledRules {
     /// Compile the settings' rules. Returns the rules plus one message per invalid rule.
     pub fn compile(matching: &[MatchRule], hydration: &[HydrationRule]) -> (Self, Vec<String>) {
@@ -52,14 +64,18 @@ impl CompiledRules {
         for (i, r) in matching.iter().enumerate() {
             if r.pattern.trim().is_empty() || r.media_id == 0 {
                 errors.push(format!(
-                    "Matching rule {}: needs a pattern and an anime id",
+                    "Matching rule {}: needs a pattern and an Anime ID",
                     i + 1
                 ));
                 continue;
             }
             match Regex::new(&r.pattern) {
                 Ok(re) => out.matching.push((re, AnimeId(r.media_id))),
-                Err(e) => errors.push(format!("Matching rule {}: {e}", i + 1)),
+                Err(e) => errors.push(format!(
+                    "Matching rule {}: {}",
+                    i + 1,
+                    short_regex_error(&e)
+                )),
             }
         }
         for (i, r) in hydration.iter().enumerate() {
@@ -77,7 +93,7 @@ impl CompiledRules {
                     episode: r.episode.clone(),
                     kind: kind_of(&r.kind),
                 }),
-                Err(e) => errors.push(format!("Episode rule {}: {e}", i + 1)),
+                Err(e) => errors.push(format!("Episode rule {}: {}", i + 1, short_regex_error(&e))),
             }
         }
         (out, errors)

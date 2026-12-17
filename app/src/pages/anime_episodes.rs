@@ -147,6 +147,7 @@ struct PageStats {
     watched: u32,
     files: u32,
     to_download: u32,
+    in_list: bool,
     /// The page's first episode has aired.
     aired: bool,
 }
@@ -173,6 +174,7 @@ fn page_stats(
             let mut s = PageStats {
                 first,
                 last,
+                in_list,
                 aired: first <= aired_upto,
                 ..Default::default()
             };
@@ -542,7 +544,11 @@ impl AnimePage {
                 .into(),
             // The same words as Home's shelves: which episodes you could play right now.
             caption: if file {
-                format!("{caption} \u{b7} on disk").into()
+                if caption.is_empty() {
+                    "On disk".into()
+                } else {
+                    format!("{caption} \u{b7} on disk").into()
+                }
             } else {
                 caption.into()
             },
@@ -1202,7 +1208,10 @@ impl AnimePage {
 /// "3 of 12 watched · 5 in your library · 2 to download".
 fn episode_summary(theme: &Theme, facts: &Facts, stats: &[PageStats]) -> Div {
     let to_download: u32 = stats.iter().map(|s| s.to_download).sum();
-    let mut summary = vec![format!("{} of {} watched", facts.progress, facts.count)];
+    let mut summary = Vec::new();
+    if facts.count > 0 && facts.in_list {
+        summary.push(format!("{} of {} watched", facts.progress, facts.count));
+    }
     if !facts.available.is_empty() {
         summary.push(format!("{} in your library", facts.available.len()));
     }
@@ -1268,7 +1277,10 @@ fn resume_from(p: seiton_store::EpisodePosition) -> Option<f64> {
 
 /// "Episodes 1105–1128" and its counts, for a chip or minimap segment.
 fn page_tip(s: &PageStats) -> String {
-    let mut parts = vec![format!("{} watched", s.watched)];
+    let mut parts = Vec::new();
+    if s.in_list {
+        parts.push(format!("{} watched", s.watched));
+    }
     if s.files > 0 {
         parts.push(format!("{} in library", s.files));
     }
@@ -1278,7 +1290,11 @@ fn page_tip(s: &PageStats) -> String {
     if !s.aired {
         parts = vec!["Not aired yet".into()];
     }
-    format!("Episodes {}–{}\n{}", s.first, s.last, parts.join(" · "))
+    if parts.is_empty() {
+        format!("Episodes {}–{}", s.first, s.last)
+    } else {
+        format!("Episodes {}–{}\n{}", s.first, s.last, parts.join(" · "))
+    }
 }
 
 #[cfg(test)]

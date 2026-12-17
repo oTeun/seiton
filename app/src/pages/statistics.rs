@@ -117,6 +117,8 @@ pub struct LocalData {
     pub image_bytes: u64,
     pub metadata_rows: u64,
     pub metadata_bytes: u64,
+    pub torrent_files: u64,
+    pub torrent_bytes: u64,
 }
 
 /// The Statistics page as its own view (#299, like Torrents in #126).
@@ -234,7 +236,7 @@ fn total_tiles(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> Div {
         ))
         .child(stat_tile_full(
             theme,
-            "Time to complete planned",
+            "Time remaining",
             tight(format_short_duration(stats.minutes_planned)),
             Some(format_long_duration(stats.minutes_planned)),
             None,
@@ -243,7 +245,7 @@ fn total_tiles(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> Div {
             theme,
             "Mean score",
             format_mean_score(format, stats, "-"),
-            Some(format!("{} scored", stats.scored)),
+            (stats.scored > 0).then(|| format!("{} scored", stats.scored)),
         ))
         .child(stat_tile(
             theme,
@@ -366,7 +368,20 @@ fn local_database(theme: &Theme, local: Option<LocalData>) -> Div {
         )
     });
     let images = local.map_or_else(measuring, |l| {
-        format!("{} files · {}", l.image_files, format_bytes(l.image_bytes))
+        let word = if l.image_files == 1 { "file" } else { "files" };
+        format!("{} {word} · {}", l.image_files, format_bytes(l.image_bytes))
+    });
+    let torrents = local.map_or_else(measuring, |l| {
+        let word = if l.torrent_files == 1 {
+            "file"
+        } else {
+            "files"
+        };
+        format!(
+            "{} {word} · {}",
+            l.torrent_files,
+            format_bytes(l.torrent_bytes)
+        )
     });
     let value = |text: String| {
         div()
@@ -378,12 +393,7 @@ fn local_database(theme: &Theme, local: Option<LocalData>) -> Div {
     settings_card(theme)
         .child(setting_row(theme, "Anime metadata", "", value(meta)))
         .child(setting_row(theme, "Image files", "", value(images)))
-        .child(setting_row(
-            theme,
-            "Torrent files",
-            "",
-            value(format!("0 files · {}", format_bytes(0))),
-        ))
+        .child(setting_row(theme, "Torrent files", "", value(torrents)))
 }
 
 impl StatisticsPage {
@@ -411,11 +421,14 @@ impl StatisticsPage {
                 .store
                 .cache_size(CacheKind::Metadata)
                 .or_log("the cache size");
+            let (torrent_files, torrent_bytes) = services.torrents.cache_stats().torrent_files;
             LocalData {
                 image_files,
                 image_bytes,
                 metadata_rows: meta.rows,
                 metadata_bytes: meta.bytes,
+                torrent_files: torrent_files as u64,
+                torrent_bytes,
             }
         });
         cx.spawn(async move |this, cx| {

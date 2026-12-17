@@ -73,14 +73,24 @@ pub fn preview(
         format.push(format_duration_minutes(d, ""));
     }
     if !format.is_empty() {
-        rows.push(("Format", format.join(" · ")));
+        let label = if a.format.is_some() || a.total_episodes().is_some() {
+            "Format"
+        } else {
+            "Duration"
+        };
+        rows.push((label, format.join(" · ")));
     }
 
     if !a.start_date.is_empty() {
         rows.push(("Aired", format_date_range(&a.start_date, &a.end_date, "?")));
     }
     if let Some(next) = next_episode_countdown(a, now) {
-        rows.push(("Next", next));
+        let label = if matches!(a.status, Some(crate::AiringStatus::NotYetReleased)) {
+            "Airs"
+        } else {
+            "Next"
+        };
+        rows.push((label, next));
     }
 
     let mut score = Vec::new();
@@ -89,17 +99,32 @@ pub fn preview(
         score.push(format!("{average}%"));
     }
     if let Some(p) = a.popularity.filter(|p| *p > 0) {
-        score.push(format!("{} users", compact_count(p)));
+        score.push(if p == 1 {
+            "1 user".to_string()
+        } else {
+            format!("{} users", compact_count(p))
+        });
     }
     if !score.is_empty() {
-        rows.push(("Score", score.join(" · ")));
+        let label = if average > 0 { "Score" } else { "Popularity" };
+        rows.push((label, score.join(" · ")));
     }
 
     if !a.studios.is_empty() {
-        rows.push(("Studio", a.studios.join(", ")));
+        let label = if a.studios.len() == 1 {
+            "Studio"
+        } else {
+            "Studios"
+        };
+        rows.push((label, a.studios.join(", ")));
     }
     if !a.genres.is_empty() {
-        rows.push(("Genres", a.genres.join(", ")));
+        let label = if a.genres.len() == 1 {
+            "Genre"
+        } else {
+            "Genres"
+        };
+        rows.push((label, a.genres.join(", ")));
     }
     rows.push(("My list", my_list(a, entry)));
 
@@ -261,7 +286,7 @@ mod tests {
         a.start_date = FuzzyDate::new(2024, 1, 5);
         a.mean_score = Some(70);
         let p = preview(&a, "x", None, NOW, &TODAY);
-        assert_eq!(row(&p, "Format"), Some("1 hr 30 min"));
+        assert_eq!(row(&p, "Duration"), Some("1 hr 30 min"));
         assert_eq!(row(&p, "Aired"), Some("5 Jan 2024 to ?"));
         assert_eq!(row(&p, "Score"), Some("70%"));
         assert_eq!(row(&p, "Next"), None);
@@ -275,7 +300,7 @@ mod tests {
         let p = preview(&a, "x", None, NOW, &TODAY);
         assert_eq!(row(&p, "Format"), Some("Movie · 1 ep"));
         assert_eq!(row(&p, "Aired"), Some("5 Jan 2024"));
-        assert_eq!(row(&p, "Score"), Some("950 users"));
+        assert_eq!(row(&p, "Popularity"), Some("950 users"));
         assert_eq!(row(&p, "Studio"), None);
         assert_eq!(row(&p, "Genres"), None);
     }

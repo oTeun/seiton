@@ -653,7 +653,7 @@ impl Shell {
         }
         if shows.watched_next {
             primary.push(
-                item("inc", Some(Icon::Plus), "Watched next episode".into())
+                item("inc", Some(Icon::Plus), "+1 episode".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.state.update(cx, |s, cx| s.increment(id, 1, cx));
@@ -663,7 +663,7 @@ impl Shell {
         }
         if shows.undo_last {
             primary.push(
-                item("dec", Some(Icon::Minus), "Undo last episode".into())
+                item("dec", Some(Icon::Minus), "-1 episode".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.state.update(cx, |s, cx| s.increment(id, -1, cx));
@@ -836,18 +836,23 @@ impl Shell {
         let (title, body, action): (SharedString, SharedString, SharedString) = match &confirm {
             Confirm::Remove { ids } => {
                 // MEDIA-03: name what goes, the first few titles and how many more.
-                let titles: Vec<String> = {
+                let (titles, signed_in): (Vec<String>, bool) = {
                     let s = self.state.read(cx);
-                    ids.iter()
-                        .filter_map(|id| s.row(*id).map(|r| r.title.to_string()))
-                        .collect()
+                    (
+                        ids.iter()
+                            .filter_map(|id| s.row(*id).map(|r| r.title.to_string()))
+                            .collect(),
+                        matches!(s.auth, seiton_sync::AuthState::LoggedIn),
+                    )
                 };
+                let summary = seiton_core::selection::title_list(&titles, REMOVE_TITLES_SHOWN);
                 (
                     format!("Remove {} anime from your list?", ids.len()).into(),
-                    format!(
-                        "{}. They are removed from your AniList list too. Undo brings them back.",
-                        seiton_core::selection::title_list(&titles, REMOVE_TITLES_SHOWN)
-                    )
+                    if signed_in {
+                        format!("{summary}. Also removed from AniList. Undo brings them back.")
+                    } else {
+                        format!("{summary}. Undo brings them back.")
+                    }
                     .into(),
                     "Remove".into(),
                 )
@@ -893,9 +898,31 @@ impl Shell {
             ),
             Confirm::ResetSettings { page, tab } => (
                 format!("Reset {} to defaults?", settings::reset_title(*page, *tab)).into(),
-                "The settings on this page go back to their defaults. Library folders, rules, \
-                 feeds, filters and passwords are kept."
-                    .into(),
+                match (page, tab) {
+                    (settings::SettingsPage::Library, _) => {
+                        "Restores default settings for this page. Library folders and matching \
+                         rules are kept."
+                    }
+                    (settings::SettingsPage::Account, _) => {
+                        "Restores default settings for this page. Your AniList login is kept."
+                    }
+                    (settings::SettingsPage::Network, _) => {
+                        "Restores default settings for this page. Cached data and history are \
+                         kept; your proxy password is cleared."
+                    }
+                    (settings::SettingsPage::Torrents, settings::TorrentTab::Discovery) => {
+                        "Restores default settings for this tab. Custom feeds are kept."
+                    }
+                    (settings::SettingsPage::Torrents, settings::TorrentTab::Clients) => {
+                        "Restores default settings for this tab. Saved client passwords are kept."
+                    }
+                    (settings::SettingsPage::Torrents, _) => {
+                        "Restores default settings for this tab. Feeds, filters, and passwords \
+                         are kept."
+                    }
+                    _ => "Restores default settings for this page.",
+                }
+                .into(),
                 "Reset".into(),
             ),
         };

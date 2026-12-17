@@ -770,7 +770,7 @@ impl AppState {
             SyncEvent::AnimeRemoved { id, title } => {
                 self.off_list.remove(&id);
                 self.titles_version += 1;
-                self.flash(format!("Anime removed from database: {title}"), false);
+                self.flash(format!("Removed from AniList: {title}"), false);
                 self.reload_list();
             }
             SyncEvent::ScheduleUpdated => {
@@ -783,10 +783,7 @@ impl AppState {
                 self.flash(format!("Update failed for {title}: {error}"), true);
                 crate::system::on_update_failed(self, anime_id, &error, cx);
             }
-            SyncEvent::QueuedWhileUnauthenticated(id) => {
-                let title = self.display_title(id);
-                self.flash(format!("{title} is queued for update."), false);
-            }
+            SyncEvent::QueuedWhileUnauthenticated(_) => {}
             SyncEvent::Error(e) => self.flash(e, true),
         }
         cx.notify();

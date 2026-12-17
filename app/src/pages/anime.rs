@@ -1437,7 +1437,7 @@ impl AnimePage {
                 let error = q.last_error.clone().unwrap_or_default();
                 // #55: a stuck change is not retried; the next sync restores AniList's version.
                 let next = if q.failed_permanently {
-                    "AniList's version replaces it on the next sync".to_string()
+                    "Replaced on next sync".to_string()
                 } else {
                     format!("retry {}", format_relative_time(q.next_attempt_at, now, ""))
                 };
@@ -1462,7 +1462,7 @@ impl AnimePage {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(format!("AniList refused the last change: {error} ({next})")),
+                            .child(format!("Sync failed: {error} \u{b7} {next}")),
                     )
                     .child(
                         btn_ghost(theme, "Retry")

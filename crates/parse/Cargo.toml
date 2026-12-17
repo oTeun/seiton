@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Anime filename parser (Rust port of habari, github.com/5rahim/habari)"
 
+[lints]
+workspace = true
+
 [dependencies]
 serde.workspace = true
 regex.workspace = true

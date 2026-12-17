@@ -388,6 +388,14 @@ impl LibraryIndex {
         self.row_at.get(&key).map(|&i| &self.rows[i])
     }
 
+    /// The main episode the user said `path` is: matched by hand or locked (MATCH-11/16, #241).
+    /// Now Playing takes it over its own recognition.
+    pub fn pinned(&self, path: &Path) -> Option<(AnimeId, u32)> {
+        self.row(path)
+            .filter(|r| r.locked && !r.ignored && kind_from_str(&r.kind) == Some(FileKind::Main))
+            .and_then(|r| Some((r.media_id?, r.episode?)))
+    }
+
     pub fn dirs(&self) -> &[LocalDirRow] {
         &self.dirs
     }
@@ -729,6 +737,42 @@ mod tests {
             idx.unmatched_in(Path::new("/m/Anime")),
             [PathBuf::from("/m/Anime/what.mkv")]
         );
+    }
+
+    /// #241: only a locked main episode is the user's word; a scan's own guess is not.
+    #[test]
+    fn pinned_files_are_locked_main_episodes() {
+        let row = |path: &str| LocalFileRow {
+            path: path.into(),
+            media_id: Some(AnimeId(7)),
+            episode: Some(3),
+            kind: "main".into(),
+            locked: true,
+            ..Default::default()
+        };
+        let idx = LibraryIndex::from_rows(
+            vec![
+                row("E:/A/manual.mkv"),
+                LocalFileRow {
+                    locked: false,
+                    ..row("E:/A/auto.mkv")
+                },
+                LocalFileRow {
+                    ignored: true,
+                    ..row("E:/A/ignored.mkv")
+                },
+                LocalFileRow {
+                    kind: "nc".into(),
+                    ..row("E:/A/op.mkv")
+                },
+            ],
+            vec![],
+        );
+        let pinned = |p: &str| idx.pinned(Path::new(p));
+        assert_eq!(pinned("e:\\a\\MANUAL.mkv"), Some((AnimeId(7), 3)));
+        for p in ["auto", "ignored", "op", "missing"] {
+            assert_eq!(pinned(&format!("E:/A/{p}.mkv")), None, "{p}");
+        }
     }
 
     #[test]

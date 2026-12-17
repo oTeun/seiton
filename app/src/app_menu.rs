@@ -32,6 +32,7 @@ pub fn menus() -> Vec<Menu> {
         Menu::new("Anime").items([
             MenuItem::action("Play Next Episode", PlayNext),
             MenuItem::action("Play Random Anime", PlayRandom),
+            MenuItem::action("Play Next of Last Watched", PlayLastWatched),
             MenuItem::separator(),
             MenuItem::action("Watched Next Episode", IncrementEpisode),
             MenuItem::action("Undo Last Episode", DecrementEpisode),

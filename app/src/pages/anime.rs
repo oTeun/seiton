@@ -348,7 +348,7 @@ impl AnimePage {
         set(&f.notes, notes, window, cx);
     }
 
-    /// Refetch the anime from AniList (page open, F5, the context menu's Refresh); offline the
+    /// Refetch the anime from AniList (page open, F5); offline the
     /// cache stays. Away from the anime's page the result comes as a toast (MEDIA-01).
     pub(crate) fn refresh(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         let sync = self.state.read(cx).services.sync.clone();
@@ -427,7 +427,7 @@ impl AnimePage {
             };
             match s.services.store.set_anime_user(id, &settings) {
                 Ok(()) => {
-                    s.reload_list();
+                    s.reload_rows(&[id]);
                     s.flash("Saved.", false);
                 }
                 Err(e) => s.flash(format!("Could not save: {e}"), true),
@@ -1000,7 +1000,7 @@ impl Shell {
             .collections
             .read(cx)
             .page_anime(id)
-            .or_else(|| self.pages.schedule.anime(id));
+            .or_else(|| self.schedule.read(cx).anime(id));
         if let Some(a) = hint {
             self.anime.update(cx, |page, _| page.hint(a));
         }
@@ -1019,7 +1019,7 @@ impl Shell {
             .update(cx, |page, cx| page.opened(id, window, cx));
     }
 
-    /// Refetch the anime from AniList (F5 on its page, the context menu's Refresh).
+    /// Refetch the anime from AniList (F5 on its page).
     pub(super) fn refresh_anime(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         self.anime.update(cx, |page, cx| page.refresh(id, cx));
     }

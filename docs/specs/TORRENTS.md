@@ -319,7 +319,7 @@ Client configuration types are in section 11.4/15.
 
 ## 4. Persistence
 
-### 4.1 SQLite schema (migrations in `crates/torrent/src/sql/`, owned by `seiton-torrent`)
+### 4.1 SQLite schema (migrations in `crates/torrent/src/sql/`, run through `seiton-store`'s shared runner under scope `torrent`)
 
 All timestamps are unix seconds UTC (`INTEGER`). JSON columns hold `serde_json` arrays. `PRAGMA foreign_keys=ON`.
 

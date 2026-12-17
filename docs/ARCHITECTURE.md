@@ -118,8 +118,10 @@ everything. No crate below `app` depends on gpui.
   field mask, merged values, attempts, last_error), `history`, `search_cache` (query key ->
   ids, `fetched_at`), `airing` (schedule rows), `mapping` (AniZip JSON by AniList id),
   `image_meta` (url, etag/last-modified, path, size), `local_file` (path, parsed data, media id,
-  episode, locked/ignored). The torrent tables (`torrent_*`, `autodl_*`) have their own
-  migrations in `seiton-torrent` (`crates/torrent/src/sql/`).
+  episode, locked/ignored). The torrent tables (`torrent_*`, `autodl_*`, `auto_waiting`) keep
+  their SQL in `seiton-torrent` (`crates/torrent/src/sql/`) and run through `seiton-store`'s
+  shared migration runner under the `torrent` scope in `schema_version` (also keeping the legacy
+  `kv` key `torrent.schema_version` in step so older builds do not re-run migrations).
 - Queue semantics follow Taiga: per-anime dirty-field bitmask, edits merged, 10 s settle before
   sending, oldest first, 5 min retry after failure, pushed before any list pull, an in-flight
   request never overwrites newer local edits. The queue survives restarts and is only cleared

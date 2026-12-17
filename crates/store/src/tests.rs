@@ -1440,3 +1440,277 @@ fn metadata_version_moves_after_the_write() {
     assert_eq!(during, v0);
     assert!(s.metadata_version() > v0);
 }
+
+// ---- #295 shared migration runner -----------------------------------------------------------
+
+#[test]
+fn migration_6_scopes_existing_rows_and_isolates_sets() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    // Build a pre-#295 store v5 database (no `scope` column on `schema_version`).
+    migrations::run(&mut conn, &migrations::MIGRATIONS[..5]).unwrap();
+    let cols_before: Vec<String> = conn
+        .prepare("PRAGMA table_info(schema_version)")
+        .unwrap()
+        .query_map([], |r| r.get(1))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(!cols_before.iter().any(|c| c == "scope"));
+    assert_eq!(migrations::current_version(&conn).unwrap(), 5);
+    assert_eq!(migrations::current_version_for(&conn, "alpha").unwrap(), 0);
+
+    // Non-store sets are refused until store migration 6 adds the `scope` column.
+    let alpha_ms = [
+        Migration {
+            version: 1,
+            name: "a1",
+            sql: "CREATE TABLE alpha_t1(x INTEGER);",
+        },
+        Migration {
+            version: 2,
+            name: "a2",
+            sql: "ALTER TABLE alpha_t1 ADD COLUMN y INTEGER NOT NULL DEFAULT 0;",
+        },
+    ];
+    let alpha = migrations::MigrationSet::new("alpha", &alpha_ms);
+    assert!(matches!(
+        migrations::run_set(&mut conn, &alpha),
+        Err(StoreError::Migration(_))
+    ));
+
+    // Apply store migration 6; existing rows become scope = 'store'.
+    assert_eq!(
+        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap(),
+        6
+    );
+    let store_versions: Vec<(String, u32)> = conn
+        .prepare("SELECT scope, version FROM schema_version ORDER BY version")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        store_versions,
+        (1..=6)
+            .map(|v| ("store".to_string(), v))
+            .collect::<Vec<_>>()
+    );
+
+    // Two independent named sets migrate without colliding with `store` or each other.
+    let beta_ms = [
+        Migration {
+            version: 1,
+            name: "b1",
+            sql: "CREATE TABLE beta_t1(x INTEGER);",
+        },
+        Migration {
+            version: 2,
+            name: "b2",
+            sql: "CREATE TABLE beta_t2(x INTEGER);",
+        },
+        Migration {
+            version: 3,
+            name: "b3",
+            sql: "CREATE TABLE beta_t3(x INTEGER);",
+        },
+    ];
+    let beta = migrations::MigrationSet::new("beta", &beta_ms);
+    assert_eq!(migrations::run_set(&mut conn, &alpha).unwrap(), 2);
+    assert_eq!(migrations::run_set(&mut conn, &beta).unwrap(), 3);
+    assert_eq!(migrations::current_version(&conn).unwrap(), 6);
+    assert_eq!(migrations::current_version_for(&conn, "alpha").unwrap(), 2);
+    assert_eq!(migrations::current_version_for(&conn, "beta").unwrap(), 3);
+    // Re-running is idempotent.
+    assert_eq!(migrations::run_set(&mut conn, &alpha).unwrap(), 2);
+    assert_eq!(migrations::run_set(&mut conn, &beta).unwrap(), 3);
+}
+
+#[test]
+fn named_migration_set_validates_and_rolls_back_on_failure() {
+    let s = Store::open_in_memory().unwrap();
+    let m1 = Migration {
+        version: 1,
+        name: "one",
+        sql: "CREATE TABLE ext_t1(x INTEGER);",
+    };
+    let bad = Migration {
+        version: 2,
+        name: "bad",
+        sql: "CREATE TABLE ext_t2(x INTEGER); THIS IS NOT SQL;",
+    };
+    let fixed = Migration {
+        version: 2,
+        name: "two",
+        sql: "CREATE TABLE ext_t2(x INTEGER);",
+    };
+
+    // Validation errors: empty scope, version 0, out of order.
+    assert!(matches!(
+        s.migrate(&migrations::MigrationSet::new("  ", &[m1])),
+        Err(StoreError::Migration(_))
+    ));
+    let v0 = [Migration {
+        version: 0,
+        name: "zero",
+        sql: "SELECT 1;",
+    }];
+    assert!(matches!(
+        s.migrate(&migrations::MigrationSet::new("ext", &v0)),
+        Err(StoreError::Migration(_))
+    ));
+    let dup = [m1, m1];
+    assert!(matches!(
+        s.migrate(&migrations::MigrationSet::new("ext", &dup)),
+        Err(StoreError::Migration(_))
+    ));
+
+    // Apply v1, then fail on v2: DDL, schema_version and legacy kv key must all roll back.
+    let kv_key = "ext.schema_version";
+    let v1_ms = [m1];
+    let v1_set = migrations::MigrationSet::new("ext", &v1_ms).with_legacy_kv_key(kv_key);
+    assert_eq!(s.migrate(&v1_set).unwrap(), 1);
+    assert_eq!(s.schema_version_for("ext").unwrap(), 1);
+    assert_eq!(s.kv_get(kv_key).unwrap().as_deref(), Some("1"));
+
+    let bad_ms = [m1, bad];
+    let bad_set = migrations::MigrationSet::new("ext", &bad_ms).with_legacy_kv_key(kv_key);
+    assert!(matches!(s.migrate(&bad_set), Err(StoreError::Migration(_))));
+    assert_eq!(s.schema_version_for("ext").unwrap(), 1);
+    assert_eq!(s.kv_get(kv_key).unwrap().as_deref(), Some("1"));
+    assert!(
+        s.read(|c| Ok(c.prepare("SELECT * FROM ext_t2").is_err()))
+            .unwrap()
+    );
+
+    // Retrying with fixed v2 succeeds and updates both schema_version and legacy kv key.
+    let good_ms = [m1, fixed];
+    let good_set = migrations::MigrationSet::new("ext", &good_ms).with_legacy_kv_key(kv_key);
+    assert_eq!(s.migrate(&good_set).unwrap(), 2);
+    assert_eq!(s.schema_version_for("ext").unwrap(), 2);
+    assert_eq!(s.kv_get(kv_key).unwrap().as_deref(), Some("2"));
+
+    // Running an older set (only v1) refuses with NewerSchema.
+    assert!(matches!(
+        s.migrate(&v1_set),
+        Err(StoreError::NewerSchema {
+            found: 2,
+            supported: 1
+        })
+    ));
+}
+
+#[test]
+fn legacy_kv_adoption_runs_once_and_rejects_bad_or_newer_values() {
+    let kv_key = "ext.schema_version";
+    let ms = [
+        Migration {
+            version: 1,
+            name: "one",
+            sql: "CREATE TABLE ext_a(x INTEGER);",
+        },
+        Migration {
+            version: 2,
+            name: "two",
+            sql: "ALTER TABLE ext_a ADD COLUMN y INTEGER NOT NULL DEFAULT 7;",
+        },
+    ];
+    let set = migrations::MigrationSet::new("ext", &ms).with_legacy_kv_key(kv_key);
+
+    // Corrupt kv value fails safely without writing schema_version.
+    let s = Store::open_in_memory().unwrap();
+    s.kv_set(kv_key, "not-a-number").unwrap();
+    assert!(matches!(s.migrate(&set), Err(StoreError::Migration(_))));
+    assert_eq!(s.schema_version_for("ext").unwrap(), 0);
+
+    // Newer kv value fails with NewerSchema without writing schema_version.
+    s.kv_set(kv_key, "99").unwrap();
+    assert!(matches!(
+        s.migrate(&set),
+        Err(StoreError::NewerSchema {
+            found: 99,
+            supported: 2
+        })
+    ));
+    assert_eq!(s.schema_version_for("ext").unwrap(), 0);
+
+    // "0" in kv runs from v1 cleanly.
+    s.kv_set(kv_key, "0").unwrap();
+    assert_eq!(s.migrate(&set).unwrap(), 2);
+    assert_eq!(s.schema_version_for("ext").unwrap(), 2);
+    assert_eq!(s.kv_get(kv_key).unwrap().as_deref(), Some("2"));
+
+    // Once adopted/recorded in schema_version, deleting or altering kv does not re-adopt or re-run.
+    s.kv_delete(kv_key).unwrap();
+    assert_eq!(s.migrate(&set).unwrap(), 2);
+    s.kv_set(kv_key, "99").unwrap();
+    assert_eq!(s.migrate(&set).unwrap(), 2);
+}
+
+#[test]
+fn store_migrate_backs_up_file_db_for_named_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("seiton.sqlite");
+    let s = Store::open(&db).unwrap();
+    let m1 = Migration {
+        version: 1,
+        name: "one",
+        sql: "CREATE TABLE plugin_t(x INTEGER);",
+    };
+    let m2 = Migration {
+        version: 2,
+        name: "two",
+        sql: "ALTER TABLE plugin_t ADD COLUMN y INTEGER NOT NULL DEFAULT 0;",
+    };
+    // Fresh scope (0 -> 1): no backup created.
+    assert_eq!(
+        s.migrate(&migrations::MigrationSet::new("plugin", &[m1]))
+            .unwrap(),
+        1
+    );
+    assert!(!backup_path_for(&db, "plugin", 0).exists());
+    assert!(!backup_path_for(&db, "plugin", 1).exists());
+
+    // Upgrading an existing scope (1 -> 2): backs up to seiton.sqlite.plugin-v1.bak.
+    assert_eq!(
+        s.migrate(&migrations::MigrationSet::new("plugin", &[m1, m2]))
+            .unwrap(),
+        2
+    );
+    let bak = backup_path_for(&db, "plugin", 1);
+    assert_eq!(bak, dir.path().join("seiton.sqlite.plugin-v1.bak"));
+    let conn = rusqlite::Connection::open(&bak).unwrap();
+    assert_eq!(migrations::current_version_for(&conn, "plugin").unwrap(), 1);
+    drop(conn);
+
+    // Already current: no new backup.
+    std::fs::remove_file(&bak).unwrap();
+    assert_eq!(
+        s.migrate(&migrations::MigrationSet::new("plugin", &[m1, m2]))
+            .unwrap(),
+        2
+    );
+    assert!(!bak.exists());
+}
+
+#[test]
+fn test_build_seeds_when_other_scope_has_higher_version_than_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = DataDirs::at(dir.path());
+    let s = Store::open(main.db_path()).unwrap();
+    let future_plugin = [Migration {
+        version: 99,
+        name: "many_plugin_migrations",
+        sql: "CREATE TABLE plugin_v99(x INTEGER);",
+    }];
+    s.migrate(&migrations::MigrationSet::new("plugin", &future_plugin))
+        .unwrap();
+
+    // Store version is still current, so seeding must not falsely reject the database.
+    let test = main.test_build("pr-295");
+    assert!(test.seed_from(&main).unwrap());
+    assert!(test.db_path().is_file());
+    let copy = Store::open(test.db_path()).unwrap();
+    assert_eq!(copy.schema_version().unwrap(), migrations::latest_version());
+    assert_eq!(copy.schema_version_for("plugin").unwrap(), 99);
+}

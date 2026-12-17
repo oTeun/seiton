@@ -244,6 +244,11 @@ impl SettingsView {
     ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
         let rule_errors = self.state.read(cx).lib.rule_errors.clone();
+        let missing: Vec<bool> = {
+            let checks = &self.state.read(cx).lib.folders;
+            let folders = s.library.folders.iter();
+            folders.map(|f| !checks.available(f)).collect()
+        };
         let f = &self.library;
         let (rescan, min_size) = (f.rescan.clone(), f.min_size.clone());
         let (rp, ri) = (f.rule_pattern.clone(), f.rule_id.clone());
@@ -264,7 +269,7 @@ impl SettingsView {
             ));
         }
         for (i, f) in s.library.folders.iter().cloned().enumerate() {
-            let missing = !f.exists();
+            let missing = missing[i];
             folders = folders.row(
                 theme,
                 &f.display().to_string(),

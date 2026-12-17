@@ -28,6 +28,8 @@ pub struct LibraryRuntime {
     /// Stage of the running scan (status line and Library page).
     pub progress: Option<ScanStage>,
     pub summary: Option<ScanSummary>,
+    /// Which library folders are connected, as last checked (#258).
+    pub folders: crate::library_folders::FolderChecks,
     /// Invalid matching/episode rules of the last scan (MATCH-17).
     pub rule_errors: Vec<String>,
     /// A full rescan was requested while a scan was running.
@@ -66,10 +68,10 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let index = load.await.unwrap_or_default();
             let _ = this.update(cx, |s, cx| {
-                if s.library.is_none() && !index.rows().is_empty() {
-                    s.library = Some(Arc::new(index));
+                if s.library().is_none() && !index.rows().is_empty() {
+                    s.set_library(Some(Arc::new(index)));
                 }
-                if s.settings.library.scan_at_startup || s.library.is_none() {
+                if s.settings.library.scan_at_startup || s.library().is_none() {
                     s.scan_library(false, cx);
                 }
                 s.restart_watcher(cx);
@@ -87,7 +89,7 @@ impl AppState {
             store.local_files().or_log("the library files"),
             store.local_dirs().or_log("the library folders"),
         );
-        self.library = Some(Arc::new(index));
+        self.set_library(Some(Arc::new(index)));
         self.data_version += 1;
     }
 
@@ -96,12 +98,14 @@ impl AppState {
     pub fn scan_library(&mut self, full: bool, cx: &mut Context<Self>) {
         let folders: Vec<PathBuf> = self.settings.library.folders.clone();
         if folders.is_empty() {
-            self.library = None;
+            self.set_library(None);
             self.lib.progress = None;
             let cleared = self.services.store.local_files_retain_roots(&[]);
             self.report(cleared, "clear the library index", cx);
             return;
         }
+        // Folders may have been added, and a new scan may shelve or bring back files.
+        self.check_library_folders(cx);
         if self.library_busy {
             self.library_rescan = true;
             self.lib.full_pending |= full;
@@ -211,12 +215,13 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 s.library_busy = false;
                 s.lib.progress = None;
+                s.check_library_folders(cx);
                 match result {
                     Ok(Ok((index, summary, saved))) => {
                         s.flash(summary.message(), false);
                         s.report(saved, "save the library folders", cx);
                         s.lib.summary = Some(summary);
-                        s.library = Some(Arc::new(index));
+                        s.set_library(Some(Arc::new(index)));
                         // Files may have moved or changed: look their thumbnails up again.
                         s.thumbs.clear();
                         s.recognition_cache = None;
@@ -293,7 +298,7 @@ impl AppState {
     // ---- play commands (LIBR-04/06) -----------------------------------------------------
 
     fn index_or_scan(&mut self, cx: &mut Context<Self>) -> Option<Arc<LibraryIndex>> {
-        if let Some(i) = self.library.clone() {
+        if let Some(i) = self.library().cloned() {
             return Some(i);
         }
         if self.settings.library.folders.is_empty() {
@@ -370,9 +375,7 @@ impl AppState {
 
     /// Episodes of `id` in the library.
     pub fn available_episodes(&self, id: AnimeId) -> Vec<u32> {
-        self.library
-            .as_ref()
-            .map_or_else(Vec::new, |l| l.available(id))
+        self.library().map_or_else(Vec::new, |l| l.available(id))
     }
 
     /// "Play random anime" (Ctrl+R): its next episode.
@@ -432,7 +435,7 @@ impl AppState {
         let p = path.to_string_lossy().into_owned();
         match self.services.store.local_file_action(&p, action) {
             Ok(true) => {
-                self.reload_library_index();
+                self.library_rows_changed();
                 if matches!(action, FileAction::Unmatch | FileAction::Unignore) {
                     self.scan_library(false, cx);
                 }
@@ -441,6 +444,44 @@ impl AppState {
             Err(e) => self.flash(format!("Could not update the file: {e}"), true),
         }
         cx.notify();
+    }
+
+    /// #241 "Match...": the file at `path` is episode `episode` of `id` (`title`, for
+    /// the message). The match is locked, so scans keep it; Unmatch hands the file back to the
+    /// matcher.
+    pub fn match_file(
+        &mut self,
+        path: &Path,
+        id: AnimeId,
+        episode: u32,
+        title: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let p = path.to_string_lossy();
+        let saved = self
+            .services
+            .store
+            .local_file_set_match(&p, Some(id), Some(episode));
+        match saved {
+            Ok(true) => {
+                self.library_rows_changed();
+                self.flash(format!("Matched to {title} #{episode}"), false);
+                self.recognize_again(&p, cx);
+            }
+            Ok(false) => self.flash("File is no longer in the library", false),
+            Err(e) => self.flash(format!("Could not match the file: {e}"), true),
+        }
+        cx.notify();
+    }
+
+    /// The user changed stored files: show them now. A scan that is running read the files
+    /// before the change (the store keeps it, but the scan's index will not have it), so it is
+    /// followed by another one.
+    fn library_rows_changed(&mut self) {
+        self.reload_library_index();
+        if self.library_busy {
+            self.library_rescan = true;
+        }
     }
 
     /// LIBR-08 rename (F2). Returns the new path.

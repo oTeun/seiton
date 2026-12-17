@@ -105,7 +105,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 impl AppState {
     /// Apply a batch edit to every entry in `ids` through the local-first edit path (each
-    /// change goes into the offline update queue); reloads the list once.
+    /// change goes into the offline update queue); re-reads the changed rows once.
     pub fn apply_batch(&mut self, ids: &[AnimeId], edit: &BatchEdit, cx: &mut Context<Self>) {
         let today = Self::today();
         let offset = chrono::Local::now().offset().local_minus_utc();
@@ -136,7 +136,8 @@ impl AppState {
             }
         }
         if changed > 0 {
-            self.reload_list();
+            let ids: Vec<AnimeId> = before.iter().map(|(id, _)| *id).collect();
+            self.reload_rows(&ids);
         }
         match error {
             Some(e) => self.flash(format!("Could not save: {e}"), true),

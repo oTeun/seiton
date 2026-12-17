@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
+[lints]
+workspace = true
+
 # Embeds the exe icon on Windows targets (build.rs); a no-op elsewhere.
 [build-dependencies]
 embed-resource = "3"
@@ -21,24 +24,24 @@ seiton-player.workspace = true
 seiton-library.workspace = true
 seiton-matching.workspace = true
 seiton-torrent.workspace = true
-raw-window-handle = "0.6"
-async-channel = "2"
+raw-window-handle.workspace = true
+async-channel.workspace = true
 chrono.workspace = true
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 tracing-appender = "0.2"
 
-gpui = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55275b111ac349d5640d9cda" }
-gpui_platform = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55275b111ac349d5640d9cda", features = [
+gpui.workspace = true
+gpui_platform = { workspace = true, features = [
     "wayland",
     "x11",
     "font-kit",
     "runtime_shaders",
 ] }
-gpui_tokio = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55275b111ac349d5640d9cda" }
-gpui-base = { git = "https://github.com/zeronsh/gpui-component", rev = "103f13da91ff2c7c52941bdc2b1910f29716dc19" }
+gpui_tokio.workspace = true
+gpui-base.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true

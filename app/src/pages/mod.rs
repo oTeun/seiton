@@ -9,6 +9,7 @@ mod history;
 mod home;
 mod library;
 mod library_browser;
+mod library_match;
 mod list;
 mod list_actions;
 mod list_library;
@@ -372,6 +373,7 @@ impl Shell {
         // longer drawn instead of clearing the new page's search.
         self.collections.update(cx, |p, cx| p.page_changed(cx));
         self.pages.browser.menu = None;
+        self.pages.browser.matching = None;
         self.close_settings_overlays(cx);
         self.pages.list.batch = None;
         self.torrents.update(cx, |t, cx| {
@@ -389,7 +391,10 @@ impl Shell {
                 .update(cx, |t, cx| t.release_feed_focus(window, cx));
         }
         // Episode stills and thumbnails not started yet are for a page no longer shown.
-        self.state.update(cx, |s, _| s.cancel_episode_images());
+        self.state.update(cx, |s, cx| {
+            s.cancel_episode_images();
+            s.recheck_shown_folders(cx);
+        });
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
@@ -448,6 +453,7 @@ impl Shell {
                     for a in found {
                         s.off_list.insert(a.id, Some(a));
                     }
+                    s.titles_version += 1;
                     cx.notify();
                 });
             });
@@ -572,6 +578,7 @@ impl Shell {
         let pages = &mut self.pages;
         self.collections.update(cx, |p, cx| p.close_on_escape(cx))
             || pages.browser.menu.take().is_some()
+            || pages.browser.matching.take().is_some()
             || self.close_settings_fonts(cx)
             || self.torrents.update(cx, |t, cx| t.close_on_escape(cx))
             || self
@@ -833,6 +840,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if let Some(el) = self.render_batch_dialog(window, cx) {
+            return Some(el);
+        }
+        if let Some(el) = self.render_match_dialog(window, cx) {
             return Some(el);
         }
         let (shown, moving) = self

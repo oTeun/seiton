@@ -139,7 +139,13 @@ impl Shell {
         // Track focus for notifications (NP-07) and minimize-to-tray (SHELL-08).
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
-            this.state.update(cx, |s, _| s.window_active = active);
+            this.state.update(cx, |s, cx| {
+                s.window_active = active;
+                // A drive may have been plugged in or out meanwhile.
+                if active {
+                    s.recheck_shown_folders(cx);
+                }
+            });
             crate::desktop::after_activation_change(&this.state, window, cx);
             crate::appearance::window_activation_changed(active, cx);
         })

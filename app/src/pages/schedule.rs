@@ -1,14 +1,18 @@
 //! Airing schedule page (AIR-01..05): the week as the page title, then seven day columns from
 //! today in local time, each a timeline of the cached schedule (list entries) or every airing
 //! anime, with an "as of" stamp offline and prev/next week.
+//!
+//! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
+//! the context menu, the global search box) through [`ScheduleEvent`]s.
 
 use chrono::{Datelike as _, Duration, Local, TimeZone as _};
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use seiton_core::{AnimeId, FuzzyDate, ListStatus};
+use gpui_base::input::InputState;
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListStatus};
 use seiton_sync::Connectivity;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::{Icon, icon};
@@ -22,11 +26,12 @@ use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use seiton_ui::anime::{PreviewFn, with_preview};
 
-use super::anime_item::{ItemHost as _, ItemScope};
+use super::anime_item::{Collections, ItemHost, ItemScope};
 use super::cards::CardHost as _;
 use super::empty_state;
-use crate::date_picker::date_popover;
-use crate::shell::Shell;
+use crate::date_picker::{DatePickers, date_popover};
+use crate::shell::{ContextMenu, Shell};
+use crate::state::AppState;
 
 /// Statuses the schedule cache keeps airing times for (`SyncEngine::refresh_schedule`):
 /// the status filter offers exactly these.
@@ -161,6 +166,13 @@ fn all_airing_due(start: i64, loaded: Option<i64>, failed: Option<i64>, busy: bo
     !busy && loaded != Some(start) && failed != Some(start)
 }
 
+/// The anime `id` of the All airing rows.
+fn airing_anime(rows: &[seiton_anilist::AiringEntry], id: AnimeId) -> Option<Anime> {
+    rows.iter()
+        .find(|e| e.media_id == id)
+        .and_then(|e| e.anime.clone())
+}
+
 /// Why the All airing week starting at `start` could not load, when that is the week that
 /// failed. Another week's failure says nothing about this one.
 fn all_airing_error(start: i64, failed: Option<&(i64, Option<String>)>) -> Option<String> {
@@ -218,9 +230,9 @@ fn opens(
     el: Stateful<Div>,
     id: AnimeId,
     preview: PreviewFn,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<SchedulePage>,
 ) -> Stateful<Div> {
-    Shell::item_events(with_preview(el, Some(preview)), id, ItemScope::Plain, cx)
+    SchedulePage::item_events(with_preview(el, Some(preview)), id, ItemScope::Plain, cx)
 }
 
 /// A quiet dot-separated line of small text.
@@ -242,41 +254,133 @@ fn dotted(theme: &Theme, parts: Vec<AnyElement>) -> Div {
     line
 }
 
-/// Schedule page state: the week shown and the All airing rows (AIR-01/02). It was part of
-/// the Search page's state until the collection pages became their own entity (#302).
-#[derive(Default)]
-pub struct ScheduleState {
+/// What the Schedule asks of the [`Shell`] (#299). Emitted rather than called, so the page
+/// never updates the Shell while the Shell is updating it.
+#[derive(Clone, Debug)]
+pub enum ScheduleEvent {
+    /// Open the anime page.
+    OpenDetails(AnimeId),
+    /// Open the anime context menu.
+    OpenMenu(ContextMenu),
+    /// Empty the global search box and put the caret back in it (the field's x).
+    ClearSearchBox,
+}
+
+/// The Schedule page as its own view (#299, like Torrents in #126): the week shown, the All
+/// airing rows (AIR-01/02) and the open popovers.
+pub struct SchedulePage {
+    state: Entity<AppState>,
+    /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
+    /// this page.
+    scroll: ScrollHandle,
+    /// The global search box (the Shell's), drawn in the toolbar (UX.md N4).
+    search_box: Entity<InputState>,
+    /// The search box text, lowercased, as the Shell last handed it over.
+    filter: SharedString,
+    /// The anime whose context menu the Shell shows, as it last handed it over.
+    menu_anime: Option<AnimeId>,
+    /// The status filter is open ([`STATUS_MENU`]).
+    select_open: Option<&'static str>,
+    /// The week picker.
+    dates: DatePickers,
+    /// For the shared click rules; a plain page never has a selection.
+    items: Collections,
     /// Weeks from this one.
-    pub schedule_week: i32,
+    week: i32,
     /// AIR-02: show every airing anime instead of the list only.
-    pub show_all_airing: bool,
+    show_all: bool,
     /// First midnight of the week the `all_airing` rows belong to.
-    pub all_airing_week: Option<i64>,
-    pub all_airing: Vec<seiton_anilist::AiringEntry>,
-    pub all_airing_busy: bool,
+    all_airing_week: Option<i64>,
+    all_airing: Vec<seiton_anilist::AiringEntry>,
+    all_airing_busy: bool,
     /// The week (its first midnight) whose All airing fetch failed, and why; no reason when it
     /// was only offline. The page does not load that week again on its own: Try again, Refresh,
     /// F5, reopening the page, switching to All airing or a reconnect clears it (#250). The
     /// reason stays with its week, so nothing else can clear the notice and leave the failed
     /// week looking empty (UX.md C4).
-    pub all_airing_failed: Option<(i64, Option<String>)>,
+    all_airing_failed: Option<(i64, Option<String>)>,
     /// Why the schedule of the list could not load; the page says so (UX.md C4).
-    pub schedule_error: Option<String>,
-    /// Schedule statuses switched off: Watching, Planning, Rewatching (AIR-01).
-    pub schedule_hidden: [bool; 3],
+    error: Option<String>,
+    /// Statuses switched off: Watching, Planning, Rewatching (AIR-01).
+    hidden: [bool; 3],
 }
 
-impl ScheduleState {
-    /// An anime of the All airing rows.
-    pub fn anime(&self, id: AnimeId) -> Option<seiton_core::Anime> {
-        self.all_airing
-            .iter()
-            .find(|e| e.media_id == id)
-            .and_then(|e| e.anime.clone())
+impl EventEmitter<ScheduleEvent> for SchedulePage {}
+
+impl SchedulePage {
+    pub fn new(
+        state: Entity<AppState>,
+        search_box: Entity<InputState>,
+        scroll: ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // The cached schedule, the list, posters and the connection live in `AppState`.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self {
+            state,
+            scroll,
+            search_box,
+            filter: SharedString::default(),
+            menu_anime: None,
+            select_open: None,
+            dates: DatePickers::default(),
+            items: Collections::default(),
+            week: 0,
+            show_all: false,
+            all_airing_week: None,
+            all_airing: Vec::new(),
+            all_airing_busy: false,
+            all_airing_failed: None,
+            error: None,
+            hidden: [false; 3],
+        }
     }
-}
 
-impl Shell {
+    /// An anime of the All airing rows.
+    pub fn anime(&self, id: AnimeId) -> Option<Anime> {
+        airing_anime(&self.all_airing, id)
+    }
+
+    /// What the page reads from the Shell, set by the Shell before it draws the page. The
+    /// page draws again only when one of them changed.
+    fn sync_from_shell(
+        &mut self,
+        filter: &SharedString,
+        menu_anime: Option<AnimeId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.filter != *filter || self.menu_anime != menu_anime {
+            self.filter = filter.clone();
+            self.menu_anime = menu_anime;
+            cx.notify();
+        }
+    }
+
+    /// Another page is shown: drop the popovers, so Esc there does not act on one that is no
+    /// longer drawn.
+    pub(crate) fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        self.close_dates(cx);
+        self.close_select(cx);
+    }
+
+    /// Esc on the week picker: close it. True when it was open.
+    pub(crate) fn close_dates(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.dates.close();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Esc on the status filter, or the palette opening: close it. True when it was open.
+    pub(crate) fn close_select(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.select_open.take().is_some();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
     /// The week range as the page title, opening a calendar that jumps to the week of the
     /// picked day.
     fn week_picker(
@@ -331,8 +435,8 @@ impl Shell {
                     36.0,
                     |this: &mut Self| &mut this.dates,
                     |this, date, _, cx| {
-                        if let Some(w) = week_offset(crate::state::AppState::now(), date) {
-                            this.pages.schedule.schedule_week = w;
+                        if let Some(w) = week_offset(AppState::now(), date) {
+                            this.week = w;
                             cx.notify();
                         }
                     },
@@ -341,24 +445,27 @@ impl Shell {
             })
     }
 
-    pub(crate) fn load_schedule(&mut self, cx: &mut Context<Self>) {
+    /// The page opened: read the cached schedule, and fetch it when stale.
+    pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.reload_airing();
             cx.notify();
         });
         // Opening the page tries a failed All airing week once more (#250).
-        self.pages.schedule.all_airing_failed = None;
-        self.refresh_schedule(false, cx);
+        self.all_airing_failed = None;
+        self.refresh(false, cx);
     }
 
-    pub(crate) fn refresh_schedule(&mut self, force: bool, cx: &mut Context<Self>) {
+    /// Fetch the list's schedule when it is stale, or always with `force`. Home reads it too
+    /// (NP-11).
+    pub(crate) fn refresh(&mut self, force: bool, cx: &mut Context<Self>) {
         let sync = self.state.read(cx).services.sync.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move { sync.refresh_schedule(force).await });
-        self.pages.schedule.schedule_error = None;
+        self.error = None;
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.pages.schedule.schedule_error = match result {
+                this.error = match result {
                     Ok(Err(e)) if !e.is_offline() => Some(e.to_string()),
                     Err(e) => Some(e.to_string()),
                     _ => None,
@@ -371,27 +478,26 @@ impl Shell {
 
     /// Forget the loaded All airing week and a failure, so the shown week is fetched again.
     pub(crate) fn reload_all_airing(&mut self) {
-        self.pages.schedule.all_airing_week = None;
-        self.pages.schedule.all_airing_failed = None;
+        self.all_airing_week = None;
+        self.all_airing_failed = None;
     }
 
     /// AIR-02: fetch every airing anime of the shown week.
     fn load_all_airing(&mut self, cx: &mut Context<Self>) {
-        let offset = self.pages.schedule.schedule_week;
-        let now = crate::state::AppState::now();
+        let offset = self.week;
+        let now = AppState::now();
         let bounds = week_bounds(now, offset);
         let start = bounds[0];
-        let st = &self.pages.schedule;
         if !all_airing_due(
             start,
-            st.all_airing_week,
-            st.all_airing_failed.as_ref().map(|f| f.0),
-            st.all_airing_busy,
+            self.all_airing_week,
+            self.all_airing_failed.as_ref().map(|f| f.0),
+            self.all_airing_busy,
         ) {
             return;
         }
         let sync = self.state.read(cx).services.sync.clone();
-        self.pages.schedule.all_airing_busy = true;
+        self.all_airing_busy = true;
         let task =
             gpui_tokio::Tokio::spawn(
                 cx,
@@ -399,8 +505,7 @@ impl Shell {
             );
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let st = &mut this.pages.schedule;
+            let _ = this.update(cx, |st, cx| {
                 st.all_airing_busy = false;
                 match result {
                     Ok(Ok(entries)) => {
@@ -425,14 +530,12 @@ impl Shell {
     fn schedule_slots(&self, from: i64, to: i64, all: bool, cx: &App) -> Vec<Slot> {
         let state = self.state.read(cx);
         let filter = self.filter.clone();
-        let hidden = self.pages.schedule.schedule_hidden;
+        let hidden = self.hidden;
         let matches = |title: &SharedString| {
             filter.is_empty() || title.to_lowercase().contains(filter.as_ref())
         };
         let mut slots: Vec<Slot> = if all {
-            self.pages
-                .schedule
-                .all_airing
+            self.all_airing
                 .iter()
                 .filter(|e| e.airing_at >= from && e.airing_at < to)
                 .filter_map(|e| {
@@ -489,31 +592,26 @@ impl Shell {
         )
     }
 
-    pub(crate) fn schedule_page(
-        &mut self,
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let now = crate::state::AppState::now();
-        let offset = self.pages.schedule.schedule_week;
+    /// The whole page: the notices under the header, then the week.
+    fn page(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let now = AppState::now();
+        let offset = self.week;
         let bounds = week_bounds(now, offset);
         let (start, end) = (bounds[0], bounds[7]);
         let offline = self.state.read(cx).connectivity == Connectivity::Offline;
-        let show_all = self.pages.schedule.show_all_airing;
+        let show_all = self.show_all;
         // AIR-02 needs AniList; offline the page shows the saved schedule of the list.
         let all = show_all && !offline;
         if offline {
             // Back online, the shown week loads once more (#250).
-            self.pages.schedule.all_airing_failed = None;
+            self.all_airing_failed = None;
         }
         if all {
             self.load_all_airing(cx);
         }
-        let failed = self.pages.schedule.all_airing_failed.as_ref();
-        let loading = all
-            && self.pages.schedule.all_airing_week != Some(start)
-            && failed.map(|f| f.0) != Some(start);
+        let failed = self.all_airing_failed.as_ref();
+        let loading =
+            all && self.all_airing_week != Some(start) && failed.map(|f| f.0) != Some(start);
         let slots = if loading {
             Vec::new()
         } else {
@@ -527,7 +625,7 @@ impl Shell {
             None
         };
         let content = f32::from(window.viewport_size().width)
-            - self.sidebar_rest_width(window, cx)
+            - Shell::sidebar_width_at_rest(self.state.read(cx), window)
             - 2.0 * layout::PAGE_GUTTER;
         let week = week_layout(content, f32::from(window.rem_size()));
 
@@ -550,7 +648,7 @@ impl Shell {
                     btn_ghost(theme, "Show my list")
                         .id("schedule-my-list")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.schedule.show_all_airing = false;
+                            this.show_all = false;
                             cx.notify();
                         })),
                 ),
@@ -559,9 +657,9 @@ impl Shell {
         // A failed update never reads as an empty week: the saved schedule stays (C4).
         // All airing reports its own failure, kept with the week it belongs to (#250).
         let error = if all {
-            all_airing_error(start, self.pages.schedule.all_airing_failed.as_ref())
+            all_airing_error(start, self.all_airing_failed.as_ref())
         } else {
-            self.pages.schedule.schedule_error.clone()
+            self.error.clone()
         };
         if let Some(e) = &error {
             let what = if all { "airing anime" } else { "the schedule" };
@@ -587,7 +685,7 @@ impl Shell {
                                 this.reload_all_airing();
                                 this.load_all_airing(cx);
                             } else {
-                                this.refresh_schedule(true, cx);
+                                this.refresh(true, cx);
                             }
                             cx.notify();
                         })),
@@ -608,7 +706,7 @@ impl Shell {
             .gap(px(28.0))
             .child(header)
             .child(page);
-        seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, page).into_any_element()
+        seiton_ui::scroll::scroll_column("page-scroll", &self.scroll, page)
     }
 
     /// AIR-01: the week label and range (the picker), a summary line, then the toolbar.
@@ -623,7 +721,7 @@ impl Shell {
         all: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let offset = self.pages.schedule.schedule_week;
+        let offset = self.week;
         let bounds = week_bounds(now, offset);
         let range = format!(
             "{} – {}",
@@ -691,7 +789,7 @@ impl Shell {
 
     /// Previous week, back to today, next week: beside the week they move.
     fn week_nav(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let offset = self.pages.schedule.schedule_week;
+        let offset = self.week;
         div()
             .flex()
             .flex_row()
@@ -701,7 +799,7 @@ impl Shell {
                 icon_button(theme, Icon::ChevronLeft, true)
                     .id("week-prev")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.schedule.schedule_week -= 1;
+                        this.week -= 1;
                         cx.notify();
                     })),
             )
@@ -717,7 +815,7 @@ impl Shell {
                     })
                     .when(offset != 0, |el| {
                         el.on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.schedule.schedule_week = 0;
+                            this.week = 0;
                             cx.notify();
                         }))
                     }),
@@ -726,7 +824,7 @@ impl Shell {
                 icon_button(theme, Icon::ChevronRight, true)
                     .id("week-next")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.schedule.schedule_week += 1;
+                        this.week += 1;
                         cx.notify();
                     })),
             )
@@ -735,14 +833,14 @@ impl Shell {
     /// The status filter, the filter field and My list / All airing. The toolbar hangs from the
     /// right edge, so what changes width goes leftmost: the rest never moves under the pointer.
     fn schedule_tools(&mut self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
-        let show_all = self.pages.schedule.show_all_airing;
+        let show_all = self.show_all;
 
         let mode = segment_track(theme, "schedule-mode")
             .child(
                 segment(theme, "schedule-mode", 0, "My list", !show_all)
                     .id("schedule-mine")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.schedule.show_all_airing = false;
+                        this.show_all = false;
                         cx.notify();
                     })),
             )
@@ -779,7 +877,14 @@ impl Shell {
                         )
                     }),
             )
-            .child(self.page_filter_field(theme, 200.0, cx))
+            .child(crate::searchbox::filter_field(
+                theme,
+                &self.search_box,
+                false,
+                200.0,
+                |_: &mut Self, _, cx| cx.emit(ScheduleEvent::ClearSearchBox),
+                cx,
+            ))
             .child(mode)
     }
 
@@ -789,7 +894,7 @@ impl Shell {
         let state = self.state.read(cx);
         let offline = state.connectivity == Connectivity::Offline;
         let fetched = state.airing_fetched_at;
-        let busy = self.pages.schedule.all_airing_busy;
+        let busy = self.all_airing_busy;
 
         let stamp_text = if offline {
             let when = fetched.map_or("never".to_string(), |f| {
@@ -832,7 +937,7 @@ impl Shell {
                 el.cursor_pointer()
                     .hover(move |s| s.text_color(text).border_color(strong))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_schedule(true, cx);
+                        this.refresh(true, cx);
                         // All airing reloads the shown week as well.
                         this.reload_all_airing();
                         cx.notify();
@@ -843,9 +948,9 @@ impl Shell {
     /// Switch to All airing. The status menu closes too: its trigger turns inert in this mode,
     /// so an open menu would hang over a control that no longer applies.
     fn show_all_airing(&mut self, cx: &mut Context<Self>) {
-        self.pages.schedule.show_all_airing = true;
+        self.show_all = true;
         // Switching to All airing tries a failed week once more (#250).
-        self.pages.schedule.all_airing_failed = None;
+        self.all_airing_failed = None;
         if self.select_open == Some(STATUS_MENU) {
             self.select_open = None;
         }
@@ -855,7 +960,7 @@ impl Shell {
     /// AIR-01: which list statuses the schedule shows.
     /// `all`: All airing is on, so the statuses do not apply and the trigger does nothing.
     fn status_filter(&mut self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
-        let hidden = self.pages.schedule.schedule_hidden;
+        let hidden = self.hidden;
         let open = self.select_open == Some(STATUS_MENU);
         let shown: Vec<&str> = STATUSES
             .iter()
@@ -915,7 +1020,7 @@ impl Shell {
                                 ))))
                                 // Stays open so several statuses can be switched in a row.
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let hidden = &mut this.pages.schedule.schedule_hidden;
+                                    let hidden = &mut this.hidden;
                                     hidden[i] = !hidden[i];
                                     cx.notify();
                                 }))
@@ -924,7 +1029,9 @@ impl Shell {
                     "schedule-status-menu",
                     card,
                     34.0,
-                    Shell::dismiss_select(cx),
+                    cx.listener(|this, _, _, cx| {
+                        this.close_select(cx);
+                    }),
                 ))
             })
     }
@@ -962,7 +1069,7 @@ impl Shell {
                         btn_ghost(theme, "Next week")
                             .id("empty-next")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.schedule.schedule_week += 1;
+                                this.week += 1;
                                 cx.notify();
                             })),
                     ),
@@ -1229,6 +1336,89 @@ impl Shell {
     }
 }
 
+impl ItemHost for SchedulePage {
+    fn app_state(&self) -> &Entity<AppState> {
+        &self.state
+    }
+
+    fn items(&self) -> &Collections {
+        &self.items
+    }
+
+    fn items_mut(&mut self) -> &mut Collections {
+        &mut self.items
+    }
+
+    /// The menu's item is the Shell's; nothing here is focused by the keyboard.
+    fn focused_item(&self) -> Option<AnimeId> {
+        None
+    }
+
+    fn set_focused_item(&mut self, _: Option<AnimeId>) {}
+
+    fn menu_anime(&self) -> Option<AnimeId> {
+        self.menu_anime
+    }
+
+    fn previews_blocked(&self) -> bool {
+        self.menu_anime.is_some()
+    }
+
+    fn find_anime(&self, id: AnimeId, cx: &App) -> Option<Anime> {
+        self.state
+            .read(cx)
+            .row(id)
+            .map(|r| r.anime.clone())
+            .or_else(|| self.anime(id))
+    }
+
+    fn open_item(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+        cx.emit(ScheduleEvent::OpenDetails(id));
+    }
+
+    fn open_item_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
+        cx.emit(ScheduleEvent::OpenMenu(menu));
+    }
+}
+
+impl Render for SchedulePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx).clone();
+        self.page(&theme, window, cx)
+    }
+}
+
+impl Shell {
+    /// The Schedule, cached: it draws again only when notified or when what
+    /// [`SchedulePage::sync_from_shell`] hands over changed.
+    pub(super) fn schedule_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (filter, menu) = (self.filter.clone(), self.menu.as_ref().map(|m| m.anime));
+        self.schedule
+            .update(cx, |p, cx| p.sync_from_shell(&filter, menu, cx));
+        self.schedule
+            .clone()
+            .cached(gpui::StyleRefinement::default().size_full())
+            .into_any_element()
+    }
+
+    /// Requests from the Schedule (#299).
+    pub(crate) fn on_schedule_event(
+        &mut self,
+        ev: &ScheduleEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            ScheduleEvent::OpenDetails(id) => self.open_details(*id, cx),
+            ScheduleEvent::OpenMenu(menu) => self.open_menu(menu.clone(), cx),
+            ScheduleEvent::ClearSearchBox => {
+                self.clear_search_box(window, cx);
+                self.search.update(cx, |i, cx| i.focus(window, cx));
+            }
+        }
+    }
+}
+
 /// A day's timeline: the vertical line its times hang on.
 fn rail(theme: &Theme) -> Div {
     div()
@@ -1282,9 +1472,9 @@ fn airing_between(
 #[cfg(test)]
 mod tests {
     use super::{
-        COLUMN_GAP, CardFit, STATUSES, airing_between, all_airing_due, all_airing_error, behind,
-        card_fit, local_date, local_midnight, relative_airing, status_shown, week_bounds,
-        week_layout, week_name, week_offset,
+        COLUMN_GAP, CardFit, STATUSES, airing_anime, airing_between, all_airing_due,
+        all_airing_error, behind, card_fit, local_date, local_midnight, relative_airing,
+        status_shown, week_bounds, week_layout, week_name, week_offset,
     };
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
@@ -1293,18 +1483,15 @@ mod tests {
     // #98: the All airing rows are known to `find_anime` through the schedule's own state.
     #[test]
     fn all_airing_rows_are_found() {
-        let st = super::ScheduleState {
-            all_airing: vec![seiton_anilist::AiringEntry {
-                id: 1,
-                media_id: seiton_core::AnimeId(2),
-                episode: 1,
-                airing_at: 0,
-                anime: Some(seiton_core::Anime::new(seiton_core::AnimeId(2))),
-            }],
-            ..Default::default()
-        };
-        assert!(st.anime(seiton_core::AnimeId(2)).is_some());
-        assert!(st.anime(seiton_core::AnimeId(1)).is_none());
+        let rows = [seiton_anilist::AiringEntry {
+            id: 1,
+            media_id: seiton_core::AnimeId(2),
+            episode: 1,
+            airing_at: 0,
+            anime: Some(seiton_core::Anime::new(seiton_core::AnimeId(2))),
+        }];
+        assert!(airing_anime(&rows, seiton_core::AnimeId(2)).is_some());
+        assert!(airing_anime(&rows, seiton_core::AnimeId(1)).is_none());
     }
 
     #[test]

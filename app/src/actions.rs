@@ -45,6 +45,7 @@ actions!(
         NextListTab,
         PrevListTab,
         PlayRandom,
+        PlayLastWatched,
         RenameFile,
         ToggleCommandPalette,
         OpenHelp,
@@ -69,12 +70,15 @@ pub const SHELL_CONTEXT: &str = "Shell";
 /// Key context of gpui-base's text input.
 const INPUT_CONTEXT: &str = "Input";
 
-/// Bind the default keys. `secondary` is Cmd on macOS and Ctrl elsewhere. Bindings of a
+/// The default keys. `secondary` is Cmd on macOS and Ctrl elsewhere. Bindings of a
 /// focused text input take precedence (its context is deeper), so Enter/Delete/Ctrl+C keep
 /// their editing meaning inside the search box.
-pub fn bind_keys(cx: &mut App) {
+///
+/// Every action a user should reach needs a key here: the command palette and Settings >
+/// Shortcuts list only bound actions (`keymap::init`).
+fn default_bindings() -> Vec<KeyBinding> {
     let c = Some(SHELL_CONTEXT);
-    cx.bind_keys([
+    vec![
         KeyBinding::new("alt-left", GoBack, c),
         KeyBinding::new("alt-right", GoForward, c),
         KeyBinding::new("secondary-b", ToggleSidebar, c),
@@ -116,8 +120,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-9", OpenLibraryFolder9, c),
         KeyBinding::new("ctrl-tab", NextListTab, c),
         KeyBinding::new("ctrl-shift-tab", PrevListTab, c),
-        // LIBR-06 / NAV-07: play a random anime; LIBR-08: rename the selected library file.
+        // LIBR-06 / NAV-07: play a random anime or the next of the last watched; LIBR-08:
+        // rename the selected library file.
         KeyBinding::new("secondary-r", PlayRandom, c),
+        KeyBinding::new("secondary-shift-r", PlayLastWatched, c),
         KeyBinding::new("f2", RenameFile, c),
         KeyBinding::new("secondary-k", ToggleCommandPalette, c),
         // NAV-07: F1 opens the help (the README on GitHub).
@@ -138,7 +144,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", ToggleSelected, c),
         KeyBinding::new("shift-f10", OpenItemMenu, c),
         KeyBinding::new("menu", OpenItemMenu, c),
-    ]);
+    ]
+}
+
+/// Bind [`default_bindings`], plus the keys that keep their own meaning in some contexts.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(default_bindings());
     // Typed spaces stay text in an input and press a focused control; arrows keep moving
     // inside open menus and dialogs. Text inputs bind their own arrows already.
     let mut shadows = vec![
@@ -161,4 +172,40 @@ pub fn bind_keys(cx: &mut App) {
         }
     }
     cx.bind_keys(shadows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::MenuItem;
+
+    /// The menu bar is macOS only; elsewhere its actions are reached by key, the palette and
+    /// Settings > Shortcuts, which all need a default key (#303).
+    #[test]
+    fn menu_bar_actions_have_a_default_key() {
+        let bindings = default_bindings();
+        for menu in crate::app_menu::menus() {
+            for item in menu.items {
+                if let MenuItem::Action { action, .. } = item {
+                    assert!(
+                        bindings.iter().any(|b| b.action().name() == action.name()),
+                        "{} has no default key",
+                        action.name()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_keys_do_not_clash() {
+        let mut seen = std::collections::HashMap::new();
+        for b in default_bindings() {
+            let keys: Vec<String> = b.keystrokes().iter().map(|k| k.inner().unparse()).collect();
+            let name = b.action().name();
+            if let Some(other) = seen.insert(keys.clone(), name) {
+                panic!("{keys:?} is bound to {other} and {name}");
+            }
+        }
+    }
 }

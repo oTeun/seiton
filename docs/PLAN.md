@@ -1,5 +1,10 @@
 # Seiton build plan
 
+> **Historical.** This is the plan Seiton was first built from, kept for context and not updated.
+> M0 to M5 and most of the "Later" list are done; CI and the working method have changed since.
+> For the current state see [FEATURES.md](FEATURES.md) (status per feature),
+> [ARCHITECTURE.md](ARCHITECTURE.md) and [CONTRIBUTING.md](../CONTRIBUTING.md) (workflow, checks).
+
 Each milestone lists the FEATURES.md IDs it closes. A milestone is done when its crates build
 on Linux and Windows CI, `cargo clippy -D warnings` and `cargo test` pass, and the listed
 features work. Pure crates are built test-first against ported Seanime/habari fixtures.

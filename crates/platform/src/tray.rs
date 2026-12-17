@@ -1,17 +1,21 @@
 //! Tray icon with Open / Settings / Exit and a recognized/unrecognized badge (SHELL-07,
-//! NP-14). Windows and macOS use `tray-icon`; on Linux (SNI support varies, LATER) the tray
-//! is a no-op and the app keeps a normal window.
+//! NP-14). Windows and macOS use `tray-icon`; Linux implements `org.kde.StatusNotifierItem` +
+//! `com.canonical.dbusmenu` over `zbus` and reports host availability so a window is never
+//! hidden when no tray host is present.
 //!
 //! Create it on the main thread after the UI event loop runs; events arrive on the channel
 //! returned by [`Tray::new`].
 
-/// What the user did in the tray.
+/// What the user did in the tray, or a tray-host lifecycle change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
     /// Left click on the icon or "Open Seiton".
     Open,
     Settings,
     Exit,
+    /// The tray host disappeared (Linux StatusNotifierWatcher/host gone): any hidden window
+    /// must be shown again so the user is never stranded without a way back.
+    HostLost,
 }
 
 /// Badge on the icon (Qt Taiga: green when the playing media is recognized, red when not).
@@ -62,9 +66,14 @@ mod imp {
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
 
+    /// The tooltip before anything plays.
+    const START_TOOLTIP: &str = "Seiton";
+
     pub struct Tray {
         icon: TrayIcon,
         badge: TrayBadge,
+        /// The tooltip shown, so an unchanged one is not set again (#246).
+        tooltip: String,
     }
 
     fn icon(badge: TrayBadge) -> Option<Icon> {
@@ -83,7 +92,7 @@ mod imp {
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
-                .with_tooltip("Seiton")
+                .with_tooltip(START_TOOLTIP)
                 .with_icon(icon(TrayBadge::None).ok_or("icon")?)
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -111,14 +120,26 @@ mod imp {
                 Tray {
                     icon: tray,
                     badge: TrayBadge::None,
+                    tooltip: START_TOOLTIP.to_owned(),
                 },
                 rx,
             ))
         }
 
+        /// Whether a tray host is currently available to show the icon and restore the window.
+        pub fn is_available(&self) -> bool {
+            true
+        }
+
+        /// Availability is known from the start here; only Linux has to wait for it.
+        pub fn wait_ready(&self) {}
+
         /// Tooltip text, e.g. "Watching: Frieren #14" (v1).
-        pub fn set_tooltip(&self, text: &str) {
-            let _ = self.icon.set_tooltip(Some(text));
+        pub fn set_tooltip(&mut self, text: &str) {
+            if text != self.tooltip {
+                self.tooltip = text.to_owned();
+                let _ = self.icon.set_tooltip(Some(text));
+            }
         }
 
         pub fn set_badge(&mut self, badge: TrayBadge) {
@@ -130,7 +151,11 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+#[path = "tray_linux.rs"]
+mod imp;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     use super::{TrayBadge, TrayEvent};
 
@@ -141,7 +166,11 @@ mod imp {
         pub fn new() -> Result<(Tray, async_channel::Receiver<TrayEvent>), String> {
             Err("tray icons are not supported on this platform yet".into())
         }
-        pub fn set_tooltip(&self, _text: &str) {}
+        pub fn is_available(&self) -> bool {
+            false
+        }
+        pub fn wait_ready(&self) {}
+        pub fn set_tooltip(&mut self, _text: &str) {}
         pub fn set_badge(&mut self, _badge: TrayBadge) {}
     }
 }

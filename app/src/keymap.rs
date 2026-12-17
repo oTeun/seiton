@@ -333,6 +333,7 @@ pub fn describe(name: &str) -> (String, &'static str) {
         "CopyTitle" => Some(("Copy title", "Anime")),
         "SelectAll" => Some(("Select all", "Anime")),
         "PlayRandom" => Some(("Play a random anime", "Anime")),
+        "PlayLastWatched" => Some(("Play next of last watched", "Anime")),
         "RenameFile" => Some(("Rename library file", "Anime")),
         "NextListTab" => Some(("Next list tab", "Navigation")),
         "PrevListTab" => Some(("Previous list tab", "Navigation")),

@@ -857,7 +857,7 @@ pub fn start(
     cx.observe(state, move |state, cx| {
         let s = state.read(cx);
         let key = (
-            s.library.as_ref().map(|l| Arc::as_ptr(l) as usize),
+            s.library().map(|l| Arc::as_ptr(l) as usize),
             s.settings.library.folders.clone(),
         );
         if seen.as_ref() == Some(&key) {
@@ -867,7 +867,7 @@ pub fn start(
             roots: key.1.clone(),
             ..Default::default()
         };
-        if let Some(l) = &s.library {
+        if let Some(l) = s.library() {
             library.available = l
                 .anime_ids()
                 .map(|id| (id, l.episodes(id).iter().copied().collect()))

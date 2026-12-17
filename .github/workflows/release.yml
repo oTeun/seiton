@@ -3,15 +3,15 @@ name: Release
 # Releases are cut by hand only (see CONTRIBUTING.md, "Releases"): nothing builds on pushes,
 # merges or pull requests, to save runner time and Actions minutes. Run this workflow from the
 # Actions tab with a version (for example `0.2.0`): it checks, builds and publishes release
-# v<version> with the Windows installer and portable zip, the Linux AppImage, .deb and
-# tarball, and the macOS .dmg, marked latest (Seiton's update check reads it). Tick
-# "prerelease" for a test run: it is published as a GitHub pre-release, never marked latest,
-# so the update check does not offer it.
+# v<version> with the Windows installer and portable zip and the Linux AppImage, .deb and
+# tarball, marked latest (Seiton's update check reads it). Tick "prerelease" for a test run:
+# it is published as a GitHub pre-release, never marked latest, so the update check does not
+# offer it. Tick "macos" to add the experimental macOS .dmg (#263).
 #
 # Everything runs on GitHub-hosted runners, from a clean checkout. Each build job restores the
 # previous release's compiled dependencies (Swatinem/rust-cache, #230); Seiton's own crates
-# always compile fresh. Linux and macOS can be switched off per run. The release is published
-# only when every enabled build succeeded.
+# always compile fresh. Linux can be switched off per run; macOS is off unless ticked. The
+# release is published only when every enabled build succeeded.
 on:
   workflow_dispatch:
     inputs:
@@ -27,9 +27,11 @@ on:
         type: boolean
         default: true
       macos:
-        description: "Build the macOS .dmg (GitHub-hosted runner)"
+        description: "Build the experimental, unsigned macOS .dmg (GitHub-hosted runner, billed at 10x)"
         type: boolean
-        default: true
+        # Off by default (#263): macOS is unsupported and no CI compiles it, and a macOS job
+        # that fails or gets no runner blocks the whole release.
+        default: false
 
 # Only the publish job writes to the repository.
 permissions:
@@ -449,7 +451,7 @@ jobs:
   publish:
     name: Publish release
     needs: [version, check, build, linux, macos]
-    # Linux and macOS may be switched off (skipped); the check and every build that ran must
+    # Linux and macOS may be off for this run (skipped); the check and every build that ran must
     # have succeeded.
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.build.result == 'success' &&

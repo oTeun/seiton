@@ -14,7 +14,7 @@ pub(crate) fn highlight_row(state: &AppState, row: &Row) -> bool {
 
 /// The next episode to watch is in the library, whatever the highlight setting.
 pub(crate) fn is_next_available(state: &AppState, row: &Row) -> bool {
-    state.library.as_ref().is_some_and(|l| {
+    state.library().is_some_and(|l| {
         next_available(
             &row.entry,
             row.anime.total_episodes(),
@@ -33,7 +33,7 @@ pub(crate) fn is_next_new(state: &AppState, row: &Row) -> bool {
         return false;
     }
     let next = row.entry.progress + 1;
-    state.library.as_ref().is_some_and(|l| {
+    state.library().is_some_and(|l| {
         l.arrived_at(row.anime.id, next)
             .is_some_and(|at| AppState::now() - at < NEW_FOR_SECS)
     })
@@ -53,8 +53,7 @@ pub(crate) fn progress_segments(state: &AppState, row: &Row) -> Option<BarSegmen
     }
     let available = if lib.progress_available {
         state
-            .library
-            .as_ref()
+            .library()
             .map_or(&[][..], |l| l.episodes(row.anime.id))
     } else {
         &[]

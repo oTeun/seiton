@@ -1,8 +1,9 @@
 name: Release
 
-# Releases are cut by hand only (see CONTRIBUTING.md, "Releases"): nothing builds on pushes,
-# merges or pull requests, to save runner time and Actions minutes. Run this workflow from the
-# Actions tab with a version (for example `0.2.0`): it checks, builds and publishes release
+# Nothing builds on pushes, merges or pull requests, to save runner time and Actions minutes.
+# A patch release goes out every Monday if anything that ships changed since the latest release
+# (#342); other versions are cut by hand (see CONTRIBUTING.md, "Releases"). Run this workflow from
+# the Actions tab with a version (for example `0.2.0`): it checks, builds and publishes release
 # v<version> with the Windows installer and portable zip and the Linux AppImage, .deb and
 # tarball, marked latest (Seiton's update check reads it). Tick "prerelease" for a test run:
 # it is published as a GitHub pre-release, never marked latest, so the update check does not
@@ -13,6 +14,9 @@ name: Release
 # always compile fresh. Linux can be switched off per run; macOS is off unless ticked. The
 # release is published only when every enabled build succeeded.
 on:
+  # Weekly patch release: Windows and Linux. Scheduled runs have no inputs.
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_dispatch:
     inputs:
       version:
@@ -52,11 +56,35 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
     steps:
+      # Weekly run: the latest release's version with the patch number raised, or no version (and
+      # so no builds) when only docs, CI or other files that do not ship changed since then.
+      - id: weekly
+        if: github.event_name == 'schedule'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          latest=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          if ! [[ $latest =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "latest release '$latest' is not vmajor.minor.patch"; exit 1
+          fi
+          next="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+          # The comparison lists at most 300 files: at that size, release without looking further.
+          ships='^((app|crates|assets|installer|packaging|scripts|\.cargo)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'
+          files=$(gh api "repos/$REPO/compare/$latest...$SHA" --jq '.files[].filename')
+          if [ "$(wc -l <<< "$files")" -lt 300 ] && ! grep -qE "$ships" <<< "$files"; then
+            echo "Nothing that ships changed since $latest: no release this week." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "version=$next" >> "$GITHUB_OUTPUT"
       - id: version
+        if: github.event_name != 'schedule' || steps.weekly.outputs.version != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION: ${{ inputs.version || steps.weekly.outputs.version }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           $version = $env:INPUT_VERSION.Trim().TrimStart('v')
@@ -76,6 +104,7 @@ jobs:
   check:
     name: Check (fmt, clippy, test)
     needs: version
+    if: needs.version.outputs.version != ''
     runs-on: windows-2025
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -106,6 +135,7 @@ jobs:
   build:
     name: Windows installer + portable zip
     needs: version
+    if: needs.version.outputs.version != ''
     # Has the MSVC build tools, the Windows SDK (fxc.exe, signtool.exe), rustup, pwsh and gh.
     runs-on: windows-2025
     env:
@@ -288,7 +318,8 @@ jobs:
   linux:
     name: Linux AppImage + .deb + tarball
     needs: version
-    if: inputs.linux
+    # A scheduled run has no inputs and always builds Linux.
+    if: needs.version.outputs.version != '' && (inputs.linux || github.event_name == 'schedule')
     # The oldest hosted image, so the binary runs on glibc 2.35 and newer.
     runs-on: ubuntu-22.04
     # Only the publish job writes to the repository.

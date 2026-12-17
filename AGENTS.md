@@ -25,8 +25,8 @@ GitHub flow; see CONTRIBUTING.md for the full version.
 4. The checks are `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
    and `cargo test --workspace`. CI runs them on Linux and Windows for every PR and before every release.
    Fix failures. Do not weaken lints or skip tests.
-5. Merge with **squash and merge**. Merging does not release: releases are cut by hand with a
-   chosen version (CONTRIBUTING.md, "Releases"). `main` must still always be releasable.
+5. Merge with **squash and merge**. Merging does not release, but every Monday `main` goes
+   out as a patch release (CONTRIBUTING.md, "Releases"), so it must always be releasable.
 6. When a task spans many issues (for example an overnight batch), finish with a written report:
    each issue, its PR, CI status, whether it was merged, and anything left over.
 

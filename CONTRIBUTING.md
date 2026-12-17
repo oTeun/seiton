@@ -2,7 +2,7 @@
 
 Seiton uses [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
 `main` is always releasable, all work happens on short-lived branches, and every change lands
-through a pull request. Releases are cut by hand (see "Releases" below).
+through a pull request. Releases go out weekly or by hand (see "Releases" below).
 
 ## Workflow
 
@@ -25,7 +25,12 @@ through a pull request. Releases are cut by hand (see "Releases" below).
 
 ## Releases
 
-Nothing is released automatically. To release, run **Actions > Release > Run workflow** on
+Every Monday at 05:17 UTC the Release workflow publishes `main` as the next patch version
+(`0.3.0` > `0.3.1`) for Windows and Linux. It skips the week when nothing that ships changed since
+the latest release (only docs or CI, for example). To pause it, remove `schedule` from
+`release.yml`; disabling the whole workflow also blocks releases by hand.
+
+For a minor or major version, or to release sooner, run **Actions > Release > Run workflow** on
 branch `main` with a version, for example `0.2.0`, or from a terminal:
 
 ```sh

@@ -1189,7 +1189,7 @@ impl CollectionPage {
                     .text_size(ui_size(layout::TEXT_TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(title)
-                    .tooltip(text_tooltip("Back to the top"))
+                    .tooltip(text_tooltip("Back to top"))
                     .on_click(cx.listener(move |this, _, _, cx| to_top(this, cx))),
             )
             .child(
@@ -1203,7 +1203,7 @@ impl CollectionPage {
                     seiton_ui::button::btn_ghost(theme, format!("Filters {filters}"))
                         .id("compact-filters")
                         .py(px(layout::SPACE_2XS))
-                        .tooltip(text_tooltip("Show the filters"))
+                        .tooltip(text_tooltip("Show filters"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if c == Collection::List {
                                 this.list_filters_open = true;
@@ -1540,7 +1540,7 @@ impl CollectionPage {
                     tool_button(theme, false)
                         .id("batch-bar-episode")
                         .text_color(theme.text)
-                        .child("Episode...")
+                        .child("Progress\u{2026}")
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(CollectionEvent::OpenBatchInput(
                                 BatchInput::Episode,
@@ -1594,6 +1594,7 @@ impl CollectionPage {
             })
             .when(label.is_none(), |el| {
                 el.child(icon(Icon::More).size(px(14.0)).text_color(theme.text_muted))
+                    .tooltip(text_tooltip("More"))
             })
             .on_mouse_down(
                 MouseButton::Left,

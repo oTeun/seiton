@@ -234,7 +234,7 @@ mod imp {
     }
 
     pub fn set(enabled: bool, exe: &Path, args: &[String]) -> std::io::Result<()> {
-        let path = entry_path().ok_or_else(|| std::io::Error::other("no home directory"))?;
+        let path = entry_path().ok_or_else(|| std::io::Error::other("home folder not found"))?;
         if !enabled {
             return match std::fs::remove_file(&path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

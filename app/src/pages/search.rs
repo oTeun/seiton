@@ -11,7 +11,7 @@ use gpui::{
 };
 use seiton_anilist::SearchParams;
 use seiton_core::format::{airing_status_name, format_name, season_name};
-use seiton_core::query::{AnimeQuery, GENRES, Sort, SortKey};
+use seiton_core::query::{AnimeQuery, GENRES};
 use seiton_core::{Anime, AnimeId, MediaFormat, SeasonName};
 use seiton_sync::{SearchOutcome, SearchSource};
 use seiton_ui::badge::notice_chip;
@@ -99,27 +99,11 @@ pub fn heading(q: &AnimeQuery) -> String {
 /// The small label above the heading.
 pub fn eyebrow(local_only: bool, has_text: bool) -> &'static str {
     if local_only {
-        "Search this computer"
+        "Local search"
     } else if has_text {
         "Search AniList"
     } else {
         "Browse AniList"
-    }
-}
-
-/// "sorted by average score, descending" under the heading.
-pub fn sort_caption(sort: Sort) -> String {
-    match sort.key {
-        SortKey::Relevance => "sorted by relevance".into(),
-        key => format!(
-            "sorted by {}, {}",
-            key.label().to_lowercase(),
-            if sort.ascending {
-                "ascending"
-            } else {
-                "descending"
-            }
-        ),
     }
 }
 
@@ -364,7 +348,6 @@ impl CollectionPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let q = self.collection_query(Collection::Search, cx);
-        let sort = self.sort_in_force(Collection::Search);
         let (shown, _) = self.collection_counts(Collection::Search);
         let now = crate::state::AppState::now();
         let st = &self.search;
@@ -372,34 +355,16 @@ impl CollectionPage {
             (st.busy, st.error.is_some(), st.source, st.local_only);
         let query = st.query.clone();
         let blank = source.is_none() && !busy && !error;
-        let sub = if blank {
+        let sub = if blank || busy || (error && shown == 0) {
             String::new()
-        } else if error && shown == 0 {
-            // The notice says what failed; "0 results" would read as "nothing exists" (C4).
-            "Search didn't finish".to_string()
-        } else if busy {
-            format!("Searching... \u{b7} {}", sort_caption(sort))
         } else {
-            format!("{} \u{b7} {}", count_label(shown), sort_caption(sort))
+            count_label(shown)
         };
         let source_label: Option<AnyElement> = if busy {
-            Some(
-                super::loading_row(theme, "search-busy", "Searching AniList...").into_any_element(),
-            )
+            Some(super::loading_row(theme, "search-busy", "Searching\u{2026}").into_any_element())
         } else {
             match source {
-                Some(SearchSource::Remote) => Some(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_muted)
-                        .child(div().size(px(7.0)).rounded_full().bg(theme.success))
-                        .child("Live from AniList")
-                        .into_any_element(),
-                ),
+                Some(SearchSource::Remote) => None,
                 // Offline is a normal state: grey labels, never the yellow warning chip.
                 Some(SearchSource::Cached { fetched_at }) => {
                     let when =
@@ -410,23 +375,16 @@ impl CollectionPage {
                     )
                 }
                 Some(SearchSource::Local) if local_only => Some(
-                    quiet_label(theme, Icon::Folder, "Your list and stored anime")
-                        .child(
-                            btn_ghost(theme, "Search AniList")
-                                .id("search-go-online")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.run_search(query.clone(), cx)
-                                })),
+                    btn_ghost(theme, "Search AniList")
+                        .id("search-go-online")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.run_search(query.clone(), cx)),
                         )
                         .into_any_element(),
                 ),
                 Some(SearchSource::Local) => Some(
-                    quiet_label(
-                        theme,
-                        Icon::Offline,
-                        "Offline \u{b7} anime stored on this computer",
-                    )
-                    .into_any_element(),
+                    quiet_label(theme, Icon::Offline, "Offline \u{b7} saved locally")
+                        .into_any_element(),
                 ),
                 None => None,
             }
@@ -474,10 +432,7 @@ impl CollectionPage {
                 notice_chip(
                     theme,
                     true,
-                    format!(
-                        "Search ignores {}. These filter only the Anime List and Seasons.",
-                        terms.join(" ")
-                    ),
+                    format!("Ignored in Search: {}", terms.join(", ")),
                 )
                 .into_any_element()
             });
@@ -486,7 +441,7 @@ impl CollectionPage {
             notice(
                 theme,
                 Severity::Error,
-                "Couldn't search AniList",
+                "Could not search AniList",
                 Some(e.into()),
             )
             .child(
@@ -610,8 +565,8 @@ impl CollectionPage {
                 empty_state(
                     theme,
                     Icon::Search,
-                    "Nothing here with this list status",
-                    &format!("{} hidden by the list status filter.", count_label(total)),
+                    &format!("All {total} hidden by list filter"),
+                    "",
                 )
                 .child(
                     btn_ghost(theme, format!("Show all {total}"))
@@ -628,7 +583,6 @@ impl CollectionPage {
 
     /// The footer: how many are shown and the next page.
     pub(crate) fn search_footer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (shown, _) = self.collection_counts(Collection::Search);
         let st = &self.search;
         let foot = div()
             .flex()
@@ -642,12 +596,16 @@ impl CollectionPage {
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint);
         let foot = if st.loading_more {
-            foot.child(super::loading_row(theme, "search-more-busy", "Loading..."))
+            foot.child(super::loading_row(
+                theme,
+                "search-more-busy",
+                "Loading\u{2026}",
+            ))
         } else if st.more_offline {
             foot.child(quiet_label(
                 theme,
                 Icon::Cloud,
-                "More results need a connection.",
+                "Offline \u{2014} connect to load more",
             ))
             .child(
                 btn_ghost(theme, "Try again")
@@ -658,21 +616,13 @@ impl CollectionPage {
                     })),
             )
         } else if st.has_next {
-            // Under an empty state (everything loaded is filtered out) only the button shows.
-            foot.when(shown > 0, |el| el.child(format!("Showing {shown}")))
-                .child(
-                    btn_ghost(theme, format!("Load {PER_PAGE} more"))
-                        .id("search-load-more")
-                        .on_click(cx.listener(|this, _, _, cx| this.load_more_results(cx))),
-                )
-        } else if shown == 0 {
-            foot
+            foot.child(
+                btn_ghost(theme, "Load more")
+                    .id("search-load-more")
+                    .on_click(cx.listener(|this, _, _, cx| this.load_more_results(cx))),
+            )
         } else {
-            foot.child(if shown == 1 {
-                "1 result".to_string()
-            } else {
-                format!("All {shown} results")
-            })
+            foot
         };
         foot.into_any_element()
     }
@@ -682,7 +632,7 @@ impl CollectionPage {
 mod tests {
     use super::*;
     use seiton_core::AiringStatus;
-    use seiton_core::query::ListScope;
+    use seiton_core::query::{ListScope, Sort, SortKey};
 
     // #98: only the results count as shown.
     #[test]
@@ -750,7 +700,6 @@ mod tests {
         assert_eq!(eyebrow(false, false), "Browse AniList");
         q = super::super::collection::default_search_query(2023, 10);
         assert_eq!(heading(&q), "Fall 2023 TV");
-        assert_eq!(sort_caption(q.sort), "sorted by average score, descending");
         q.genres = vec!["Fantasy".into()];
         q.status = Some(AiringStatus::Releasing);
         assert_eq!(heading(&q), "Fall 2023 Fantasy TV (airing)");
@@ -775,11 +724,7 @@ mod tests {
         };
         assert_eq!(heading(&adult_only), "Search results");
         assert_eq!(eyebrow(false, true), "Search AniList");
-        assert_eq!(
-            sort_caption(Sort::by(SortKey::Relevance)),
-            "sorted by relevance"
-        );
-        assert_eq!(eyebrow(true, true), "Search this computer");
+        assert_eq!(eyebrow(true, true), "Local search");
         assert_eq!(count_label(1), "1 result");
         assert_eq!(count_label(14), "14 results");
     }

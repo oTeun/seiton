@@ -4,27 +4,27 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("database error: {0}")]
+    #[error("Could not read or save local data")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("json error: {0}")]
+    #[error("Could not read saved data")]
     Json(#[from] serde_json::Error),
-    #[error("io error on {path}: {source}")]
+    #[error("Could not access {path}")]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("migration error: {0}")]
+    #[error("Could not update local database")]
     Migration(String),
     #[error(
-        "this data was created by a newer Seiton (database schema {found}; this build supports up to {supported})"
+        "This data was created by a newer version of Seiton (schema {found}; supported up to {supported})."
     )]
     NewerSchema { found: u32, supported: u32 },
-    #[error("not found: {0}")]
+    #[error("Not found: {0}")]
     NotFound(String),
-    #[error("invalid data: {0}")]
+    #[error("Invalid data: {0}")]
     Invalid(String),
-    #[error("database lock poisoned")]
+    #[error("Local database is unavailable")]
     Poisoned,
 }
 

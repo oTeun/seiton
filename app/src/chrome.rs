@@ -658,7 +658,7 @@ impl Shell {
                             row(
                                 "mm-sync",
                                 Icon::Sync,
-                                "Synchronize",
+                                "Sync now",
                                 shortcut_hint("Synchronize", cx),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -673,7 +673,7 @@ impl Shell {
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_detection(cx))),
                         )
                         .child(
-                            switch_row("mm-autosync", Icon::Cloud, "Send updates to AniList", sync)
+                            switch_row("mm-autosync", Icon::Cloud, "Sync automatically", sync)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_auto_sync(cx))),
                         )
                         .child(menu_separator())
@@ -682,7 +682,7 @@ impl Shell {
                                 "mm-updates",
                                 Icon::Bell,
                                 if checking {
-                                    "Checking for updates..."
+                                    "Checking for updates\u{2026}"
                                 } else {
                                     "Check for updates"
                                 },
@@ -725,8 +725,17 @@ impl Shell {
                         ))
                         .child(menu_separator())
                         .child(
-                            row("mm-exit", Icon::Close, "Exit", shortcut_hint("Quit", cx))
-                                .on_click(|_, _, cx| cx.quit()),
+                            row(
+                                "mm-exit",
+                                Icon::Close,
+                                if cfg!(target_os = "macos") {
+                                    "Quit Seiton"
+                                } else {
+                                    "Exit"
+                                },
+                                shortcut_hint("Quit", cx),
+                            )
+                            .on_click(|_, _, cx| cx.quit()),
                         );
                 float("main-menu-in", card, 36.0, Shell::dismiss_select(cx))
             });
@@ -757,14 +766,6 @@ impl Shell {
             let on = !s.settings.recognition.detection_enabled;
             s.settings.recognition.detection_enabled = on;
             s.save_settings();
-            s.flash(
-                if on {
-                    "Playback detection is on."
-                } else {
-                    "Playback detection is off."
-                },
-                false,
-            );
             cx.notify();
         });
     }
@@ -776,14 +777,6 @@ impl Shell {
             s.settings.account.sync_enabled = on;
             // Hands the config to the engine, which wakes and drains the queue when on.
             s.save_settings();
-            s.flash(
-                if on {
-                    "Updates are sent to AniList again."
-                } else {
-                    "Updates stay in the queue until sending is turned back on."
-                },
-                false,
-            );
             cx.notify();
         });
     }
@@ -815,9 +808,8 @@ impl Shell {
             ))
             .child(dialog_body(
                 &theme,
-                "A lightweight, offline-first anime tracker for AniList. Features follow Taiga, \
-                 matching is ported from Seanime and the look comes from Zeron. \
-                 Licensed under GPL-3.0-or-later.",
+                "Offline-first AniList tracker. Inspired by Taiga, Seanime, and Zeron. \
+                 GPL-3.0-or-later.",
             ))
             .child(
                 div()
@@ -831,7 +823,7 @@ impl Shell {
                             .on_click(|_, _, cx| cx.open_url(SOURCE_URL)),
                     )
                     .child(
-                        btn_ghost(&theme, "More...")
+                        btn_ghost(&theme, "Details & notices")
                             .id("about-dlg-more")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.about_open = false;

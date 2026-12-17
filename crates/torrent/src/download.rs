@@ -316,10 +316,11 @@ pub fn validate_torrent_response(
     body: &[u8],
 ) -> Result<TorrentMeta, JobError> {
     if status >= 400 {
+        tracing::warn!("Torrent download failed (HTTP {status}) from {url}");
         let msg = if status == 404 {
-            format!("File not found at {url}")
+            "Torrent file not found.".to_string()
         } else {
-            format!("Invalid HTTP response ({status})")
+            format!("Server returned HTTP {status}.")
         };
         return Err(
             if status == 404 || (400..500).contains(&status) && status != 429 {
@@ -330,7 +331,10 @@ pub fn validate_torrent_response(
         );
     }
     if body.starts_with(b"<!DOCTYPE html>") || body.starts_with(b"<!doctype html>") {
-        return Err(JobError::Permanent(format!("Invalid torrent file: {url}")));
+        tracing::warn!("Torrent response was HTML instead of a torrent file from {url}");
+        return Err(JobError::Permanent(
+            "Server did not return a torrent file.".into(),
+        ));
     }
     if let Some(ct) = content_type {
         let ct = ct.to_ascii_lowercase();
@@ -344,10 +348,16 @@ pub fn validate_torrent_response(
         ]
         .contains(&base.as_str());
         if !ok && !has_disposition {
-            return Err(JobError::Permanent(format!("Invalid content type: {ct}")));
+            tracing::warn!("Unexpected torrent content type ({ct}) from {url}");
+            return Err(JobError::Permanent(
+                "Server did not return a torrent file.".into(),
+            ));
         }
     }
-    parse_torrent(body).ok_or_else(|| JobError::Permanent(format!("Invalid torrent file: {url}")))
+    parse_torrent(body).ok_or_else(|| {
+        tracing::warn!("Could not parse torrent bencode from {url}");
+        JobError::Permanent("Invalid torrent file.".into())
+    })
 }
 
 /// File name for a stored `.torrent` (title truncated to 200 chars).
@@ -485,7 +495,7 @@ mod tests {
         assert!(validate_torrent_response("u", 200, None, false, ok).is_ok());
         assert_eq!(
             validate_torrent_response("u", 404, None, false, b""),
-            Err(JobError::Permanent("File not found at u".into()))
+            Err(JobError::Permanent("Torrent file not found.".into()))
         );
         assert!(matches!(
             validate_torrent_response("u", 500, None, false, b""),

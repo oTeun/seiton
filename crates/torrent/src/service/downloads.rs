@@ -294,7 +294,7 @@ impl TorrentService {
                         None => job.state = DownloadState::Failed,
                     }
                     self.report(self.inner.db.update_download(&job, now));
-                    let message = format!("Torrent download error: {}", e.message());
+                    let message = format!("Download failed: {}", e.message());
                     self.emit(TorrentEvent::Status(message.clone()));
                     self.emit(TorrentEvent::DownloadFinished {
                         title: job.title.clone(),
@@ -350,13 +350,13 @@ impl TorrentService {
         if let Some(d) = &job.destination {
             if is_forbidden_destination(d) || !d.is_absolute() {
                 return Err(JobError::Permanent(format!(
-                    "destination invalid: {}",
+                    "Invalid destination: {}",
                     d.display()
                 )));
             }
             if job.client != ClientKind::External && std::fs::create_dir_all(d).is_err() {
                 return Err(JobError::Permanent(format!(
-                    "destination invalid: {}",
+                    "Invalid destination: {}",
                     d.display()
                 )));
             }
@@ -372,13 +372,13 @@ impl TorrentService {
                 let magnet = is_magnet(job, &s.download);
                 let target = if magnet {
                     self.emit(TorrentEvent::Status(format!(
-                        "Opening magnet link for \"{}\"...",
+                        "Opening magnet link for \u{201c}{}\u{201d}\u{2026}",
                         job.title
                     )));
                     job.magnet.clone().unwrap_or_else(|| job.link.clone())
                 } else {
                     self.emit(TorrentEvent::Status(format!(
-                        "Downloading \"{}\"...",
+                        "Downloading \u{201c}{}\u{201d}\u{2026}",
                         job.title
                     )));
                     self.fetch_torrent_file(job)
@@ -413,16 +413,16 @@ impl TorrentService {
                     if magnet {
                         "Opened magnet link."
                     } else {
-                        "Successfully downloaded the torrent file."
+                        "Torrent file downloaded."
                     }
                     .into(),
                 ))
             }
             kind => {
                 // `client_ready` found it answering just before.
-                let client = self
-                    .client_for(kind)
-                    .ok_or_else(|| JobError::Permanent("no client".into()))?;
+                let client = self.client_for(kind).ok_or_else(|| {
+                    JobError::Permanent("No torrent client is configured.".into())
+                })?;
                 let mut add = AddRequest {
                     magnet: job
                         .magnet
@@ -470,14 +470,14 @@ impl TorrentService {
         }
         let client = self
             .client_for(kind)
-            .ok_or_else(|| JobError::Permanent("no client".into()))?;
+            .ok_or_else(|| JobError::Permanent("No torrent client is configured.".into()))?;
         match client.test().await {
             Ok(_) => {
                 self.client_answered(kind);
                 Ok(None)
             }
             Err(ClientError::Auth) => {
-                Err(JobError::Permanent("invalid username or password".into()))
+                Err(JobError::Permanent("Invalid username or password.".into()))
             }
             Err(ClientError::Unreachable(_)) => {
                 Ok(Some(self.client_unreachable(kind, client.name())))
@@ -627,8 +627,7 @@ impl TorrentService {
     pub fn start_client(&self, kind: ClientKind) -> Result<(), String> {
         let Some(exe) = self.client_executable(kind) else {
             return Err(format!(
-                "Seiton could not find {}. Choose its executable in Settings > Torrents > \
-                 Clients.",
+                "Could not find {}. Set its path in Settings \u{203a} Torrents \u{203a} Clients.",
                 kind.label()
             ));
         };
@@ -680,7 +679,7 @@ impl TorrentService {
         let fail = |e: &str| JobError::Permanent(e.into());
         let client = self
             .client_for(job.client)
-            .ok_or_else(|| fail("no client"))?;
+            .ok_or_else(|| fail("No torrent client is configured."))?;
         let (Some(hash), Some(sel)) = (job_hash(job), &job.file_selection) else {
             return Ok(JobStep::Done(ADDED.into()));
         };
@@ -706,7 +705,7 @@ impl TorrentService {
                 return Ok(JobStep::AwaitFiles);
             }
             let _ = client.remove(vec![hash], false).await;
-            return Err(fail("Unable to retrieve torrent files (timeout)"));
+            return Err(fail("Timed out waiting for torrent files."));
         }
         self.select_files(client.as_ref(), &hash, sel, job.media_id, &files)
             .await?;
@@ -726,7 +725,7 @@ impl TorrentService {
         let remove = || client.remove(vec![hash.to_string()], false);
         if client.pause(vec![hash.to_string()]).await.is_err() {
             let _ = remove().await;
-            return Err(fail("could not pause the torrent".into()));
+            return Err(fail("Could not pause the torrent.".into()));
         }
         let unwanted = match sel {
             FileSelection::Deselect(i) => Ok(i.clone()),
@@ -749,7 +748,7 @@ impl TorrentService {
                 .is_err()
         {
             let _ = remove().await;
-            return Err(fail("could not deselect files".into()));
+            return Err(fail("Could not deselect files.".into()));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
         let _ = client.resume(vec![hash.to_string()]).await;
@@ -770,7 +769,7 @@ impl TorrentService {
         }
         let url = job.link.clone();
         if url.is_empty() || url.starts_with("magnet:") {
-            return Err(JobError::Permanent("no torrent link".into()));
+            return Err(JobError::Permanent("Missing torrent link.".into()));
         }
         let req = HttpRequest {
             max_bytes: 5 * 1024 * 1024,
@@ -800,7 +799,13 @@ impl TorrentService {
             &resp.body,
         )?;
         let dir = self.torrent_dir(&job.source_id);
-        std::fs::create_dir_all(&dir).map_err(|e| JobError::Permanent(e.to_string()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            tracing::warn!(
+                "Could not create torrent cache folder {}: {e}",
+                dir.display()
+            );
+            JobError::Permanent("Could not save torrent file.".into())
+        })?;
         let base = torrent_file_name(&job.title);
         let stem = base.trim_end_matches(".torrent").to_string();
         let mut path = dir.join(&base);
@@ -816,9 +821,14 @@ impl TorrentService {
             path = dir.join(format!("{stem} ({n}).torrent"));
             n += 1;
         }
-        std::fs::write(&path, &resp.body).map_err(|e| JobError::Permanent(e.to_string()))?;
+        std::fs::write(&path, &resp.body).map_err(|e| {
+            tracing::warn!("Could not write torrent file {}: {e}", path.display());
+            JobError::Permanent("Could not save torrent file.".into())
+        })?;
         if !path.is_file() {
-            return Err(JobError::Permanent("Torrent file doesn't exist".into()));
+            return Err(JobError::Permanent(
+                "Torrent file could not be saved.".into(),
+            ));
         }
         job.torrent_file = Some(path.clone());
         job.info_hash = Some(meta.info_hash.clone());
@@ -826,7 +836,7 @@ impl TorrentService {
     }
 }
 
-const ADDED: &str = "Successfully added the torrent to the client.";
+const ADDED: &str = "Added to torrent client.";
 
 /// The info hash the client knows the job's torrent by.
 fn job_hash(job: &DownloadRequest) -> Option<String> {
@@ -838,7 +848,7 @@ fn job_hash(job: &DownloadRequest) -> Option<String> {
 fn client_job_error(e: ClientError) -> JobError {
     match e {
         ClientError::Unreachable(m) | ClientError::Other(m) => JobError::Transient(m),
-        ClientError::Auth => JobError::Permanent("invalid username or password".into()),
+        ClientError::Auth => JobError::Permanent("Invalid username or password.".into()),
         ClientError::Rejected(m) => JobError::Permanent(m),
     }
 }

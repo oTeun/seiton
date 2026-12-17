@@ -79,7 +79,7 @@ fn main() {
     let dirs = match services::data_dirs() {
         Ok(d) => d,
         Err(e) => {
-            startup_failed(&format!("Seiton cannot create its data directory: {e}"));
+            startup_failed(&format!("Could not create data folder: {e}"));
             std::process::exit(1);
         }
     };
@@ -94,7 +94,7 @@ fn main() {
     {
         Ok(rt) => rt,
         Err(e) => {
-            startup_failed(&format!("Seiton could not start its async runtime: {e}"));
+            startup_failed(&format!("Could not start background services: {e}"));
             std::process::exit(1);
         }
     };
@@ -154,7 +154,7 @@ fn main() {
         cx.set_global(OwnedRuntime(Some(tokio_runtime)));
         let prepared = preparing
             .join()
-            .unwrap_or_else(|_| Err("startup thread panicked".into()));
+            .unwrap_or_else(|_| Err("unexpected startup error".into()));
         let services::Prepared {
             services,
             events,
@@ -194,7 +194,7 @@ fn main() {
             let mut state = AppState::new(services, settings, session, list);
             if crashed.is_some() {
                 state.flash_with_open(
-                    "Seiton closed unexpectedly last time.",
+                    "Seiton closed unexpectedly last time",
                     "Open crash log",
                     crash_log,
                 );

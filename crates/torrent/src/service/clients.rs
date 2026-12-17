@@ -10,7 +10,9 @@ use std::sync::Arc;
 impl TorrentService {
     /// "Test connection" for an API client: version or error text.
     pub async fn test_client(&self, kind: ClientKind) -> Result<String, String> {
-        let client = self.client_for(kind).ok_or("Not an API client")?;
+        let client = self
+            .client_for(kind)
+            .ok_or("Not supported by this torrent client.")?;
         client.test().await.map_err(|e| e.to_string())
     }
 
@@ -20,7 +22,7 @@ impl TorrentService {
         link: &str,
     ) -> Result<Vec<crate::magnet::TorrentFileEntry>, String> {
         if link.is_empty() || link.starts_with("magnet:") {
-            return Err("The file list is only available for .torrent links.".into());
+            return Err("File selection is unavailable for magnet links.".into());
         }
         let req = HttpRequest {
             max_bytes: 5 * 1024 * 1024,
@@ -55,7 +57,9 @@ impl TorrentService {
         action: TransferAction,
     ) -> Result<(), String> {
         let kind = self.settings_snapshot().download.client;
-        let client = self.client_for(kind).ok_or("Not an API client")?;
+        let client = self
+            .client_for(kind)
+            .ok_or("Not supported by this torrent client.")?;
         let r = match action {
             TransferAction::Pause => client.pause(vec![hash]).await,
             TransferAction::Resume => client.resume(vec![hash]).await,

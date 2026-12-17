@@ -77,10 +77,10 @@ pub enum ExternalLink {
 /// Curated defaults (Taiga's list without MALgraph, Senpai and Monthly.moe, SET-APP-07).
 pub const DEFAULT_EXTERNAL_LINKS: &str = "\
 AniChart|https://anichart.net/
-AniList airing|https://anilist.co/airing
+AniList Airing|https://anilist.co/airing
 -
-Anime Scene Search Engine (trace.moe)|https://trace.moe/
-Anime Streaming Search Engine (because.moe)|https://because.moe/
+trace.moe (Scene search)|https://trace.moe/
+because.moe (Streaming)|https://because.moe/
 -
 AniDB|https://anidb.net/
 Anime News Network|https://www.animenewsnetwork.com/";

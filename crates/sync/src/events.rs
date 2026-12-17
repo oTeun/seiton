@@ -67,9 +67,9 @@ pub enum SyncError {
     AniList(#[from] seiton_anilist::Error),
     #[error(transparent)]
     Mapping(#[from] seiton_mapping::MappingError),
-    #[error("not connected to an AniList account")]
+    #[error("Not logged in to AniList.")]
     NotLoggedIn,
-    #[error("the access token has expired; please re-authorize your account")]
+    #[error("AniList session expired. Log in again.")]
     TokenExpired,
     /// #243: edits made for another AniList account are still queued. Logging in would send
     /// them with this account's token; the user decides (log in as `previous` to send them, or

@@ -194,11 +194,14 @@ pub(crate) trait CardHost: ItemHost {
         key: &'static str,
         id: AnimeId,
         next: u32,
+        tip: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         button
             .id(ElementId::NamedInteger(key.into(), id.0 as u64))
-            .tooltip(text_tooltip(format!("Play episode {next}")))
+            .when(tip, |el| {
+                el.tooltip(text_tooltip(format!("Play episode {next}")))
+            })
             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                 cx.stop_propagation();
                 this.app_state().update(cx, |s, cx| s.play_next(id, cx));
@@ -324,7 +327,7 @@ pub(crate) trait CardHost: ItemHost {
                 } else {
                     play_pill(theme, ep)
                 };
-                Self::play_slot(button, "card-play", id, ep, cx)
+                Self::play_slot(button, "card-play", id, ep, always_show_play, cx)
             }),
             check: match scope {
                 ItemScope::In(c) => Some(Self::check_slot(theme, id, c, m.state.checked, true, cx)),
@@ -402,7 +405,8 @@ pub(crate) trait CardHost: ItemHost {
         let score = (score > 0).then(|| {
             let mut s = format!("{score}%");
             if let Some(p) = a.popularity.filter(|p| *p > 0) {
-                s.push_str(&format!(" \u{b7} {}", compact_count(p)));
+                let noun = if p == 1 { "user" } else { "users" };
+                s.push_str(&format!(" \u{b7} {} {noun}", compact_count(p)));
             }
             SharedString::from(s)
         });

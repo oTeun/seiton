@@ -677,7 +677,7 @@ impl HistoryPage {
                     theme,
                     QUEUE_MENU,
                     "history-queue-more",
-                    "More queue actions",
+                    "Queue actions",
                     "history-queue-float",
                     250.0,
                     |cx| Self::queue_menu(theme, busy, cx),
@@ -694,7 +694,7 @@ impl HistoryPage {
                     "history-keep-locally",
                     Icon::Check,
                     "Keep locally",
-                    "Apply to your list without sending",
+                    "Keep here without syncing",
                     busy,
                 )
                 .when(!busy, |el| {
@@ -707,11 +707,11 @@ impl HistoryPage {
                     theme,
                     "history-clear-queue",
                     Icon::Close,
-                    "Clear queue…",
+                    "Clear queue\u{2026}",
                     if busy {
-                        "Wait until the current update is sent"
+                        "Sync in progress"
                     } else {
-                        "Throw away unsent changes"
+                        "Discard unsent changes"
                     },
                     busy,
                 )
@@ -935,7 +935,7 @@ impl HistoryPage {
                 Some(("Added", theme.success)),
                 describe_patch(&h.details, s.fmt),
             ),
-            HistoryKind::Remove => (Some(("Removed from list", theme.danger)), String::new()),
+            HistoryKind::Remove => (Some(("Removed", theme.danger)), String::new()),
             HistoryKind::Update => (None, update_text(h, run, s.fmt)),
         };
         div()
@@ -1019,11 +1019,7 @@ impl HistoryPage {
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
-                    .child(if ids.len() > 1 {
-                        "Remove these entries?"
-                    } else {
-                        "Remove this entry?"
-                    }),
+                    .child("Remove?"),
             )
             .child(
                 btn_ghost(theme, "Remove")
@@ -1052,14 +1048,14 @@ impl HistoryPage {
             .flex()
             .flex_row()
             .items_center()
-            .child(section_title(theme, "Log"))
+            .child(section_title(theme, "Activity"))
             .child(div().flex_1())
             .when(has_history, |el| {
                 el.child(self.more_menu(
                     theme,
                     LOG_MENU,
                     "history-log-more",
-                    "More",
+                    "History actions",
                     "history-log-float",
                     230.0,
                     |cx| {
@@ -1128,7 +1124,7 @@ impl Shell {
                         false,
                     );
                 }
-                Ok(None) => s.flash("Please wait until the current update is sent.", false),
+                Ok(None) => s.flash("Wait for the current sync to finish", false),
                 Err(e) => s.flash(format!("Could not keep changes locally: {e}"), true),
             }
             cx.notify();

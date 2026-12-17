@@ -60,7 +60,7 @@ fn group_strip(theme: &Theme, total_label: String, by_group: &[usize; 5]) -> Div
                     div()
                         .text_size(ui_size(layout::TEXT_BODY))
                         .text_color(theme.text_muted)
-                        .child("anime in your list"),
+                        .child("anime"),
                 ),
         )
         .child(
@@ -229,7 +229,7 @@ fn total_tiles(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> Div {
         ))
         .child(stat_tile_full(
             theme,
-            "Time spent watching",
+            "Watch time",
             tight(format_short_duration(stats.minutes_watched)),
             Some(format_long_duration(stats.minutes_watched)),
             None,
@@ -350,7 +350,7 @@ fn score_distribution(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> 
             div()
                 .text_size(ui_size(layout::TEXT_BODY))
                 .text_color(theme.text_muted)
-                .child("No scores yet. Scored entries appear here.")
+                .child("No scores yet")
                 .into_any_element()
         } else {
             bars.into_any_element()
@@ -359,7 +359,7 @@ fn score_distribution(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> 
 
 /// STAT-03: local database.
 fn local_database(theme: &Theme, local: Option<LocalData>) -> Div {
-    let measuring = || "Measuring...".to_string();
+    let measuring = || "Measuring\u{2026}".to_string();
     let meta = local.map_or_else(measuring, |l| {
         format!(
             "{} anime · {}",
@@ -461,7 +461,7 @@ impl StatisticsPage {
             .child(total_tiles(theme, format, &stats))
             .child(section_title(theme, "Score distribution"))
             .child(score_distribution(theme, format, &stats))
-            .child(section_title(theme, "Local database"))
+            .child(section_title(theme, "Local storage"))
             .child(local_database(theme, self.local))
     }
 }

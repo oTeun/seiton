@@ -37,15 +37,15 @@ pub const DEFAULT_TOKEN_LIFETIME_SECS: i64 = 365 * 24 * 3600;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum AuthError {
-    #[error("timed out waiting for the browser login")]
+    #[error("Login timed out.")]
     Timeout,
-    #[error("login was denied: {0}")]
+    #[error("Login was denied: {0}")]
     Denied(String),
-    #[error("no access token found")]
+    #[error("No access token found.")]
     NoToken,
-    #[error("local login listener failed: {0}")]
+    #[error("Could not start sign-in listener.")]
     Io(String),
-    #[error("could not get a token from AniList: {0}")]
+    #[error("Could not get a token from AniList: {0}")]
     Exchange(String),
 }
 
@@ -90,7 +90,10 @@ pub fn authorize_url(client_id: &str, redirect_uri: &str, grant: Grant, state: &
 /// A fresh OAuth `state` for one login attempt: 128 random bits, hex encoded.
 fn new_state() -> Result<String, AuthError> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|e| AuthError::Io(e.to_string()))?;
+    getrandom::fill(&mut bytes).map_err(|e| {
+        tracing::warn!("Could not generate OAuth state: {e}");
+        AuthError::Io(e.to_string())
+    })?;
     Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
 }
 
@@ -156,12 +159,17 @@ pub async fn exchange_code_at(
         .json(&body)
         .send()
         .await
-        .map_err(|e| AuthError::Exchange(e.without_url().to_string()))?;
+        .map_err(|e| {
+            let raw = e.without_url().to_string();
+            tracing::warn!("AniList token exchange failed: {raw}");
+            AuthError::Exchange("network request failed".into())
+        })?;
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Exchange(e.without_url().to_string()))?;
+    let text = resp.text().await.map_err(|e| {
+        let raw = e.without_url().to_string();
+        tracing::warn!("Could not read AniList token response: {raw}");
+        AuthError::Exchange("network request failed".into())
+    })?;
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let field = |k: &str| {
         json.get(k)
@@ -327,10 +335,14 @@ impl LoopbackServer {
     pub async fn bind(cfg: &LoopbackConfig) -> Result<Self, AuthError> {
         let listener = TcpListener::bind(("127.0.0.1", cfg.port))
             .await
-            .map_err(|e| AuthError::Io(e.to_string()))?;
-        let addr = listener
-            .local_addr()
-            .map_err(|e| AuthError::Io(e.to_string()))?;
+            .map_err(|e| {
+                tracing::warn!("Could not bind sign-in listener: {e}");
+                AuthError::Io(e.to_string())
+            })?;
+        let addr = listener.local_addr().map_err(|e| {
+            tracing::warn!("Could not read sign-in listener address: {e}");
+            AuthError::Io(e.to_string())
+        })?;
         let mut path = cfg.path.trim_end_matches('/').to_owned();
         if !path.starts_with('/') {
             path.insert(0, '/');
@@ -370,11 +382,10 @@ impl LoopbackServer {
     ) -> Result<Callback, AuthError> {
         let fut = async {
             loop {
-                let (stream, _) = self
-                    .listener
-                    .accept()
-                    .await
-                    .map_err(|e| AuthError::Io(e.to_string()))?;
+                let (stream, _) = self.listener.accept().await.map_err(|e| {
+                    tracing::warn!("Sign-in listener accept failed: {e}");
+                    AuthError::Io(e.to_string())
+                })?;
                 if let Some(result) = self.handle(stream, now_unix()).await {
                     return result;
                 }
@@ -411,7 +422,7 @@ impl LoopbackServer {
             // it and keep waiting for the real one.
             let html = done_page(
                 "Login failed",
-                "This sign-in did not come from the current Seiton login. Sign in again from Seiton.",
+                "Login expired. Start logging in again from Seiton.",
             );
             respond(&mut stream, 400, &html).await;
             return None;
@@ -429,7 +440,7 @@ impl LoopbackServer {
             Err(AuthError::Denied(e)) => (400, done_page("Login failed", e)),
             Err(_) => (
                 400,
-                done_page("Login failed", "AniList returned no authorization."),
+                done_page("Login failed", "AniList did not return a token."),
             ),
         };
         respond(&mut stream, code, &html).await;
@@ -498,14 +509,14 @@ fn landing_page(capture_path: &str) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>Seiton login</title>
 <style>body{{font-family:system-ui,sans-serif;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0}}</style></head>
-<body><p id="m">Finishing sign-in...</p>
+<body><p id="m">Finishing login…</p>
 <script>
 var h = location.hash.replace(/^#/, "");
 if (h) {{
   history.replaceState(null, "", location.pathname);
   location.replace("{capture_path}?" + h);
 }} else {{
-  document.getElementById("m").textContent = "No token in the address. Sign in again from Seiton, or paste the token manually.";
+  document.getElementById("m").textContent = "No token was returned. Try logging in again from Seiton, or paste the token manually.";
 }}
 </script></body></html>"#
     )

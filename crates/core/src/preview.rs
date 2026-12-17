@@ -140,10 +140,10 @@ pub fn preview(
     }
 }
 
-/// "Watching · 3/12 · ★ 8 · next episode on disk", or "Not on your list".
+/// "Watching · 3/12 · ★ 8 · on disk", or "Not in list".
 fn my_list(a: &Anime, entry: Option<&PreviewEntry>) -> String {
     let Some(e) = entry else {
-        return "Not on your list".to_owned();
+        return "Not in list".to_owned();
     };
     let mut parts = vec![list_status_name(e.status).to_owned()];
     if !(e.progress == 0 && e.status == ListStatus::Planning) {
@@ -154,7 +154,7 @@ fn my_list(a: &Anime, entry: Option<&PreviewEntry>) -> String {
         parts.push(format!("★ {}", e.score_format.format_or(e.score, "-")));
     }
     if e.next_on_disk {
-        parts.push("next episode on disk".to_owned());
+        parts.push("on disk".to_owned());
     }
     if e.waiting {
         parts.push("waiting to sync".to_owned());
@@ -267,14 +267,14 @@ mod tests {
         assert_eq!(row(&p, "Score"), Some("91% · 412k users"));
         assert_eq!(row(&p, "Studio"), Some("Madhouse"));
         assert_eq!(row(&p, "Genres"), Some("Adventure, Drama"));
-        assert_eq!(row(&p, "My list"), Some("Not on your list"));
+        assert_eq!(row(&p, "My list"), Some("Not in list"));
     }
 
     #[test]
     fn unknown_anime_has_only_my_list() {
         let a = Anime::new(AnimeId(2));
         let p = preview(&a, "Untitled", None, NOW, &TODAY);
-        assert_eq!(p.rows, vec![("My list", "Not on your list".to_owned())]);
+        assert_eq!(p.rows, vec![("My list", "Not in list".to_owned())]);
         assert_eq!(p.alt, None);
         assert_eq!(p.title, "Untitled");
     }
@@ -286,7 +286,7 @@ mod tests {
         a.start_date = FuzzyDate::new(2024, 1, 5);
         a.mean_score = Some(70);
         let p = preview(&a, "x", None, NOW, &TODAY);
-        assert_eq!(row(&p, "Duration"), Some("1 hr 30 min"));
+        assert_eq!(row(&p, "Duration"), Some("1 h 30 min"));
         assert_eq!(row(&p, "Aired"), Some("5 Jan 2024 to ?"));
         assert_eq!(row(&p, "Score"), Some("70%"));
         assert_eq!(row(&p, "Next"), None);
@@ -338,7 +338,7 @@ mod tests {
         };
         assert_eq!(
             my(&e, &a).as_deref(),
-            Some("Watching · 3/28 · ★ 8.5 · next episode on disk · waiting to sync")
+            Some("Watching · 3/28 · ★ 8.5 · on disk · waiting to sync")
         );
         e.next_on_disk = false;
         e.waiting = false;

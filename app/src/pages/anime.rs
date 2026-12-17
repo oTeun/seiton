@@ -178,11 +178,11 @@ impl AnimePage {
             dates: Default::default(),
             shown: None,
             form: AnimeForm {
-                display_title: text_field(window, cx, "Use the AniList title"),
-                synonyms: text_field(window, cx, "Other names, separated by ;"),
-                folder: text_field(window, cx, "Folder with the episodes"),
+                display_title: text_field(window, cx, "Default"),
+                synonyms: text_field(window, cx, "Separate with ;"),
+                folder: text_field(window, cx, "Folder path"),
                 notes: {
-                    let field = text_field(window, cx, "Notes");
+                    let field = text_field(window, cx, "");
                     cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
                         InputEvent::Change => this.notes_changed(cx),
                         InputEvent::Blur => this.flush_notes(cx),
@@ -369,13 +369,14 @@ impl AnimePage {
                             s.request_posters(std::iter::once(&d.anime), cx);
                             if elsewhere {
                                 let title = s.display_title(id);
-                                s.flash(format!("Refreshed {title} from AniList."), false);
+                                s.flash(format!("Refreshed {title}"), false);
                             }
                         });
                         page.hint(d.anime);
                     }
                     Ok(Err(e)) if elsewhere => page.state.update(cx, |s, _| {
-                        s.flash(format!("Could not refresh from AniList: {e}"), true);
+                        let title = s.display_title(id);
+                        s.flash(format!("Could not refresh {title}: {e}"), true);
                     }),
                     _ => {}
                 }
@@ -428,7 +429,7 @@ impl AnimePage {
             match s.services.store.set_anime_user(id, &settings) {
                 Ok(()) => {
                     s.reload_rows(&[id]);
-                    s.flash("Saved.", false);
+                    s.flash("Saved", false);
                 }
                 Err(e) => s.flash(format!("Could not save: {e}"), true),
             }
@@ -500,7 +501,7 @@ impl AnimePage {
             .flex()
             .flex_col()
             .gap(px(36.0))
-            .child(self.anime_synopsis(&theme, &anime, cx))
+            .children(self.anime_synopsis(&theme, &anime, cx))
             .child(self.anime_episodes(&theme, &anime, window, cx));
         let details = div()
             .flex()
@@ -531,13 +532,13 @@ impl AnimePage {
     /// The anime is neither on the list nor cached: loading, or offline.
     fn anime_missing(&self, theme: &Theme, id: AnimeId) -> Div {
         let body = if self.refreshing == Some(id) {
-            super::loading_row(theme, "anime-loading", "Loading...")
+            super::loading_row(theme, "anime-loading", "Loading\u{2026}")
         } else {
             super::empty_state(
                 theme,
                 Icon::Offline,
                 "Not available offline",
-                "This anime is not cached yet. It loads when you are online (F5).",
+                "Go online and press F5 to load.",
             )
         };
         div()
@@ -744,7 +745,7 @@ impl AnimePage {
                 icon_button(theme, Icon::Sync, self.refreshing != Some(id))
                     .id("anime-refresh")
                     .size(px(30.0))
-                    .tooltip(text_tooltip("Refresh from AniList (F5)"))
+                    .tooltip(text_tooltip("Refresh (F5)"))
                     .on_click(cx.listener(move |this, _, _, cx| this.refresh(id, cx))),
             )
     }
@@ -803,11 +804,7 @@ impl AnimePage {
         // Only the common two; the status can be changed right after adding.
         let add = |group: ListGroup, primary: bool, cx: &mut Context<Self>| {
             let anime = anime.clone();
-            let label = if primary {
-                format!("Add to {}", group.name())
-            } else {
-                group.name().to_string()
-            };
+            let label = group.name().to_string();
             let button = if primary {
                 btn_primary(theme, label)
             } else {
@@ -824,22 +821,14 @@ impl AnimePage {
                         .update(cx, |s, cx| s.add_to_list(&anime, group.status(), cx));
                 }))
         };
-        panel
-            .child(section_title(theme, "My list"))
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .child("Not on your list yet. Add it, then change the status any time."),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .child(add(ListGroup::Watching, true, cx))
-                    .child(add(ListGroup::Planning, false, cx)),
-            )
+        panel.child(section_title(theme, "Add to list")).child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(add(ListGroup::Watching, true, cx))
+                .child(add(ListGroup::Planning, false, cx)),
+        )
     }
 
     /// Click handler that opens the select `key`, or closes it when open.
@@ -911,10 +900,10 @@ impl AnimePage {
         div()
             .relative()
             .flex_none()
-            // Wide enough for "Not scored" and the chevron.
+            // Wide enough for "No score" and the chevron.
             .w(px(118.0))
             .child(
-                select_trigger(theme, fmt.format_or(current, "Not scored"), open)
+                select_trigger(theme, fmt.format_or(current, "No score"), open)
                     .id("anime-score")
                     .on_click(cx.listener(Self::toggle_select("anime-score"))),
             )
@@ -926,7 +915,7 @@ impl AnimePage {
                             fmt.steps().into_iter().map(|(v, l)| {
                                 select_row(
                                     theme,
-                                    if v == 0 { "Not scored".to_string() } else { l },
+                                    if v == 0 { "No score".to_string() } else { l },
                                     v == current,
                                 )
                                 .id(ElementId::from(SharedString::from(format!(
@@ -966,7 +955,7 @@ impl AnimePage {
             .text_color(theme.text_muted)
             .cursor_pointer()
             .hover(move |s| s.text_color(text))
-            .child("Dates, rewatches and notes")
+            .child("More options")
             .child(
                 icon(if open {
                     Icon::ChevronUp
@@ -1144,10 +1133,6 @@ fn eyebrow(anime: &Anime) -> String {
     ]
     .into_iter()
     .filter(|s| !s.is_empty() && s != "Unknown")
-    .map(|s| match s.ends_with('%') {
-        true => format!("{s} average"),
-        false => s,
-    })
     .collect::<Vec<_>>()
     .join("  ·  ")
 }
@@ -1335,6 +1320,7 @@ impl AnimePage {
                     .justify_between()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .child(match repeat {
+                        0 => "Not rewatched".to_string(),
                         1 => "Rewatched once".to_string(),
                         n => format!("Rewatched {n} times"),
                     })
@@ -1432,12 +1418,12 @@ impl AnimePage {
         match queued {
             None if !signed_in => (div(), None),
             None => (chip(theme.text_faint, Icon::Check, "Synced"), None),
-            Some(q) if q.in_flight => (chip(theme.text_muted, Icon::Sync, "Sending..."), None),
+            Some(q) if q.in_flight => (chip(theme.text_muted, Icon::Sync, "Sending\u{2026}"), None),
             Some(q) if q.last_error.is_some() => {
                 let error = q.last_error.clone().unwrap_or_default();
                 // #55: a stuck change is not retried; the next sync restores AniList's version.
                 let next = if q.failed_permanently {
-                    "Replaced on next sync".to_string()
+                    "replaced on next sync".to_string()
                 } else {
                     format!("retry {}", format_relative_time(q.next_attempt_at, now, ""))
                 };
@@ -1462,7 +1448,7 @@ impl AnimePage {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(format!("Sync failed: {error} \u{b7} {next}")),
+                            .child(format!("{error} \u{b7} {next}")),
                     )
                     .child(
                         btn_ghost(theme, "Retry")
@@ -1482,8 +1468,11 @@ impl AnimePage {
     }
 
     /// The synopsis; long ones start clamped with a "Show more" toggle.
-    fn anime_synopsis(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Div {
+    fn anime_synopsis(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Option<Div> {
         let synopsis = seiton_core::html::strip_html(&anime.description);
+        if synopsis.is_empty() {
+            return None;
+        }
         let long = synopsis.chars().count() > SYNOPSIS_COLLAPSE_CHARS
             || synopsis.lines().count() > SYNOPSIS_LINES;
         let open = self.synopsis_open;
@@ -1495,9 +1484,7 @@ impl AnimePage {
             .when(long && !open, |el| {
                 el.line_clamp(SYNOPSIS_LINES).text_ellipsis()
             })
-            .child(if synopsis.is_empty() {
-                "No synopsis.".to_string()
-            } else if long && !open {
+            .child(if long && !open {
                 // Collapsed: one paragraph, so the clamp counts wrapped lines only.
                 synopsis.split_whitespace().collect::<Vec<_>>().join(" ")
             } else {
@@ -1514,7 +1501,7 @@ impl AnimePage {
         } else {
             text.into_any_element()
         };
-        section(theme, "Synopsis").child(text).when(long, |el| {
+        Some(section(theme, "Synopsis").child(text).when(long, |el| {
             el.child(
                 div()
                     .id("anime-synopsis-toggle")
@@ -1541,7 +1528,7 @@ impl AnimePage {
                         cx.notify();
                     })),
             )
-        })
+        }))
     }
 
     /// MEDIA-09: format, episodes, dates, studios, scores, producers, synonyms and AniList's own
@@ -1557,38 +1544,43 @@ impl AnimePage {
         let mut lines: Vec<(&str, String)> = vec![
             ("Format", format_name(anime.format).to_string()),
             ("Episodes", episodes),
-            ("Status", airing_status_name(anime.status).to_string()),
+            (
+                "Airing status",
+                airing_status_name(anime.status).to_string(),
+            ),
         ];
         if let Some(next) = anime.next_airing {
             lines.push((
-                "Next episode",
+                "Next",
                 format!(
-                    "Episode {} {}",
+                    "Ep {} \u{b7} {}",
                     next.episode,
                     format_relative_time(next.airing_at, now, "")
                 ),
             ));
         }
-        lines.push((
-            "Aired",
-            format_date_range(&anime.start_date, &anime.end_date, "Unknown"),
-        ));
-        lines.push(("Season", format_season(&anime.season_info(), "Unknown")));
+        if !anime.start_date.is_empty() {
+            lines.push((
+                "Aired",
+                format_date_range(&anime.start_date, &anime.end_date, "?"),
+            ));
+        }
+        let season = format_season(&anime.season_info(), "");
+        if !season.is_empty() {
+            lines.push(("Season", season));
+        }
         let join = |v: &[String], sep: &str| (!v.is_empty()).then(|| v.join(sep));
         if let Some(s) = join(&anime.studios, ", ") {
             lines.push(("Studios", s));
         }
-        let scores = [(anime.average_score, "average"), (anime.mean_score, "mean")]
-            .into_iter()
-            .filter_map(|(s, label)| s.filter(|s| *s > 0).map(|s| format!("{s}% {label}")))
-            .collect::<Vec<_>>();
-        if !scores.is_empty() {
-            lines.push(("Score", scores.join(" · ")));
+        let score = seiton_core::preview::score_of(anime);
+        if score > 0 {
+            lines.push(("Score", format!("{score}%")));
         }
         if let Some(p) = anime.popularity.filter(|p| *p > 0) {
             lines.push((
                 "Popularity",
-                format!("{} on lists", format_number(p as i64, "-")),
+                format!("{} users", format_number(p as i64, "-")),
             ));
         }
         if let Some(s) = join(&anime.producers, ", ") {
@@ -1602,7 +1594,7 @@ impl AnimePage {
             lines.push((
                 "Synonyms",
                 if more > 0 {
-                    format!("{s} and {more} more")
+                    format!("{s} (+{more})")
                 } else {
                     s
                 },
@@ -1687,7 +1679,7 @@ impl AnimePage {
                     .or_else(|| known.as_ref().map(|a| state.title_of(a)))
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| match r.title.is_empty() {
-                        true => SharedString::from(format!("#{}", r.id)),
+                        true => SharedString::from(format!("Anime #{}", r.id)),
                         false => SharedString::from(r.title.clone()),
                     });
                 let on_list = state.row(r.id).map(|row| row.entry.status.group().name());
@@ -1837,15 +1829,15 @@ impl AnimePage {
                 summary.push(format!("with {}", p.require.join(", ")));
             }
         }
-        if p.new_episodes != seiton_torrent::prefs::NewEpisodes::LikeOthers {
+        if !matches!(
+            p.new_episodes,
+            seiton_torrent::prefs::NewEpisodes::LikeOthers
+                | seiton_torrent::prefs::NewEpisodes::Never
+        ) {
             summary.push(p.new_episodes.label().to_string());
         }
-        let summary = if summary.is_empty() {
-            "No torrent preferences".to_string()
-        } else {
-            summary.join(" · ")
-        };
-        let edit = btn_ghost(theme, "Torrent preferences...")
+        let summary = (!summary.is_empty()).then(|| summary.join(" \u{b7} "));
+        let edit = btn_ghost(theme, "Preferences\u{2026}")
             .id("anime-torrent-prefs")
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(AnimePageEvent::TorrentPrefs(id));
@@ -1862,12 +1854,14 @@ impl AnimePage {
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .child(SharedString::from(line)),
             )
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(SharedString::from(summary)),
-            )
+            .when_some(summary, |el, s| {
+                el.child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_faint)
+                        .child(SharedString::from(s)),
+                )
+            })
             .child(div().flex().flex_row().child(edit))
     }
 
@@ -1882,21 +1876,17 @@ impl AnimePage {
             .unwrap_or_default();
         let mut summary: Vec<String> = Vec::new();
         if !user.display_title.is_empty() {
-            summary.push("Own title".into());
+            summary.push("Custom title".into());
         }
         if !user.folder.is_empty() {
-            summary.push(format!("Folder {}", user.folder));
+            summary.push(format!("Folder: {}", user.folder));
         }
         match user.synonyms.len() {
             0 => {}
-            1 => summary.push("1 extra name".into()),
-            n => summary.push(format!("{n} extra names")),
+            1 => summary.push("1 synonym".into()),
+            n => summary.push(format!("{n} synonyms")),
         }
-        let summary = if summary.is_empty() {
-            "Nothing set".to_string()
-        } else {
-            summary.join(" · ")
-        };
+        let summary = (!summary.is_empty()).then(|| summary.join(" \u{b7} "));
         let form = &self.form;
         let field = |label: &str, input: &Entity<InputState>| {
             div()
@@ -1927,15 +1917,17 @@ impl AnimePage {
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child("Recognition"),
+                            .child("Title & files"),
                     )
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .truncate()
-                            .child(summary),
-                    ),
+                    .when_some(summary, |el, s| {
+                        el.child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_faint)
+                                .truncate()
+                                .child(s),
+                        )
+                    }),
             )
             .child(
                 icon(if open {
@@ -1954,16 +1946,10 @@ impl AnimePage {
             .id("anime-save-recognition")
             .on_click(cx.listener(move |this, _, _, cx| this.save_recognition(id, cx)));
         card(theme).p(px(12.0)).child(header).when(open, |el| {
-            el.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child("How Seiton finds this anime in file names and your library."),
-            )
-            .child(field("Display title", &form.display_title))
-            .child(field("Extra names", &form.synonyms))
-            .child(field("Folder", &form.folder))
-            .child(div().flex().flex_row().justify_end().child(save))
+            el.child(field("Display title", &form.display_title))
+                .child(field("Synonyms", &form.synonyms))
+                .child(field("Folder", &form.folder))
+                .child(div().flex().flex_row().justify_end().child(save))
         })
     }
 }

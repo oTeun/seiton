@@ -243,7 +243,6 @@ impl CollectionPage {
                         .size(px(14.0))
                         .text_color(theme.text_faint),
                 )
-                .when(!open, |el| el.tooltip(text_tooltip("Pick a season")))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.select_open = if this.select_open == Some(KEY) {
                         None
@@ -262,7 +261,7 @@ impl CollectionPage {
                 // Same "· now" mark as the season tabs under the title.
                 let mut label = format_season(&s, "");
                 if s == current {
-                    label.push_str(" \u{b7} now");
+                    label.push_str(" \u{b7} current");
                 }
                 list = list.child(
                     select_row(theme, label, s == shown)
@@ -376,7 +375,7 @@ impl CollectionPage {
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.accent)
-                        .child("Now"),
+                        .child("Current"),
                 )
             });
 
@@ -408,8 +407,8 @@ impl CollectionPage {
                 div().px(px(PAGE_X)).pb(px(layout::SPACE_MD)).child(
                     notice(
                         theme,
-                        Severity::Warning,
-                        format!("Couldn't download {}", format_season(&shown, "this season")),
+                        Severity::Error,
+                        format!("Could not load {}", format_season(&shown, "this season")),
                         Some(e.clone().into()),
                     )
                     .child(
@@ -440,8 +439,8 @@ impl CollectionPage {
         let (glyph, label) = match (offline, busy, &when) {
             (true, _, Some(w)) => (Icon::Offline, format!("Offline · saved {w}")),
             (true, _, None) => (Icon::Offline, "Offline · not downloaded".to_string()),
-            (false, true, None) => (Icon::Spinner, "Downloading from AniList".to_string()),
-            (false, true, Some(_)) => (Icon::Spinner, "Updating from AniList".to_string()),
+            (false, true, None) => (Icon::Spinner, "Loading\u{2026}".to_string()),
+            (false, true, Some(_)) => (Icon::Spinner, "Updating\u{2026}".to_string()),
             (false, false, Some(w)) if failed => (Icon::Sync, format!("Saved {w} \u{b7} Refresh")),
             (false, false, _) => (
                 Icon::Sync,
@@ -480,7 +479,7 @@ impl CollectionPage {
             .when(!offline, |el| {
                 el.cursor_pointer()
                     .hover(move |s| s.text_color(text).border_color(strong))
-                    .tooltip(text_tooltip("Download this season again (F5)"))
+                    .tooltip(text_tooltip("Refresh (F5)"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_season(true, cx)))
             })
     }
@@ -552,10 +551,8 @@ impl CollectionPage {
         let (glyph, title, hint) = if offline && !fetched {
             (
                 Icon::Offline,
-                format!("{season_label} isn't saved yet"),
-                "Seiton saves a season the first time it downloads it. Refresh (F5) once you're \
-                 back online."
-                    .to_string(),
+                format!("{season_label} isn't saved offline"),
+                "Connect to load this season.".to_string(),
             )
         } else if failed {
             // The notice in the header holds the error and Try again (C4).

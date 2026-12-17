@@ -235,10 +235,10 @@ pub fn smart_select(
     data: &dyn EpisodeData,
 ) -> Result<Vec<u32>, String> {
     if media.is_movie() || media.episodes == Some(1) {
-        return Err("smart select is not supported for movies or single-episode series".into());
+        return Err("Smart select is not supported for movies or single-episode series.".into());
     }
     if wanted.is_empty() {
-        return Err("no episode numbers provided".into());
+        return Err("No episode numbers specified.".into());
     }
     let container = MediaContainer::new([media.clone()]);
     let hydrator = Hydrator::new(&container, data).force_media_id(media.id);
@@ -277,7 +277,7 @@ pub fn smart_select(
         *counts.entry(*e).or_default() += 1;
     }
     if counts.values().filter(|&&c| c > 1).count() > 2 {
-        return Err("failed to select files, can't tell seasons apart".into());
+        return Err("Could not tell seasons apart when selecting files.".into());
     }
     let selected: HashSet<u32> = main
         .iter()
@@ -291,7 +291,7 @@ pub fn smart_select(
         .collect();
     let distinct: HashSet<&u32> = wanted.iter().collect();
     if selected.is_empty() || found.len() < distinct.len() {
-        return Err("failed to select files, could not find the right season files".into());
+        return Err("Could not find matching episode files.".into());
     }
     Ok(files
         .iter()

@@ -114,7 +114,7 @@ impl CollectionPage {
         let header = page_header(if self.sidebar_shows_statuses(window, cx) {
             tab_title(tab)
         } else {
-            "Anime list"
+            "Anime List"
         })
         .summary(plural(n, "entry", "entries"))
         .action(sync)
@@ -126,7 +126,7 @@ impl CollectionPage {
         )
         .bottom(layout::SPACE_MD);
         if self.sidebar_shows_statuses(window, cx) {
-            return header.eyebrow("Anime list").into_any_element();
+            return header.eyebrow("Anime List").into_any_element();
         }
         let mut tabs = underline_bar(theme, "list-tabs");
         for (ix, t) in ListTab::ALL.into_iter().enumerate() {
@@ -172,7 +172,7 @@ impl CollectionPage {
             return line(
                 Icon::Warning,
                 theme.warning,
-                format!("{} not synced \u{b7}", plural(failed, "change", "changes")),
+                format!("{failed} not synced \u{b7}"),
             )
             .child(
                 div()
@@ -180,7 +180,7 @@ impl CollectionPage {
                     .cursor_pointer()
                     .text_color(text)
                     .hover(|s| s.opacity(0.8))
-                    .child("Review in History")
+                    .child("Review")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.update(cx, |s, cx| s.navigate(Page::History, cx));
                     })),
@@ -192,10 +192,7 @@ impl CollectionPage {
             return line(
                 Icon::Cloud,
                 theme.text_muted,
-                format!(
-                    "{} waiting to sync{offline}",
-                    plural(sync.queued, "change", "changes")
-                ),
+                format!("{} waiting to sync{offline}", sync.queued),
             )
             .into_any_element();
         }

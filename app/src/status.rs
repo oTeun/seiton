@@ -20,12 +20,12 @@ pub fn status_line(s: &AppState) -> (Icon, SharedString, bool) {
         Activity::Pushing { remaining } => {
             return (
                 Icon::Sync,
-                format!("Updating list entries... ({remaining} left)").into(),
+                format!("Syncing ({remaining} left)\u{2026}").into(),
                 false,
             );
         }
-        Activity::Synchronizing => return (Icon::Sync, "Synchronizing...".into(), false),
-        Activity::Refreshing => return (Icon::Sync, "Refreshing...".into(), false),
+        Activity::Synchronizing => return (Icon::Sync, "Syncing\u{2026}".into(), false),
+        Activity::Refreshing => return (Icon::Sync, "Refreshing\u{2026}".into(), false),
         Activity::Idle => {}
     }
     if let AuthState::Expired(msg) = &s.auth {
@@ -35,14 +35,14 @@ pub fn status_line(s: &AppState) -> (Icon, SharedString, bool) {
         Connectivity::Offline => {
             return (
                 Icon::Offline,
-                "Offline: changes are saved and will sync when you are back online".into(),
+                "Offline \u{b7} edits sync later".into(),
                 false,
             );
         }
         Connectivity::Degraded => {
             return (
                 Icon::Warning,
-                "AniList is having trouble; retrying later".into(),
+                "Could not reach AniList \u{b7} retrying".into(),
                 true,
             );
         }
@@ -57,10 +57,10 @@ pub fn status_line(s: &AppState) -> (Icon, SharedString, bool) {
         (AuthState::LoggedIn, None) => (Icon::Cloud, "Logged in to AniList".into(), false),
         _ if !s.settings.account.username.is_empty() => (
             Icon::Cloud,
-            format!("Reading {}'s public list", s.settings.account.username).into(),
+            format!("{} (public list)", s.settings.account.username).into(),
             false,
         ),
-        _ => (Icon::Offline, "Not signed in to AniList".into(), false),
+        _ => (Icon::Offline, "Not logged in".into(), false),
     }
 }
 
@@ -122,16 +122,20 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
                     el.child(SharedString::from("Detection off"))
                 })
                 // The queue only when something waits (UX.md F4), or sending is paused.
-                .when(s.queue_len > 0 || !s.settings.account.sync_enabled, |el| {
-                    el.child(SharedString::from(if s.settings.account.sync_enabled {
-                        "Waiting to sync"
-                    } else {
-                        "Sending paused"
-                    }))
-                    .when(s.queue_len > 0, |el| {
-                        el.child(badge_accent(theme, s.queue_len.to_string()))
-                    })
-                }),
+                .when(
+                    (s.queue_len > 0 && !matches!(s.activity, Activity::Pushing { .. }))
+                        || !s.settings.account.sync_enabled,
+                    |el| {
+                        el.child(SharedString::from(if s.settings.account.sync_enabled {
+                            "Waiting to sync"
+                        } else {
+                            "Sync paused"
+                        }))
+                        .when(s.queue_len > 0, |el| {
+                            el.child(badge_accent(theme, s.queue_len.to_string()))
+                        })
+                    },
+                ),
         )
 }
 

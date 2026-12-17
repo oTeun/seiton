@@ -8,7 +8,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use seiton_core::format::{format_date_range, format_name, format_relative_time, format_season};
-use seiton_core::preview::{compact_count, episodes_label};
+use seiton_core::preview::compact_count;
 use seiton_core::query::{Sort, SortKey};
 use seiton_core::{Anime, ListGroup};
 use seiton_ui::anime::{CHECK_W, RowSlots, anime_row, checkbox, status_dot};
@@ -69,7 +69,7 @@ const PLAY_COL_W: f32 = 76.0;
 
 fn absolute_time(t: i64) -> String {
     if t <= 0 {
-        return "Never updated".into();
+        return "\u{2013}".into();
     }
     chrono::DateTime::from_timestamp(t, 0)
         .map(|d| {
@@ -125,7 +125,7 @@ fn list_cell(theme: &Theme, row: Option<&Row>, episodes: Option<u32>) -> Div {
         None => div()
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint)
-            .child("Not on list"),
+            .child("\u{2013}"),
     }
 }
 
@@ -465,6 +465,7 @@ impl CollectionPage {
                             "row-play",
                             id,
                             next,
+                            false,
                             cx,
                         )
                     }))
@@ -505,24 +506,27 @@ impl CollectionPage {
         match col {
             Column::Progress => match row {
                 Some(r) => self.progress_cell(theme, w, r, lead, cx),
-                None => text("-".into(), None),
+                None => text("\u{2013}".into(), None),
             },
             Column::Score => match row {
                 Some(r) => self.score_cell(theme, w, r, cx),
-                None => text("-".into(), None),
+                None => text("\u{2013}".into(), None),
             },
             Column::Duration => text(
-                seiton_core::format::format_duration_minutes(anime.duration.unwrap_or(0), "-"),
+                seiton_core::format::format_duration_minutes(
+                    anime.duration.unwrap_or(0),
+                    "\u{2013}",
+                ),
                 None,
             ),
             Column::Rewatches => text(
-                entry.map_or("-".into(), |e| {
-                    seiton_core::format::format_number(e.repeat as i64, "-")
+                entry.map_or("\u{2013}".into(), |e| {
+                    seiton_core::format::format_number(e.repeat as i64, "\u{2013}")
                 }),
                 None,
             ),
             Column::Average => text(
-                seiton_core::score::format_average(anime.average_score, "-"),
+                seiton_core::score::format_average(anime.average_score, "\u{2013}"),
                 None,
             ),
             Column::Type => text(
@@ -532,43 +536,50 @@ impl CollectionPage {
                 None,
             ),
             Column::Season => text(
-                format_season(&anime.season_info(), "-"),
+                format_season(&anime.season_info(), "\u{2013}"),
                 (!anime.start_date.is_empty())
                     .then(|| format_date_range(&anime.start_date, &anime.end_date, "?")),
             ),
             Column::Started => text(
-                entry.map_or("-".into(), |e| e.started_at.display("-")),
+                entry.map_or("\u{2013}".into(), |e| e.started_at.display("\u{2013}")),
                 None,
             ),
             Column::Completed => text(
-                entry.map_or("-".into(), |e| e.completed_at.display("-")),
+                entry.map_or("\u{2013}".into(), |e| e.completed_at.display("\u{2013}")),
                 None,
             ),
             Column::Updated => match entry {
                 Some(e) => text(
-                    format_relative_time(e.updated_at, now, "-"),
+                    format_relative_time(e.updated_at, now, "\u{2013}"),
                     Some(absolute_time(e.updated_at)),
                 ),
-                None => text("-".into(), None),
+                None => text("\u{2013}".into(), None),
             },
             Column::Notes => {
                 let notes = entry
                     .map(|e| e.notes.trim().to_string())
                     .unwrap_or_default();
                 let tip = (!notes.is_empty()).then(|| notes.clone());
-                text(if notes.is_empty() { "-".into() } else { notes }, tip)
+                text(
+                    if notes.is_empty() {
+                        "\u{2013}".into()
+                    } else {
+                        notes
+                    },
+                    tip,
+                )
             }
             Column::Episodes => text(
                 anime
                     .total_episodes()
-                    .map_or("?".into(), |_| episodes_label(anime)),
+                    .map_or("\u{2013}".into(), |n| n.to_string()),
                 None,
             ),
             Column::Popularity => text(
                 anime
                     .popularity
                     .filter(|p| *p > 0)
-                    .map_or("-".into(), compact_count),
+                    .map_or("\u{2013}".into(), compact_count),
                 None,
             ),
             Column::MyList => div()
@@ -665,7 +676,7 @@ impl CollectionPage {
         let current = row.entry.score;
         // Unscored is a quiet dash; the outline shows on row hover (D2).
         let label: SharedString = if current > 0 {
-            fmt.format_or(current, "-").into()
+            fmt.format_or(current, "\u{2013}").into()
         } else {
             "\u{2013}".into()
         };
@@ -690,14 +701,6 @@ impl CollectionPage {
                     .rounded(px(layout::CONTROL_RADIUS))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    // No tooltip over its own open menu.
-                    .when(!score_open, |el| {
-                        el.tooltip(text_tooltip(if current > 0 {
-                            "Change the score"
-                        } else {
-                            "Score"
-                        }))
-                    })
                     .group_hover("anime-row", |s| s.border_color(theme.border_strong))
                     .hover(|s| s.bg(wash(0.06)))
                     .cursor_pointer()
@@ -819,7 +822,7 @@ impl CollectionPage {
             seiton_ui::menu::menu_row(&theme, false)
                 .id("colvis-reset")
                 .child(div().w(px(14.0)))
-                .child("Reset to defaults")
+                .child("Reset columns")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.column_menu = None;
                     this.update_columns(c, true, cx, |l| {
@@ -864,6 +867,6 @@ mod tests {
             title_tooltip("Sousou no Frieren", &a, None),
             "Sousou no Frieren\n葬送のフリーレン"
         );
-        assert_eq!(absolute_time(0), "Never updated");
+        assert_eq!(absolute_time(0), "\u{2013}");
     }
 }

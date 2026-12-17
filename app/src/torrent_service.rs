@@ -694,10 +694,10 @@ impl AppState {
             }
             TorrentEvent::CheckFinished { ok, message } => {
                 self.torrent.checking = false;
-                if !ok && self.page() == Page::Torrents {
+                if !ok && !message.is_empty() && self.page() == Page::Torrents {
                     self.flash(message.clone(), true);
                 }
-                self.torrent.status = Some(message.into());
+                self.torrent.status = (!message.is_empty()).then(|| message.into());
                 if self.torrent.feed.query.is_none() {
                     self.torrent.new_results = false;
                 }

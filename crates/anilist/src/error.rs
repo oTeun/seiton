@@ -3,13 +3,12 @@
 use serde_json::Value;
 use std::time::Duration;
 
-pub const EXPIRED_TOKEN_MESSAGE: &str =
-    "Access token has expired. Please re-authorize your account via Settings.";
+pub const EXPIRED_TOKEN_MESSAGE: &str = "AniList session expired. Log in again.";
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum Error {
     /// Connect / DNS / timeout failure. A normal state for an offline-first app.
-    #[error("cannot reach AniList: {0}")]
+    #[error("Could not reach AniList")]
     Offline(String),
     /// HTTP 429. `retry_after` is the server's requested wait, if given.
     #[error("AniList rate limit reached")]
@@ -18,22 +17,22 @@ pub enum Error {
     #[error("{0}")]
     Unauthorized(String),
     /// HTTP 404 (media removed, list entry gone).
-    #[error("not found on AniList")]
+    #[error("Not found on AniList")]
     NotFound,
     /// 5xx or other unexpected status.
-    #[error("AniList server error (HTTP {status}): {message}")]
+    #[error("AniList returned HTTP {status}")]
     Server { status: u16, message: String },
     /// GraphQL `errors` array (validation messages rewritten to readable text).
     #[error("{0}")]
     GraphQL(String),
     /// Cloudflare / DDoS-Guard challenge page instead of the API.
-    #[error("Cannot connect to server because of DDoS protection (Server: {server})")]
+    #[error("AniList blocked the request ({server})")]
     CloudflareBlock { server: String },
     /// Response was not the expected JSON shape.
-    #[error("could not parse AniList response: {0}")]
+    #[error("Unexpected response from AniList")]
     Parse(String),
     /// Client construction / configuration problem (bad proxy URL etc).
-    #[error("invalid configuration: {0}")]
+    #[error("Invalid network configuration")]
     Config(String),
 }
 
@@ -83,7 +82,7 @@ pub fn graphql_error_message(errors: &Value) -> Option<String> {
             .and_then(|a| a.first())
             .and_then(Value::as_str)
         {
-            message = format!("Validation error: {first}");
+            message = first.to_owned();
         }
         if message == "Invalid token" {
             message = EXPIRED_TOKEN_MESSAGE.to_owned();
@@ -144,21 +143,29 @@ pub fn classify_response(info: &ResponseInfo, body: &str, now_unix: i64) -> Resu
     let success = (200..300).contains(&info.status);
     if !success {
         return if info.status >= 500 {
+            let msg = message.unwrap_or_else(|| snippet(body));
+            tracing::warn!(status = info.status, "AniList server error: {msg}");
             Err(Error::Server {
                 status: info.status,
-                message: message.unwrap_or_else(|| snippet(body)),
+                message: msg,
             })
         } else if let Some(m) = message {
             Err(Error::GraphQL(m))
         } else {
+            let msg = snippet(body);
+            tracing::warn!(status = info.status, "AniList error response: {msg}");
             Err(Error::Server {
                 status: info.status,
-                message: snippet(body),
+                message: msg,
             })
         };
     }
 
-    let json = json.ok_or_else(|| Error::Parse(snippet(body)))?;
+    let json = json.ok_or_else(|| {
+        let s = snippet(body);
+        tracing::warn!("AniList returned invalid JSON: {s}");
+        Error::Parse(s)
+    })?;
     let data_null = json.get("data").is_none_or(Value::is_null);
     if let Some(m) = message {
         // Partial data with errors is still an error for us unless data is present.
@@ -186,12 +193,16 @@ fn snippet(body: &str) -> String {
 
 /// Map a reqwest transport error to a typed error.
 pub(crate) fn from_reqwest(e: reqwest::Error) -> Error {
-    if e.is_builder() {
-        Error::Config(e.to_string())
-    } else if e.is_decode() {
-        Error::Parse(e.to_string())
+    let builder = e.is_builder();
+    let decode = e.is_decode();
+    let raw = e.without_url().to_string();
+    tracing::warn!("AniList request failed: {raw}");
+    if builder {
+        Error::Config(raw)
+    } else if decode {
+        Error::Parse(raw)
     } else {
-        Error::Offline(e.without_url().to_string())
+        Error::Offline(raw)
     }
 }
 
@@ -275,7 +286,7 @@ mod tests {
         let e = classify_response(&info(400), body, 0).unwrap_err();
         assert_eq!(
             e,
-            Error::GraphQL("Validation error: The score raw may not be greater than 100.".into())
+            Error::GraphQL("The score raw may not be greater than 100.".into())
         );
         let e = classify_response(
             &info(200),
@@ -292,7 +303,7 @@ mod tests {
         i.server = "ddos-guard".into();
         let e = classify_response(&i, "<html>challenge</html>", 0).unwrap_err();
         assert!(matches!(e, Error::CloudflareBlock { .. }));
-        assert!(e.to_string().contains("DDoS protection"));
+        assert!(e.to_string().contains("blocked the request"));
 
         let mut i = info(503);
         i.server = "cloudflare".into();

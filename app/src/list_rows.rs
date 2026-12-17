@@ -76,7 +76,7 @@ impl ListSnapshot {
                     .unwrap_or_else(|| Anime::new(entry.anime_id));
                 let title = anime.preferred_title(language, user.get(&anime.id));
                 let title = if title.is_empty() {
-                    format!("#{}", anime.id).into()
+                    format!("Anime #{}", anime.id).into()
                 } else {
                     SharedString::from(title.to_owned())
                 };

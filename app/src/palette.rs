@@ -90,11 +90,25 @@ pub fn pages() -> Vec<(Page, &'static str, Icon)> {
 /// are digit shortcuts better done by key).
 fn hidden_action(name: &str) -> bool {
     let short = name.strip_prefix(keymap::NAMESPACE).unwrap_or(name);
-    short == "ToggleCommandPalette"
-        || short == "ClearSearch"
-        || short == "FocusNext"
-        || short == "FocusPrev"
-        || short.starts_with("Score")
+    matches!(
+        short,
+        "ToggleCommandPalette"
+            | "ClearSearch"
+            | "FocusNext"
+            | "FocusPrev"
+            | "OpenSettings"
+            | "OpenSearch"
+            | "FocusUp"
+            | "FocusDown"
+            | "FocusLeft"
+            | "FocusRight"
+            | "ExtendUp"
+            | "ExtendDown"
+            | "ExtendLeft"
+            | "ExtendRight"
+            | "ToggleSelected"
+            | "OpenItemMenu"
+    ) || short.starts_with("Score")
 }
 
 fn action_glyph(name: &str) -> Icon {
@@ -212,14 +226,14 @@ fn with_search_rows(items: &mut Vec<Item>, query: &str) {
             local,
         },
         label: if local {
-            format!("Search this computer for \u{201c}{query}\u{201d}")
+            format!("Search offline for \u{201c}{query}\u{201d}")
         } else {
             format!("Search AniList for \u{201c}{query}\u{201d}")
         }
         .into(),
-        caption: if local { "Library" } else { "AniList" }.into(),
+        caption: if local { "Offline" } else { "Online" }.into(),
         keys: None,
-        glyph: if local { Icon::Folder } else { Icon::Search },
+        glyph: Icon::Search,
         score: 0,
     };
     items.insert(at, row(true));
@@ -242,8 +256,9 @@ impl Shell {
         self.history.update(cx, |p, cx| p.close_select(cx));
         self.collections.update(cx, |p, cx| p.close_select(cx));
         self.schedule.update(cx, |p, cx| p.close_select(cx));
-        let input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Jump to anime, pages and actions"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search anime, pages, commands\u{2026}")
+        });
         cx.subscribe(&input, |this, _, ev: &gpui_base::input::InputEvent, cx| {
             if matches!(ev, gpui_base::input::InputEvent::Change)
                 && let Some(p) = this.palette.as_mut()
@@ -327,7 +342,7 @@ impl Shell {
         let mut items = Vec::new();
         for (page, name, glyph) in pages() {
             let caption = if matches!(page, Page::AnimeList(_)) {
-                "Anime list"
+                "Anime List"
             } else {
                 "Page"
             };
@@ -342,9 +357,18 @@ impl Shell {
             });
         }
         if cx.has_global::<Keymap>() {
+            let folder_count = self.state.read(cx).settings.library.folders.len();
             let km = Keymap::of(cx);
             for (name, keys) in km.effective() {
                 if hidden_action(&name) {
+                    continue;
+                }
+                let short = name.strip_prefix(keymap::NAMESPACE).unwrap_or(&name);
+                if let Some(n) = short
+                    .strip_prefix("OpenLibraryFolder")
+                    .and_then(|d| d.parse::<usize>().ok())
+                    && n > folder_count
+                {
                     continue;
                 }
                 let (label, group) = keymap::describe(&name);
@@ -364,11 +388,11 @@ impl Shell {
             }
         }
         for (i, preset) in ThemePreset::ALL.iter().enumerate() {
-            let label = format!("Use the {} theme", preset.name);
+            let label = format!("Theme: {}", preset.name);
             items.push(Item {
                 target: Target::Theme(i),
                 score: score(
-                    &[&label, "appearance theme colour dark light"],
+                    &[&label, "appearance theme color colour dark light"],
                     Kind::Command,
                 ),
                 label: label.into(),
@@ -411,9 +435,9 @@ impl Shell {
                     anime.push(Item {
                         target: Target::Anime(*id),
                         label: title.clone(),
-                        caption: "Cached".into(),
+                        caption: "Not in list".into(),
                         keys: None,
-                        glyph: Icon::Cloud,
+                        glyph: Icon::Info,
                         score: s,
                     });
                 }
@@ -619,7 +643,7 @@ impl Shell {
                     .border_t_1()
                     .border_color(theme.hairline(0.07))
                     .child(key_hint(&theme, "↑↓", "Navigate"))
-                    .child(key_hint(&theme, "Enter", "Open"))
+                    .child(key_hint(&theme, "Enter", "Select"))
                     .child(key_hint(&theme, "Esc", "Close")),
             );
         Some(

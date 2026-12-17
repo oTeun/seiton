@@ -251,8 +251,8 @@ pub struct AppState {
     pub lib: crate::library_ops::LibraryRuntime,
     pub tray: Option<seiton_platform::tray::Tray>,
     pub window_active: bool,
-    /// Torrent page caches (TOR-*), see `torrents.rs`.
-    pub torrent: crate::torrents::TorrentRuntime,
+    /// Torrent page caches (TOR-*), see `torrent_service.rs`.
+    pub torrent: crate::torrent_service::TorrentRuntime,
     /// Feeds the mpv watcher its IPC name and poll interval (#239), see `playing::start_player`.
     pub(crate) player_watch: Option<tokio::sync::watch::Sender<seiton_player::WatchConfig>>,
 }

@@ -30,11 +30,11 @@ use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
-use super::quiet_label;
-use super::torrents::TorrentsPage;
-use super::torrents::{MenuAnchor, caption, checkbox, read_input, select_box_with, set_input};
-use super::torrents_filters::new_input;
+use super::TorrentsPage;
+use super::filters::new_input;
+use super::widgets::{MenuAnchor, caption, checkbox, read_input, select_box_with, set_input};
 use crate::nav::Page;
+use crate::pages::quiet_label;
 use crate::state::AppState;
 
 /// Provider select value that searches every provider (replaces "Search across providers").
@@ -161,7 +161,7 @@ fn section(theme: &Theme) -> gpui::Div {
         .border_color(theme.border)
 }
 
-pub struct FindDrawer {
+pub(super) struct FindDrawer {
     media_id: AnimeId,
     title: SharedString,
     provider: String,
@@ -583,7 +583,7 @@ impl TorrentsPage {
             );
             // #285: held when the queue starts on a button.
             let held = s.services.torrents.queue_held();
-            s.flash(crate::torrents::queued_text(n, held), false);
+            s.flash(crate::torrent_service::queued_text(n, held), false);
             cx.notify();
         });
         self.ui.find = None;
@@ -618,7 +618,7 @@ impl TorrentsPage {
             .update(cx, |s, cx| s.navigate(Page::Torrents, cx));
     }
 
-    pub(crate) fn render_find_drawer(
+    pub(super) fn render_find_drawer(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -976,7 +976,7 @@ fn filter_row(
 
 /// Episode | Batch is one choice (#103 item 5).
 fn search_mode(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>) -> AnyElement {
-    super::settings::segmented(
+    crate::pages::settings::segmented(
         theme,
         "find-mode",
         &[(false, "Episode"), (true, "Batch")],
@@ -1625,7 +1625,7 @@ fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>)
                          so new episodes download automatically",
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let seed = super::torrent_prefs::PrefsSeed {
+                        let seed = super::prefs::PrefsSeed {
                             group: t.release_group.clone(),
                             resolution: t.resolution.clone(),
                             always: true,

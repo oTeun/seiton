@@ -326,7 +326,7 @@ from `seiton_ui::tabs`.
 - Row check toggles and "Marked N torrents" fade over `MICRO`.
 - New feed items (TOR-02 "new episode" rows) fade their highlight in after a refresh instead of
   appearing already tinted.
-- Column drag (`table.rs` / `torrents.rs`, already `on_drag_move`): the drop indicator slides
+- Column drag (`table.rs` / `torrents/feed.rs`, already `on_drag_move`): the drop indicator slides
   between columns, and the dragged header shows at 70 % opacity.
 
 ---

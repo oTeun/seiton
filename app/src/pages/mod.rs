@@ -20,10 +20,7 @@ mod seasons;
 mod selection;
 pub(crate) mod settings;
 mod statistics;
-mod torrent_find;
-mod torrent_prefs;
 pub(crate) mod torrents;
-pub(crate) mod torrents_filters;
 
 pub(crate) use anime_item::Step;
 pub(crate) use collection::CollectionPage;

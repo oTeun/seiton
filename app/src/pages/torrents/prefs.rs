@@ -18,10 +18,9 @@ use seiton_ui::dialog::{dialog_card, dialog_title, modal};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
-use super::torrents::{
-    PageEvent, TorrentsPage, caption, input_field, labeled, read_input, split_list,
-};
-use super::torrents_filters::new_input;
+use super::filters::new_input;
+use super::widgets::{caption, input_field, labeled, read_input, split_list};
+use super::{PageEvent, TorrentsPage};
 
 /// Resolution choices: (stored value, label). "" = any.
 const RESOLUTIONS: [(&str, &str); 5] = [
@@ -34,14 +33,14 @@ const RESOLUTIONS: [(&str, &str); 5] = [
 
 /// What to fill in when the dialog opens from a release (Feed row, Find drawer).
 #[derive(Clone, Debug, Default)]
-pub struct PrefsSeed {
-    pub group: String,
-    pub resolution: String,
+pub(crate) struct PrefsSeed {
+    pub(super) group: String,
+    pub(super) resolution: String,
     /// "Get future episodes like this automatically": also pick "Always".
-    pub always: bool,
+    pub(super) always: bool,
 }
 
-pub struct PrefsDialog {
+pub(super) struct PrefsDialog {
     id: AnimeId,
     title: SharedString,
     group: Entity<InputState>,
@@ -225,7 +224,7 @@ impl TorrentsPage {
             .child(caption(theme, feed_line))
     }
 
-    pub(crate) fn render_prefs_dialog(
+    pub(super) fn render_prefs_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -330,7 +329,7 @@ impl TorrentsPage {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ui.prefs = None;
                                     cx.emit(PageEvent::OpenTorrentSettings(
-                                        super::settings::TorrentTab::Filters,
+                                        crate::pages::settings::TorrentTab::Filters,
                                     ));
                                     cx.notify();
                                 })),

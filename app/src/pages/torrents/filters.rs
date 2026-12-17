@@ -23,14 +23,14 @@ use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 use std::collections::HashSet;
 
-use super::settings::{setting_row, settings_card};
-use super::torrents::TorrentsPage;
-use super::torrents::{TorConfirm, caption, checkbox, labeled, read_input, select_box, set_input};
+use super::widgets::{caption, checkbox, labeled, read_input, select_box, set_input};
+use super::{TorConfirm, TorrentsPage};
 use crate::date_picker::date_popover;
+use crate::pages::settings::{setting_row, settings_card};
 
 #[derive(Default)]
-pub struct FilterUi {
-    pub editor: Option<FilterEditor>,
+pub(super) struct FilterUi {
+    editor: Option<FilterEditor>,
 }
 
 /// Scope page groups (10.5): watching first, then the other list statuses.
@@ -45,7 +45,7 @@ const SCOPE_GROUPS: [(&str, &[ListStatus]); 5] = [
     ("Plan to watch", &[ListStatus::Planning]),
 ];
 
-pub struct FilterEditor {
+struct FilterEditor {
     /// Index in the list; `None` = a new filter.
     index: Option<usize>,
     /// 0 presets, 1 options and conditions, 2 anime scope.
@@ -70,7 +70,7 @@ pub(crate) fn action_pill(theme: &Theme, a: FilterAction) -> Div {
         FilterAction::Prefer => Some(theme.accent),
         FilterAction::Rank => Some(theme.warning),
     };
-    super::torrents::state_pill(theme, action_word(a), color)
+    super::widgets::state_pill(theme, action_word(a), color)
 }
 
 /// "Matches 4 now": how many torrents of the current feed the filter's conditions match. A Rank
@@ -170,7 +170,7 @@ fn value_input(window: &mut Window, cx: &mut Context<TorrentsPage>, v: &str) -> 
     e
 }
 
-pub(crate) fn new_input<V: 'static>(
+pub(super) fn new_input<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
     v: &str,
@@ -235,7 +235,7 @@ impl TorrentsPage {
 
     /// Stage a change of the filter list; OK commits it.
     /// Save the filter list at once, like every other setting (#36).
-    pub(crate) fn tor_filters_save(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
+    pub(super) fn tor_filters_save(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
         self.state.update(cx, |s, _| {
             s.services.torrents.set_filters(filters);
             s.torrent.filters = s.services.torrents.filters();
@@ -244,7 +244,7 @@ impl TorrentsPage {
     }
 
     /// The saved filter list.
-    pub(crate) fn tor_filters_current(&self, cx: &gpui::App) -> Vec<Filter> {
+    fn tor_filters_current(&self, cx: &gpui::App) -> Vec<Filter> {
         self.state.read(cx).torrent.filters.clone()
     }
 
@@ -474,7 +474,7 @@ impl TorrentsPage {
 
     // ---- editor --------------------------------------------------------------------------
 
-    pub(crate) fn render_filter_editor(
+    pub(super) fn render_filter_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

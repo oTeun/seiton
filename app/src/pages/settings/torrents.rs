@@ -1,6 +1,6 @@
 //! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part), one
 //! tab each: discovery (11.1), downloads (11.2) with the advanced values (11.5), clients with
-//! keyring passwords and Test (11.4) and filters (11.3, `torrents_filters.rs`). The torrent
+//! keyring passwords and Test (11.4) and filters (11.3, `torrents/filters.rs`). The torrent
 //! caches (11.6) are shown under Network & Storage. Everything saves as it changes; text fields
 //! when Enter is pressed or they lose focus (#36).
 
@@ -25,7 +25,7 @@ use super::kit::Section;
 use super::{TorrentTab, bind, validate};
 use crate::pages::text_field;
 use crate::pages::torrents::{caption, read_input, select_box, set_input};
-use crate::torrents::{QBT_SECRET, TRANSMISSION_SECRET};
+use crate::torrent_service::{QBT_SECRET, TRANSMISSION_SECRET};
 
 #[derive(Clone)]
 pub struct TorSettingsForm {
@@ -436,7 +436,7 @@ impl SettingsView {
             .read(cx)
             .services
             .torrents
-            .set_client_secrets(crate::torrents::load_secrets());
+            .set_client_secrets(crate::torrent_service::load_secrets());
         let f = &self.tor;
         let input = if account == QBT_SECRET {
             f.qbt_pass.clone()
@@ -536,7 +536,7 @@ impl SettingsView {
             .read(cx)
             .services
             .torrents
-            .set_client_secrets(crate::torrents::load_secrets());
+            .set_client_secrets(crate::torrent_service::load_secrets());
         self.tor_message(msg, cx);
     }
 
@@ -669,7 +669,7 @@ impl SettingsView {
                         .w(px(64.0))
                         .flex_none()
                         .flex()
-                        .child(crate::pages::torrents_filters::action_pill(theme, f.action)),
+                        .child(crate::pages::torrents::action_pill(theme, f.action)),
                 )
                 .child(
                     div()

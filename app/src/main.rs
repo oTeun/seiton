@@ -31,7 +31,7 @@ mod stills;
 mod swipe;
 mod system;
 mod toasts;
-mod torrents;
+mod torrent_service;
 
 use gpui::{
     App, AppContext as _, TitlebarOptions, WindowDecorations, WindowOptions, point, px, size,
@@ -200,7 +200,7 @@ fn main() {
         });
         startup_mark("list loaded");
         state::pump_events(&state, events, cx);
-        torrents::start(&state, torrent_events, &runtime, cx);
+        torrent_service::start(&state, torrent_events, &runtime, cx);
         open_main_window(state.clone(), cx);
         startup_mark("window open");
         desktop::init(&state, show_requests, cx);

@@ -265,6 +265,8 @@ struct Inner {
     /// Interrupts preemptable automatic work (2.3): a manual check, a feed search or shutdown.
     preempt: Notify,
     state: Mutex<State>,
+    /// Held from reading the filter list to saving it, see `edit_filters`.
+    filter_edit: Mutex<()>,
     clients: ClientCache,
 }
 
@@ -328,6 +330,7 @@ impl TorrentService {
                     files_deadline: HashMap::new(),
                     search_cache: HashMap::new(),
                 }),
+                filter_edit: Mutex::new(()),
                 clients: ClientCache::default(),
             }),
         };

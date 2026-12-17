@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{App, Context, Entity, SharedString};
+use gpui::{App, AppContext as _, Context, Entity, SharedString};
 use seiton_core::{AnimeId, TitleLanguage};
 use seiton_torrent::automatic::{CheckSummary, Verdict, Waiting, verdicts};
 use seiton_torrent::download::{DownloadRequest, DownloadState};
@@ -18,7 +18,7 @@ use seiton_torrent::repo::{ArchiveEntry, RulesNotice};
 use seiton_torrent::util::format_size;
 use seiton_torrent::{
     AnimeLookup as _, ClientSecrets, ExaminedFeed, FeedSource, ItemState, NotificationKind,
-    ServiceConfig, SnapshotLookup, TorrentCategory, TorrentEvent, TorrentSettings,
+    ServiceConfig, SnapshotLookup, TorrentCategory, TorrentEvent, TorrentService, TorrentSettings,
 };
 
 use crate::nav::Page;
@@ -175,6 +175,93 @@ fn local_day_time(at: i64, offset: i32) -> (String, String) {
     }
 }
 
+/// An unbounded channel both of whose ends live in [`TorrentRuntime`]: `start` takes a copy of
+/// the receiver, and anything sent before that waits for it.
+struct Channel<T> {
+    tx: async_channel::Sender<T>,
+    rx: async_channel::Receiver<T>,
+}
+
+impl<T> Channel<T> {
+    fn bounded(cap: usize) -> Self {
+        let (tx, rx) = async_channel::bounded(cap);
+        Channel { tx, rx }
+    }
+}
+
+impl<T> Default for Channel<T> {
+    fn default() -> Self {
+        let (tx, rx) = async_channel::unbounded();
+        Channel { tx, rx }
+    }
+}
+
+type TorrentJob = Box<dyn FnOnce(&TorrentService) + Send>;
+
+/// The anime views the torrent pages draw with, read off the UI thread (#254). Outdated views
+/// stay in use until newer ones arrive, so titles do not disappear after a list edit.
+struct LookupCache {
+    views: Option<Arc<SnapshotLookup>>,
+    /// Bumped whenever the list, the titles or the library folders change.
+    version: u64,
+    /// The `version` the views were read at.
+    read_at: u64,
+    /// Something drew with the views: without torrent pages or a feed they are never read.
+    wanted: bool,
+    /// Wakes the reader in `start`. Bounded to 1 so rapid invalidations coalesce.
+    wake: Channel<()>,
+}
+
+impl Default for LookupCache {
+    fn default() -> Self {
+        Self {
+            views: None,
+            version: 0,
+            read_at: 0,
+            wanted: false,
+            wake: Channel::bounded(1),
+        }
+    }
+}
+
+impl LookupCache {
+    fn is_current(&self) -> bool {
+        self.views.is_some() && self.read_at == self.version
+    }
+
+    /// The version to read now, `None` when nothing is missing.
+    fn due(&self) -> Option<u64> {
+        (self.wanted && !self.is_current()).then_some(self.version)
+    }
+
+    fn want(&mut self) {
+        if !std::mem::replace(&mut self.wanted, true) {
+            self.wake_reader();
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.version += 1;
+        if self.wanted {
+            self.wake_reader();
+        }
+    }
+
+    fn wake_reader(&self) {
+        let _ = self.wake.tx.try_send(());
+    }
+
+    /// Take views whose read began at `version`. `false`: the same or newer ones are already here.
+    fn store(&mut self, version: u64, views: Arc<SnapshotLookup>) -> bool {
+        if self.views.is_some() && version <= self.read_at {
+            return false;
+        }
+        self.views = Some(views);
+        self.read_at = version;
+        true
+    }
+}
+
 /// UI caches of the torrent service, refreshed on its events.
 #[derive(Default)]
 pub struct TorrentRuntime {
@@ -212,7 +299,9 @@ pub struct TorrentRuntime {
     pub released: HashMap<AnimeId, u32>,
     /// Bumped whenever a cache changes.
     pub version: u64,
-    lookup: Option<Arc<SnapshotLookup>>,
+    lookup: LookupCache,
+    /// Service calls too slow for the UI thread, run one after another (#254).
+    jobs: Channel<TorrentJob>,
 }
 
 /// Covers episode `n`: `lo..=hi` with `lo` 0 read as 1; numberless releases never do.
@@ -382,25 +471,49 @@ impl AppState {
         service_config(self.services.dirs.root(), self.title_language(), &user)
     }
 
-    /// Anime views for torrent rows (cached until the list changes).
-    pub fn torrent_lookup(&mut self) -> Arc<SnapshotLookup> {
-        if let Some(l) = &self.torrent.lookup {
-            return l.clone();
-        }
-        let l = Arc::new(self.services.torrents.anime_lookup());
-        self.torrent.lookup = Some(l.clone());
-        l
+    /// Anime views for torrent rows, as last read. `None` until the first read, which the first
+    /// call starts; `AppState` notifies when it is done. Never reads the store itself (#254).
+    pub fn torrent_lookup(&mut self) -> Option<Arc<SnapshotLookup>> {
+        self.torrent.lookup.want();
+        self.torrent.lookup.views.clone()
     }
 
-    /// The list or titles changed: re-identify torrents and drop the cached views.
+    /// The list or titles changed: re-identify torrents and read the views again.
     pub fn torrent_list_changed(&mut self) {
-        self.torrent.lookup = None;
+        self.torrent.lookup.invalidate();
         self.services.torrents.list_changed();
     }
 
+    /// Run a service call that reads the store off the UI thread, in the order of these calls.
+    /// The receiver gets its result and may be dropped.
+    pub fn torrent_job<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&TorrentService) -> T + Send + 'static,
+    ) -> async_channel::Receiver<T> {
+        let (tx, rx) = async_channel::bounded(1);
+        let job: TorrentJob = Box::new(move |svc| {
+            let _ = tx.try_send(job(svc));
+        });
+        let _ = self.torrent.jobs.tx.try_send(job);
+        rx
+    }
+
+    /// The feed changed. With outdated anime views this waits for the new ones, which are on
+    /// their way (#254). Returns whether the rows and verdicts are rebuilt.
+    fn refresh_feed_rows(&mut self) -> bool {
+        self.torrent.lookup.want();
+        let current = self.torrent.lookup.is_current();
+        if current {
+            self.rebuild_feed_rows();
+        }
+        current
+    }
+
     fn rebuild_feed_rows(&mut self) {
+        let Some(lookup) = self.torrent.lookup.views.clone() else {
+            return;
+        };
         let feed = self.services.torrents.feed();
-        let lookup = self.torrent_lookup();
         let offset = chrono::Local::now().offset().local_minus_utc();
         // Hidden items are kept for "Show hidden (N)"; the page filters them out.
         let rows: Vec<FeedRow> = feed
@@ -462,9 +575,12 @@ impl AppState {
         self.torrent.released = self.services.torrents.released_episode_hints();
     }
 
-    /// Recompute the Feed verdicts from the caches (8.11.4).
+    /// Recompute the Feed verdicts from the caches (8.11.4). Before the first anime views there
+    /// are no feed rows to judge either.
     fn refresh_verdicts(&mut self) {
-        let lookup = self.torrent_lookup();
+        let Some(lookup) = self.torrent.lookup.views.clone() else {
+            return;
+        };
         let t = &self.torrent;
         let downloading: Vec<_> = t
             .downloads
@@ -515,7 +631,9 @@ impl AppState {
         self.torrent.last_check = svc.last_check();
         self.torrent.archive = archive_rows(svc.archive());
         self.torrent.sources = svc.sources();
-        self.rebuild_feed_rows();
+        if !self.refresh_feed_rows() {
+            self.refresh_verdicts();
+        }
         self.torrent.version += 1;
     }
 
@@ -567,7 +685,9 @@ impl AppState {
     pub fn on_torrent_event(&mut self, ev: TorrentEvent, cx: &mut Context<Self>) {
         let svc = self.services.torrents.clone();
         match ev {
-            TorrentEvent::FeedChanged => self.rebuild_feed_rows(),
+            TorrentEvent::FeedChanged => {
+                self.refresh_feed_rows();
+            }
             TorrentEvent::NewResultsAvailable => self.torrent.new_results = true,
             TorrentEvent::Status(s) => self.torrent_status(s, true),
             TorrentEvent::CheckStarted { host, manual } => {
@@ -680,6 +800,47 @@ pub fn start(
         s.torrent.released = svc.released_episode_hints();
     });
 
+    let jobs = state.read(cx).torrent.jobs.rx.clone();
+    runtime.spawn(async move {
+        while let Ok(job) = jobs.recv().await {
+            let svc = svc.clone();
+            if let Err(e) = tokio::task::spawn_blocking(move || job(&svc)).await {
+                tracing::error!("torrent job: {e}");
+            }
+        }
+    });
+
+    // The only reader of the anime views: one read at a time, repeated while the list changed
+    // during it (#254).
+    let wake = state.read(cx).torrent.lookup.wake.rx.clone();
+    let weak = state.downgrade();
+    cx.spawn(async move |cx| {
+        while wake.recv().await.is_ok() {
+            let Ok(due) = weak.read_with(cx, |s, _| {
+                let version = s.torrent.lookup.due()?;
+                Some((version, s.services.torrents.clone()))
+            }) else {
+                break;
+            };
+            let Some((version, svc)) = due else { continue };
+            let views = cx
+                .background_spawn(async move { Arc::new(svc.anime_lookup()) })
+                .await;
+            let stored = weak.update(cx, |s, cx| {
+                if s.torrent.lookup.store(version, views) {
+                    // Titles, series status and verdicts come from the views.
+                    s.rebuild_feed_rows();
+                    s.torrent.version += 1;
+                    cx.notify();
+                }
+            });
+            if stored.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = events.recv().await {
@@ -716,7 +877,7 @@ pub fn start(
         seen = Some(key);
         s.services.torrents.set_library(library);
         // The cached views carry the anime folders.
-        state.update(cx, |s, _| s.torrent.lookup = None);
+        state.update(cx, |s, _| s.torrent.lookup.invalidate());
     })
     .detach();
 }
@@ -738,6 +899,42 @@ mod tests {
             on_hold: false,
             verdicts,
         }
+    }
+
+    /// #254: views read before a list edit do not pass for current, and never replace newer ones.
+    #[test]
+    fn lookup_reads_are_versioned() {
+        let mut c = LookupCache::default();
+        let views = || Arc::new(SnapshotLookup::default());
+        // Nobody asked: a list edit reads nothing.
+        c.invalidate();
+        assert!(c.due().is_none() && c.wake.rx.is_empty());
+
+        c.want();
+        c.want();
+        assert_eq!(c.wake.rx.len(), 1, "one wake for the first want");
+        let first = c.due().unwrap();
+        // The list changes while the first read runs: its views show, but another read is due.
+        c.invalidate();
+        let old = views();
+        assert!(c.store(first, old.clone()));
+        assert!(!c.is_current());
+        let second = c.due().unwrap();
+        assert!(second > first);
+        assert!(Arc::ptr_eq(c.views.as_ref().unwrap(), &old));
+
+        let new = views();
+        assert!(c.store(second, new.clone()));
+        assert!(c.is_current() && c.due().is_none());
+        // A late or duplicate result changes nothing.
+        assert!(!c.store(first, old.clone()));
+        assert!(!c.store(second, old));
+        assert!(Arc::ptr_eq(c.views.as_ref().unwrap(), &new));
+        // Outdated views stay on screen until the next read, and rapid invalidations coalesce.
+        c.invalidate();
+        c.invalidate();
+        assert_eq!(c.wake.rx.len(), 1);
+        assert!(c.views.is_some() && !c.is_current());
     }
 
     /// #253: what the Archive tab filters on and shows is worked out once per entry.

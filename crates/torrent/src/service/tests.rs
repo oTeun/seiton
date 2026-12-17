@@ -420,15 +420,79 @@ async fn quick_filters_and_marks() {
     let key = svc.feed().items[0].item.key.clone();
     svc.mark(std::slice::from_ref(&key), false);
     assert_eq!(svc.feed().items[0].state, ItemState::DiscardedNormal);
-    svc.select_fansub(&key);
+    let id = AnimeId(154587);
+    let resolution = svc.feed().items[0].parsed.video_resolution.clone();
+    svc.select_fansub(id, "Erai-raws", &resolution);
     assert_eq!(svc.torrent_prefs(AnimeId(154587)).prefs.group, "Erai-raws");
-    svc.discard_all_for_anime(&key);
+    svc.discard_all_for_anime(id);
     assert!(
         svc.filters()
             .iter()
             .any(|f| f.name == "Discard \"Sousou no Frieren\"")
     );
-    assert!(!svc.explain(&key).is_empty());
+    assert!(!svc.explain(&svc.feed(), &key).is_empty());
+    // The preferences saved first are still there (#254: one edit at a time).
+    assert_eq!(svc.torrent_prefs(id).prefs.group, "Erai-raws");
+}
+
+/// #254: the views read by id, for clicks on the UI thread, are those of the full lookup.
+#[test]
+fn views_read_by_id_match_the_full_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let id = AnimeId(154587);
+    let user = seiton_core::AnimeUserSettings {
+        display_title: "Frieren".into(),
+        ..Default::default()
+    };
+    svc.db().store().set_anime_user(id, &user).unwrap();
+    let prefs = crate::repo::AnimePrefs {
+        search_title: "Frieren S1".into(),
+        use_first_synonym: false,
+    };
+    svc.db().set_anime_prefs(id, &prefs).unwrap();
+    svc.set_library(LibraryInfo {
+        folders: HashMap::from([(id, PathBuf::from("/anime/Frieren"))]),
+        ..Default::default()
+    });
+    let full = svc.anime_lookup().anime.remove(&id).unwrap();
+    assert_eq!(full.preferred_title, "Frieren");
+    assert_eq!(full.last_watched, 11);
+    let one = svc.anime_view(id).unwrap();
+    assert_eq!(format!("{one:?}"), format!("{full:?}"));
+    let batch = svc.anime_views(&[id]).anime.remove(&id).unwrap();
+    assert_eq!(format!("{batch:?}"), format!("{full:?}"));
+    assert!(svc.anime_views(&[]).anime.is_empty());
+    assert!(svc.anime_view(AnimeId(1)).is_none());
+}
+
+/// #254: quick filters run on another thread than the filter settings; none may be lost.
+#[test]
+fn filter_edits_from_two_threads_are_all_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    svc.set_filters(Vec::new());
+    std::thread::scope(|s| {
+        for t in 0..2 {
+            let svc = &svc;
+            s.spawn(move || {
+                for i in 0..20 {
+                    svc.select_fansub(AnimeId(t * 100 + i + 1), "Group", "1080p");
+                }
+            });
+        }
+    });
+    assert_eq!(svc.filters().len(), 40);
 }
 
 #[tokio::test(start_paused = true)]

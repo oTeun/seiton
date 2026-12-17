@@ -79,7 +79,7 @@ pub(crate) fn action_pill(theme: &Theme, a: FilterAction) -> Div {
 fn matches_text(
     f: &Filter,
     feed: &seiton_torrent::ExaminedFeed,
-    lookup: &dyn seiton_torrent::AnimeLookup,
+    lookup: Option<&seiton_torrent::SnapshotLookup>,
     user: &str,
 ) -> String {
     if f.action == FilterAction::Rank {
@@ -106,6 +106,10 @@ fn matches_text(
             n => format!("Decides {n} episodes now"),
         };
     }
+    // The anime views are still being read (#254).
+    let Some(lookup) = lookup else {
+        return "Counting matches...".into();
+    };
     let ctx = filter::EvalCtx { lookup, user };
     let n = feed
         .items
@@ -326,6 +330,7 @@ impl TorrentsPage {
                 s.torrent_config().username,
             )
         });
+        let names = lookup.clone().unwrap_or_default();
         let mut list = div().flex().flex_col();
         for (i, f) in filters.iter().enumerate() {
             let on = f.enabled;
@@ -367,10 +372,11 @@ impl TorrentsPage {
                             .flex()
                             .flex_col()
                             .child(div().truncate().child(SharedString::from(f.name.clone())))
-                            .child(caption(theme, filter_sentence(f, lookup.as_ref())).truncate()),
+                            .child(caption(theme, filter_sentence(f, names.as_ref())).truncate()),
                     )
                     .child(
-                        caption(theme, matches_text(f, &feed, lookup.as_ref(), &user)).flex_none(),
+                        caption(theme, matches_text(f, &feed, lookup.as_deref(), &user))
+                            .flex_none(),
                     )
                     .child(
                         icon_button(theme, Icon::ChevronUp, i > 0)
@@ -577,9 +583,9 @@ impl TorrentsPage {
         let sentence = if f.conditions.is_empty() && f.action != FilterAction::Rank {
             "Add a condition to say which torrents this filter is about.".to_string()
         } else {
-            filter_sentence(&f, lookup.as_ref())
+            filter_sentence(&f, lookup.clone().unwrap_or_default().as_ref())
         };
-        let matches = matches_text(&f, &feed, lookup.as_ref(), &user);
+        let matches = matches_text(&f, &feed, lookup.as_deref(), &user);
         div()
             .flex()
             .flex_row()

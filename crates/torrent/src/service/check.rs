@@ -4,7 +4,7 @@ use super::{FeedData, TorrentEvent, TorrentService};
 use crate::examine::{ExamineContext, ReleaseIdentifier, apply_marks, examine};
 use crate::feed::{FeedError, extract_all, parse_rss};
 use crate::lookup::StoreSnapshot;
-use crate::model::{ExaminedFeed, FeedSource, SnapshotLookup};
+use crate::model::{AnimeView, ExaminedFeed, FeedSource, MediaId, SnapshotLookup};
 use crate::net::{FeedFetch, fetch_feed};
 use crate::repo::Snapshot;
 use crate::search::search_url;
@@ -22,13 +22,50 @@ impl TorrentService {
         )
     }
 
-    /// Current anime views (built from the store).
+    /// Current anime views (built from the store). Reads the whole anime cache and list, so
+    /// never call it on the UI thread (#254); [`Self::anime_views`] is for a few anime.
     pub fn anime_lookup(&self) -> SnapshotLookup {
+        self.lookup_from(&self.store_snapshot())
+    }
+
+    /// The views of `ids` only, read by id.
+    pub fn anime_views(&self, ids: &[MediaId]) -> SnapshotLookup {
+        let db = &self.inner.db;
+        let prefs = ids
+            .iter()
+            .filter_map(|id| Some((*id, db.anime_prefs(*id).ok()?)))
+            .collect();
+        self.lookup_from(&StoreSnapshot::read_ids(db.store(), ids, prefs))
+    }
+
+    /// The view of one anime, `None` when it is not cached.
+    pub fn anime_view(&self, id: MediaId) -> Option<AnimeView> {
+        let db = &self.inner.db;
+        let anime = db.store().get_anime(id).ok()??;
+        let entry = db.store().get_entry(id).ok().flatten();
+        let user = db.store().get_anime_user(id).ok().flatten();
+        let prefs = db.anime_prefs(id).ok();
+        let (lang, folder) = {
+            let st = self.state();
+            (
+                st.config.title_language,
+                st.library.folders.get(&id).cloned(),
+            )
+        };
+        let mut view =
+            crate::lookup::anime_view(&anime, entry.as_ref(), user.as_ref(), prefs.as_ref(), lang);
+        if view.folder.is_none() {
+            view.folder = folder;
+        }
+        Some(view)
+    }
+
+    fn lookup_from(&self, snap: &StoreSnapshot) -> SnapshotLookup {
         let (lang, library) = {
             let st = self.state();
             (st.config.title_language, st.library.clone())
         };
-        self.store_snapshot().lookup(lang, &library)
+        snap.lookup(lang, &library)
     }
 
     pub(super) fn today(&self) -> FuzzyDate {

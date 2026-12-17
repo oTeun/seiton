@@ -4,7 +4,7 @@ use super::check::feed_error_text;
 use super::{SearchRequest, SearchResponse, TorrentService};
 use crate::feed::{extract_all, parse_rss};
 use crate::lookup::mapping_offset;
-use crate::model::{AnimeLookup, FeedSource, TorrentItem};
+use crate::model::{FeedSource, TorrentItem};
 use crate::net::{FeedFetch, fetch_feed};
 use crate::repo::Snapshot;
 use crate::search::{
@@ -40,8 +40,7 @@ impl TorrentService {
     /// titles carry over. A plain search, a source without smart search or a search URL
     /// override gets the typed query, else the anime's search title.
     pub fn feed_search_query(&self, req: &SearchRequest) -> String {
-        let lookup = self.anime_lookup();
-        let Some(anime) = lookup.anime(req.media_id) else {
+        let Some(anime) = self.anime_view(req.media_id) else {
             return req.options.query.trim().to_string();
         };
         let smart_source = self
@@ -55,7 +54,7 @@ impl TorrentService {
             && let Some(p) = smart_source
         {
             let offset = mapping_offset(self.inner.db.store(), req.media_id);
-            let media = SearchMedia::from_view(anime, offset);
+            let media = SearchMedia::from_view(&anime, offset);
             return smart_query(&media, &req.options, QuerySyntax::for_provider(&p.id)).0;
         }
         let typed = req.options.query.trim();
@@ -68,8 +67,7 @@ impl TorrentService {
 
     /// Search torrents for an anime (the "Find torrents" drawer).
     pub async fn search_torrents(&self, req: SearchRequest) -> Result<SearchResponse, String> {
-        let lookup = self.anime_lookup();
-        let anime = lookup.anime(req.media_id).cloned().ok_or("Unknown anime")?;
+        let anime = self.anime_view(req.media_id).ok_or("Unknown anime")?;
         let offset = mapping_offset(self.inner.db.store(), req.media_id);
         let media = SearchMedia::from_view(&anime, offset);
         let sources = self.sources();

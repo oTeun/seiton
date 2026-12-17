@@ -590,6 +590,8 @@ pub struct TorrentsUi {
     transfers_polling: bool,
     /// The "Why?" dialog: raw title, filter trace, the row's verdict (8.11.4) and its anime.
     explain: Option<Explain>,
+    /// Bumped each time the "Why?" dialog opens so an older trace never overwrites a newer one.
+    explain_seq: u64,
     pub confirm: Option<TorConfirm>,
     archive_filter: Entity<InputState>,
     /// The Feed tab's search field (9.6, #103 item 6): shows the active feed search; Enter
@@ -621,6 +623,7 @@ impl TorrentsUi {
             row_h: Rc::default(),
             transfers_polling: false,
             explain: None,
+            explain_seq: 0,
             confirm: None,
             archive_filter: text_field(window, cx, "Filter the archive"),
             feed_search: feed_search_field(window, cx),
@@ -667,8 +670,11 @@ impl TorrentsUi {
 /// What the "Why?" dialog shows.
 #[derive(Clone)]
 struct Explain {
+    /// Request id so an older trace never overwrites a newer dialog (#254).
+    seq: u64,
     title: String,
-    trace: Vec<FilterTrace>,
+    /// `None` while the filters run (#254).
+    trace: Option<Vec<FilterTrace>>,
     verdict: Option<Verdict>,
     media_id: Option<seiton_core::AnimeId>,
     /// The release's group and resolution, to fill in Torrent preferences.
@@ -2917,7 +2923,6 @@ impl TorrentsPage {
             .iter()
             .find(|r| r.key == key)
             .cloned()?;
-        let identified = row.media_id.is_some();
         let item = |id: &str, glyph: Option<Icon>, label: &str, enabled: bool| {
             menu_row(&theme, false)
                 .id(ElementId::from(SharedString::from(format!("tor-m-{id}"))))
@@ -2973,9 +2978,8 @@ impl TorrentsPage {
                 },
             )),
         );
-        if identified {
-            let k = key.clone();
-            let k2 = key.clone();
+        if let Some(anime) = row.media_id {
+            let (group, resolution) = (row.release_group.to_string(), row.resolution.clone());
             card = card
                 .child(
                     item(
@@ -2986,7 +2990,9 @@ impl TorrentsPage {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
-                        this.tor_svc(cx).discard_all_for_anime(&k);
+                        this.state
+                            .read(cx)
+                            .torrent_job(move |svc| svc.discard_all_for_anime(anime));
                         cx.notify();
                     })),
                 )
@@ -2999,7 +3005,10 @@ impl TorrentsPage {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
-                        this.tor_svc(cx).select_fansub(&k2);
+                        let (group, resolution) = (group.clone(), resolution.clone());
+                        this.state.read(cx).torrent_job(move |svc| {
+                            svc.select_fansub(anime, &group, &resolution);
+                        });
                         cx.notify();
                     })),
                 );
@@ -3017,26 +3026,20 @@ impl TorrentsPage {
                 item("why", Some(Icon::Info), why_label, true).on_click(cx.listener(
                     move |this, _, _, cx| {
                         close(this);
-                        let trace = this.tor_svc(cx).explain(&k);
-                        let title = this
-                            .state
-                            .read(cx)
-                            .torrent
-                            .rows
-                            .iter()
-                            .find(|r| r.key == k)
-                            .map(|r| r.raw_title.to_string())
-                            .unwrap_or_default();
+                        this.ui.explain_seq += 1;
+                        let seq = this.ui.explain_seq;
                         let s = this.state.read(cx);
                         let row = s.torrent.rows.iter().find(|r| r.key == k);
                         this.ui.explain = Some(Explain {
-                            title,
-                            trace,
+                            seq,
+                            title: row.map(|r| r.raw_title.to_string()).unwrap_or_default(),
+                            trace: None,
                             verdict: s.torrent.verdicts.get(&k).cloned(),
                             media_id: row.and_then(|r| r.media_id),
                             group: row.map(|r| r.release_group.to_string()).unwrap_or_default(),
                             resolution: row.map(|r| r.resolution.clone()).unwrap_or_default(),
                         });
+                        this.load_trace(seq, k.clone(), cx);
                         cx.notify();
                     },
                 )),
@@ -3134,6 +3137,24 @@ impl TorrentsPage {
             .priority(1)
             .into_any_element(),
         )
+    }
+
+    /// Work out the "Why?" dialog's filter trace off the UI thread (#254). It is dropped when
+    /// the dialog closed or another one opened by then.
+    fn load_trace(&mut self, seq: u64, key: String, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let feed = state.torrent.feed.clone();
+        let trace = state.torrent_job(move |svc| svc.explain(&feed, &key));
+        cx.spawn(async move |this, cx| {
+            let trace = trace.recv().await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                if let Some(e) = this.ui.explain.as_mut().filter(|e| e.seq == seq) {
+                    e.trace = Some(trace);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // ---- downloads (14.7) ----------------------------------------------------------------
@@ -3514,6 +3535,8 @@ impl TorrentsPage {
         if waiting.is_empty() {
             return None;
         }
+        // Until the anime views are read the releases' own titles show.
+        let lookup = lookup.unwrap_or_default();
         let mut list = list_card(theme);
         for w in waiting {
             let id = w.id;
@@ -4028,14 +4051,19 @@ impl TorrentsPage {
             media_id,
             group,
             resolution,
+            ..
         } = self.ui.explain.clone()?;
         let theme = Theme::of(cx).clone();
         let (heading, answer) = explain_text(verdict.as_ref(), AppState::now());
         let mut rows = div().flex().flex_col().gap(px(4.0));
-        if trace.is_empty() {
-            rows = rows.child(dialog_body(&theme, "No filter matched this item."));
+        match &trace {
+            None => rows = rows.child(dialog_body(&theme, "Checking the filters...")),
+            Some(t) if t.is_empty() => {
+                rows = rows.child(dialog_body(&theme, "No filter matched this item."));
+            }
+            Some(_) => {}
         }
-        for t in trace {
+        for t in trace.unwrap_or_default() {
             rows = rows.child(
                 div()
                     .flex()

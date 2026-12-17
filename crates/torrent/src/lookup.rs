@@ -86,6 +86,31 @@ impl StoreSnapshot {
         }
     }
 
+    /// Only `ids`, read one by one: for a click on one release or anime, where
+    /// [`Self::read`] would go through the whole cache on the UI thread (#254).
+    pub fn read_ids(store: &Store, ids: &[MediaId], prefs: Vec<(MediaId, AnimePrefs)>) -> Self {
+        if ids.is_empty() {
+            return StoreSnapshot {
+                anime: Vec::new(),
+                entries: HashMap::new(),
+                users: HashMap::new(),
+                prefs: HashMap::new(),
+            };
+        }
+        StoreSnapshot {
+            anime: store.get_animes(ids).unwrap_or_default(),
+            entries: ids
+                .iter()
+                .filter_map(|id| Some((*id, store.get_entry(*id).ok()??)))
+                .collect(),
+            users: ids
+                .iter()
+                .filter_map(|id| Some((*id, store.get_anime_user(*id).ok()??)))
+                .collect(),
+            prefs: prefs.into_iter().collect(),
+        }
+    }
+
     /// Views of every cached anime; an anime without a folder of its own gets the one the
     /// library scan found.
     pub fn lookup(&self, lang: TitleLanguage, library: &LibraryInfo) -> SnapshotLookup {

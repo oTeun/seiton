@@ -26,8 +26,8 @@
 //!   [`ItemState`], [`TorrentCategory`], parsed release, identified anime). Commands:
 //!   `check_now`, `reload_cached` (Ctrl+click), `search(title)`, `search_anime(id)`,
 //!   `clear_search`, `mark(keys, checked)`, `discard(keys)`, `discard_marked`,
-//!   `download(keys)`, `download_marked`, `discard_all_for_anime(key)`,
-//!   `select_fansub(key)`, `explain(key)` (decision trace), `next_check_at` (countdown).
+//!   `download(keys)`, `download_marked`, `discard_all_for_anime(id)`,
+//!   `select_fansub(id, group, resolution)`, `explain(feed, key)` (decision trace), `next_check_at` (countdown).
 //!   Row helpers: [`examine::display_title`], [`examine::display_group`],
 //!   [`examine::episode_text`], [`examine::video_text`], [`util::format_size`],
 //!   [`util::format_local`].

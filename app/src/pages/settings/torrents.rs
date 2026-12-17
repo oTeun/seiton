@@ -651,7 +651,7 @@ impl SettingsView {
         let (filters, lookup, has_library) = self.state.update(cx, |st, _| {
             (
                 st.torrent.filters.clone(),
-                st.torrent_lookup(),
+                st.torrent_lookup().unwrap_or_default(),
                 !st.settings.library.folders.is_empty(),
             )
         });

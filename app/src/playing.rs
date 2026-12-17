@@ -205,10 +205,21 @@ impl AppState {
                 }
             }
             PlayerEvent::Position { time_pos, duration } => {
+                let (before, phase) = (self.now.position, self.now.phase());
                 self.now.position = Some((time_pos, duration));
-                self.save_position(false);
+                let saved = self.save_position(false);
                 let out = self.now.session.position(time_pos, duration);
+                let acted = !out.is_empty();
                 self.handle_outputs(out, cx);
+                // #246: mpv reports the position many times a second. Draw (and with that
+                // redraw the whole window) only when something shown changed.
+                if !acted
+                    && !saved
+                    && phase == self.now.phase()
+                    && same_clock(before, self.now.position)
+                {
+                    return;
+                }
             }
             PlayerEvent::Paused(p) => {
                 if p {
@@ -226,13 +237,13 @@ impl AppState {
     }
 
     /// #146: save (or forget) where the playing episode is, throttled unless `force` (pause,
-    /// close). Local state: no list edit, no sync.
-    fn save_position(&mut self, force: bool) {
+    /// close). Local state: no list edit, no sync. True when `positions` changed.
+    fn save_position(&mut self, force: bool) -> bool {
         let (Some(t), Some((pos, duration))) = (self.now.resume.as_mut(), self.now.position) else {
-            return;
+            return false;
         };
         if !self.settings.mpv.resume {
-            return;
+            return false;
         }
         let key = (t.anime_id, t.episode);
         let store = &self.services.store;
@@ -240,7 +251,7 @@ impl AppState {
             .tracker
             .update(pos, duration, force, self.settings.recognition.percent())
         {
-            Save::Keep => {}
+            Save::Keep => false,
             Save::Write => {
                 let p = seiton_store::EpisodePosition {
                     episode: t.episode,
@@ -253,12 +264,13 @@ impl AppState {
                     .position_put(t.anime_id, &p)
                     .or_log("the resume position");
                 self.positions.insert(key, p);
+                true
             }
             Save::Forget => {
                 store
                     .position_delete(t.anime_id, t.episode)
                     .or_log("the resume position");
-                self.positions.remove(&key);
+                self.positions.remove(&key).is_some()
             }
         }
     }
@@ -289,7 +301,7 @@ impl AppState {
         // MATCH-11/16 (#241): a file matched by hand or locked in the library is what the user
         // said it is. The matcher only runs for the others.
         let pinned = path.as_deref().and_then(|p| {
-            let (media, episode) = self.library.as_ref()?.pinned(std::path::Path::new(p))?;
+            let (media, episode) = self.library()?.pinned(std::path::Path::new(p))?;
             Some(identify_pinned(p, &roots, media, episode))
         });
         let found = match pinned {
@@ -377,7 +389,7 @@ impl AppState {
                         episode: *n,
                         file_size: path
                             .as_deref()
-                            .and_then(|p| self.library.as_ref()?.row(std::path::Path::new(p)))
+                            .and_then(|p| self.library()?.row(std::path::Path::new(p)))
                             .map_or(0, |r| r.size),
                         tracker: ResumeTracker::default(),
                     }),
@@ -564,7 +576,7 @@ impl AppState {
                 self.report(saved, "save the learned title", cx);
             }
         }
-        self.reload_list();
+        self.reload_rows(&[anime]);
         self.recognize(path, title, cx);
         cx.notify();
     }
@@ -615,7 +627,7 @@ impl AppState {
         self.settings.library.folders.retain(|f| f != folder);
         self.save_settings();
         if self.settings.library.folders.is_empty() {
-            self.library = None;
+            self.set_library(None);
             self.recognition_cache = None;
             let cleared = self.services.store.local_files_retain_roots(&[]);
             self.report(cleared, "clear the library index", cx);
@@ -642,7 +654,7 @@ impl AppState {
             .filter(|f| !f.is_empty())
             .map(PathBuf::from)
             .filter(|p| p.exists())
-            .or_else(|| self.library.as_ref().and_then(|l| l.folder_of(id)))
+            .or_else(|| self.library().and_then(|l| l.folder_of(id)))
     }
 
     pub fn open_folder(&mut self, id: AnimeId, cx: &mut Context<Self>) {
@@ -675,6 +687,28 @@ impl AppState {
             tray.set_badge(badge);
         }
     }
+}
+
+/// Steps of the Now Playing progress bar that count as a move: under a pixel at its widest,
+/// even on a 2x screen.
+const BAR_STEPS: f64 = 2000.0;
+
+/// What the Now Playing page shows of a playback position: the clock in whole seconds (as
+/// `now_playing::clock` cuts them) and the progress bar in [`BAR_STEPS`].
+fn shown_position(p: Option<(f64, f64)>) -> Option<(u64, u64, u64)> {
+    p.map(|(t, d)| {
+        let bar = if d > 0.0 {
+            (t / d).clamp(0.0, 1.0) * BAR_STEPS
+        } else {
+            0.0
+        };
+        (t.max(0.0) as u64, d.max(0.0) as u64, bar as u64)
+    })
+}
+
+/// Whether two playback positions look the same on screen (#246).
+fn same_clock(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> bool {
+    shown_position(a) == shown_position(b)
 }
 
 /// The mpv watcher's settings: IPC name (SET-MPV-01) and poll interval (SET-REC-01).
@@ -777,6 +811,24 @@ mod tests {
             outside_library: false,
         };
         now.session.start(ep, decision);
+    }
+
+    /// #246: positions within the same shown second and bar step draw nothing new.
+    #[test]
+    fn position_redraws_only_when_the_shown_clock_or_bar_moves() {
+        let ep = 1440.0;
+        assert!(same_clock(Some((61.3, ep)), Some((61.8, ep))));
+        assert!(same_clock(None, None));
+        // The first position, the next second, another duration, playback gone.
+        assert!(!same_clock(None, Some((0.0, ep))));
+        assert!(!same_clock(Some((61.9, ep)), Some((62.0, ep))));
+        assert!(!same_clock(Some((61.0, ep)), Some((61.0, 1500.0))));
+        assert!(!same_clock(Some((61.0, ep)), None));
+        // A short clip moves the bar within one second.
+        assert!(!same_clock(Some((10.0, 30.0)), Some((10.5, 30.0))));
+        // No duration yet, or a position past it: the bar is empty or full.
+        assert!(same_clock(Some((5.2, 0.0)), Some((5.7, 0.0))));
+        assert!(same_clock(Some((1500.2, ep)), Some((1500.7, ep))));
     }
 
     #[test]

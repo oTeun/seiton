@@ -191,7 +191,7 @@ impl Shell {
     ) {
         let state = self.state.read(cx);
         // The row can be gone when a scan finished since the page was drawn.
-        let Some(row) = state.library.as_ref().and_then(|l| l.row(&path)).cloned() else {
+        let Some(row) = state.library().and_then(|l| l.row(&path)).cloned() else {
             return;
         };
         // The stored spelling of the path, which the match is saved under.

@@ -4,7 +4,7 @@ Seiton is a lightweight, offline-first anime tracker: Taiga's feature set, AniLi
 service, Zeron's frosted-dark GPUI frontend, and Seanime's title/episode matching.
 
 Companion docs: `docs/FEATURES.md` (feature index, IDs referenced below), `docs/PLAN.md`
-(milestones), and `docs/specs/*` (subsystem specs).
+(the original milestones, historical), and `docs/specs/*` (subsystem specs).
 
 ## Principles
 
@@ -20,8 +20,9 @@ Companion docs: `docs/FEATURES.md` (feature index, IDs referenced below), `docs/
    headlessly. IO lives in service crates; gpui only in `seiton-ui` and the app binary.
 4. **Windows first, portable always.** OS-specific code (named pipes, tray, notifications,
    autostart, keyring, single instance) lives only in `seiton-platform` behind traits, with
-   Windows and Linux implementations from day one (Linux is also what CI and the dev container
-   run). macOS comes later.
+   Windows and Linux implementations from day one (CI checks both). macOS comes later: until
+   then its build is experimental and unsigned, and the release workflow only makes it on
+   request.
 5. **One way to do things.** No plugin runtimes, no multi-service abstraction, no theme library.
 
 ## Workspace
@@ -64,9 +65,9 @@ everything. No crate below `app` depends on gpui.
 | Config | serde_json files in the per-OS data dir (`directories`) | settings.json, session.json |
 | Secrets | `keyring` crate | AniList token never on disk in plain text |
 | Logging | `tracing` + `tracing-appender` daily file | SHELL-05 |
-| Tray | `tray-icon` + `muda` | Windows/macOS (no tray on Linux yet: needs a StatusNotifierItem and window hide) |
+| Tray | `tray-icon` + `muda` (Windows/macOS), `zbus` StatusNotifierItem + DBusMenu (Linux) | Pure Rust; Linux checks live watcher/host presence (`IsStatusNotifierHostRegistered`) and restores hidden windows if the host disappears. X11 hides via `x11rb` unmap/withdraw; Wayland closes and reopens the window |
 | Notifications | `notify-rust` (Linux/macOS), `winrt-notification`/`tauri-winrt-notification` (Windows) | SHELL-04 |
-| Strings | `strsim` for Levenshtein; own Sorensen-Dice as in Seanime | parity with Seanime |
+| Strings | own Sorensen-Dice (`seiton-matching`) and Levenshtein (`seiton-torrent`) | parity with Seanime |
 | Images | gpui image loading from our disk cache; `image` for downscaling thumbnails | DATA-04 |
 
 ## Runtime model
@@ -76,7 +77,12 @@ everything. No crate below `app` depends on gpui.
   Pages render from memory only, because a hover redraws the whole page: data from the store
   (queue, history, airing schedule, off-list anime) is read into `AppState` or `PageState` when
   a page opens or an event says it changed, never in a render function (#125). Off-list anime go
-  through `Shell::want_anime`, which reads missing ones off the UI thread.
+  through `Shell::want_anime`, which reads missing ones off the UI thread. `AppState` notifies
+  for small things too (a toast, navigation, the playback clock), so what is built from it
+  is kept until its own inputs change, never dropped on every notify (#246): the collection
+  pages' filtered and sorted items are keyed by `AppState::list_version` (list rows,
+  per-anime settings, library index) and the settings they read, other cached data by
+  `data_version`, recognition data by `Store::metadata_version`.
 - **Page entities** (#126): a page with its own timers or polls is an `Entity` that the `Shell`
   draws with `.cached(...)`, so its redraws (countdown, transfers poll, hover) re-render only
   that page. It holds its UI state and talks back through `PageEvent`s that the `Shell`
@@ -91,13 +97,19 @@ everything. No crate below `app` depends on gpui.
   the Esc chain. The sidebar body is a cached `ChromeSlot` that redraws only when the `Shell`
   notifies. gpui always renders the root view, and the titlebar stays uncached: a reused
   subtree does not carry its window-control hitboxes (drag strip, caption buttons).
-- **Services** run on tokio and own IO: `SyncService`, `LibraryService`, `PlayerService`,
-  `ImageService`, `ScheduleService`, (later) `TorrentService`. They talk to the UI through
+- **Services** run on tokio and own IO: `SyncService` (list sync, metadata, schedule and mapping
+  caches) and `TorrentService` (feeds, automatic downloads, clients). They talk to the UI through
   `async_channel` event streams that the app pumps into `AppState` with `cx.spawn`, and receive
-  commands through handles. Services never hold gpui types.
+  commands through handles. Services never hold gpui types. The other service crates have no
+  service object: `AppState` drives the mpv connection (`app/src/playing.rs`) and the library
+  scans (`app/src/library_ops.rs`), and images go through `ImageCache` in `seiton-sync`.
 - **Store** is accessed through a single `Store` handle (connection pool of 1 writer + N readers,
   WAL). Every user edit goes: UI action -> `Store::apply_edit` (updates entry, appends history,
   merges into queue) -> event -> UI refresh, then `SyncService` drains the queue when online.
+  An edit, and `EntryChanged` after its push, re-reads only its own rows (`AppState::reload_rows`
+  patches them in, #247); the queue and history are re-read once, on the `QueueChanged` event
+  that follows. `AppState::reload_list` reads everything, for a pull (`ListReplaced`) and for
+  changes that touch every row.
 
 ## Offline and caching (DATA-09/10/11, SYNC-03)
 

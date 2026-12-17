@@ -333,8 +333,7 @@ impl AnimePage {
         let in_list = row.is_some();
         let progress = row.map_or(0, |r| r.entry.progress);
         let mut available: Vec<u32> = state
-            .library
-            .as_ref()
+            .library()
             .map(|l| l.episodes(id).to_vec())
             .unwrap_or_default();
         available.sort_unstable();
@@ -704,8 +703,7 @@ impl AnimePage {
             .map_or(0, |m| m.main_episode_count())
             .max(
                 state
-                    .library
-                    .as_ref()
+                    .library()
                     .map_or(0, |l| l.episodes(id).iter().copied().max().unwrap_or(0)),
             );
         let count = episode_count(&anime, progress, known);

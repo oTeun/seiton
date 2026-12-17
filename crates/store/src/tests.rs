@@ -415,6 +415,23 @@ fn anime_roundtrip_and_ttl() {
 }
 
 #[test]
+fn get_animes_keeps_the_order_asked_for() {
+    let s = store();
+    // More than SQLite allows as separate query variables (32766).
+    let all: Vec<Anime> = (1..=40_000).map(|id| Anime::new(AnimeId(id))).collect();
+    s.upsert_animes(&all[..3], 7).unwrap();
+    let ids = |ids: &[AnimeId]| -> Vec<u32> {
+        let found = s.get_animes(ids).unwrap();
+        assert!(found.iter().all(|a| a.fetched_at == 7));
+        found.iter().map(|a| a.id.0).collect()
+    };
+    let many: Vec<AnimeId> = all.iter().rev().map(|a| a.id).collect();
+    assert_eq!(ids(&many), [3, 2, 1]);
+    assert_eq!(ids(&[AnimeId(2), AnimeId(1), AnimeId(2)]), [2, 1]);
+    assert!(ids(&[]).is_empty());
+}
+
+#[test]
 fn card_media_never_overwrite_cached_metadata() {
     // #242: the "show all" schedule stores card-sized media; a full row must survive it.
     let s = store();

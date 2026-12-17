@@ -172,7 +172,7 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let (folders, index) = {
             let s = self.state.read(cx);
-            (s.settings.library.folders.clone(), s.library.clone())
+            (s.settings.library.folders.clone(), s.library().cloned())
         };
         if folders.is_empty() {
             let page = div().size_full().flex().flex_col();

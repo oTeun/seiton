@@ -475,6 +475,13 @@ impl LibraryIndex {
         self.episodes(anime).to_vec()
     }
 
+    /// Whether `anime` has a folder [`Self::folder_of`] can find, without touching the disk
+    /// (context menus, #303).
+    pub fn has_folder(&self, anime: AnimeId) -> bool {
+        self.files.iter().any(|f| f.anime_id == anime)
+            || self.dirs.iter().any(|d| d.media_id == anime)
+    }
+
     /// Folder of `anime` (for "open folder", LIBR-03 findFolder): the folder its files are
     /// mostly in, else a folder identified by name (LIBR-10).
     pub fn folder_of(&self, anime: AnimeId) -> Option<PathBuf> {
@@ -624,6 +631,26 @@ mod tests {
         e.progress = 12;
         assert_eq!(next_episode_number(Some(&e), Some(12)), 1);
         assert_eq!(next_episode_number(Some(&e), None), 13);
+    }
+
+    #[test]
+    fn has_folder_from_files_or_a_named_folder() {
+        let file = LocalFileRow {
+            path: "A/Show - 01.mkv".into(),
+            media_id: Some(AnimeId(1)),
+            episode: Some(1),
+            kind: "main".into(),
+            ..Default::default()
+        };
+        let named = LocalDirRow {
+            path: "A/Other".into(),
+            media_id: AnimeId(2),
+            root: "A".into(),
+        };
+        let idx = LibraryIndex::from_rows(vec![file], vec![named]);
+        assert!(idx.has_folder(AnimeId(1)), "from its files");
+        assert!(idx.has_folder(AnimeId(2)), "a named folder without files");
+        assert!(!idx.has_folder(AnimeId(3)));
     }
 
     #[test]

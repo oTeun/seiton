@@ -6,7 +6,7 @@
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    Window, anchored, deferred, div, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::batch::{BatchEdit, apply_batch, common_value};
@@ -22,6 +22,7 @@ use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
 use seiton_ui::theme::{Theme, layout};
 
 use super::anime_item::{Collections, ItemHost as _};
+use super::menu_items::join_sections;
 use crate::date_picker::{PickFn, wire_calendar};
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
@@ -325,11 +326,11 @@ impl Shell {
     /// Extra rows of the single-anime context menu: search links and copy.
     pub(crate) fn menu_extra_rows(
         &self,
-        card: Div,
         theme: &Theme,
         id: AnimeId,
+        known: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Vec<AnyElement> {
         let glyph = |g: Icon| icon(g).size(px(14.0)).text_color(theme.text_muted);
         let sub = |key: &'static str,
                    g: Icon,
@@ -370,36 +371,46 @@ impl Shell {
         };
         let has_links = !self.external_links(cx).is_empty();
         // Links and sharing (N7): every row has its icon, so the labels line up (C7).
-        card.child(menu_separator())
-            .child(
-                menu_row(theme, false)
-                    .id("menu-anilist")
-                    .child(glyph(Icon::ArrowRight))
-                    .child("Open on AniList")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        cx.open_url(&id.anilist_url());
-                        cx.notify();
-                    })),
-            )
-            .child(sub(
-                "menu-search-on",
-                Icon::Search,
-                "Search on",
-                MenuSub::Search,
-                cx,
-            ))
-            .when(has_links, |el| {
-                el.child(sub(
+        let mut rows = vec![
+            menu_row(theme, false)
+                .id("menu-anilist")
+                .child(glyph(Icon::ArrowRight))
+                .child("Open on AniList")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    cx.open_url(&id.anilist_url());
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+        // #303: "Search on" needs the title.
+        if known {
+            rows.push(
+                sub(
+                    "menu-search-on",
+                    Icon::Search,
+                    "Search on",
+                    MenuSub::Search,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if has_links {
+            rows.push(
+                sub(
                     "menu-external",
                     Icon::Link,
                     "External links",
                     MenuSub::External,
                     cx,
-                ))
-            })
-            .child(copy("menu-copy-title", "Copy title", false, cx))
-            .child(copy("menu-copy-link", "Copy link", true, cx))
+                )
+                .into_any_element(),
+            );
+        }
+        rows.push(copy("menu-copy-title", "Copy title", false, cx).into_any_element());
+        rows.push(copy("menu-copy-link", "Copy link", true, cx).into_any_element());
+        rows
     }
 
     /// A submenu or the batch menu replacing the root context menu, when one applies.
@@ -435,101 +446,106 @@ impl Shell {
             let state = self.state.read(cx);
             ids.iter().any(|id| state.row(*id).is_some())
         };
-        let (a, b, c, d, e) = (ids.clone(), ids.clone(), ids.clone(), ids.clone(), ids);
+        let (a, b, d, e) = (ids.clone(), ids.clone(), ids.clone(), ids);
+        // #303: Edit and Remove only when something selected is on the list. Otherwise the
+        // status list adds the anime, as "Add to list" does for a single one.
+        let (key, glyph, label, sub) = if any_listed {
+            ("batch-edit", Icon::Settings, "Edit", MenuSub::BatchEdit)
+        } else {
+            ("batch-add", Icon::Plus, "Add to list", MenuSub::BatchStatus)
+        };
+        let edit = vec![
+            menu_row(theme, false)
+                .id(key)
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+                        .child(label),
+                )
+                .child(
+                    icon(Icon::ChevronRight)
+                        .size(px(14.0))
+                        .text_color(theme.text_muted),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pages.list.menu_sub = Some(sub);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+        let copy = vec![
+            Self::row(theme, "batch-copy-titles".into(), "Copy titles")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.copy_entries(&a, false, cx);
+                }))
+                .into_any_element(),
+            Self::row(theme, "batch-copy-links".into(), "Copy links")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.copy_entries(&b, true, cx);
+                }))
+                .into_any_element(),
+        ];
+        let selection = vec![
+            Self::row(theme, "batch-invert".into(), "Invert selection")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.invert_selection(cx);
+                }))
+                .into_any_element(),
+            Self::row(theme, "batch-clear".into(), "Clear selection")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.clear_selection(cx);
+                    this.set_shown_focus(d.first().copied(), cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+        // MEDIA-03: remove the whole selection.
+        let mut remove: Vec<AnyElement> = Vec::new();
+        if any_listed {
+            remove.push(
+                menu_row(theme, false)
+                    .id("batch-remove")
+                    .text_color(theme.danger)
+                    .child(icon(Icon::Trash).size(px(14.0)))
+                    .child("Remove from list")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.remove_entries(e.clone(), cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         popover_card(theme)
             .w(px(220.0))
             .child(menu_heading(theme, &format!("{n} selected")))
-            .child(
-                menu_row(theme, false)
-                    .id("batch-edit")
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                icon(Icon::Settings)
-                                    .size(px(14.0))
-                                    .text_color(theme.text_muted),
-                            )
-                            .child("Edit"),
-                    )
-                    .child(
-                        icon(Icon::ChevronRight)
-                            .size(px(14.0))
-                            .text_color(theme.text_muted),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pages.list.menu_sub = Some(MenuSub::BatchEdit);
-                        cx.notify();
-                    })),
-            )
-            .child(menu_separator())
-            .child(
-                Self::row(theme, "batch-copy-titles".into(), "Copy titles").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.menu = None;
-                        this.copy_entries(&a, false, cx);
-                    },
-                )),
-            )
-            .child(
-                Self::row(theme, "batch-copy-links".into(), "Copy links").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.menu = None;
-                        this.copy_entries(&b, true, cx);
-                    },
-                )),
-            )
-            .child(menu_separator())
-            .child(
-                Self::row(theme, "batch-invert".into(), "Invert selection").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.menu = None;
-                        this.invert_selection(cx);
-                    },
-                )),
-            )
-            .child(
-                Self::row(theme, "batch-play".into(), "Play next episode").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.menu = None;
-                        if let Some(&id) = c.first() {
-                            this.state.update(cx, |s, cx| s.play_next(id, cx));
-                        }
-                    },
-                )),
-            )
-            .child(
-                Self::row(theme, "batch-clear".into(), "Clear selection").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.menu = None;
-                        this.clear_selection(cx);
-                        this.set_shown_focus(d.first().copied(), cx);
-                        cx.notify();
-                    },
-                )),
-            )
-            // MEDIA-03: remove the whole selection.
-            .when(any_listed, |el| {
-                el.child(menu_separator()).child(
-                    menu_row(theme, false)
-                        .id("batch-remove")
-                        .text_color(theme.danger)
-                        .child(icon(Icon::Trash).size(px(14.0)))
-                        .child("Remove from list")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.remove_entries(e.clone(), cx);
-                        })),
-                )
-            })
+            .children(join_sections(vec![edit, copy, selection, remove], || {
+                menu_separator().into_any_element()
+            }))
     }
 
     fn submenu(&self, theme: &Theme, sub: MenuSub, anime: AnimeId, cx: &mut Context<Self>) -> Div {
-        let parent = sub.parent();
+        let ids = if self.batch_menu(anime, cx) {
+            self.selected_ids(cx)
+        } else {
+            vec![anime]
+        };
+        let rows: Vec<_> = {
+            let state = self.state.read(cx);
+            ids.iter()
+                .filter_map(|&id| state.row(id).cloned())
+                .collect()
+        };
+        // Without a listed anime the root menu has no Edit to go back to (#303).
+        let parent = sub.parent().filter(|_| !rows.is_empty());
         let mut card = popover_card(theme).w(px(240.0)).child(
             menu_row(theme, false)
                 .id("menu-back")
@@ -545,16 +561,7 @@ impl Shell {
                 })),
         );
         card = card.child(menu_separator());
-        let ids = if self.batch_menu(anime, cx) {
-            self.selected_ids(cx)
-        } else {
-            vec![anime]
-        };
         let state = self.state.read(cx);
-        let rows: Vec<_> = ids
-            .iter()
-            .filter_map(|&id| state.row(id).cloned())
-            .collect();
         match sub {
             MenuSub::Search => {
                 card = card.child(menu_heading(theme, "Search on"));
@@ -770,7 +777,12 @@ impl Shell {
             }
             MenuSub::BatchStatus => {
                 let common = common_value(rows.iter().map(|r| r.entry.status.group()));
-                card = card.child(menu_heading(theme, "Status"));
+                let heading = if rows.is_empty() {
+                    "Add to list"
+                } else {
+                    "Status"
+                };
+                card = card.child(menu_heading(theme, heading));
                 for group in ListGroup::ALL {
                     let ids = ids.clone();
                     card = card.child(

@@ -13,6 +13,7 @@ mod library_match;
 mod list;
 mod list_actions;
 mod list_library;
+mod menu_items;
 mod now_playing;
 mod play_menu;
 mod schedule;
@@ -619,12 +620,24 @@ impl Shell {
             return (!phase.is_closing()).then_some(el);
         }
         let theme = Theme::of(cx).clone();
-        let state = self.state.read(cx);
-        let row = state.row(menu.anime).cloned();
-        let anime = self.shell_anime(menu.anime, cx);
-        let in_list = row.is_some();
         let id = menu.anime;
+        let anime = self.shell_anime(id, cx);
+        let state = self.state.read(cx);
+        let row = state.row(id).cloned();
+        let in_list = row.is_some();
         let unrecognized = state.now.unrecognized.is_some();
+        let available = state.available_episodes(id);
+        // #303: only the items that apply in this state.
+        let shows = menu_items::AnimeMenuFacts {
+            in_list,
+            progress: row.as_ref().map_or(0, |r| r.entry.progress),
+            total: anime.as_ref().and_then(|a| a.total_episodes()),
+            status: anime.as_ref().and_then(|a| a.status),
+            available: &available,
+            has_folder: state.has_anime_folder(id),
+            on_anime_page: matches!(state.page(), Page::Anime(p) if p == id),
+        }
+        .items();
 
         let item = |key: &'static str, glyph: Option<Icon>, label: SharedString| {
             menu_row(&theme, false)
@@ -639,57 +652,50 @@ impl Shell {
                 .child(label)
         };
 
-        let mut card = popover_card(&theme)
-            .w(px(220.0))
-            .child(
+        // Primary (N7): open, play, mark the next episode. MEDIA-01 / LIBR-04.
+        let mut primary: Vec<AnyElement> = Vec::new();
+        if shows.details {
+            primary.push(
                 item("details", Some(Icon::Info), "Details".into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
-            )
-            // MEDIA-01: search AniList for the title; refetch the anime from AniList.
-            .child(
-                item("search", Some(Icon::Search), "Search".into()).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.menu = None;
-                        let title = this.state.read(cx).display_title(id);
-                        this.search_for(title, false, window, cx);
-                    },
-                )),
-            )
-            .child(
-                item("refresh", Some(Icon::Sync), "Refresh".into()).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.menu = None;
-                        this.refresh_anime(id, cx);
-                        cx.notify();
-                    },
-                )),
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
+                    .into_any_element(),
             );
-        // Primary (N7): open, play, mark the next episode.
-        if in_list {
-            // LIBR-04/06: Play next plus the Play submenu (play_menu.rs).
-            card = self.play_menu_items(&theme, card, id, cx);
-            card = card
-                .child(
-                    item("inc", Some(Icon::Plus), "Watched next episode".into()).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.state.update(cx, |s, cx| s.increment(id, 1, cx));
-                        }),
-                    ),
-                )
-                .child(
-                    item("dec", Some(Icon::Minus), "Undo last episode".into()).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.state.update(cx, |s, cx| s.increment(id, -1, cx));
-                        }),
-                    ),
-                );
         }
-        card = card.child(menu_separator()).child(menu_heading(
-            &theme,
-            if in_list { "Move to" } else { "Add to list" },
-        ));
+        if let Some(n) = shows.play {
+            primary.push(
+                item("play", Some(Icon::Play), "Play".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if shows.watched_next {
+            primary.push(
+                item("inc", Some(Icon::Plus), "Watched next episode".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.increment(id, 1, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if shows.undo_last {
+            primary.push(
+                item("dec", Some(Icon::Minus), "Undo last episode".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.increment(id, -1, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let mut groups_section: Vec<AnyElement> = vec![
+            menu_heading(&theme, if in_list { "Move to" } else { "Add to list" })
+                .into_any_element(),
+        ];
         let current = row.as_ref().map(|r| r.entry.status.group());
         // Adding offers only the common two; the status can be changed right after.
         let groups: &[ListGroup] = if in_list {
@@ -701,7 +707,7 @@ impl Shell {
             let anime = anime.clone();
             // The current status carries a check, not a hover-like wash (N7).
             let is_current = current == Some(group);
-            card = card.child(
+            groups_section.push(
                 menu_row(&theme, false)
                     .id(ElementId::from(SharedString::from(format!(
                         "menu-group-{}",
@@ -725,33 +731,36 @@ impl Shell {
                                 (Some(a), false) => s.add_to_list(a, status, cx),
                                 (None, false) => {}
                             });
-                    })),
+                    }))
+                    .into_any_element(),
             );
         }
-        // LIBR-04 / MEDIA-01 / MEDIA-04: playback entries.
-        // Files and playback, then torrents.
-        card = card.child(menu_separator());
-        card = card.child(
-            item("open-folder", Some(Icon::Folder), "Open folder".into()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.menu = None;
-                    this.state.update(cx, |s, cx| s.open_folder(id, cx));
-                },
-            )),
-        );
+
+        // LIBR-04 / MEDIA-04: files and playback, then torrents.
+        let mut files: Vec<AnyElement> = Vec::new();
+        if shows.open_folder {
+            files.push(
+                item("open-folder", Some(Icon::Folder), "Open folder".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.open_folder(id, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
         if let Some(url) = anime.as_ref().and_then(|a| a.trailer_url()) {
-            card = card.child(
-                item("trailer", Some(Icon::Play), "Watch trailer".into()).on_click(cx.listener(
-                    move |this, _, _, cx| {
+            files.push(
+                item("trailer", Some(Icon::Play), "Watch trailer".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         cx.open_url(&url);
                         cx.notify();
-                    },
-                )),
+                    }))
+                    .into_any_element(),
             );
         }
         if unrecognized {
-            card = card.child(
+            files.push(
                 item(
                     "now-playing",
                     Some(Icon::Check),
@@ -760,32 +769,45 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
-                })),
+                }))
+                .into_any_element(),
             );
         }
         // TOR 9.7: per-anime "Find torrents" drawer.
-        card = card.child(
-            item(
-                "find-torrents",
-                Some(Icon::Magnet),
-                "Find torrents...".into(),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.menu = None;
-                this.open_find_torrents(id, None, window, cx);
-            })),
-        );
-        card = self.menu_extra_rows(card, &theme, id, cx);
-        if row.is_some() {
-            card = card.child(menu_separator()).child(
+        if shows.find_torrents {
+            files.push(
+                item(
+                    "find-torrents",
+                    Some(Icon::Magnet),
+                    "Find torrents...".into(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.open_find_torrents(id, None, window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+
+        let links = self.menu_extra_rows(&theme, id, anime.is_some(), cx);
+        let mut remove: Vec<AnyElement> = Vec::new();
+        if in_list {
+            remove.push(
                 item("remove", Some(Icon::Trash), "Remove from list".into())
                     .text_color(theme.danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.state.update(cx, |s, cx| s.remove(id, cx));
-                    })),
+                    }))
+                    .into_any_element(),
             );
         }
+        let card = popover_card(&theme)
+            .w(px(220.0))
+            .children(menu_items::join_sections(
+                vec![primary, groups_section, files, links, remove],
+                || menu_separator().into_any_element(),
+            ));
         Some(
             deferred(
                 anchored()

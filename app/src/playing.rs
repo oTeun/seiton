@@ -657,6 +657,14 @@ impl AppState {
             .or_else(|| self.library().and_then(|l| l.folder_of(id)))
     }
 
+    /// Whether "Open folder" has somewhere to go, without disk access (#303).
+    pub fn has_anime_folder(&self, id: AnimeId) -> bool {
+        self.user
+            .get(&id)
+            .is_some_and(|u| !u.folder.trim().is_empty())
+            || self.library().is_some_and(|l| l.has_folder(id))
+    }
+
     pub fn open_folder(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         match self.anime_folder(id) {
             Some(p) => {

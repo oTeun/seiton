@@ -1,6 +1,6 @@
 //! Library runtime (LIBR-05..08/10, MATCH-16..18, NP-10/12/13): the persistent index loaded
 //! at startup, incremental scans with progress, folder watching, the periodic rescan, the
-//! play commands (last / random / rewatch / random anime) and file actions. Methods on
+//! play commands (random anime, next of last watched) and file actions. Methods on
 //! `AppState`; the pages call them.
 
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use seiton_library::watch::FolderWatcher;
 use seiton_library::{LibraryIndex, ScanOptions, StoreEpisodeData};
 use seiton_store::FileAction;
 
-use crate::state::{AppState, OrLog, UndoKind};
+use crate::state::{AppState, OrLog};
 
 /// How long the folders must be quiet before a watcher rescan, and the longest wait.
 const WATCH_QUIET: Duration = Duration::from_secs(5);
@@ -378,34 +378,6 @@ impl AppState {
         self.library().map_or_else(Vec::new, |l| l.available(id))
     }
 
-    /// "Play last episode": the last watched one.
-    pub fn play_last(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        let entry = self.row(id).map(|r| r.entry.clone());
-        match pick::last_episode(entry.as_ref(), &self.available_episodes(id)) {
-            Some(n) => self.play_episode(id, n, cx),
-            None => {
-                self.flash("The last watched episode is not in the library.", false);
-                cx.notify();
-            }
-        }
-    }
-
-    /// "Play random episode", without spoilers.
-    pub fn play_random_episode(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        let entry = self.row(id).map(|r| r.entry.clone());
-        let avail = self.available_episodes(id);
-        match pick::random_episode(entry.as_ref(), &avail, &mut Rng::from_time()) {
-            Some(n) => self.play_episode(id, n, cx),
-            None => {
-                self.flash(
-                    "No episode you have seen or will see next is available.",
-                    false,
-                );
-                cx.notify();
-            }
-        }
-    }
-
     /// "Play random anime" (Ctrl+R): its next episode.
     pub fn play_random_anime(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.index_or_scan(cx) else {
@@ -455,22 +427,6 @@ impl AppState {
                 cx.notify();
             }
         }
-    }
-
-    /// "Start new rewatch": a completed anime becomes Rewatching at 0, then episode 1 plays.
-    /// It resets the progress, so it comes with Undo instead of a dialog (UI-12, UX.md 4.2).
-    pub fn start_rewatch(&mut self, id: AnimeId, cx: &mut Context<Self>) {
-        let Some(entry) = self.row(id).map(|r| r.entry.clone()) else {
-            return;
-        };
-        let Some(next) = pick::start_rewatch(&entry) else {
-            self.flash("Only completed anime can be rewatched.", false);
-            cx.notify();
-            return;
-        };
-        let text = format!("Started a rewatch of {}", self.display_title(id));
-        self.save_undoable(id, next, UndoKind::Status, text, cx);
-        self.play_episode(id, 1, cx);
     }
 
     // ---- file actions (MATCH-16, LIBR-08) -------------------------------------------------

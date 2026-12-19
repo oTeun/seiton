@@ -195,6 +195,7 @@ jobs:
           name: symbols-seiton-${{ env.VERSION }}-windows-x64
           path: target/release/seiton.pdb
           if-no-files-found: error
+          retention-days: 30
 
       - name: Stage files
         shell: pwsh
@@ -314,6 +315,8 @@ jobs:
             dist/*-setup.exe
             dist/*.zip
           if-no-files-found: error
+          # Only the publish job reads it; the release keeps the files (Actions storage).
+          retention-days: 1
 
   linux:
     name: Linux AppImage + .deb + tarball
@@ -373,6 +376,7 @@ jobs:
           name: symbols-seiton-${{ env.VERSION }}-linux-x86_64
           path: seiton.debug
           if-no-files-found: error
+          retention-days: 30
       - name: Size budget
         run: |
           size=$(stat -c %s target/release/seiton)
@@ -393,6 +397,8 @@ jobs:
             dist/*.deb
             dist/*.tar.gz
           if-no-files-found: error
+          # Only the publish job reads it; the release keeps the files (Actions storage).
+          retention-days: 1
 
   macos:
     name: macOS .dmg
@@ -435,6 +441,7 @@ jobs:
           name: symbols-seiton-${{ env.VERSION }}-macos
           path: seiton.dSYM.zip
           if-no-files-found: error
+          retention-days: 30
       - name: Size budget
         run: |
           size=$(stat -f %z target/release/seiton)
@@ -478,6 +485,8 @@ jobs:
           name: seiton-${{ env.VERSION }}-macos
           path: dist/*.dmg
           if-no-files-found: error
+          # Only the publish job reads it; the release keeps the files (Actions storage).
+          retention-days: 1
 
   publish:
     name: Publish release

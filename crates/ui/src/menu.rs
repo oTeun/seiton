@@ -119,7 +119,16 @@ pub fn menu_list(id: impl Into<ElementId>) -> Stateful<Div> {
 /// selected wash; otherwise hover does. The caller adds `.id(..)` and click, which
 /// makes the row a keyboard control ([`focus::menu_item`]).
 pub fn menu_row(theme: &Theme, active: bool) -> Div {
-    let text = theme.text;
+    menu_row_toned(theme, active, theme.text)
+}
+
+/// [`menu_row`] for a destructive item (Remove, Delete…): danger text that stays danger on
+/// hover, with its icon (#348).
+pub fn menu_row_danger(theme: &Theme) -> Div {
+    menu_row_toned(theme, false, theme.danger)
+}
+
+fn menu_row_toned(theme: &Theme, active: bool, text: Hsla) -> Div {
     focus::menu_item(div(), theme)
         .flex()
         .flex_row()
@@ -215,7 +224,8 @@ pub fn date_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -
 
 fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon) -> Div {
     focus::control(div(), theme)
-        .h(px(30.0))
+        .h(ui_size(layout::CONTROL_H))
+        .overflow_hidden()
         .px(px(10.0))
         .flex()
         .flex_row()
@@ -240,8 +250,14 @@ fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .cursor_pointer()
-        .child(label)
-        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+        // A long label (a font family, a feed name) ends in an ellipsis, not a second line.
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            icon(glyph)
+                .flex_none()
+                .size(px(14.0))
+                .text_color(theme.text_muted),
+        )
 }
 
 /// A select option row: label plus a check mark when `selected`.

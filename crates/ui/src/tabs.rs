@@ -182,7 +182,8 @@ pub fn segment_track(theme: &Theme, bar: impl Into<SharedString>) -> Div {
         .flex_none()
         .items_center()
         .gap(px(layout::SPACE_2XS))
-        // With the 1 px outline this keeps the track 30 px tall.
+        // The shared control height (#348); segments fill the track inside its padding.
+        .h(ui_size(layout::CONTROL_H))
         .p(px(layout::SPACE_2XS))
         .rounded(px(layout::CONTROL_RADIUS + 2.0))
         .bg(crate::theme::ink(0.04))
@@ -202,9 +203,8 @@ pub fn segment(
     let text = theme.text;
     crate::focus::control(div(), theme)
         .relative()
-        // 24 px like `segment_icon`, so every segment track is 30 px tall: the height of the
-        // pills, fields and buttons it sits beside.
-        .h(px(24.0))
+        // Fills the track, which has the height of the pills, fields and buttons beside it.
+        .h_full()
         .flex()
         .items_center()
         .px(px(10.0))
@@ -230,7 +230,7 @@ pub fn segment_icon(
     crate::focus::control(div(), theme)
         .relative()
         .w(px(28.0))
-        .h(px(24.0))
+        .h_full()
         .flex()
         .items_center()
         .justify_center()
@@ -257,10 +257,16 @@ pub fn tab(theme: &Theme, label: impl Into<SharedString>, active: bool) -> Div {
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })
+        // Every tab keeps a 1 px frame, so selecting one does not resize it and shift its
+        // neighbours (#348).
+        .border_1()
+        .border_color(if active {
+            theme.border
+        } else {
+            gpui::transparent_black()
+        })
         .when(active, |el| {
             el.bg(theme.surface_card)
-                .border_1()
-                .border_color(theme.border)
                 .font_weight(gpui::FontWeight::MEDIUM)
         })
         .when(!active, |el| el.hover(move |s| s.text_color(text)))

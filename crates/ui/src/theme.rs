@@ -32,6 +32,10 @@ pub mod layout {
     pub const CONTENT_MAX_W: f32 = 680.0;
     /// Buttons, inputs, nav rows, icon buttons: every control shares one corner.
     pub const CONTROL_RADIUS: f32 = 8.0;
+    /// Height of every control that can sit in a row with another (#348): buttons, selects,
+    /// text and search fields, segmented controls and toolbar icon buttons. In px at the
+    /// default 16 px base; apply it with `ui_size` so it grows with the UI text size.
+    pub const CONTROL_H: f32 = 32.0;
     /// Popover/menu card radius.
     pub const CARD_RADIUS: f32 = 12.0;
     /// Padding inside a popover card.

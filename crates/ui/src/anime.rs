@@ -226,7 +226,8 @@ pub fn play_pill(theme: &Theme, next: u32) -> Div {
         .cursor_pointer()
         .hover(|s| s.bg(theme.accent.opacity(0.14)).text_color(theme.text))
         // Quiet: a table of these must not read as a column of primary buttons.
-        .child(icon(Icon::Play).size(px(10.0)).text_color(theme.text_muted))
+        // Glyph inherits the pill's text colour so hover brightens both (#348).
+        .child(icon(Icon::Play).size(px(10.0)))
         .child(format!("Play {next}"))
 }
 

@@ -284,11 +284,7 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> Stateful<Div> {
         .when(!active, |el| {
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))
         })
-        .child(icon(page.glyph()).size(px(14.0)).text_color(if active {
-            text
-        } else {
-            theme.text_faint
-        }))
+        .child(icon(page.glyph()).size(px(14.0)))
         .child(div().flex_1().min_w_0().truncate().child(page.label()))
 }
 
@@ -729,6 +725,7 @@ impl SettingsView {
         let (glyph, color, status) = sum.status(theme);
         div()
             .id("settings-account-card")
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
@@ -779,7 +776,16 @@ impl SettingsView {
     ) -> Div {
         let current = self.form.page;
         let sum = account::sync_summary(self.state.read(cx));
-        let mut groups = div().flex().flex_col().gap(px(20.0));
+        // Scrollable nav groups so short windows never clip the bottom sections (#348).
+        let mut groups = div()
+            .id("settings-nav-groups")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .pb(px(18.0));
         for group in GROUPS {
             let mut list = div()
                 .flex()
@@ -821,11 +827,11 @@ impl SettingsView {
             .flex_col()
             .gap(px(18.0))
             .px(px(12.0))
-            .py(px(18.0))
+            .pt(px(18.0))
             .border_r_1()
             .border_color(theme.border)
             .child(self.settings_account_card(theme, cx))
-            .child(search_field(theme, search))
+            .child(search_field(theme, search).flex_none())
             .child(groups)
     }
 
@@ -875,7 +881,7 @@ impl SettingsView {
                         .flex_none()
                         .child(
                             icon_button(theme, Icon::More, true)
-                                .size(px(30.0))
+                                .size(ui_size(layout::CONTROL_H))
                                 .id("settings-page-menu-button")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.select_open = if this.select_open == Some(PAGE_MENU) {
@@ -891,7 +897,7 @@ impl SettingsView {
                             el.child(div().absolute().top_0().right_0().w(px(240.0)).child(float(
                                 PAGE_MENU,
                                 menu,
-                                36.0,
+                                layout::CONTROL_H + 4.0,
                                 SettingsView::dismiss_select(cx),
                             )))
                         }),

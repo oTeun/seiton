@@ -205,7 +205,7 @@ impl SettingsView {
                 el.child(float(
                     (key, 1usize),
                     card,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     SettingsView::dismiss_select(cx),
                 ))
             })
@@ -285,7 +285,7 @@ impl SettingsView {
             el = el.child(float(
                 "font-menu-float",
                 card,
-                34.0,
+                layout::CONTROL_H + 4.0,
                 cx.listener(|this, _, _, cx| {
                     this.fonts.open = false;
                     cx.notify();

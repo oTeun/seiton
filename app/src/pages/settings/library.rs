@@ -16,7 +16,7 @@ use seiton_ui::icons::Icon;
 use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
 
-use super::kit::{Section, card_actions, card_hint};
+use super::kit::{ROW_PAD_X, Section, card_actions, card_hint};
 use super::{SettingsView, bind, validate};
 use crate::shell::Shell;
 use crate::state::AppState;
@@ -348,11 +348,12 @@ impl SettingsView {
         let mut rules = Section::new("Matching & episode rules")
             .keywords("regex episode rule")
             .when_some(error, |s, e| s.notice(notice_chip(theme, false, e)))
-            .children(
-                rule_errors
-                    .into_iter()
-                    .map(|e| div().p(px(12.0)).child(notice_chip(theme, true, e))),
-            );
+            .children(rule_errors.into_iter().map(|e| {
+                div()
+                    .px(px(ROW_PAD_X))
+                    .py(px(12.0))
+                    .child(notice_chip(theme, true, e))
+            }));
         for (i, r) in s.library.match_rules.iter().enumerate() {
             rules = rules.row(
                 theme,
@@ -372,14 +373,17 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        rules = rules.row(
+        // Stacked so multi-field inputs don't crush the label or clip Add (#348).
+        rules = rules.stacked(
             theme,
             "New matching rule",
             "Regex on full path (/ separators) \u{2192} AniList ID.",
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_start()
                 .gap(px(8.0))
                 .child(self.field(theme, &rp, None))
@@ -419,15 +423,17 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        rules = rules.row(
+        rules = rules.stacked(
             theme,
             "New episode rule",
             "Regex on file name; episode expression ($1 = first group, math supported); kind: main, \
              special, or nc (creditless).",
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_start()
                 .gap(px(6.0))
                 .child(self.field(theme, &hp, None))

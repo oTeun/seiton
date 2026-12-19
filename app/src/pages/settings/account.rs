@@ -20,7 +20,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
 
-use super::kit::Section;
+use super::kit::{ROW_PAD_X, Section};
 use super::{SettingsEvent, SettingsView};
 use crate::pages::history::describe_patch;
 use crate::shell::Confirm;
@@ -339,7 +339,12 @@ impl SettingsView {
                 hero,
             )
             .when_some(error.or(expired_hint), |s, e| {
-                s.child(div().p(px(12.0)).child(notice_chip(theme, false, e)))
+                s.child(
+                    div()
+                        .px(px(ROW_PAD_X))
+                        .py(px(12.0))
+                        .child(notice_chip(theme, false, e)),
+                )
             })
             .stacked(theme, "Access token", "", token_field)
             .advanced()
@@ -407,7 +412,7 @@ impl SettingsView {
             .flex_wrap()
             .items_center()
             .gap(px(16.0))
-            .px(px(20.0))
+            .px(px(ROW_PAD_X))
             .py(px(20.0))
             .child(
                 div()
@@ -592,7 +597,7 @@ fn sync_status(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .px(px(20.0))
+        .px(px(ROW_PAD_X))
         .py(px(16.0))
         .border_t_1()
         .border_color(hairline(0.06))

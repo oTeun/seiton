@@ -157,9 +157,8 @@ fn nav_row(
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))
         })
         .child(match glyph {
-            Some(glyph) => icon(glyph)
-                .text_color(if active { text } else { theme.text_muted })
-                .into_any_element(),
+            // Inherits the row's text colour so hover brightens the glyph too (#348).
+            Some(glyph) => icon(glyph).into_any_element(),
             // Children align their labels with the parent's label column.
             None => div().w(px(16.0)).flex_none().into_any_element(),
         })

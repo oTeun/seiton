@@ -622,6 +622,9 @@ impl TorrentsPage {
         let client_down = !starting
             && client != seiton_torrent::ClientKind::External
             && (wait.is_some() || matches!(client_status, Some((false, _, _))));
+        // #285: the way out sits in the row next to Details, not in the caption stack, so
+        // both buttons share one baseline.
+        let mut start: Option<AnyElement> = None;
         let next: Option<AnyElement> = if offline {
             Some(caption(theme, "Offline").into_any_element())
         } else if on && !auto_check {
@@ -647,23 +650,15 @@ impl TorrentsPage {
         } else if on && client_down {
             // #285: the way out next to the problem.
             let can_start = wait.as_ref().is_none_or(|w| w.can_start);
-            let start = self.start_client_button(theme, "tor-auto-start", client, can_start, cx);
+            start = Some(self.start_client_button(theme, "tor-auto-start", client, can_start, cx));
             Some(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(layout::SPACE_SM))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.danger)
-                            .child(SharedString::from(format!(
-                                "{} is not reachable",
-                                client_short(client)
-                            ))),
-                    )
-                    .child(start)
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.danger)
+                    .child(SharedString::from(format!(
+                        "{} is not reachable",
+                        client_short(client)
+                    )))
                     .into_any_element(),
             )
         } else {
@@ -717,6 +712,7 @@ impl TorrentsPage {
                     )
                     .children(next),
             )
+            .children(start)
             .children(details)
     }
 

@@ -178,7 +178,7 @@ pub(super) fn feed_columns(s: &AppState) -> Vec<(Col, f32)> {
 const FEED_TITLE_MIN_W: f32 = 180.0;
 
 /// Width of a feed row's fixed parts: its padding, checkbox, marker, Status and hover actions.
-const FEED_ROW_CHROME: f32 = 268.0;
+const FEED_ROW_CHROME: f32 = 284.0;
 
 /// Gap before each optional column.
 const FEED_COLUMN_GAP: f32 = 12.0;
@@ -269,8 +269,8 @@ fn short_date(date: &SharedString, now: i64) -> SharedString {
     }
 }
 
-/// Width of the Feed's verdict column (8.11.4).
-const VERDICT_W: f32 = 136.0;
+/// Width of the Feed's verdict column (8.11.4, #348: room for "Waiting · Mon 14:05").
+const VERDICT_W: f32 = 152.0;
 
 /// The Feed's verdict cell (8.11.4): what happens to the item, in a few words; the tooltip
 /// has the whole text when it is cut.
@@ -317,7 +317,8 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
         .min_w_0()
         .overflow_hidden()
         .when(!text.is_empty(), |el| el.tooltip(text_tooltip(text)))
-        .child(el.truncate())
+        // Let pills shrink and ellipsize inside the column rather than clipping their edge (#348).
+        .child(el.flex_shrink(1.0).min_w_0().truncate())
 }
 
 fn sort_rows(rows: &mut [&FeedRow], col: Col, desc: bool) {

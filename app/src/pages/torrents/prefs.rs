@@ -289,6 +289,7 @@ impl TorrentsPage {
                 div()
                     .flex()
                     .flex_row()
+                    .items_end()
                     .gap(px(layout::SPACE_MD))
                     .child(input_field(&theme, "Release group", &group).flex_1())
                     .child(labeled(&theme, "Resolution", res_picker)),

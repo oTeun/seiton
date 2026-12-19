@@ -43,7 +43,7 @@ pub(crate) use widgets::{SelectHost, caption, clock_time, read_input, select_box
 
 use feed::Col;
 use overlays::Explain;
-use widgets::{client_short, feed_search_field, float_top};
+use widgets::{POPOVER_OFFSET, client_short, feed_search_field, float_top};
 
 use super::text_field;
 use crate::nav::Page;
@@ -199,11 +199,13 @@ impl gpui::EventEmitter<PageEvent> for TorrentsPage {}
 impl Render for TorrentsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let theme = Theme::of(cx).clone();
+        let actions = self.torrents_header_actions(&theme, cx);
         let body = self.torrents_body(&theme, window, cx);
-        super::page_frame(
+        super::page_frame_with_actions(
             &theme,
             Page::Torrents.title(),
             "",
+            actions,
             seiton_ui::scroll::scroll_column(
                 "page-scroll",
                 &self.scroll,
@@ -364,13 +366,13 @@ impl TorrentsPage {
             TorTab::Downloads => self.downloads_tab(theme, cx).into_any_element(),
             TorTab::Archive => self.archive_tab(theme, cx).into_any_element(),
         };
-        let header = self.torrents_header(theme, cx);
+        let automatic = self.automatic_card(theme, cx);
         let notice = self.rules_notice_card(theme, cx);
         div()
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(header)
+            .child(automatic)
             .children(notice)
             .child(tabs)
             .child(div().pt(px(4.0)).child(body))
@@ -449,8 +451,13 @@ impl TorrentsPage {
         )
     }
 
-    /// One line above the tabs: automatic downloads, then the client, the source and Check now.
-    fn torrents_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// Feed controls on the right of the page header (#348): source select, Check now and
+    /// Torrent settings.
+    fn torrents_header_actions(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> [AnyElement; 3] {
         // Only what the header shows is copied out (#253), not the settings and every source.
         let (checking, source_id, source_options) = {
             let t = &self.state.read(cx).torrent;
@@ -463,7 +470,6 @@ impl TorrentsPage {
                 .collect();
             (t.checking, source_id, options)
         };
-        self.probe_client(cx);
 
         // One plate per view: while the setup card offers "Turn on", Check now steps back.
         let intro_up = {
@@ -516,42 +522,25 @@ impl TorrentsPage {
         );
         let settings_btn = icon_button(theme, Icon::Settings, true)
             .id("tor-settings")
-            .size(px(30.0))
+            .size(ui_size(layout::CONTROL_H))
             .tooltip(text_tooltip("Torrent settings"))
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(PageEvent::OpenSettings(
                     super::settings::SettingsPage::Torrents,
                 ));
             }));
-        let client = self.downloads_popover_button(theme, cx);
-        let automatic = self.automatic_card(theme, cx);
-        // One line: the page is the feed below it. Automation on the left, the source and
-        // client on the right; a narrow window wraps the right group whole.
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(layout::SPACE_SM))
-            .child(automatic)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(layout::SPACE_SM))
-                    .child(client)
-                    .child(source)
-                    .child(check)
-                    .child(settings_btn),
-            )
+        [
+            source,
+            check.into_any_element(),
+            settings_btn.into_any_element(),
+        ]
     }
 
-    /// Automatic downloads status card (8.11.4): the switch, what the last check did, when the
-    /// next one runs, and what holds downloads back (offline, the client, background checks).
+    /// Automatic downloads status card (8.11.4, #348): one fixed-height row with the switch,
+    /// one-line status caption, Details popover, client status popover and Start/Set up button.
     fn automatic_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         const KEY: &str = "tor-check-pop";
+        self.probe_client(cx);
         let svc = self.tor_svc(cx);
         let now = AppState::now();
         // Only the three settings the card shows are copied, not all of them (#253), and the
@@ -586,85 +575,75 @@ impl TorrentsPage {
                 });
                 cx.notify();
             }));
-        let title = div().flex().flex_col().gap(px(1.0)).child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Automatic downloads"),
-        );
+        let title = div()
+            .flex_none()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child("Automatic downloads");
 
-        // What the last check did.
-        let mut outcome: Vec<String> = Vec::new();
-        if checking {
-            outcome.push("Checking\u{2026}".into());
-        } else if let Some(c) = &last {
-            outcome.push(format!("Last check {}", clock_time(c.at, now)));
-            if c.automatic && !c.downloaded.is_empty() {
-                // #285: a queue that starts on a button has not downloaded them yet.
-                let what = if c.held { "on hold" } else { "downloading" };
-                outcome.push(format!("{} {what}", c.downloaded.len()));
-            }
-            // Waiting releases now, not at the check: Download now and Skip remove them.
-            if on && waiting > 0 {
-                outcome.push(format!("{waiting} delayed"));
-            }
-            if c.skipped_total() > 0 {
-                outcome.push(format!("{} skipped", c.skipped_total()));
-            }
-            if outcome.len() == 1 {
-                outcome.push("nothing new".into());
-            }
-        } else {
-            outcome.push("Not checked yet".into());
-        }
-
-        // What happens next, or what stops it: one line, most important first.
         let starting = wait.as_ref().is_some_and(|w| w.starting);
         let client_down = !starting
             && client != seiton_torrent::ClientKind::External
             && (wait.is_some() || matches!(client_status, Some((false, _, _))));
-        // #285: the way out sits in the row next to Details, not in the caption stack, so
-        // both buttons share one baseline.
-        let mut start: Option<AnyElement> = None;
-        let next: Option<AnyElement> = if offline {
-            Some(caption(theme, "Offline").into_any_element())
-        } else if on && !auto_check {
-            Some(
-                div()
-                    .id("tor-auto-bg-off")
-                    .cursor_pointer()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.warning)
-                    .child("Background checks off \u{2014} click to enable")
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(PageEvent::OpenTorrentSettings(
-                            super::settings::TorrentTab::Automatic,
-                        ));
-                    }))
-                    .into_any_element(),
-            )
-        } else if on && starting {
-            Some(
-                caption(theme, format!("Starting {}\u{2026}", client_short(client)))
-                    .into_any_element(),
-            )
-        } else if on && client_down {
-            // #285: the way out next to the problem.
-            let can_start = wait.as_ref().is_none_or(|w| w.can_start);
-            start = Some(self.start_client_button(theme, "tor-auto-start", client, can_start, cx));
-            Some(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.danger)
-                    .child(SharedString::from(format!(
-                        "{} is not reachable",
-                        client_short(client)
-                    )))
-                    .into_any_element(),
-            )
+
+        // One-line status caption (#348): never stacks a second line, so the card height stays
+        // steady across checking, idle and client-down states. Client reachability lives on the
+        // client status button to the right.
+        let status_caption: AnyElement = if !offline && on && !auto_check {
+            div()
+                .id("tor-auto-bg-off")
+                .min_w_0()
+                .truncate()
+                .cursor_pointer()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.warning)
+                .child("Background checks off \u{2014} click to enable")
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PageEvent::OpenTorrentSettings(
+                        super::settings::TorrentTab::Automatic,
+                    ));
+                }))
+                .into_any_element()
         } else {
-            svc.next_check_at().filter(|_| !checking).map(|at| {
-                caption(theme, format!("Next check {}", clock_time(at, now))).into_any_element()
-            })
+            let mut parts: Vec<String> = Vec::new();
+            if offline {
+                parts.push("Offline".into());
+            } else if on && starting {
+                parts.push(format!("Starting {}\u{2026}", client_short(client)));
+            }
+            if checking {
+                parts.push("Checking\u{2026}".into());
+            } else if let Some(c) = &last {
+                let mut check_parts = vec![format!("Last check {}", clock_time(c.at, now))];
+                if c.automatic && !c.downloaded.is_empty() {
+                    // #285: a queue that starts on a button has not downloaded them yet.
+                    let what = if c.held { "on hold" } else { "downloading" };
+                    check_parts.push(format!("{} {what}", c.downloaded.len()));
+                }
+                // Waiting releases now, not at the check: Download now and Skip remove them.
+                if on && waiting > 0 {
+                    check_parts.push(format!("{waiting} delayed"));
+                }
+                if c.skipped_total() > 0 {
+                    check_parts.push(format!("{} skipped", c.skipped_total()));
+                }
+                if check_parts.len() == 1 {
+                    check_parts.push("nothing new".into());
+                }
+                parts.extend(check_parts);
+            } else if parts.is_empty() {
+                parts.push("Not checked yet".into());
+            }
+            if !offline
+                && !(on && starting)
+                && !checking
+                && let Some(at) = svc.next_check_at()
+            {
+                parts.push(format!("Next check {}", clock_time(at, now)));
+            }
+            caption(theme, parts.join(" \u{b7} "))
+                .min_w_0()
+                .truncate()
+                .into_any_element()
         };
 
         let open = self.ui.open.as_deref() == Some(KEY);
@@ -680,17 +659,23 @@ impl TorrentsPage {
                     };
                     cx.notify();
                 }));
-            let mut el = div().relative().child(button);
+            let mut el = div().relative().flex_none().child(button);
             if open {
                 let card = self.check_summary_card(theme, &c, now, cx);
                 el = el.child(float_top(
                     "tor-check-pop-float",
                     div().child(card),
-                    34.0,
+                    POPOVER_OFFSET,
                     cx,
                 ));
             }
             el
+        });
+
+        let client_btn = self.downloads_popover_button(theme, cx);
+        let start = client_down.then(|| {
+            let can_start = wait.as_ref().is_none_or(|w| w.can_start);
+            self.start_client_button(theme, "tor-auto-start", client, can_start, cx)
         });
 
         div()
@@ -698,22 +683,37 @@ impl TorrentsPage {
             .flex_row()
             .items_center()
             .gap(px(layout::SPACE_MD))
+            .px(px(layout::SPACE_MD))
+            .py(px(layout::SPACE_SM_MD))
+            .rounded(px(layout::CARD_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_card)
             .child(switch)
             .child(title)
             .child(
+                // Caption shrinks and truncates before anything wraps; Details stays beside it
+                // and the remaining space pushes the client controls to the right (#348).
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .child(SharedString::from(outcome.join(" · "))),
-                    )
-                    .children(next),
+                    .flex_row()
+                    .items_center()
+                    .gap(px(layout::SPACE_SM))
+                    .child(status_caption)
+                    .children(details),
             )
-            .children(start)
-            .children(details)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(layout::SPACE_SM))
+                    .child(client_btn)
+                    .children(start),
+            )
     }
 
     /// The last check, item by item (status card > Details, 8.11.4).

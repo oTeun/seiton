@@ -27,6 +27,9 @@ use crate::pages::text_field;
 use crate::pages::torrents::{caption, read_input, select_box, set_input};
 use crate::torrent_service::{QBT_SECRET, TRANSMISSION_SECRET};
 
+/// Horizontal padding of settings rows (matches `settings::kit::ROW_PAD_X`, #348).
+const SETTINGS_ROW_PAD_X: f32 = 20.0;
+
 #[derive(Clone)]
 pub struct TorSettingsForm {
     interval: Entity<InputState>,
@@ -691,7 +694,7 @@ impl SettingsView {
                 .flex_row()
                 .items_start()
                 .gap(px(10.0))
-                .px(px(layout::SPACE_LG))
+                .px(px(SETTINGS_ROW_PAD_X))
                 .py(px(5.0))
                 .child(
                     div()
@@ -735,7 +738,7 @@ impl SettingsView {
         if enabled.is_empty() {
             section = section.child(
                 div()
-                    .px(px(layout::SPACE_LG))
+                    .px(px(SETTINGS_ROW_PAD_X))
                     .py(px(layout::SPACE_SM))
                     .child(caption(
                         theme,
@@ -976,6 +979,7 @@ impl SettingsView {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(6.0))
                     .child(source_sel)
                     .child(
@@ -987,7 +991,7 @@ impl SettingsView {
             )
             .children(feed_test.map(|t| {
                 div()
-                    .px(px(layout::SPACE_LG))
+                    .px(px(SETTINGS_ROW_PAD_X))
                     .py(px(6.0))
                     .child(caption(theme, t))
             }))
@@ -1118,6 +1122,7 @@ impl SettingsView {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(6.0))
                     .child(sort_sel)
                     .child(order_sel)
@@ -1269,7 +1274,7 @@ impl SettingsView {
                     self.field(theme, &app_args, None).into_any_element(),
                 )
             })
-            .child(div().px(px(16.0)).py(px(6.0)).child(caption(
+            .child(div().px(px(SETTINGS_ROW_PAD_X)).py(px(6.0)).child(caption(
                 theme,
                 "Folder selection is supported by aria2, Deluge (deluge-console), PicoTorrent, \
                  qBittorrent, Transmission (transmission-remote), and \u{b5}Torrent.",

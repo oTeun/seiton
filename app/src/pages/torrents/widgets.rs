@@ -152,6 +152,10 @@ pub(crate) fn set_input<V: 'static>(
     e.update(cx, |i, cx| i.set_value(v, window, cx));
 }
 
+/// Vertical offset for popovers anchored under a [`layout::CONTROL_H`] control:
+/// control height plus a 4 px gap (#348).
+pub(super) const POPOVER_OFFSET: f32 = layout::CONTROL_H + 4.0;
+
 /// Like `seiton_ui::menu::float`, but above modal dialogs (selects inside the torrent
 /// dialogs). An outside press closes the open popover.
 pub(super) fn float_top<V: SelectHost>(
@@ -203,13 +207,43 @@ pub(crate) fn select_box<V: SelectHost, T: Clone + PartialEq + 'static>(
         theme,
         open_key,
         key,
+        Some(width),
         width,
         current,
         options,
         "Select\u{2026}",
         on_pick,
         select_trigger,
-        MenuAnchor::Below(34.0),
+        MenuAnchor::Below(POPOVER_OFFSET),
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+/// [`select_box`] that stretches to its parent's width (`w_full`), with a `menu_width` popover
+/// (#348).
+pub(super) fn select_box_full<V: SelectHost, T: Clone + PartialEq + 'static>(
+    theme: &Theme,
+    open_key: Option<&str>,
+    key: impl Into<SharedString>,
+    menu_width: f32,
+    current: &T,
+    options: Vec<(T, SharedString)>,
+    on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    select_box_with_placeholder(
+        theme,
+        open_key,
+        key,
+        None,
+        menu_width,
+        current,
+        options,
+        "Select\u{2026}",
+        on_pick,
+        select_trigger,
+        MenuAnchor::Below(POPOVER_OFFSET),
         cx,
     )
 }
@@ -230,13 +264,14 @@ pub(super) fn select_box_placeholder<V: SelectHost, T: Clone + PartialEq + 'stat
         theme,
         open_key,
         key,
+        Some(width),
         width,
         current,
         options,
         placeholder,
         on_pick,
         select_trigger,
-        MenuAnchor::Below(34.0),
+        MenuAnchor::Below(POPOVER_OFFSET),
         cx,
     )
 }
@@ -271,6 +306,7 @@ pub(super) fn select_box_with<V: SelectHost, T: Clone + PartialEq + 'static>(
         theme,
         open_key,
         key,
+        Some(width),
         width,
         current,
         options,
@@ -287,7 +323,8 @@ fn select_box_with_placeholder<V: SelectHost, T: Clone + PartialEq + 'static>(
     theme: &Theme,
     open_key: Option<&str>,
     key: impl Into<SharedString>,
-    width: f32,
+    trigger_width: Option<f32>,
+    menu_width: f32,
     current: &T,
     options: Vec<(T, SharedString)>,
     placeholder: &'static str,
@@ -305,24 +342,30 @@ fn select_box_with_placeholder<V: SelectHost, T: Clone + PartialEq + 'static>(
         .unwrap_or_else(|| placeholder.into());
     let on_pick: PickFn<V, T> = std::rc::Rc::new(on_pick);
     let k2 = key.clone();
-    let mut el = div().relative().w(px(width)).child(
-        trigger(theme, label, open)
-            .id(ElementId::from(SharedString::from(format!("sel-{key}"))))
-            .on_click(cx.listener(move |this: &mut V, _, _, cx| {
-                let open = this.select_open();
-                *open = if open.as_deref() == Some(k2.as_ref()) {
-                    None
-                } else {
-                    Some(k2.to_string())
-                };
-                cx.notify();
-            })),
-    );
+    let mut el = div()
+        .relative()
+        .map(|el| match trigger_width {
+            Some(w) => el.w(px(w)),
+            None => el.w_full(),
+        })
+        .child(
+            trigger(theme, label, open)
+                .id(ElementId::from(SharedString::from(format!("sel-{key}"))))
+                .on_click(cx.listener(move |this: &mut V, _, _, cx| {
+                    let open = this.select_open();
+                    *open = if open.as_deref() == Some(k2.as_ref()) {
+                        None
+                    } else {
+                        Some(k2.to_string())
+                    };
+                    cx.notify();
+                })),
+        );
     if open {
         let card = match anchor {
-            MenuAnchor::Below(_) => popover_card(theme).w(px(width.max(160.0))),
+            MenuAnchor::Below(_) => popover_card(theme).w(px(menu_width.max(160.0))),
             MenuAnchor::Attached(_) => popover_card(theme)
-                .w(px(width + 1.0))
+                .w(px(menu_width + 1.0))
                 .border_t_0()
                 .border_color(theme.border_strong)
                 // The trigger's fill, so field and menu read as one control (frost keeps its glass).

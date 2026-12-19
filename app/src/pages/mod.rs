@@ -242,6 +242,31 @@ pub(crate) fn page_frame(
         .child(div().flex_1().min_h_0().child(body))
 }
 
+/// [`page_frame`] with right-aligned controls on the title row (#348).
+pub(crate) fn page_frame_with_actions(
+    _theme: &Theme,
+    title: &'static str,
+    subtitle: impl Into<SharedString>,
+    actions: impl IntoIterator<Item = AnyElement>,
+    body: impl gpui::IntoElement,
+) -> Div {
+    let subtitle: SharedString = subtitle.into();
+    let mut header = if subtitle.is_empty() {
+        page_header(title)
+    } else {
+        page_header(title).subtitle(subtitle)
+    };
+    for action in actions {
+        header = header.action(action);
+    }
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(div().flex_1().min_h_0().child(body))
+}
+
 /// [`page_frame`] without a subtitle, its body in one scrolling column with the page gutter.
 pub(crate) fn scrolled_page(
     theme: &Theme,

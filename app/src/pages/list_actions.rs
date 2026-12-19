@@ -18,7 +18,9 @@ use seiton_ui::dialog::{dialog_card, dialog_title, modal};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{
+    menu_heading, menu_list, menu_row, menu_row_danger, menu_separator, popover_card,
+};
 use seiton_ui::theme::{Theme, layout};
 
 use super::anime_item::{Collections, ItemHost as _};
@@ -521,9 +523,8 @@ impl Shell {
         let mut remove: Vec<AnyElement> = Vec::new();
         if any_listed {
             remove.push(
-                menu_row(theme, false)
+                menu_row_danger(theme)
                     .id("batch-remove")
-                    .text_color(theme.danger)
                     .child(icon(Icon::Trash).size(px(14.0)))
                     .child("Remove from list")
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -760,10 +761,10 @@ impl Shell {
             }
             MenuSub::BatchScore => {
                 let common = common_value(rows.iter().map(|r| r.entry.score));
-                card = card.child(menu_heading(theme, "Score"));
-                for (v, label) in state.score_format().steps() {
-                    let ids = ids.clone();
-                    card = card.child(
+                // Scroll long score scales inside the submenu (#348).
+                let list = menu_list("batch-score-list").children(
+                    state.score_format().steps().into_iter().map(|(v, label)| {
+                        let ids = ids.clone();
                         menu_row(theme, common == Some(v))
                             .id(ElementId::from(SharedString::from(format!(
                                 "batch-score-{v}"
@@ -776,9 +777,10 @@ impl Shell {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.batch(ids.clone(), BatchEdit::Score(v), cx)
-                            })),
-                    );
-                }
+                            }))
+                    }),
+                );
+                card = card.child(menu_heading(theme, "Score")).child(list);
             }
             MenuSub::BatchStatus => {
                 let common = common_value(rows.iter().map(|r| r.entry.status.group()));

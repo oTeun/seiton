@@ -817,9 +817,6 @@ impl SchedulePage {
             )
             .child(
                 btn_ghost(theme, "Today")
-                    // Toolbar size: the 30 px of the page's other controls.
-                    .h(px(30.0))
-                    .py_0()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .id("week-today")
                     .when(offset == 0, |el| {
@@ -999,7 +996,7 @@ impl SchedulePage {
                     .items_center()
                     .gap(px(6.0))
                     .px(px(10.0))
-                    .h(px(30.0))
+                    .h(ui_size(layout::CONTROL_H))
                     // The collection toolbar's button recipe: radius 7, small text, a 1 px
                     // outline.
                     .rounded(px(layout::MENU_ITEM_RADIUS))
@@ -1043,7 +1040,7 @@ impl SchedulePage {
                 el.child(float(
                     "schedule-status-menu",
                     card,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     cx.listener(|this, _, _, cx| {
                         this.close_select(cx);
                     }),

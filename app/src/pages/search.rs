@@ -390,7 +390,13 @@ impl CollectionPage {
             }
         };
         // The query box sits under the heading (UX.md N4); Ctrl+F focuses it.
-        let field = self.page_filter_field(theme, if blank { 640.0 } else { 480.0 }, cx);
+        // Flex down to 240 px beside the toolbar so the row does not wrap at 1320 px (#348).
+        let field_max_w = if blank { 640.0 } else { 480.0 };
+        let field = div()
+            .flex_1()
+            .min_w(px(240.0))
+            .max_w(px(field_max_w))
+            .child(self.page_filter_field(theme, field_max_w, cx));
         // Nothing searched yet: this is simply Search, with nothing to sort or switch.
         let mut header = if blank {
             page_header("Search")

@@ -189,7 +189,9 @@ fn stat_tile_full(
         .border_color(theme.border)
         .bg(theme.surface_card)
         .child(
+            // Keep KPI labels and figures single-line in narrow 5-column grids (#348).
             div()
+                .truncate()
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
                 .child(SharedString::from(label.to_string())),
@@ -197,6 +199,8 @@ fn stat_tile_full(
         .child(
             div()
                 .id(SharedString::from(format!("stat-{label}")))
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .text_size(ui_size(layout::TEXT_DISPLAY))
                 .font_family(MONO_FONT)
                 .font_weight(gpui::FontWeight::MEDIUM)
@@ -208,6 +212,7 @@ fn stat_tile_full(
     if let Some(h) = hint {
         el = el.child(
             div()
+                .truncate()
                 .text_size(ui_size(layout::TEXT_TINY))
                 .text_color(theme.text_faint)
                 .child(h),

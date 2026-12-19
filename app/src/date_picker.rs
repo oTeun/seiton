@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 use seiton_core::FuzzyDate;
 use seiton_ui::calendar::{CalendarAction, CalendarView, calendar};
 use seiton_ui::menu::{date_trigger, popover_card};
-use seiton_ui::theme::Theme;
+use seiton_ui::theme::{Theme, layout};
 
 use crate::state::AppState;
 
@@ -132,7 +132,8 @@ pub fn date_popover<T: 'static>(
     )
 }
 
-/// A date field: shows `value` (or `placeholder`) and opens a calendar to change it.
+/// A date field: shows `value` (or `placeholder`) and opens a calendar to change it. It fills
+/// its parent's width, so a pair of fields can share a row (#348).
 #[allow(clippy::too_many_arguments)]
 pub fn date_field<T: 'static>(
     theme: &Theme,
@@ -140,14 +141,13 @@ pub fn date_field<T: 'static>(
     open: Option<CalendarView>,
     value: FuzzyDate,
     placeholder: &str,
-    width: f32,
     pickers: fn(&mut T) -> &mut DatePickers,
     on_pick: impl Fn(&mut T, FuzzyDate, &mut Window, &mut Context<T>) + 'static,
     cx: &mut Context<T>,
 ) -> AnyElement {
     div()
         .relative()
-        .w(px(width))
+        .w_full()
         .child(
             date_trigger(theme, value.display(placeholder), open.is_some())
                 .id(key)
@@ -164,7 +164,7 @@ pub fn date_field<T: 'static>(
                 view,
                 value,
                 !value.is_empty(),
-                34.0,
+                layout::CONTROL_H + 4.0,
                 pickers,
                 on_pick,
                 cx,

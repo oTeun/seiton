@@ -19,11 +19,11 @@ use gpui::{
 use seiton_core::{Anime, AnimeId, EntryPatch, ScoreFormat};
 use seiton_store::{HistoryKind, HistoryRow, QueueAction, QueueItem};
 use seiton_sync::{Activity, AuthState, Connectivity};
-use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::button::{btn_ghost, btn_ghost_danger, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
-use seiton_ui::menu::{float, menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{float, menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -400,16 +400,21 @@ fn queue_menu_item(
     label: &'static str,
     hint: &'static str,
     busy: bool,
+    danger: bool,
 ) -> Stateful<Div> {
-    menu_row(theme, false)
-        .id(id)
+    let row = if danger {
+        menu_row_danger(theme)
+    } else {
+        menu_row(theme, false)
+    };
+    row.id(id)
         .items_start()
         .when(busy, |el| el.opacity(0.45))
         .child(
             icon(glyph)
                 .size(px(14.0))
                 .mt(px(2.0))
-                .text_color(theme.text_faint),
+                .when(!danger, |el| el.text_color(theme.text_faint)),
         )
         .child(
             div().flex().flex_col().child(label).child(
@@ -696,6 +701,7 @@ impl HistoryPage {
                     "Keep locally",
                     "Keep here without syncing",
                     busy,
+                    false,
                 )
                 .when(!busy, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| this.ask(Confirm::MergeQueue, cx)))
@@ -714,8 +720,8 @@ impl HistoryPage {
                         "Discard unsent changes"
                     },
                     busy,
+                    true,
                 )
-                .text_color(theme.danger)
                 .when(!busy, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| this.ask(Confirm::ClearQueue, cx)))
                 }),
@@ -740,7 +746,7 @@ impl HistoryPage {
             .relative()
             .child(
                 icon_button(theme, Icon::More, true)
-                    .size(px(28.0))
+                    .size(ui_size(layout::CONTROL_H))
                     .id(button)
                     .when(!open, |el| el.tooltip(text_tooltip(tip)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(key, cx))),
@@ -752,7 +758,7 @@ impl HistoryPage {
                 el.child(right_anchor(width).child(float(
                     float_id,
                     menu(cx).w(px(width)),
-                    32.0,
+                    layout::CONTROL_H + 4.0,
                     Self::dismiss_select(cx),
                 )))
             })
@@ -792,6 +798,15 @@ impl HistoryPage {
             seiton_core::format::format_relative_time(q.updated_at, s.now, "")
         };
         let error = q.last_error.clone().filter(|_| failed);
+        let row_id = q.id;
+        let retry = error.is_some().then(|| {
+            btn_ghost(theme, "Retry")
+                .id(("history-q-retry", row_id as usize))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.read(cx).services.sync.retry_now(anime_id);
+                    cx.notify();
+                }))
+        });
         div()
             .id(("history-q", q.id as usize))
             .flex()
@@ -831,9 +846,17 @@ impl HistoryPage {
                     )
                     .child(change_line(theme, lead, rest))
                     .when_some(error, |el, e| {
-                        el.child(Self::queue_error(theme, q.id, anime_id, e, cx))
+                        el.child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.warning)
+                                .truncate()
+                                .child(format!("AniList: {e}")),
+                        )
                     }),
             )
+            // Retry sits in the outer row beside the status pill, not inside the caption (#348).
+            .children(retry)
             .child(status)
             .child(
                 div()
@@ -844,40 +867,6 @@ impl HistoryPage {
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
                     .child(when),
-            )
-    }
-
-    /// Why AniList refused the change, and "Retry".
-    fn queue_error(
-        theme: &Theme,
-        row: i64,
-        anime_id: AnimeId,
-        error: String,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.warning)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("AniList: {error}")),
-            )
-            .child(
-                btn_ghost(theme, "Retry")
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .text_color(theme.text)
-                    .id(("history-q-retry", row as usize))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.read(cx).services.sync.retry_now(anime_id);
-                        cx.notify();
-                    })),
             )
     }
 
@@ -1022,9 +1011,9 @@ impl HistoryPage {
                     .child("Remove?"),
             )
             .child(
-                btn_ghost(theme, "Remove")
-                    .text_color(theme.danger)
-                    .py(px(2.0))
+                // Compact inline confirmation matching the 24 px trash button (#348).
+                btn_ghost_danger(theme, "Remove")
+                    .h(px(24.0))
                     .id(("hist-remove-yes", hid as usize))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pending_remove = None;
@@ -1033,7 +1022,7 @@ impl HistoryPage {
             )
             .child(
                 btn_ghost(theme, "Cancel")
-                    .py(px(2.0))
+                    .h(px(24.0))
                     .id(("hist-remove-no", hid as usize))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pending_remove = None;
@@ -1060,10 +1049,9 @@ impl HistoryPage {
                     230.0,
                     |cx| {
                         popover_card(theme).child(
-                            menu_row(theme, false)
+                            menu_row_danger(theme)
                                 .id("clear-history")
-                                .text_color(theme.danger)
-                                .child(icon(Icon::Trash).size(px(14.0)).text_color(theme.danger))
+                                .child(icon(Icon::Trash).size(px(14.0)))
                                 .child("Clear history…")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ask(Confirm::ClearHistory, cx)

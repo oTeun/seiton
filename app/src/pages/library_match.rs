@@ -357,7 +357,8 @@ impl Shell {
         let m = self.pages.browser.matching.as_ref()?;
         let theme = Theme::of(cx).clone();
         let chosen = m.chosen.as_ref();
-        let mut list = menu_list("match-results");
+        // Fixed height so the centred dialog stays put while typing (#348).
+        let mut list = menu_list("match-results").h(px(260.0));
         for (row, &(i, score)) in m.shown.iter().enumerate() {
             let c = &m.pool[i];
             list = list.child(
@@ -380,14 +381,20 @@ impl Shell {
                     })),
             );
         }
-        if m.shown.is_empty() && !m.loading {
-            let empty_text = if m.query.read(cx).value().trim().is_empty() {
+        if m.shown.is_empty() {
+            let empty_text = if m.loading {
+                "Searching\u{2026}"
+            } else if m.query.read(cx).value().trim().is_empty() {
                 "Type to search"
             } else {
                 "No anime found"
             };
             list = list.child(
                 div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .p(px(layout::SPACE_SM))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)

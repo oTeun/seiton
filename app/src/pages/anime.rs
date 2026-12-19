@@ -27,7 +27,7 @@ use seiton_core::format::{
 use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup, ListStatus, RelationType, Titles};
 use seiton_mapping::AnimeMapping;
 use seiton_store::QueueItem;
-use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::button::{btn_ghost, btn_ghost_danger, btn_primary, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::frost::faded_out;
 use seiton_ui::icons::{Icon, icon};
@@ -509,7 +509,10 @@ impl AnimePage {
             .gap(px(36.0))
             .child(card(&theme).child(self.anime_details(&theme, &anime, cx)))
             .children(anime_tags(&theme, &anime).map(|tags| card(&theme).child(tags)))
-            .children(self.anime_relations(&theme, &anime, cx))
+            .children(
+                self.anime_relations(&theme, &anime, cx)
+                    .map(|rel| card(&theme).child(rel)),
+            )
             .child(self.anime_downloads(&theme, &anime, cx))
             .child(self.anime_recognition(&theme, id, cx));
         let content = if measured <= 0.0 || measured >= SIDE_COLUMN_MIN_W {
@@ -721,14 +724,14 @@ impl AnimePage {
         }
         actions
             .child(
-                action_button(theme, Icon::Magnet, "Find torrents", true)
+                action_button(theme, Icon::Magnet, "Find torrents")
                     .id("anime-torrents")
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(AnimePageEvent::FindTorrents { id, episode: None });
                     })),
             )
             .child(
-                action_button(theme, Icon::More, "More", false)
+                action_button(theme, Icon::More, "More")
                     .id("anime-more")
                     .on_mouse_down(
                         MouseButton::Left,
@@ -744,7 +747,7 @@ impl AnimePage {
             .child(
                 icon_button(theme, Icon::Sync, self.refreshing != Some(id))
                     .id("anime-refresh")
-                    .size(px(30.0))
+                    .size(ui_size(layout::CONTROL_H))
                     .tooltip(text_tooltip("Refresh (F5)"))
                     .on_click(cx.listener(move |this, _, _, cx| this.refresh(id, cx))),
             )
@@ -881,7 +884,7 @@ impl AnimePage {
                 el.child(float(
                     "anime-status-menu",
                     menu,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     Self::dismiss_select(cx),
                 ))
             })
@@ -908,31 +911,31 @@ impl AnimePage {
                     .on_click(cx.listener(Self::toggle_select("anime-score"))),
             )
             .when(open, |el| {
-                let menu =
-                    popover_card(theme)
-                        .w(px(96.0))
-                        .child(menu_list("anime-score-list").children(
-                            fmt.steps().into_iter().map(|(v, l)| {
-                                select_row(
-                                    theme,
-                                    if v == 0 { "No score".to_string() } else { l },
-                                    v == current,
-                                )
-                                .id(ElementId::from(SharedString::from(format!(
-                                    "anime-score-{v}"
-                                ))))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.select_open = None;
-                                        this.state.update(cx, |s, cx| s.set_score(id, v, cx));
-                                    },
-                                ))
-                            }),
-                        ));
+                // At least the trigger's 118 px width so "No score" stays on one line (#348).
+                let menu = popover_card(theme).min_w(px(118.0)).child(
+                    menu_list("anime-score-list").children(fmt.steps().into_iter().map(
+                        |(v, l)| {
+                            select_row(
+                                theme,
+                                if v == 0 { "No score".to_string() } else { l },
+                                v == current,
+                            )
+                            .id(ElementId::from(SharedString::from(format!(
+                                "anime-score-{v}"
+                            ))))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.select_open = None;
+                                    this.state.update(cx, |s, cx| s.set_score(id, v, cx));
+                                },
+                            ))
+                        },
+                    )),
+                );
                 el.child(float(
                     "anime-score-menu",
                     menu,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     Self::dismiss_select(cx),
                 ))
             })
@@ -1233,7 +1236,7 @@ fn entry_progress(
             div()
                 .flex()
                 .flex_row()
-                .items_end()
+                .items_baseline()
                 .gap(px(4.0))
                 .child(
                     div()
@@ -1243,7 +1246,6 @@ fn entry_progress(
                 )
                 .child(
                     div()
-                        .pb(px(2.0))
                         .text_size(ui_size(layout::TEXT_BODY))
                         .text_color(theme.text_faint)
                         .child(format!(
@@ -1300,7 +1302,6 @@ impl AnimePage {
                 div()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
                     .gap(px(10.0))
                     .child(self.entry_date(theme, id, "Started", row.entry.started_at, true, cx))
                     .child(self.entry_date(
@@ -1333,8 +1334,7 @@ impl AnimePage {
             ))
             .child(
                 div().flex().flex_row().child(
-                    btn_ghost(theme, "Remove from list")
-                        .text_color(theme.danger)
+                    btn_ghost_danger(theme, "Remove from list")
                         .id("anime-remove")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             // A pending notes save must not bring the entry back.
@@ -1360,35 +1360,33 @@ impl AnimePage {
         } else {
             "anime-completed"
         };
-        labelled(
+        let open = self.dates.view(key);
+        // Share the panel's inner width evenly instead of wrapping a pair of fixed fields (#348).
+        let field = date_field(
             theme,
-            label,
-            date_field(
-                theme,
-                key,
-                self.dates.view(key),
-                value,
-                "Not set",
-                130.0,
-                |this: &mut Self| &mut this.dates,
-                move |this, d, _, cx| {
-                    this.state.update(cx, |s, cx| {
-                        s.edit_entry(
-                            id,
-                            |e| {
-                                if start {
-                                    e.started_at = d;
-                                } else {
-                                    e.completed_at = d;
-                                }
-                            },
-                            cx,
-                        )
-                    })
-                },
-                cx,
-            ),
-        )
+            key,
+            open,
+            value,
+            "Not set",
+            |this: &mut Self| &mut this.dates,
+            move |this, d, _, cx| {
+                this.state.update(cx, |s, cx| {
+                    s.edit_entry(
+                        id,
+                        |e| {
+                            if start {
+                                e.started_at = d;
+                            } else {
+                                e.completed_at = d;
+                            }
+                        },
+                        cx,
+                    )
+                })
+            },
+            cx,
+        );
+        labelled(theme, label, field).flex_1().min_w_0()
     }
 
     /// SYNC-11: a short chip for the panel header, plus a warning box when AniList refused
@@ -1430,7 +1428,7 @@ impl AnimePage {
                 let warning = div()
                     .flex()
                     .flex_row()
-                    .items_start()
+                    .items_center()
                     .gap(px(8.0))
                     .px(px(10.0))
                     .py(px(8.0))
@@ -1438,12 +1436,7 @@ impl AnimePage {
                     .bg(theme.warning.opacity(0.12))
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.warning)
-                    .child(
-                        icon(Icon::Warning)
-                            .size(px(12.0))
-                            .mt(px(2.0))
-                            .text_color(theme.warning),
-                    )
+                    .child(icon(Icon::Warning).size(px(12.0)).text_color(theme.warning))
                     .child(
                         div()
                             .flex_1()
@@ -1843,7 +1836,6 @@ impl AnimePage {
                 cx.emit(AnimePageEvent::TorrentPrefs(id));
             }));
         card(theme)
-            .p(px(layout::SPACE_MD))
             .child(
                 div()
                     .font_weight(gpui::FontWeight::MEDIUM)
@@ -1945,7 +1937,7 @@ impl AnimePage {
         let save = btn_ghost(theme, "Save")
             .id("anime-save-recognition")
             .on_click(cx.listener(move |this, _, _, cx| this.save_recognition(id, cx)));
-        card(theme).p(px(12.0)).child(header).when(open, |el| {
+        card(theme).child(header).when(open, |el| {
             el.child(field("Display title", &form.display_title))
                 .child(field("Synonyms", &form.synonyms))
                 .child(field("Folder", &form.folder))
@@ -1960,27 +1952,17 @@ fn anime_tags(theme: &Theme, anime: &Anime) -> Option<Div> {
     (!tags.is_empty()).then(|| section(theme, "Tags").child(chips(theme, tags)))
 }
 
-/// A quiet button with a leading icon; `outline` adds a border for the second action.
-fn action_button(theme: &Theme, glyph: Icon, label: impl Into<SharedString>, outline: bool) -> Div {
-    let (muted, text) = (theme.text_muted, theme.text);
-    div()
-        .flex_none()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(7.0))
-        .px(px(12.0))
-        .py(px(6.0))
-        .rounded(px(layout::CONTROL_RADIUS))
-        .text_size(ui_size(layout::TEXT_BODY))
-        .cursor_pointer()
-        .text_color(if outline { text } else { muted })
-        .when(outline, |el| {
-            el.border_1().border_color(theme.border_strong)
-        })
-        .hover(move |s| s.text_color(text).bg(ink(0.06)))
-        .child(icon(glyph).size(px(14.0)).text_color(muted))
-        .child(label.into())
+/// A ghost button with a leading icon (#348): matches the primary and icon buttons' height.
+fn action_button(theme: &Theme, glyph: Icon, label: impl Into<SharedString>) -> Div {
+    btn_ghost(theme, "").gap_0().child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(icon(glyph).size(px(14.0)))
+            .child(label.into()),
+    )
 }
 
 fn chips(theme: &Theme, items: impl IntoIterator<Item = String>) -> Div {

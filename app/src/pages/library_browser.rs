@@ -20,11 +20,11 @@ use seiton_core::AnimeId;
 use seiton_library::LibraryIndex;
 use seiton_library::files::{DirEntryInfo, is_executable, list_dir};
 use seiton_store::{FileAction, LocalFileRow};
-use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
+use seiton_ui::button::{btn_danger, btn_ghost, btn_ghost_danger, btn_primary};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -990,8 +990,10 @@ impl Shell {
         if menu.editable {
             let p = menu.path.clone();
             card = card.child(menu_separator()).child(
-                item("lib-menu-delete", Icon::Trash, "Delete\u{2026}".into())
-                    .text_color(theme.danger)
+                menu_row_danger(theme)
+                    .id("lib-menu-delete")
+                    .child(icon(Icon::Trash).size(px(14.0)))
+                    .child("Delete\u{2026}")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
                         // The inspector asks before anything moves to the recycle bin.
@@ -1276,8 +1278,7 @@ impl Shell {
                 )
                 .child(reveal)
                 .child(
-                    btn_ghost(theme, "Delete\u{2026}")
-                        .text_color(theme.danger)
+                    btn_ghost_danger(theme, "Delete\u{2026}")
                         .id("lib-delete")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();

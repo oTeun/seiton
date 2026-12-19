@@ -379,9 +379,24 @@ impl CollectionPage {
                 )
             });
 
+        // The months and what's in them, with the freshness pill on the right (#348),
+        // matching Schedule so the top action row does not wrap at 1320 px.
+        let line = month_span(&shown)
+            .into_iter()
+            .chain(summary)
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
+        let subtitle = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(layout::SPACE_MD))
+            .child(div().flex_1().min_w_0().truncate().child(line))
+            .child(self.freshness_pill(theme, offline, busy, fetched_at, failed, now, cx));
         let mut header = page_header("Seasons")
             .title_slot(title)
-            .action(self.freshness_pill(theme, offline, busy, fetched_at, failed, now, cx))
+            .subtitle(subtitle)
             .bottom(layout::SPACE_MD);
         if shown != current {
             header = header.action(
@@ -389,15 +404,6 @@ impl CollectionPage {
                     .id("season-current")
                     .on_click(cx.listener(move |this, _, _, cx| this.set_season(current, cx))),
             );
-        }
-        // The months and what's in them, in one line under the season.
-        let line = month_span(&shown)
-            .into_iter()
-            .chain(summary)
-            .collect::<Vec<_>>()
-            .join(" \u{b7} ");
-        if !line.is_empty() {
-            header = header.subtitle(line);
         }
         header = header.action(controls);
         let mut out = div().flex().flex_col().child(header);

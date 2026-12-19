@@ -1200,19 +1200,20 @@ fn action_button(theme: &Theme, glyph: Icon, label: &'static str, primary: bool)
         .flex_row()
         .items_center()
         .gap(px(7.0))
+        .h(ui_size(layout::CONTROL_H))
         .px(px(12.0))
-        .py(px(7.0))
         .rounded(px(layout::CONTROL_RADIUS))
+        .border_1()
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(fg)
         .cursor_pointer();
     let base = if primary {
         base.bg(theme.solid)
+            .border_color(theme.solid)
             .font_weight(gpui::FontWeight::MEDIUM)
             .hover(|s| s.opacity(0.9))
     } else {
-        base.border_1()
-            .border_color(theme.border_strong)
+        base.border_color(theme.border_strong)
             .hover(|s| s.bg(ink(0.06)))
     };
     base.child(icon(glyph).size(px(13.0)).text_color(fg))

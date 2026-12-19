@@ -92,8 +92,10 @@ keeps the symbols as workflow artifacts (**Actions > the release run > Artifacts
 `symbols-seiton-<version>-*`: `seiton.pdb`, `seiton.debug`, `seiton.dSYM.zip`); they are not
 attached to the release. To symbolize, subtract `anchor` from an address, add the static
 address of `crash::install` from the symbol file, and look that up (`addr2line -e seiton.debug`,
-`atos -o seiton.dSYM/...`, or WinDbg/`llvm-symbolizer` with the `.pdb`). Artifacts expire after
-90 days by default; download them for releases you support for longer.
+`atos -o seiton.dSYM/...`, or WinDbg/`llvm-symbolizer` with the `.pdb`). Symbol artifacts expire
+after 30 days, and the installer artifacts after 1 day (the release keeps those), because
+artifacts count against the account's 0.5 GB of Actions storage. Download the symbols for any
+release you support for longer.
 
 ### Code signing
 

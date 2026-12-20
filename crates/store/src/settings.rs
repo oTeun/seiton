@@ -481,8 +481,11 @@ impl Default for AppearanceSettings {
 pub struct StartupSettings {
     /// Start Seiton when the user logs in (Run key / XDG autostart / LaunchAgent).
     pub autostart: bool,
-    /// Ask GitHub for a newer release at startup (never downloads anything).
+    /// Ask GitHub for a newer release at startup (never downloads anything unless `auto_update`
+    /// is also enabled).
     pub check_updates: bool,
+    /// Download verified updates in the background and apply on restart (off by default, #362).
+    pub auto_update: bool,
 }
 
 impl Default for StartupSettings {
@@ -490,6 +493,7 @@ impl Default for StartupSettings {
         Self {
             autostart: false,
             check_updates: true,
+            auto_update: false,
         }
     }
 }
@@ -907,6 +911,7 @@ mod appearance_tests {
         assert_eq!(s.appearance.accent_color, "#9600c1");
         assert_eq!(s.appearance.background_style, BackgroundStyle::LightLeak);
         assert_eq!(s.appearance.tuning(BackgroundStyle::LightLeak), 40);
+        assert!(!s.startup.auto_update);
         assert!(s.shortcuts.is_empty());
     }
 

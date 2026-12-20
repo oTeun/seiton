@@ -19,6 +19,7 @@ tracing.workspace = true
 futures-util.workspace = true
 async-channel.workspace = true
 reqwest.workspace = true
+ring = "0.17"
 tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
 
 [dev-dependencies]

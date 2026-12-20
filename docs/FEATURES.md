@@ -29,7 +29,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-13 [SKIP] Localization: Seiton is English only. The unused catalog plumbing and the Language setting were removed (#25).
 - SHELL-14 [SKIP] Import existing Taiga data — importing is not a thing; AniList sync brings the list over. The import was removed (#153).
 - SHELL-15 [SKIP] Windows Mica backdrop + dark titlebar, window snapping (`win::Snappable`) — ZER custom titlebar/glass replaces.
-- SHELL-16 [SKIP] Self-updater running NSIS installer, Update/Software Update dialogs (IDD_UPDATE*) — Windows-only mechanism; per-OS packaging instead.
+- SHELL-16 [LATER] [done] In-app updates (#362): releases publish a signed `SHA256SUMS.txt` (`SHA256SUMS.txt.sig`, Ed25519 via `UPDATE_SIGNING_KEY`); Seiton verifies signature and SHA-256 before updating Windows installer (`setup.exe /SILENT /SP- /relaunch=1`), Windows portable (`.zip` swap) or Linux AppImage (atomic replace), falling back to Open release page for `.deb`/tarball/source builds. One-time notification per release; background auto-download is off by default.
 - SHELL-17 [SKIP] `update.php` call that sends username/service to taiga.moe — privacy leak.
 - SHELL-18 [SKIP] Easter egg "Orange" (Beep melody, title change), Twitter "Tigers harmed" stat.
 - SHELL-19 [SKIP] Debug build Debug button/menu, dropped-file parse test, `debug:` filter.

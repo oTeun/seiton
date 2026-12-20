@@ -2,10 +2,11 @@
 //! The notices are embedded in the binary so they are available offline and in a bare exe.
 
 use gpui::{
-    Context, Div, InteractiveElement as _, IntoElement as _, StatefulInteractiveElement as _,
+    Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px, relative,
 };
-use seiton_ui::button::btn_ghost;
-use seiton_ui::theme::Theme;
+use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::theme::{Theme, layout};
 
 use super::SettingsView;
 use super::kit::{Section, setting_row};
@@ -68,7 +69,7 @@ impl SettingsView {
         vec![about]
     }
 
-    /// SHELL-12: "Check for updates" and the release found, if any (never downloads).
+    /// SHELL-12 / #362: check, download+verify with progress, and apply updates.
     fn update_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         use crate::system::{SystemState, UpdateStatus};
         let status = cx
@@ -84,9 +85,63 @@ impl SettingsView {
                 r.version,
                 if r.prerelease { " (pre-release)" } else { "" }
             ),
-            UpdateStatus::Failed(e) => format!("Could not check: {e}"),
+            UpdateStatus::Downloading {
+                release,
+                downloaded,
+                total,
+            } => match total.filter(|&t| t > 0) {
+                Some(t) => {
+                    let pct = ((*downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0);
+                    format!(
+                        "Downloading Seiton {} ({:.1} / {:.1} MB, {:.0}%)\u{2026}",
+                        release.version,
+                        *downloaded as f64 / 1_048_576.0,
+                        t as f64 / 1_048_576.0,
+                        pct,
+                    )
+                }
+                None => format!(
+                    "Downloading Seiton {} ({:.1} MB)\u{2026}",
+                    release.version,
+                    *downloaded as f64 / 1_048_576.0,
+                ),
+            },
+            UpdateStatus::ReadyToInstall { release, .. } => {
+                format!(
+                    "Seiton {} is verified and ready to install.",
+                    release.version
+                )
+            }
+            UpdateStatus::Applying(v) => format!("Installing Seiton {v}\u{2026}"),
+            UpdateStatus::Failed(e) => format!("Could not update: {e}"),
         };
         let control = match status {
+            UpdateStatus::Available(r) if crate::system::can_self_update(&r) => {
+                let version = r.version.clone();
+                let url = r.url.clone();
+                let rel = r.clone();
+                let mut row = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(layout::SPACE_SM));
+                if !url.is_empty() {
+                    row = row.child(
+                        btn_ghost(theme, "Release page")
+                            .id("about-release")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                    );
+                }
+                row.child(
+                    btn_primary(theme, format!("Update to {version}"))
+                        .id("about-install-update")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let state = this.state.clone();
+                            crate::system::download_update(&state, rel.clone(), true, cx);
+                        })),
+                )
+                .into_any_element()
+            }
             UpdateStatus::Available(r) if !r.url.is_empty() => {
                 let url = r.url.clone();
                 btn_ghost(theme, "Open release page")
@@ -94,6 +149,47 @@ impl SettingsView {
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
                     .into_any_element()
             }
+            UpdateStatus::Downloading {
+                downloaded, total, ..
+            } => {
+                let frac = total
+                    .filter(|&t| t > 0)
+                    .map_or(0.0, |t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
+                div()
+                    .w(px(160.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .bg(theme.border_strong)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(frac))
+                            .rounded_full()
+                            .bg(theme.accent),
+                    )
+                    .into_any_element()
+            }
+            UpdateStatus::ReadyToInstall {
+                release,
+                path,
+                kind,
+            } => {
+                let version = release.version.clone();
+                btn_primary(theme, "Restart to update")
+                    .id("about-restart-update")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let state = this.state.clone();
+                        crate::system::apply_downloaded_update(
+                            &state,
+                            version.clone(),
+                            kind,
+                            path.clone(),
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+            }
+            UpdateStatus::Applying(_) => div().into_any_element(),
             _ => btn_ghost(theme, "Check for updates")
                 .id("about-check-updates")
                 .on_click(cx.listener(|this, _, _, cx| {

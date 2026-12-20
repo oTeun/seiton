@@ -70,6 +70,15 @@ Name: "{autodesktop}\Seiton"; Filename: "{app}\seiton.exe"; AppUserModelID: "Sei
 
 [Run]
 Filename: "{app}\seiton.exe"; Description: "{cm:LaunchProgram,Seiton}"; Flags: nowait postinstall skipifsilent
+; In-app updates invoke setup with /SILENT /SP- /relaunch=1 so Seiton reopens once replaced,
+; while ordinary silent installs (winget, scripted deploys) stay quiet.
+Filename: "{app}\seiton.exe"; Flags: nowait skipifnotsilent; Check: ShouldRelaunch
 
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM seiton.exe /F"; Flags: runhidden; RunOnceId: "StopSeiton"
+
+[Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

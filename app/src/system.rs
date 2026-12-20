@@ -3,11 +3,13 @@
 //! (SYNC-11), notification click routing and the history cap (HIST-04). UI-only state lives in the [`SystemState`] global.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{App, BorrowAppContext as _, Context, Entity, Global};
 use seiton_core::{AnimeId, ListStatus};
-use seiton_sync::{Connectivity, ReleaseInfo};
+use seiton_platform::update::InstallKind;
+use seiton_sync::{Connectivity, ReleaseInfo, UpdatePackage, select_signed_assets};
 
 use crate::airing::{BACKLOG_SECS, MAX_SLEEP_SECS, plan_airing, sleep_secs};
 use crate::nav::Page;
@@ -15,6 +17,8 @@ use crate::state::{AppState, OrLog};
 
 /// kv key: airing notifications were handled up to this unix time.
 const AIRING_KEY: &str = "notify.airing_until";
+/// kv key: latest version announced with a desktop notification (#362, notify once per release).
+const UPDATE_NOTIFIED_KEY: &str = "update.notified_version";
 
 #[derive(Clone, Debug, Default)]
 pub enum UpdateStatus {
@@ -23,6 +27,17 @@ pub enum UpdateStatus {
     Checking,
     UpToDate,
     Available(ReleaseInfo),
+    Downloading {
+        release: ReleaseInfo,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    ReadyToInstall {
+        release: ReleaseInfo,
+        path: PathBuf,
+        kind: InstallKind,
+    },
+    Applying(String),
     Failed(String),
 }
 
@@ -199,6 +214,10 @@ fn route_click(state: &Entity<AppState>, action: Option<&str>, cx: &mut App) {
             crate::desktop::show_main_window(cx);
             state.update(cx, |s, cx| s.navigate(Page::Schedule, cx));
         }
+        Some(("update", _)) => {
+            crate::desktop::show_main_window(cx);
+            state.update(cx, |s, cx| s.navigate(Page::Settings, cx));
+        }
         _ => crate::desktop::show_main_window(cx),
     }
 }
@@ -269,27 +288,54 @@ pub fn set_autostart(s: &mut AppState, on: bool) {
     }
 }
 
-// ---- SHELL-12 ------------------------------------------------------------------------------
+// ---- SHELL-12 / #362 -----------------------------------------------------------------------
 
-/// Ask GitHub for a newer release. Never downloads anything; a found release shows a status
-/// message and a link in Settings > About.
-pub fn check_for_updates(state: &Entity<AppState>, manual: bool, cx: &mut App) {
-    if matches!(system(cx).update, UpdateStatus::Checking) {
-        return;
+fn install_kind_to_package(kind: InstallKind) -> Option<UpdatePackage> {
+    match kind {
+        InstallKind::WindowsInstaller => Some(UpdatePackage::WindowsInstaller),
+        InstallKind::WindowsPortable => Some(UpdatePackage::WindowsPortable),
+        InstallKind::LinuxAppImage => Some(UpdatePackage::LinuxAppImage),
+        InstallKind::External => None,
     }
+}
+
+/// Whether `release` has a cryptographically signed package matching this Seiton install.
+pub fn can_self_update(release: &ReleaseInfo) -> bool {
+    let Some(pkg) = install_kind_to_package(seiton_platform::update::current_install_kind()) else {
+        return false;
+    };
+    select_signed_assets(release, pkg).is_some()
+}
+
+fn update_checker(
+    state: &Entity<AppState>,
+    cx: &App,
+) -> Result<seiton_sync::UpdateChecker, String> {
     let proxy = state.read(cx).settings.proxy.clone();
     let cfg = seiton_anilist::HttpConfig {
         proxy: crate::services::proxy_config(&proxy),
         ..Default::default()
     };
-    let client = match cfg.build_client() {
+    let client = cfg.build_client().map_err(|e| e.to_string())?;
+    Ok(seiton_sync::UpdateChecker::new(client))
+}
+
+/// Ask GitHub for a newer release. Announces a newly detected version once via a desktop
+/// notification, and only downloads in the background when `settings.startup.auto_update` is on.
+pub fn check_for_updates(state: &Entity<AppState>, manual: bool, cx: &mut App) {
+    if matches!(
+        system(cx).update,
+        UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Applying(_)
+    ) {
+        return;
+    }
+    let checker = match update_checker(state, cx) {
         Ok(c) => c,
         Err(e) => {
-            set_global(cx, |g| g.update = UpdateStatus::Failed(e.to_string()));
+            set_global(cx, |g| g.update = UpdateStatus::Failed(e));
             return;
         }
     };
-    let checker = seiton_sync::UpdateChecker::new(client);
     set_global(cx, |g| g.update = UpdateStatus::Checking);
     let task =
         gpui_tokio::Tokio::spawn(
@@ -300,8 +346,33 @@ pub fn check_for_updates(state: &Entity<AppState>, manual: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
         cx.update(|cx| {
+            let mut auto_download: Option<ReleaseInfo> = None;
             let status = match result {
                 Ok(Some(r)) => {
+                    let (auto_on, store) = {
+                        let s = state.read(cx);
+                        (s.settings.startup.auto_update, s.services.store.clone())
+                    };
+                    // Notify once per detected version so startup checks do not nag repeatedly.
+                    let already_notified = store
+                        .kv_get(UPDATE_NOTIFIED_KEY)
+                        .or_log("the last notified update version")
+                        .as_deref()
+                        == Some(r.version.as_str());
+                    if !already_notified {
+                        store
+                            .kv_set(UPDATE_NOTIFIED_KEY, &r.version)
+                            .or_log("the last notified update version");
+                        seiton_platform::shell::notify_with_action(
+                            "Seiton update available",
+                            &format!(
+                                "Seiton {} is available in Settings \u{203a} About.",
+                                r.version
+                            ),
+                            "Update",
+                            "update:open",
+                        );
+                    }
                     state.update(cx, |s, cx| {
                         s.flash(
                             format!(
@@ -312,6 +383,9 @@ pub fn check_for_updates(state: &Entity<AppState>, manual: bool, cx: &mut App) {
                         );
                         cx.notify();
                     });
+                    if !manual && auto_on && can_self_update(&r) {
+                        auto_download = Some(r.clone());
+                    }
                     UpdateStatus::Available(r)
                 }
                 Ok(None) => {
@@ -334,9 +408,141 @@ pub fn check_for_updates(state: &Entity<AppState>, manual: bool, cx: &mut App) {
                 }
             };
             set_global(cx, |g| g.update = status);
+            if let Some(release) = auto_download {
+                download_update(&state, release, false, cx);
+            }
         });
     })
     .detach();
+}
+
+/// Download and cryptographically verify `release` into `<data_dir>/updates/`. When
+/// `apply_immediately` is true, installs and restarts as soon as verification passes; otherwise
+/// leaves the verified package in [`UpdateStatus::ReadyToInstall`].
+pub fn download_update(
+    state: &Entity<AppState>,
+    release: ReleaseInfo,
+    apply_immediately: bool,
+    cx: &mut App,
+) {
+    if matches!(
+        system(cx).update,
+        UpdateStatus::Downloading { .. } | UpdateStatus::Applying(_)
+    ) {
+        return;
+    }
+    let kind = seiton_platform::update::current_install_kind();
+    let Some(pkg) = install_kind_to_package(kind) else {
+        set_global(cx, |g| {
+            g.update = UpdateStatus::Failed(
+                "In-app updates are not supported for this install type.".into(),
+            )
+        });
+        return;
+    };
+    let checker = match update_checker(state, cx) {
+        Ok(c) => c,
+        Err(e) => {
+            set_global(cx, |g| g.update = UpdateStatus::Failed(e));
+            return;
+        }
+    };
+    let dest_dir = state.read(cx).services.dirs.root().join("updates");
+    let (tx, rx) = async_channel::unbounded::<(u64, Option<u64>)>();
+
+    let rel_for_progress = release.clone();
+    set_global(cx, |g| {
+        g.update = UpdateStatus::Downloading {
+            release: release.clone(),
+            downloaded: 0,
+            total: None,
+        };
+    });
+    cx.spawn(async move |cx| {
+        while let Ok((downloaded, total)) = rx.recv().await {
+            let rel = rel_for_progress.clone();
+            cx.update(|cx| {
+                set_global(cx, |g| {
+                    if matches!(g.update, UpdateStatus::Downloading { .. }) {
+                        g.update = UpdateStatus::Downloading {
+                            release: rel,
+                            downloaded,
+                            total,
+                        };
+                    }
+                });
+            });
+        }
+    })
+    .detach();
+
+    let rel_for_dl = release.clone();
+    let task = gpui_tokio::Tokio::spawn(cx, async move {
+        checker
+            .download_verified(&rel_for_dl, pkg, &dest_dir, |downloaded, total| {
+                let _ = tx.try_send((downloaded, total));
+            })
+            .await
+    });
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+        cx.update(|cx| match result {
+            Ok(verified) => {
+                if apply_immediately {
+                    apply_downloaded_update(&state, verified.version, kind, verified.path, cx);
+                } else {
+                    let version = verified.version.clone();
+                    set_global(cx, |g| {
+                        g.update = UpdateStatus::ReadyToInstall {
+                            release,
+                            path: verified.path,
+                            kind,
+                        };
+                    });
+                    state.update(cx, |s, cx| {
+                        s.flash(
+                            format!(
+                                "Seiton {version} ready \u{2014} restart from Settings \u{203a} About"
+                            ),
+                            false,
+                        );
+                        cx.notify();
+                    });
+                }
+            }
+            Err(e) => {
+                set_global(cx, |g| g.update = UpdateStatus::Failed(e.clone()));
+                state.update(cx, |s, cx| {
+                    s.flash(format!("Update failed: {e}"), true);
+                    cx.notify();
+                });
+            }
+        });
+    })
+    .detach();
+}
+
+/// Apply an already-verified update package and quit Seiton so the new version can take over.
+pub fn apply_downloaded_update(
+    state: &Entity<AppState>,
+    version: String,
+    kind: InstallKind,
+    path: PathBuf,
+    cx: &mut App,
+) {
+    set_global(cx, |g| g.update = UpdateStatus::Applying(version));
+    let forward = autostart_args(&std::env::args().collect::<Vec<_>>());
+    match seiton_platform::update::apply_update(kind, &path, &forward) {
+        Ok(()) => cx.quit(),
+        Err(e) => {
+            set_global(cx, |g| g.update = UpdateStatus::Failed(e.clone()));
+            state.update(cx, |s, cx| {
+                s.flash(format!("Could not install update: {e}"), true);
+                cx.notify();
+            });
+        }
+    }
 }
 
 // ---- AIR-06 --------------------------------------------------------------------------------

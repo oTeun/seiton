@@ -115,6 +115,8 @@ fn main() {
         }
     };
     startup_mark("instance claimed");
+    // #362: clean up a leftover `seiton.exe.old` from a previous portable self-update.
+    seiton_platform::update::cleanup_old_binary();
     let mut settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
         tracing::warn!("settings.json unreadable, using defaults: {e}");
         seiton_store::Settings::default()

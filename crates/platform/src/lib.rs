@@ -13,6 +13,7 @@
 //! * [`torrent_client`]: where qBittorrent or Transmission is installed (App Paths, Program
 //!   Files, `PATH`), so a download can start it (#285).
 //! * [`programs`]: finding mpv and qBittorrent for the setup helper.
+//! * [`update`]: install-type detection and applying verified in-app updates (#362).
 
 pub mod accessibility;
 pub mod autostart;
@@ -23,4 +24,5 @@ pub mod secrets;
 pub mod shell;
 pub mod torrent_client;
 pub mod tray;
+pub mod update;
 pub mod window;

@@ -509,6 +509,35 @@ jobs:
           pattern: seiton-${{ env.VERSION }}-*
           path: release
           merge-multiple: true
+      - name: Checksums and update signature
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          (cd release && LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS.txt)
+          cat release/SHA256SUMS.txt
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::UPDATE_SIGNING_KEY secret not set; publishing without SHA256SUMS.txt.sig"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/update-signing-key.pem"
+          pub="$RUNNER_TEMP/update-signing-pub.pem"
+          trap 'rm -f "$key" "$pub"' EXIT
+          install -m 600 /dev/null "$key"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -inkey "$key" -rawin \
+            -in release/SHA256SUMS.txt -out release/SHA256SUMS.txt.sig
+          # Verify the signature matches the public key baked into Seiton (crates/sync/src/update.rs).
+          expected_pub="f47779a0391187ce1c05fc81df529ad581a79f7fb9ebc81dce5aa9269874a788"
+          actual_pub=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+          if [ "$actual_pub" != "$expected_pub" ]; then
+            echo "::error::UPDATE_SIGNING_KEY public key ($actual_pub) does not match embedded key ($expected_pub)"
+            exit 1
+          fi
+          openssl pkey -in "$key" -pubout -out "$pub"
+          openssl pkeyutl -verify -pubin -inkey "$pub" -rawin \
+            -in release/SHA256SUMS.txt -sigfile release/SHA256SUMS.txt.sig
       - name: Publish release
         shell: pwsh
         env:

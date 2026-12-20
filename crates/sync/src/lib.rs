@@ -49,5 +49,8 @@ pub use seasons::{
     SEASON_MAX_MISSING, SeasonOutcome, in_season, review_season, season_key, season_needs_refresh,
 };
 pub use update::{
-    RELEASES_REPO, ReleaseInfo, UpdateChecker, compare_versions, is_newer, parse_latest_release,
+    MANIFEST_NAME, MANIFEST_SIG_NAME, RELEASES_REPO, ReleaseAsset, ReleaseInfo, SignedAssets,
+    UPDATE_PUBLIC_KEY, UpdateChecker, UpdatePackage, VerifiedUpdate, compare_versions,
+    is_allowed_download_url, is_newer, lookup_sha256, parse_latest_release, select_signed_assets,
+    verify_manifest_signature,
 };

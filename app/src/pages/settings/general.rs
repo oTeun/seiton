@@ -92,12 +92,24 @@ impl SettingsView {
             .row(
                 theme,
                 "Check for updates at startup",
-                "Never downloads automatically.",
+                "Notifies once when a new release is out.",
                 self.setting_toggle(
                     theme,
                     "check-updates",
                     s.startup.check_updates,
                     |s, v| s.startup.check_updates = v,
+                    cx,
+                ),
+            )
+            .row(
+                theme,
+                "Download updates automatically",
+                "Downloads verified updates in the background and waits for you to restart.",
+                self.setting_toggle(
+                    theme,
+                    "auto-update",
+                    s.startup.auto_update,
+                    |s, v| s.startup.auto_update = v,
                     cx,
                 ),
             );

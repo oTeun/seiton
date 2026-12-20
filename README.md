@@ -14,7 +14,7 @@ a glance when the next episode airs, and keep your AniList in sync without openi
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey?style=flat-square)](#install)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
-### [⬇ Download for Windows](https://github.com/oTeun/seiton/releases/latest)
+### [⬇ Download for Windows & Linux](https://github.com/oTeun/seiton/releases/latest)
 
 [Features](#features) ·
 [Screenshots](#screenshots) ·
@@ -72,7 +72,7 @@ source: no ads, no tracking.
 
 **Anime page**: details, your list entry and the episodes on disk.
 
-<img src="docs/screenshots/anime.png" alt="Anime page for Death Note">
+<img src="docs/screenshots/anime.png" alt="Anime page for Sousou no Frieren">
 
 </td>
 <td width="50%" valign="top">
@@ -90,8 +90,10 @@ source: no ads, no tracking.
 | Platform | Download |
 |---|---|
 | **Windows 10/11** (x64) | [Installer (`setup.exe`) or portable `.zip`](https://github.com/oTeun/seiton/releases/latest) |
-| **Linux** | [Build from source](#build-from-source) |
+| **Linux** (x86_64) | [AppImage, `.deb` or `.tar.gz`](https://github.com/oTeun/seiton/releases/latest), or [build from source](#build-from-source) |
 | **macOS** | Not supported yet. Some releases may include an experimental, unsigned `.dmg` (Apple silicon) |
+
+> **Windows SmartScreen:** releases are not code-signed yet, so Windows may show a SmartScreen warning on first run ("More info" > "Run anyway").
 
 For automatic progress updates, install [mpv](https://mpv.io/installation/) and set its path in
 Settings > Playback if it is not on your `PATH`. To sync, sign in with AniList in
@@ -127,8 +129,9 @@ cd seiton
 cargo run --release -p seiton
 ```
 
-AniList sign-in through the browser needs the client secret, which only official builds have.
-Builds without it fall back to pasting a token by hand.
+Source builds sign in with AniList through the browser using the implicit OAuth grant (official
+builds embed the client secret for the authorization code grant). Pasting a token by hand also
+works in both.
 
 ## Torrents and third-party sites
 

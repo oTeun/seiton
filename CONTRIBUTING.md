@@ -58,8 +58,8 @@ at build time; the workspace `Cargo.toml` version is not used for releases.
 
 The macOS `.dmg` (`macos-14`, Apple silicon) is experimental, unsigned (unless the signing secrets
 below exist) and off by default: macOS is not supported yet and no CI compiles it. Tick **macos**
-(`-f macos=true`) to include it. GitHub bills macOS minutes at 10x on a private repository, and
-once ticked, a macOS job that fails or gets no runner blocks the whole release.
+(`-f macos=true`) to include it. Once ticked, a macOS job that fails or gets no runner blocks the
+whole release.
 
 Packaging scripts, runnable locally on the matching OS after `cargo build --release -p seiton`:
 
@@ -76,9 +76,6 @@ macOS signing and notarization are optional and switch on when these repository 
 `Developer ID Application: Name (TEAMID)`), and for notarization `APPLE_ID`, `APPLE_TEAM_ID`
 and `APPLE_APP_PASSWORD` (an app-specific password). Without them the app is ad-hoc signed and
 macOS asks for confirmation (right click > Open) the first time.
-
-Between releases nothing compiles the app automatically, so a broken `main` shows up at the
-next release (or the next manual CI run), not at merge time.
 
 ### Crash reports and symbols
 
@@ -263,34 +260,6 @@ started by hand (**Actions > CI > Run workflow**). It has two jobs on GitHub-hos
 `windows-2025`, the same image the Release workflow builds on. Both are required to merge into
 `main`. The Linux job also runs `cargo deny` (see "Checking dependencies"), with a pinned
 cargo-deny release checked against its sha256.
-
-## PR reviews
-
-Every non-draft pull request gets an automatic review from Claude Code
-(`.github/workflows/claude-review.yml`), posted by `github-actions[bot]` as a GitHub review
-(Files changed / Conversation tab). Its body is the summary: a verdict, merge risk, a promise
-check and a fix prompt for coding agents. The findings are inline comments on the changed lines.
-Every push gets a new review covering only the new commits. The verdict is text only: the bot
-never approves or requests changes, so it never blocks a merge. Claude writes the review to a
-file and a separate workflow step submits it. The reviewer is Claude Sonnet. The review method is
-the `pr-review` skill in `.claude/skills/pr-review/SKILL.md` (change it with a PR like any other
-code; agents working in this repo can use it too); the workflow adds the Seiton rules from
-`AGENTS.md` on top. It may run fmt, clippy and tests to confirm a finding, but it is not a
-substitute for the CI checks.
-
-It runs on a self-hosted runner (Linux ARM64, label `seiton-review`) that the maintainer
-runs, so it uses no Actions minutes:
-
-- It calls the `claude` CLI that is installed and logged in on that machine, so no Claude secret
-  is stored in GitHub. If reviews fail with an auth error, the maintainer logs in again there.
-- Builds go to `~/seiton-target` on the runner (outside the checkout) and through sccache, so they
-  stay incremental. After each review the workflow deletes that directory if it has grown past
-  6 GB.
-- PRs from forks are never reviewed, because the review builds the PR's code on the runner.
-- Review jobs run one at a time; queued PRs wait for the runner.
-
-To pause reviews, set the repository variable `CLAUDE_REVIEW` to `off`
-(`gh variable set CLAUDE_REVIEW --body off`).
 
 ## Architecture and rules
 

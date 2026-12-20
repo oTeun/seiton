@@ -106,6 +106,7 @@ impl SettingsView {
                             PickTarget::Accent.set_rgb(a, preset.accent);
                             a.background_style = style;
                             a.glow_strength = strength;
+                            a.backdrop_tuning.remove(&style);
                             if let Some(v) = variant {
                                 a.backdrop_variant.insert(style, v);
                             }

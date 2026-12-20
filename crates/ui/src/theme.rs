@@ -147,8 +147,8 @@ impl ThemePreset {
         }
     }
 
-    /// Dark blue with a purple accent.
-    pub const DEFAULT: Self = Self::new("Midnight", 0x040a1c, 0x8557ff);
+    /// Near-black indigo with a violet accent.
+    pub const DEFAULT: Self = Self::new("Midnight", 0x000005, 0x9600c1);
 
     pub const ALL: [Self; 8] = [
         Self::DEFAULT,

@@ -32,7 +32,7 @@ const MAX_VARIANTS: usize = 5;
 /// colours and paired backdrop together; either can still be changed freely afterwards.
 pub(super) fn preset_backdrop(name: &str) -> (BackgroundStyle, Option<u8>, GlowStrength) {
     match name {
-        "Midnight" => (BackgroundStyle::Stars, None, GlowStrength::Bright),
+        "Midnight" => (BackgroundStyle::LightLeak, None, GlowStrength::Soft),
         "Graphite" => (BackgroundStyle::Lamp, None, GlowStrength::Soft),
         "Crimson" => (BackgroundStyle::Aurora, Some(2), GlowStrength::Bright),
         "Forest" => (BackgroundStyle::Aurora, Some(1), GlowStrength::Bright),

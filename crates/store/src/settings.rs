@@ -451,8 +451,8 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             // seiton_ui's `ThemePreset::DEFAULT` (Midnight).
-            background_color: "#040a1c".to_owned(),
-            accent_color: "#8557ff".to_owned(),
+            background_color: "#000005".to_owned(),
+            accent_color: "#9600c1".to_owned(),
             background_hsb: None,
             accent_hsb: None,
             surface: SurfaceStyle::Frosted,
@@ -546,11 +546,19 @@ pub struct Hsb {
 impl Eq for Hsb {}
 
 impl AppearanceSettings {
+    /// Default slider position for `style` when no override is saved.
+    pub const fn default_tuning(style: BackgroundStyle) -> u8 {
+        match style {
+            BackgroundStyle::LightLeak => 40,
+            _ => 50,
+        }
+    }
+
     pub fn tuning(&self, style: BackgroundStyle) -> u8 {
         self.backdrop_tuning
             .get(&style)
             .copied()
-            .unwrap_or(50)
+            .unwrap_or_else(|| Self::default_tuning(style))
             .min(100)
     }
 
@@ -895,7 +903,10 @@ mod appearance_tests {
     fn old_files_get_appearance_defaults() {
         let s: Settings = serde_json::from_str(r#"{"app":{"close_to_tray":true}}"#).unwrap();
         assert_eq!(s.appearance, AppearanceSettings::default());
-        assert_eq!(s.appearance.background_color, "#040a1c");
+        assert_eq!(s.appearance.background_color, "#000005");
+        assert_eq!(s.appearance.accent_color, "#9600c1");
+        assert_eq!(s.appearance.background_style, BackgroundStyle::LightLeak);
+        assert_eq!(s.appearance.tuning(BackgroundStyle::LightLeak), 40);
         assert!(s.shortcuts.is_empty());
     }
 

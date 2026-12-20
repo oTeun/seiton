@@ -31,7 +31,7 @@ on:
         type: boolean
         default: true
       macos:
-        description: "Build the experimental, unsigned macOS .dmg (GitHub-hosted runner, billed at 10x)"
+        description: "Build the experimental, unsigned macOS .dmg (GitHub-hosted runner)"
         type: boolean
         # Off by default (#263): macOS is unsupported and no CI compiles it, and a macOS job
         # that fails or gets no runner blocks the whole release.

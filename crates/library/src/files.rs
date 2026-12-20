@@ -88,6 +88,13 @@ fn format_trash_error(e: &trash::Error) -> String {
         trash::Error::CouldNotAccess { .. } => {
             format!("Could not move to {bin}: permission denied.")
         }
+        // `trash` only has this variant on Linux and the BSDs (its freedesktop backend).
+        #[cfg(all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
         trash::Error::FileSystem { source, .. } => {
             format_io_error(&format!("move to {bin}"), source)
         }

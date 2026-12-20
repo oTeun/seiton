@@ -223,7 +223,8 @@ impl QBittorrent {
             .send(req)
             .await
             .map_err(|e| unreachable(e, &self.unreachable_msg()))?;
-        if r.status == 403 || r.text().trim() == "Fails." {
+        // A wrong login: 403 or "Fails." (401 from some newer versions and proxies).
+        if r.status == 401 || r.status == 403 || r.text().trim() == "Fails." {
             return Err(ClientError::Auth);
         }
         if r.status >= 300 {

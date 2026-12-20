@@ -176,6 +176,8 @@ pub enum PageEvent {
     SearchAniList(String),
     /// Open the anime page (feed row menu).
     OpenDetails(seiton_core::AnimeId),
+    /// Open the setup helper from the Downloads popover when qBittorrent does not answer.
+    OpenSetupHelper(crate::setup_helper::Tool),
 }
 
 /// The Torrents page as its own view (#126). Its state, timers and overlays live here, so

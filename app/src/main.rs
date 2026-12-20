@@ -25,6 +25,7 @@ mod playing;
 mod posters;
 mod searchbox;
 mod services;
+mod setup_helper;
 mod shell;
 mod sidebar;
 mod state;

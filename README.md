@@ -1,20 +1,11 @@
 <div align="center">
 
-<img src="assets/icon/png/seiton-128.png" width="96" alt="Seiton logo">
-
-# Seiton
-
-**Your anime list, always one click away. Fast, good-looking, and it works offline.**
-
-Seiton keeps track of everything you watch. Press play and your progress updates itself, see at
-a glance when the next episode airs, and keep your AniList in sync without opening a browser.
+### [⬇ Download for Windows & Linux](https://github.com/oTeun/seiton/releases/latest)
 
 [![Latest release](https://img.shields.io/github/v/release/oTeun/seiton?style=flat-square&label=release&color=6366f1)](https://github.com/oTeun/seiton/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/oTeun/seiton/total?style=flat-square&color=6366f1)](https://github.com/oTeun/seiton/releases)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey?style=flat-square)](#install)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
-
-### [⬇ Download for Windows & Linux](https://github.com/oTeun/seiton/releases/latest)
 
 [Features](#features) ·
 [Screenshots](#screenshots) ·
@@ -23,7 +14,12 @@ a glance when the next episode airs, and keep your AniList in sync without openi
 
 <br>
 
-<img src="docs/screenshots/home.png" alt="Seiton home page with the next episode to watch and the Continue Watching row" width="880">
+<img src="docs/screenshots/banner.png" alt="Seiton — Your anime list, always one click away. Offline-first desktop anime tracker with AniList sync and mpv detection." width="880">
+
+<br>
+
+Seiton keeps track of everything you watch. Press play and your progress updates itself, see at
+a glance when the next episode airs, and keep your AniList in sync without opening a browser.
 
 </div>
 
@@ -95,9 +91,11 @@ source: no ads, no tracking.
 
 > **Windows SmartScreen:** releases are not code-signed yet, so Windows may show a SmartScreen warning on first run ("More info" > "Run anyway").
 
-For automatic progress updates, install [mpv](https://mpv.io/installation/) and set its path in
-Settings > Playback if it is not on your `PATH`. To sync, sign in with AniList in
-Settings > Account & Sync. Seiton works without an account too: your list is kept locally.
+For automatic progress updates, install [mpv](https://mpv.io/installation/) — Seiton includes a
+built-in setup helper (**Settings > Playback > Check setup…** and **Settings > Torrents > Clients >
+Check setup…**) that detects mpv and qBittorrent, checks their config, and fixes common setup
+issues for you. To sync, sign in with AniList in Settings > Account & Sync. Seiton works without an
+account too: your list is kept locally.
 
 Torrent features are off until you choose a feed in Settings > Torrents. See
 [Torrents and third-party sites](#torrents-and-third-party-sites).

@@ -12,11 +12,13 @@
 //!   hint, NetworkManager on Linux).
 //! * [`torrent_client`]: where qBittorrent or Transmission is installed (App Paths, Program
 //!   Files, `PATH`), so a download can start it (#285).
+//! * [`programs`]: finding mpv and qBittorrent for the setup helper.
 
 pub mod accessibility;
 pub mod autostart;
 pub mod instance;
 pub mod network;
+pub mod programs;
 pub mod secrets;
 pub mod shell;
 pub mod torrent_client;

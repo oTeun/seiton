@@ -47,6 +47,8 @@ pub enum Target {
     Action(String),
     /// A built-in theme (`ThemePreset::ALL` index).
     Theme(usize),
+    /// The setup helper for mpv and qBittorrent (#291).
+    SetupHelper,
     Anime(AnimeId),
     /// Search AniList (or this computer, `local`) for the text (UX.md N4).
     Search {
@@ -218,7 +220,12 @@ pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<It
 fn with_search_rows(items: &mut Vec<Item>, query: &str) {
     let at = items
         .iter()
-        .position(|it| matches!(it.target, Target::Action(_) | Target::Theme(_)))
+        .position(|it| {
+            matches!(
+                it.target,
+                Target::Action(_) | Target::Theme(_) | Target::SetupHelper
+            )
+        })
         .unwrap_or(items.len());
     let row = |local: bool| Item {
         target: Target::Search {
@@ -387,6 +394,20 @@ impl Shell {
                 });
             }
         }
+        items.push(Item {
+            target: Target::SetupHelper,
+            score: score(
+                &[
+                    "Set up mpv and qBittorrent",
+                    "install fix detect player torrent client",
+                ],
+                Kind::Command,
+            ),
+            label: "Set up mpv and qBittorrent".into(),
+            caption: "Help".into(),
+            keys: None,
+            glyph: Icon::Settings,
+        });
         for (i, preset) in ThemePreset::ALL.iter().enumerate() {
             let label = format!("Theme: {}", preset.name);
             items.push(Item {
@@ -458,6 +479,9 @@ impl Shell {
                 if let Some(action) = Keymap::of(cx).build(&name) {
                     window.dispatch_action(action, cx);
                 }
+            }
+            Target::SetupHelper => {
+                self.open_setup_helper(crate::setup_helper::Tool::Mpv, cx);
             }
             Target::Theme(i) => {
                 let preset = ThemePreset::ALL[i];

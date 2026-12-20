@@ -196,6 +196,9 @@ impl TorrentsPage {
                 Some("checking"),
             ),
         };
+        // A qBittorrent that does not answer gets the setup helper in the popover.
+        let offer_setup = client == seiton_torrent::ClientKind::QBittorrent
+            && matches!(status, Some((false, _, _)));
         // #285: downloads on hold matter more than the dot's word; the dot keeps the status.
         let label = if held > 0 {
             SharedString::from(format!("{} \u{b7} {held} on hold", client_short(client)))
@@ -270,6 +273,18 @@ impl TorrentsPage {
                         .justify_end()
                         .gap(px(layout::SPACE_XS))
                         .p(px(6.0))
+                        .when(offer_setup, |el| {
+                            el.child(
+                                btn_ghost(theme, SharedString::new_static("Fix qBittorrent…"))
+                                    .id("tor-dl-pop-setup")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ui.open = None;
+                                        cx.emit(PageEvent::OpenSetupHelper(
+                                            crate::setup_helper::Tool::QBittorrent,
+                                        ));
+                                    })),
+                            )
+                        })
                         .children(start_all)
                         .child(
                             btn_ghost(theme, SharedString::new_static("All downloads"))

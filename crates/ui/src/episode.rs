@@ -153,9 +153,8 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
     let zoom = if not_aired { 0.0 } else { ZOOM * t };
     let white = grey(255);
 
-    // Every layer over the art is rounded itself: gpui clips to rectangles, so the art's
-    // `overflow_hidden` alone leaves square corners.
-    let layer = || div().absolute().inset_0().rounded(px(ART_RADIUS));
+    // Every layer over the art is rounded itself (see `clip`).
+    let layer = || crate::clip::layer(ART_RADIUS);
     let picture = match &m.art {
         EpisodeArt::Still(source) => {
             // A still is the backdrop of a single card: covered and centred.

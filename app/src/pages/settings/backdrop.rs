@@ -107,6 +107,11 @@ impl SettingsView {
                 prefs,
                 mode,
                 move |view: &mut Self| &mut view.backdrop.tiles[i],
+                // Inside the tile's border: 2 px when selected, else 1.
+                gpui::Corners::all(px(seiton_ui::clip::inner_radius(
+                    layout::CONTROL_RADIUS,
+                    if selected { 2.0 } else { 1.0 },
+                ))),
                 cx,
             );
             let accent = theme.accent;
@@ -177,6 +182,7 @@ impl SettingsView {
                 mode,
                 i as u8,
                 move |view: &mut Self| &mut view.backdrop.variants[i],
+                gpui::Corners::all(px(layout::CONTROL_RADIUS)),
                 cx,
             );
             control(div(), theme)

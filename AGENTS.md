@@ -45,6 +45,9 @@ GitHub flow; see CONTRIBUTING.md for the full version.
   AniList client secret (CI injects it as `SEITON_ANILIST_CLIENT_SECRET`).
 - UI: use the theme tokens from `seiton_ui::theme`. Text sizes via
   `.text_size(ui_size(layout::TEXT_*))`, never `px()` for text.
+- Rounded corners: gpui clips to rectangles, so `.rounded(r).overflow_hidden()` does not round
+  its children. Every child that reaches a rounded corner carries the radius itself: use
+  `seiton_ui::clip` (`layer`, `pill_segment`, `inner_radius`, `corners_at` for `paint_image`).
 - Performance budgets: cold start < 400 ms, < 120 MB RSS with 1000 entries, release exe < 30 MB
   (the release workflow fails above it). No polling timers in the UI.
 - After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with

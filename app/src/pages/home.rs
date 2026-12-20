@@ -23,6 +23,7 @@ use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, ListStatus};
 use seiton_store::AiringRow;
 use seiton_sync::AuthState;
 use seiton_ui::button::icon_button;
+use seiton_ui::clip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::scroll::Sideways;
@@ -462,32 +463,25 @@ impl HomePage {
         let white = gpui::white();
 
         // The banner always sits under a dark wash, so the white text reads in both themes.
-        let art = div()
-            .absolute()
-            .size_full()
+        // Every layer carries the card's corner (see `seiton_ui::clip`).
+        let radius = clip::inner_radius(layout::CARD_RADIUS, 1.0);
+        let art = clip::layer(radius)
             .bg(gpui::hsla(0.0, 0.0, 0.12, 1.0))
             .when_some(banner, |el, source| {
                 el.child(
                     img(source)
                         .absolute()
                         .size_full()
-                        // overflow_hidden clips square: every layer carries the corner.
-                        .rounded(px(layout::CARD_RADIUS - 1.0))
+                        .rounded(px(radius))
                         .object_fit(ObjectFit::Cover)
                         .opacity(if has_banner { 1.0 } else { 0.6 }),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(px(layout::CARD_RADIUS - 1.0))
-                    .bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(gpui::black().opacity(0.78), 0.0),
-                        linear_color_stop(gpui::black().opacity(0.05), 1.0),
-                    )),
-            );
+            .child(clip::layer(radius).bg(linear_gradient(
+                90.0,
+                linear_color_stop(gpui::black().opacity(0.78), 0.0),
+                linear_color_stop(gpui::black().opacity(0.05), 1.0),
+            )));
 
         let eyebrow = div()
             .flex()
@@ -878,7 +872,10 @@ impl HomePage {
             preview: Some(self.preview_fn(id, cx)),
             title_tip: None,
         };
-        let row = Self::item_events(anime_row(theme, &m, slots), id, ItemScope::Plain, cx);
+        // The row carries the corner itself, or its hover wash shows square corners
+        // (see `seiton_ui::clip`).
+        let row = anime_row(theme, &m, slots).rounded(px(layout::CONTROL_RADIUS));
+        let row = Self::item_events(row, id, ItemScope::Plain, cx);
         div()
             .w(px(DONE_ROW_W))
             .rounded(px(layout::CONTROL_RADIUS))

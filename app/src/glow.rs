@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Corners, IntoElement as _, RenderImage,
-    Styled as _, Window, canvas, point, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Corners, IntoElement as _, Pixels,
+    RenderImage, Styled as _, Window, canvas, point, px, size,
 };
 use seiton_store::settings::{AppearanceSettings, BackgroundStyle, GlowStrength};
 use seiton_ui::glow::{
@@ -61,7 +61,7 @@ fn shape_of(style: BackgroundStyle) -> Option<GlowShape> {
 /// Where the glow goes in a card of `card` bounds: the full width, [`ASPECT`] of it down,
 /// but no further than the card's upper 85 % (a wide, short card stretches it a little
 /// rather than losing its fade-out).
-fn glow_bounds(card: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
+fn glow_bounds(card: Bounds<Pixels>) -> Bounds<Pixels> {
     let w = f32::from(card.size.width);
     let h = (w * ASPECT).min(f32::from(card.size.height) * 0.85);
     Bounds::new(card.origin, size(px(w), px(h)))
@@ -92,12 +92,13 @@ impl Key {
 }
 
 impl GlowCache {
-    /// The glow for the settings in `theme`, filling its (relative) parent; `None` while the
-    /// style is None.
+    /// The glow for the settings in `theme`, filling its (relative) parent, whose corners are
+    /// `round`; `None` while the style is None.
     pub fn layer(
         &mut self,
         theme: &Theme,
         state: &gpui::Entity<crate::state::AppState>,
+        round: Corners<Pixels>,
         window: &Window,
         cx: &mut Context<Shell>,
     ) -> Option<AnyElement> {
@@ -108,11 +109,12 @@ impl GlowCache {
             self.pending = None;
             return None;
         };
-        Some(self.draw(key, |shell| &mut shell.glow, cx))
+        Some(self.draw(key, |shell| &mut shell.glow, round, cx))
     }
 
     /// Subtle bleed layer for the left sidebar, reusing the cached texture built by [`layer`].
-    pub fn sidebar_layer(&self) -> Option<AnyElement> {
+    /// `round` are the sidebar's corners (the window's, when its frame is rounded).
+    pub fn sidebar_layer(&self, round: Corners<Pixels>) -> Option<AnyElement> {
         let image = self
             .shown
             .as_ref()
@@ -122,7 +124,7 @@ impl GlowCache {
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    let _ = window.paint_image(bounds, Corners::default(), image, 0, false);
+                    let _ = window.paint_image(bounds, round, image, 0, false);
                 },
             )
             .absolute()
@@ -134,19 +136,22 @@ impl GlowCache {
     }
 
     /// The tiles and page share the same renderer. Each tile caches just one small texture.
+    /// `round` are the corners of the tile's picture.
     pub fn preview<T: 'static>(
         &mut self,
         theme: &Theme,
         prefs: &AppearanceSettings,
         mode: BackgroundStyle,
         slot: impl FnOnce(&mut T) -> &mut GlowCache + 'static,
+        round: Corners<Pixels>,
         cx: &mut Context<T>,
     ) -> Option<AnyElement> {
         let key = Key::new(theme, prefs, mode, None, PREVIEW_WIDTH)?;
-        Some(self.draw(key, slot, cx))
+        Some(self.draw(key, slot, round, cx))
     }
 
     /// Render a preview tile for a specific style variation of `mode`.
+    #[allow(clippy::too_many_arguments)]
     pub fn preview_variant<T: 'static>(
         &mut self,
         theme: &Theme,
@@ -154,16 +159,18 @@ impl GlowCache {
         mode: BackgroundStyle,
         variant: u8,
         slot: impl FnOnce(&mut T) -> &mut GlowCache + 'static,
+        round: Corners<Pixels>,
         cx: &mut Context<T>,
     ) -> Option<AnyElement> {
         let key = Key::new(theme, prefs, mode, Some(variant), PREVIEW_WIDTH)?;
-        Some(self.draw(key, slot, cx))
+        Some(self.draw(key, slot, round, cx))
     }
 
     fn draw<T: 'static>(
         &mut self,
         key: Key,
         slot: impl FnOnce(&mut T) -> &mut GlowCache + 'static,
+        round: Corners<Pixels>,
         cx: &mut Context<T>,
     ) -> AnyElement {
         let Key {
@@ -202,7 +209,7 @@ impl GlowCache {
             move |card, (), window, _| {
                 let preview = width == PREVIEW_WIDTH;
                 if !preview && let Some(ambient) = ambient {
-                    let _ = window.paint_image(card, Corners::default(), ambient, 0, false);
+                    let _ = window.paint_image(card, round, ambient, 0, false);
                 }
                 let at = if preview {
                     Bounds::new(card.origin, size(card.size.width, card.size.width * ASPECT))
@@ -210,7 +217,8 @@ impl GlowCache {
                     glow_bounds(card)
                 };
                 if let Some(image) = top {
-                    let _ = window.paint_image(at, Corners::default(), image, 0, false);
+                    let corners = seiton_ui::clip::corners_at(at, card, round);
+                    let _ = window.paint_image(at, corners, image, 0, false);
                 }
                 if shape == GlowShape::DotGrid {
                     paint_dots(at, &glow, preview, window);

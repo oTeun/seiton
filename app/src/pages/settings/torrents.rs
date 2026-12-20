@@ -1359,7 +1359,7 @@ impl SettingsView {
         vec![startup, qbt, tr]
     }
 
-    /// qBittorrent: address, login, category, tags, executable, options and test.
+    /// qBittorrent: setup helper, address, login, category, tags, executable, options and test.
     fn qbt_section(
         &mut self,
         theme: &Theme,
@@ -1371,7 +1371,20 @@ impl SettingsView {
         let qbt_test = self.tor.qbt_test.clone();
         let qbt_exe_hint = exe_hint(&qbt.path, &f.qbt_found, "Web UI");
         Section::new("qBittorrent")
-            .keywords("qbittorrent web ui password executable category tags")
+            .keywords("qbittorrent web ui password executable category tags install setup")
+            .row(
+                theme,
+                "Check my qBittorrent setup",
+                "Finds qBittorrent, checks its Web UI and the connection, and fixes what it can.",
+                btn_ghost(theme, "Check setup…")
+                    .id("st-qbt-setup")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(super::SettingsEvent::OpenSetupHelper(
+                            crate::setup_helper::Tool::QBittorrent,
+                        ));
+                    }))
+                    .into_any_element(),
+            )
             .row(
                 theme,
                 "Web UI address",

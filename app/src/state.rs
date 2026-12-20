@@ -65,11 +65,20 @@ pub struct Toast {
     pub action: Option<ToastAction>,
 }
 
-/// A toast button that opens `path` with the system's default program.
+/// A toast button.
 #[derive(Clone, Debug)]
 pub struct ToastAction {
     pub label: SharedString,
-    pub path: std::path::PathBuf,
+    pub kind: ToastActionKind,
+}
+
+/// What a toast button does.
+#[derive(Clone, Debug)]
+pub enum ToastActionKind {
+    /// Open the file or folder with the system's default program.
+    Open(std::path::PathBuf),
+    /// Open the setup helper for this program (#291).
+    SetupHelper(crate::setup_helper::Tool),
 }
 
 /// What Undo restores: each entry as it was before the edit (`None`: it was not on the list,
@@ -819,12 +828,22 @@ impl AppState {
         label: impl Into<SharedString>,
         path: std::path::PathBuf,
     ) {
+        self.flash_with_action(text, label, ToastActionKind::Open(path));
+    }
+
+    /// An error toast with a button.
+    pub fn flash_with_action(
+        &mut self,
+        text: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        kind: ToastActionKind,
+    ) {
         let text = text.into();
         self.push_toast(text.clone(), true, None);
         if let Some(t) = self.toasts.iter_mut().rev().find(|t| t.text == text) {
             t.action = Some(ToastAction {
                 label: label.into(),
-                path,
+                kind,
             });
         }
     }

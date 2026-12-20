@@ -303,8 +303,10 @@ pub enum SettingsEvent {
     /// Read these off-list anime into `AppState` (#125), for the queued changes on
     /// Account & Sync.
     WantAnime(Vec<AnimeId>),
-    /// The login started, finished or failed: Home's first-run steps show it too (#155).
+    /// Login started, finished or failed: Home's first-run steps show it too (#155).
     LoginChanged,
+    /// Open the mpv / qBittorrent setup helper dialog.
+    OpenSetupHelper(crate::setup_helper::Tool),
 }
 
 /// The Settings page as its own view (#300, like Torrents in #126). Its form state lives
@@ -410,6 +412,13 @@ impl SettingsView {
     fn login_changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(SettingsEvent::LoginChanged);
         cx.notify();
+    }
+
+    /// Put the current settings back into the Settings fields after the setup helper changed them.
+    pub(crate) fn sync_setup_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.state.read(cx).settings.clone();
+        self.form.more.sync_from(&s, window, cx);
+        self.sync_torrent_settings(window, cx);
     }
 
     /// Load the external links text into the editor (Settings opened).
@@ -1046,6 +1055,12 @@ impl Shell {
         self.settings.update(cx, |v, cx| v.login_in_browser(cx));
     }
 
+    /// Put the current settings back into the Settings fields after the setup helper changed them.
+    pub(crate) fn sync_setup_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |v, cx| v.sync_setup_fields(window, cx));
+    }
+
     /// Requests from the Settings page.
     pub(crate) fn on_settings_event(&mut self, ev: &SettingsEvent, cx: &mut Context<Self>) {
         match ev {
@@ -1056,6 +1071,7 @@ impl Shell {
             // Not a redraw: the Settings page draws again when `AppState` has them.
             SettingsEvent::WantAnime(ids) => self.want_anime(ids.iter().copied(), cx),
             SettingsEvent::LoginChanged => cx.notify(),
+            SettingsEvent::OpenSetupHelper(tool) => self.open_setup_helper(*tool, cx),
         }
     }
 }

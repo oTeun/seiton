@@ -15,11 +15,21 @@ use super::kit::Section;
 impl SettingsView {
     /// DET-18: add input-ipc-server to mpv.conf (backup first) so mpv started elsewhere is seen.
     fn add_to_mpv_conf(&mut self, cx: &mut Context<Self>) {
+        let msg = self.mpv_conf_add(cx);
+        self.state.update(cx, |s, cx| {
+            s.flash(msg.0, msg.1);
+            cx.notify();
+        });
+    }
+
+    /// [`Self::add_to_mpv_conf`] without the toast: the message and whether it failed. Also
+    /// used by the setup helper (#291).
+    pub(crate) fn mpv_conf_add(&mut self, cx: &mut Context<Self>) -> (String, bool) {
         let (exe, name) = {
             let m = &self.state.read(cx).settings.mpv;
             (m.path.clone(), m.ipc_name.clone())
         };
-        let msg = match seiton_player::launch::config_path(exe.as_deref()) {
+        match seiton_player::launch::config_path(exe.as_deref()) {
             None => ("Could not find the mpv config folder.".to_string(), true),
             Some(path) => match seiton_player::launch::ensure_ipc_server(&path, &name) {
                 Ok(seiton_player::ConfResult::AlreadyConfigured) => (
@@ -39,11 +49,7 @@ impl SettingsView {
                 ),
                 Err(e) => (format!("Could not edit {}: {e}", path.display()), true),
             },
-        };
-        self.state.update(cx, |s, cx| {
-            s.flash(msg.0, msg.1);
-            cx.notify();
-        });
+        }
     }
 
     pub(super) fn settings_playback(
@@ -81,7 +87,20 @@ impl SettingsView {
             .into_any_element();
         let (advanced_open, advanced) = self.fold_trigger("playback-mpv-advanced", cx);
         Section::new("mpv")
-            .keywords("player video")
+            .keywords("player video install setup detect")
+            .row(
+                theme,
+                "Check my mpv setup",
+                "Finds mpv, checks that Seiton can start and see it, and fixes what it can.",
+                btn_ghost(theme, "Check setup…")
+                    .id("mpv-setup")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(super::SettingsEvent::OpenSetupHelper(
+                            crate::setup_helper::Tool::Mpv,
+                        ));
+                    }))
+                    .into_any_element(),
+            )
             .stacked(
                 theme,
                 "mpv executable",

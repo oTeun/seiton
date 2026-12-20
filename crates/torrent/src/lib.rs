@@ -110,6 +110,7 @@ pub mod model;
 pub mod net;
 pub mod notify;
 pub mod prefs;
+pub mod qbit_config;
 pub mod repo;
 pub mod search;
 pub mod service;

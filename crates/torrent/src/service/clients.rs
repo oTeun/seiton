@@ -1,7 +1,7 @@
 //! Torrent client calls: connection test, file lists and transfers (15.4).
 
 use super::{TorrentService, TransferAction};
-use crate::clients::{ClientBackend, ClientTorrent};
+use crate::clients::{ClientBackend, ClientError, ClientTorrent};
 use crate::download::validate_torrent_response;
 use crate::net::HttpRequest;
 use crate::settings::ClientKind;
@@ -10,10 +10,16 @@ use std::sync::Arc;
 impl TorrentService {
     /// "Test connection" for an API client: version or error text.
     pub async fn test_client(&self, kind: ClientKind) -> Result<String, String> {
+        self.check_client(kind).await.map_err(|e| e.to_string())
+    }
+
+    /// [`Self::test_client`] keeping the kind of failure, so the setup helper can tell
+    /// "not running" from "asks for a login".
+    pub async fn check_client(&self, kind: ClientKind) -> Result<String, ClientError> {
         let client = self
             .client_for(kind)
-            .ok_or("Not supported by this torrent client.")?;
-        client.test().await.map_err(|e| e.to_string())
+            .ok_or_else(|| ClientError::Other("Not supported by this torrent client.".into()))?;
+        client.test().await
     }
 
     /// Files inside a `.torrent` link ("Select files...", 14.6). Magnets have no list.

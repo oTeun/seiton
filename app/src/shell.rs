@@ -50,6 +50,9 @@ pub struct Shell {
     pub(crate) menu_fx: seiton_ui::motion::Presence<ContextMenu>,
     pub(crate) confirm_fx: seiton_ui::motion::Presence<Confirm>,
     pub(crate) about_fx: seiton_ui::motion::Presence<()>,
+    /// The setup helper for mpv and qBittorrent (#291) and its exit animation.
+    pub(crate) setup: crate::setup_helper::SetupHelper,
+    pub(crate) setup_fx: seiton_ui::motion::Presence<()>,
     pub(crate) pages: crate::pages::PageState,
     /// The Torrents page, its own view (#126).
     pub(crate) torrents: Entity<crate::pages::torrents::TorrentsPage>,
@@ -284,6 +287,8 @@ impl Shell {
             menu_fx: Default::default(),
             confirm_fx: Default::default(),
             about_fx: Default::default(),
+            setup: Default::default(),
+            setup_fx: Default::default(),
             pages: crate::pages::PageState::new(window, cx),
             torrents,
             history,
@@ -342,6 +347,7 @@ impl Shell {
                 self.run_search(title, cx);
             }
             PageEvent::OpenDetails(id) => self.open_details(id, cx),
+            PageEvent::OpenSetupHelper(tool) => self.open_setup_helper(tool, cx),
         }
         cx.notify();
     }
@@ -762,6 +768,7 @@ impl Shell {
             || self.anime.update(cx, |a, cx| a.close_on_escape(cx))
             || self.pages.browser.file_menu.take().is_some()
             || std::mem::take(&mut self.about_open)
+            || self.close_setup_helper()
             || self.dates.close()
             || self.schedule.update(cx, |p, cx| p.close_dates(cx))
             || self.close_overlay_on_escape(cx)
@@ -950,6 +957,7 @@ impl Render for Shell {
             )
             .children(self.render_palette(window, cx))
             .children(self.render_about(window, cx))
+            .children(self.render_setup_helper(window, cx))
             .children(self.render_toasts(window, cx))
             .children(self.render_swipe(&theme, cx))
             .children(Self::render_resize_borders(frame))

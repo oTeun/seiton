@@ -360,7 +360,17 @@ impl AppState {
                         ),
                         None => self.flash(format!("Playing {title} \u{b7} Ep {n}"), false),
                     },
-                    Err(e) => self.flash(format!("Could not start mpv: {e}"), true),
+                    // #291: point at the setup helper, which finds or installs mpv.
+                    Err(e) => self.flash_with_action(
+                        if e.kind() == std::io::ErrorKind::NotFound {
+                            "Seiton could not find mpv, which it needs to play episodes."
+                                .to_string()
+                        } else {
+                            format!("Could not start mpv: {e}")
+                        },
+                        "Set up mpv",
+                        crate::state::ToastActionKind::SetupHelper(crate::setup_helper::Tool::Mpv),
+                    ),
                 }
             }
             None => self.flash(format!("Episode {n} not found"), true),

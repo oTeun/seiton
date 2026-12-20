@@ -14,7 +14,7 @@ use seiton_ui::notice::toast_card;
 use seiton_ui::theme::{Theme, layout};
 
 use crate::shell::Shell;
-use crate::state::TOAST_EXIT_SECS;
+use crate::state::{TOAST_EXIT_SECS, ToastActionKind};
 
 /// Gap between the stack and the window edge / status strip.
 const MARGIN: f32 = 12.0;
@@ -62,8 +62,12 @@ impl Shell {
                         btn_ghost(&theme, action.label)
                             .id(ElementId::NamedInteger("toast-action".into(), id))
                             .py(px(3.0))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.open_with_system(&action.path);
+                            .on_click(cx.listener(move |this, _, _, cx| match &action.kind {
+                                ToastActionKind::Open(path) => cx.open_with_system(path),
+                                ToastActionKind::SetupHelper(tool) => {
+                                    this.state.update(cx, |s, _| s.dismiss_toast(id));
+                                    this.open_setup_helper(*tool, cx);
+                                }
                             })),
                     )
                 })

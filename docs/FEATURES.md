@@ -25,7 +25,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SHELL-09 [LATER] [done] Autostart at login (v1 registry) -> repl: XDG autostart / LaunchAgent / Run key — polish.
 - SHELL-10 [LATER] [done] Window title shows playing anime "#ep (out of range)" (v1) — polish.
 - SHELL-11 [LATER] [done] About dialog: version, links, author, contributors, third-party licenses (Seiton-specific credits + required OFL/CC BY/Apache notices).
-- SHELL-12 [LATER] [partial] Update check via GitHub releases API (v1 `update.php`) — not needed for MVP. Audit: the unauthenticated releases call needs the repository to be public (#16).
+- SHELL-12 [LATER] [done] Update check via GitHub releases API (v1 `update.php`) — unauthenticated `/releases/latest` check verified working now that the repository is public (#16).
 - SHELL-13 [SKIP] Localization: Seiton is English only. The unused catalog plumbing and the Language setting were removed (#25).
 - SHELL-14 [SKIP] Import existing Taiga data — importing is not a thing; AniList sync brings the list over. The import was removed (#153).
 - SHELL-15 [SKIP] Windows Mica backdrop + dark titlebar, window snapping (`win::Snappable`) — ZER custom titlebar/glass replaces.

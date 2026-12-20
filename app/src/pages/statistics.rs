@@ -17,6 +17,7 @@ use seiton_core::stats::{
 use seiton_core::{ListGroup, ScoreFormat};
 use seiton_store::CacheKind;
 use seiton_ui::anime::{group_color, status_dot};
+use seiton_ui::clip;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
@@ -72,11 +73,12 @@ fn group_strip(theme: &Theme, total_label: String, by_group: &[usize; 5]) -> Div
                 .rounded_full()
                 .overflow_hidden()
                 .bg(ink(0.06))
-                .children(shown().map(|(g, n)| {
-                    div()
+                .children(shown().enumerate().map(|(i, (g, n))| {
+                    let count = shown().count();
+                    clip::pill_segment(div(), i, count)
                         .h_full()
                         .w(relative(*n as f32 / total))
-                        .border_r_1()
+                        .when(i + 1 < count, |el| el.border_r_1())
                         .border_color(theme.surface_card)
                         // Paused and Planning share a grey; Planning is lighter here, as it is
                         // a ring where the list draws its dot.

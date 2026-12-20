@@ -904,8 +904,16 @@ impl Render for Shell {
             self.enter_page(page, window, cx);
         }
 
-        let glow = self.glow.layer(&theme, &self.state, window, cx);
-        let sidebar_bleed = self.glow.sidebar_layer();
+        // The glow carries the corners of what it fills (see `seiton_ui::clip`).
+        let card_round =
+            gpui::Corners::all(px(seiton_ui::clip::inner_radius(layout::PANEL_RADIUS, 1.0)));
+        let glow = self.glow.layer(&theme, &self.state, card_round, window, cx);
+        let window_r = px(frame.corner_radius());
+        let sidebar_bleed = self.glow.sidebar_layer(gpui::Corners {
+            top_left: window_r,
+            bottom_left: window_r,
+            ..Default::default()
+        });
         // Tab order (#14): titlebar, then sidebar, then the page; menus and dialogs keep
         // Tab inside themselves.
         let sidebar = self.render_sidebar(sidebar_w, sidebar_bleed, sidebar_body, cx);

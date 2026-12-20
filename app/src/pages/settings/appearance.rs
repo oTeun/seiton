@@ -58,11 +58,21 @@ impl SettingsView {
                 if let Some(v) = variant {
                     preview_prefs.backdrop_variant.insert(style, v);
                 }
+                // The picture's corners, inside the tile's border (2 px when selected).
+                let inner = seiton_ui::clip::inner_radius(
+                    layout::PANEL_RADIUS,
+                    if selected { 2.0 } else { 1.0 },
+                );
                 let glow = self.backdrop.presets[i].preview(
                     &shown,
                     &preview_prefs,
                     style,
                     move |view: &mut Self| &mut view.backdrop.presets[i],
+                    gpui::Corners {
+                        top_right: px(inner),
+                        bottom_right: px(inner),
+                        ..Default::default()
+                    },
                     cx,
                 );
                 div()
@@ -87,7 +97,7 @@ impl SettingsView {
                             .when(!selected, |el| {
                                 el.border_1().border_color(theme.border_strong)
                             })
-                            .child(mini_window(&shown, glow)),
+                            .child(mini_window(&shown, glow, inner)),
                     )
                     .child(
                         div()
@@ -446,19 +456,27 @@ impl SettingsView {
 }
 
 /// A tiny picture of the app window in `shown`'s colours and paired backdrop, for the theme
-/// tiles.
-fn mini_window(shown: &Theme, glow: Option<AnyElement>) -> Div {
+/// tiles. `radius` is the tile's inner corner: the tile clips square, so each half carries
+/// its own outer corners.
+fn mini_window(shown: &Theme, glow: Option<AnyElement>, radius: f32) -> Div {
     let bar = |w: f32, c: gpui::Hsla| div().h(px(4.0)).w(gpui::relative(w)).rounded(px(2.0)).bg(c);
     div()
         .size_full()
         .flex()
         .flex_row()
-        .child(div().w(px(18.0)).h_full().bg(shown.surface))
+        .child(
+            div()
+                .w(px(18.0))
+                .h_full()
+                .rounded_l(px(radius))
+                .bg(shown.surface),
+        )
         .child(
             div()
                 .relative()
                 .flex_1()
                 .h_full()
+                .rounded_r(px(radius))
                 .overflow_hidden()
                 .bg(shown.bg)
                 .children(glow)

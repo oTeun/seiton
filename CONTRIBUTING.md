@@ -275,6 +275,9 @@ Read `docs/ARCHITECTURE.md` first; product decisions are in `docs/FEATURES.md` (
   builds without it use the implicit grant with the same client.
 - UI: Zeron theme tokens from `seiton_ui::theme`; text sizes via
   `.text_size(ui_size(layout::TEXT_*))`, never `px()` for text.
+- Rounded corners: gpui clips to rectangles, so `.rounded(r).overflow_hidden()` does not round
+  its children. Every child that reaches a rounded corner carries the radius itself: use
+  `seiton_ui::clip` (`layer`, `pill_segment`, `inner_radius`, `corners_at` for `paint_image`).
 - Keep UI render functions short: aim for at most about 100 lines (a soft limit, no lint checks
   it). Past 150 lines, split the function into one helper per section (`fn drawer_header(theme,
   d, cx)`), as in `app/src/pages/torrents/find.rs`. Long functions are hard to review, and every

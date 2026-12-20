@@ -401,11 +401,14 @@ impl SettingsView {
             .flex_row()
             .children((0..n).map(|i| {
                 let at = |i: usize| channel.track(hsb, i as f32 / n as f32);
-                div().flex_1().h_full().bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(at(i), 0.0),
-                    linear_color_stop(at(i + 1), 1.0),
-                ))
+                seiton_ui::clip::pill_segment(div(), i, n)
+                    .flex_1()
+                    .h_full()
+                    .bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(at(i), 0.0),
+                        linear_color_stop(at(i + 1), 1.0),
+                    ))
             }));
         let tracker = drag_tracker(
             self.colors.sliders[channel.index()].clone(),

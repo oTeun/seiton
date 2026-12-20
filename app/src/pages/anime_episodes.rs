@@ -22,6 +22,7 @@ use seiton_mapping::{AnimeMapping, EpisodeMeta};
 use seiton_player::resume::clock;
 use seiton_store::QueueItem;
 use seiton_ui::button::icon_button;
+use seiton_ui::clip;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::episode::{
     EpisodeAction, EpisodeArt, EpisodeCardModel, EpisodeCardSlots, GAP_X, GAP_Y, card_width,
@@ -1018,6 +1019,7 @@ impl AnimePage {
                     .cursor_pointer()
                     .when(!s.aired, |el| el.opacity(0.4))
                     .hover(|el| el.bg(ink(0.18)))
+                    // The fills carry the segment's corners (see `seiton_ui::clip`).
                     .child(
                         div()
                             .absolute()
@@ -1025,17 +1027,19 @@ impl AnimePage {
                             .left_0()
                             .h_full()
                             .w(gpui::relative(s.watched_share()))
+                            .rounded_l(px(layout::RADIUS_SM))
+                            .when(s.watched_share() >= 1.0, |el| {
+                                el.rounded_r(px(layout::RADIUS_SM))
+                            })
                             .bg(theme.accent_strong),
                     )
                     .when(s.files > 0, |el| {
+                        // The strip is the bottom border of a box the segment's size, so it
+                        // bends with the corners (a 3 px tall box can't hold a 4 px radius).
                         el.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(px(3.0))
-                                .bg(theme.warning),
+                            clip::layer(layout::RADIUS_SM)
+                                .border_b(px(3.0))
+                                .border_color(theme.warning),
                         )
                     })
                     .when(s.to_download > 0, |el| {
@@ -1051,10 +1055,7 @@ impl AnimePage {
                     })
                     .when(i == current, |el| {
                         el.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .rounded(px(layout::RADIUS_SM))
+                            clip::layer(layout::RADIUS_SM)
                                 .border_2()
                                 .border_color(theme.solid),
                         )

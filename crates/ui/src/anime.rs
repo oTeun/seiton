@@ -292,6 +292,8 @@ pub fn progress_bar(theme: &Theme, id: impl Into<ElementId>, p: &ProgressModel) 
                 .left_0()
                 .h_full()
                 .w(gpui::relative(p.aired.min(1.0)))
+                // Carries the pill's corners itself (see `clip`).
+                .rounded_full()
                 .bg(ink(0.10)),
         );
     }

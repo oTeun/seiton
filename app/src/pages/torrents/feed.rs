@@ -1,14 +1,16 @@
 //! Feed tab (TOR-05..06, 9.1-9.6): feed table, marking, grouping, sorting, keyboard
 //! navigation and the Feed toolbar.
 
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AppContext as _, Bounds, ClickEvent, Context, Div, DragMoveEvent, ElementId,
     InteractiveElement as _, IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
-    px,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use seiton_core::selection::{SelectionMove, move_selection, reveal_offset};
 use seiton_store::settings::ColumnState;
@@ -250,23 +252,166 @@ fn group_index(c: TorrentCategory) -> usize {
 /// Width of the hover actions at the end of a feed row.
 const ROW_ACTIONS_W: f32 = 56.0;
 
-/// A release date as short as it can be: the feed is nearly all recent, so the title column
-/// needs those characters more. Today's show only the time, this year's lose the year.
-fn short_date(date: &SharedString, now: i64) -> SharedString {
-    let today = chrono::DateTime::from_timestamp(now, 0)
+/// Today's local date prefix (`"YYYY-MM-DD "`), computed once per frame.
+fn today_prefix(now: i64) -> String {
+    chrono::DateTime::from_timestamp(now, 0)
         .map(|t| {
             t.with_timezone(&chrono::Local)
                 .format("%Y-%m-%d ")
                 .to_string()
         })
-        .unwrap_or_default();
-    if let Some(time) = date.strip_prefix(today.as_str()) {
-        return time.to_string().into();
+        .unwrap_or_default()
+}
+
+/// [`short_date`] using a precomputed [`today_prefix`].
+fn short_date_with(date: &SharedString, today: &str) -> SharedString {
+    if !today.is_empty() {
+        if let Some(time) = date.strip_prefix(today) {
+            return time.to_string().into();
+        }
+        if let Some(rest) = date.strip_prefix(today.get(..5).unwrap_or_default()) {
+            return rest.to_string().into();
+        }
     }
-    match date.strip_prefix(today.get(..5).unwrap_or_default()) {
-        Some(rest) if !today.is_empty() => rest.to_string().into(),
-        _ => date.clone(),
+    date.clone()
+}
+
+/// A release date as short as it can be: the feed is nearly all recent, so the title column
+/// needs those characters more. Today's show only the time, this year's lose the year.
+#[cfg(test)]
+fn short_date(date: &SharedString, now: i64) -> SharedString {
+    let today = today_prefix(now);
+    short_date_with(date, &today)
+}
+
+/// Cached filtered, counted and sorted Feed groups so scroll, hover, selection and resize
+/// frames never rescan or re-sort the full feed.
+pub(super) struct PreparedFeed {
+    rows: Arc<Vec<FeedRow>>,
+    verdicts: Arc<HashMap<String, Verdict>>,
+    view: FeedView,
+    show_hidden: bool,
+    sort: Option<(Col, bool)>,
+    marked: Rc<[String]>,
+    counts: (usize, usize),
+    hidden: usize,
+    total_rows: usize,
+    groups: Vec<PreparedGroup>,
+}
+
+struct PreparedGroup {
+    cat: TorrentCategory,
+    indices: Rc<[usize]>,
+    keys: Rc<[String]>,
+    all_marked: bool,
+}
+
+impl PreparedFeed {
+    fn matches(
+        &self,
+        rows: &Arc<Vec<FeedRow>>,
+        verdicts: &Arc<HashMap<String, Verdict>>,
+        view: FeedView,
+        show_hidden: bool,
+        sort: Option<(Col, bool)>,
+    ) -> bool {
+        Arc::ptr_eq(&self.rows, rows)
+            && Arc::ptr_eq(&self.verdicts, verdicts)
+            && self.view == view
+            && self.show_hidden == show_hidden
+            && self.sort == sort
     }
+
+    fn build(
+        rows: Arc<Vec<FeedRow>>,
+        verdicts: Arc<HashMap<String, Verdict>>,
+        view: FeedView,
+        show_hidden: bool,
+        sort: Option<(Col, bool)>,
+    ) -> Self {
+        let mut marked = Vec::new();
+        let mut dl_count = 0usize;
+        let mut skip_count = 0usize;
+        let mut hidden = 0usize;
+        let mut buckets: [Vec<usize>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut total_rows = 0usize;
+
+        for (i, r) in rows.iter().enumerate() {
+            if r.state == ItemState::Selected {
+                marked.push(r.key.clone());
+            }
+            let is_hidden = r.state == ItemState::DiscardedHidden;
+            let download = verdicts.get(&r.key).is_some_and(|v| v.is_download());
+            if show_hidden || !is_hidden {
+                if download {
+                    dl_count += 1;
+                } else {
+                    skip_count += 1;
+                }
+            }
+            let in_view = match view {
+                FeedView::All => true,
+                FeedView::Download => download,
+                FeedView::Skipped => !download,
+            };
+            if !in_view {
+                continue;
+            }
+            if is_hidden {
+                hidden += 1;
+                if !show_hidden {
+                    continue;
+                }
+            }
+            buckets[group_index(r.group)].push(i);
+            total_rows += 1;
+        }
+
+        let cats = [
+            TorrentCategory::Anime,
+            TorrentCategory::Batch,
+            TorrentCategory::Other,
+        ];
+        let mut groups = Vec::with_capacity(3);
+        for (cat, mut indices) in cats.into_iter().zip(buckets) {
+            if indices.is_empty() {
+                continue;
+            }
+            if let Some((col, desc)) = sort {
+                sort_row_indices(&rows, &mut indices, col, desc);
+            }
+            let keys: Rc<[String]> = indices.iter().map(|&i| rows[i].key.clone()).collect();
+            let all_marked = indices
+                .iter()
+                .all(|&i| rows[i].state == ItemState::Selected);
+            groups.push(PreparedGroup {
+                cat,
+                indices: indices.into(),
+                keys,
+                all_marked,
+            });
+        }
+
+        Self {
+            rows,
+            verdicts,
+            view,
+            show_hidden,
+            sort,
+            marked: marked.into(),
+            counts: (dl_count, skip_count),
+            hidden,
+            total_rows,
+            groups,
+        }
+    }
+}
+
+/// Zero-allocation case-insensitive string comparison for feed sorting.
+fn caseless_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
 }
 
 /// Width of the Feed's verdict column (8.11.4, #348: room for "Waiting · Mon 14:05").
@@ -285,17 +430,13 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
             String::new(),
             state_pill(theme, "Selected", Some(theme.success)),
         ),
-        Some(Verdict::Waiting(at)) => (
-            format!(
-                "Waiting for a better release until {}",
-                clock_time(*at, now)
-            ),
-            state_pill(
-                theme,
-                format!("Waiting \u{b7} {}", clock_time(*at, now)),
-                Some(theme.accent),
-            ),
-        ),
+        Some(Verdict::Waiting(at)) => {
+            let when = clock_time(*at, now);
+            (
+                format!("Waiting for a better release until {when}"),
+                state_pill(theme, format!("Waiting \u{b7} {when}"), Some(theme.accent)),
+            )
+        }
         Some(Verdict::Held(h)) => (String::new(), caption(theme, h.label())),
         // The common case stays blank; the column shows only exceptions.
         Some(Verdict::Skipped(reason)) if reason == seiton_torrent::automatic::NOT_MATCHED => {
@@ -325,23 +466,23 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
         .child(el.flex_shrink(1.0).min_w_0().truncate())
 }
 
-fn sort_rows(rows: &mut [&FeedRow], col: Col, desc: bool) {
+fn sort_row_indices(all: &[FeedRow], indices: &mut [usize], col: Col, desc: bool) {
     use std::cmp::Ordering;
-    let text = |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase());
     let num =
         |a: Option<u32>, b: Option<u32>| a.map_or(-1, i64::from).cmp(&b.map_or(-1, i64::from));
-    rows.sort_by(|a, b| {
+    indices.sort_by(|&ai, &bi| {
+        let (a, b) = (&all[ai], &all[bi]);
         let o: Ordering = match col {
-            Col::Title => text(&a.title, &b.title),
+            Col::Title => caseless_cmp(&a.title, &b.title),
             Col::Episode => a.episode_range.cmp(&b.episode_range),
-            Col::Group => text(&a.release_group, &b.release_group),
+            Col::Group => caseless_cmp(&a.release_group, &b.release_group),
             Col::Size => a.size_bytes.cmp(&b.size_bytes),
-            Col::Video => text(&a.video, &b.video),
+            Col::Video => caseless_cmp(&a.video, &b.video),
             Col::Seeders => num(a.seeders, b.seeders),
             Col::Leechers => num(a.leechers, b.leechers),
             Col::Downloads => num(a.downloads, b.downloads),
-            Col::Description => text(&a.description, &b.description),
-            Col::Filename => text(&a.filename, &b.filename),
+            Col::Description => caseless_cmp(&a.description, &b.description),
+            Col::Filename => caseless_cmp(&a.filename, &b.filename),
             Col::Date => a
                 .pub_date
                 .unwrap_or(i64::MIN)
@@ -484,42 +625,24 @@ impl TorrentsPage {
                 t.would_download,
             )
         };
-        // Every marked row, whatever the quick view: the bar acts on all of them.
-        let marked: Vec<String> = all_rows
-            .iter()
-            .filter(|r| r.state == ItemState::Selected)
-            .map(|r| r.key.clone())
-            .collect();
-        // Quick views (8.11.4): what downloads, what does not.
-        let counts = {
-            let n = |download: bool| {
-                all_rows
-                    .iter()
-                    .filter(|r| show_hidden || r.state != ItemState::DiscardedHidden)
-                    .filter(|r| verdicts.get(&r.key).is_some_and(|v| v.is_download()) == download)
-                    .count()
-            };
-            (n(true), n(false))
+        let sort = self.ui.sort;
+        let prepared = match &self.ui.feed_cache {
+            Some(c) if c.matches(&all_rows, &verdicts, view, show_hidden, sort) => c.clone(),
+            _ => {
+                let p = Rc::new(PreparedFeed::build(
+                    all_rows,
+                    verdicts,
+                    view,
+                    show_hidden,
+                    sort,
+                ));
+                self.ui.feed_cache = Some(p.clone());
+                p
+            }
         };
-        let rows: Vec<&FeedRow> = all_rows
-            .iter()
-            .filter(|r| {
-                let download = verdicts.get(&r.key).is_some_and(|v| v.is_download());
-                match view {
-                    FeedView::All => true,
-                    FeedView::Download => download,
-                    FeedView::Skipped => !download,
-                }
-            })
-            .collect();
-        let hidden = rows
-            .iter()
-            .filter(|r| r.state == ItemState::DiscardedHidden)
-            .count();
-        let rows: Vec<&FeedRow> = rows
-            .into_iter()
-            .filter(|r| show_hidden || r.state != ItemState::DiscardedHidden)
-            .collect();
+        let counts = prepared.counts;
+        let hidden = prepared.hidden;
+        let marked = prepared.marked.clone();
 
         // Search field (9.6, #103 item 6), then search results and source errors (9.1).
         // Offline lives in the header.
@@ -619,7 +742,7 @@ impl TorrentsPage {
 
         // Focus the table when the page or the Feed tab opens (#7), unless the Find drawer
         // is open (it owns its own fields).
-        if rows.is_empty() {
+        if prepared.total_rows == 0 {
             // No table to hold the focus: give it back to the shell. The request stays, so
             // the table takes the focus once a feed check fills it.
             if self.ui.focus.is_focused(window) {
@@ -628,7 +751,7 @@ impl TorrentsPage {
         } else if std::mem::take(&mut self.ui.focus_on_show) && self.ui.find.is_none() {
             window.focus(&self.ui.focus, cx);
         }
-        let table = if rows.is_empty() {
+        let table = if prepared.total_rows == 0 {
             let no_feed = self
                 .state
                 .read(cx)
@@ -662,7 +785,7 @@ impl TorrentsPage {
             // While a check runs the list is dimmed and ignores the mouse (9.1).
             div()
                 .relative()
-                .child(self.feed_table(theme, &rows, window, cx))
+                .child(self.feed_table(theme, &prepared, window, cx))
                 .when(checking, |el| {
                     el.opacity(0.5)
                         .child(div().id("tor-busy").absolute().inset_0().occlude())
@@ -811,7 +934,7 @@ impl TorrentsPage {
     fn marked_bar(
         &mut self,
         theme: &Theme,
-        marked: Vec<String>,
+        marked: Rc<[String]>,
         checking: bool,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -868,16 +991,19 @@ impl TorrentsPage {
     fn feed_table(
         &mut self,
         theme: &Theme,
-        rows: &[&FeedRow],
+        prepared: &Rc<PreparedFeed>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let ui = &self.ui;
-        let sort = ui.sort;
-        let selected = ui.selected.clone();
-        let collapsed = ui.collapsed;
-        let focus = ui.focus.clone();
-        let columns = {
+        let row_h = (f32::from(window.rem_size()) * 2.5).max(38.0).round();
+        self.ui.row_h.set(row_h);
+        let sort = self.ui.sort;
+        let selected = self.ui.selected.clone();
+        let collapsed = self.ui.collapsed;
+        let focus = self.ui.focus.clone();
+        let today = SharedString::from(today_prefix(self.ui.now));
+        let now = self.ui.now;
+        let columns: Rc<[(Col, f32)]> = {
             let s = self.state.read(cx);
             let viewport = f32::from(window.viewport_size().width);
             // As `Shell::sidebar_rest_width`, which this page can't reach.
@@ -889,10 +1015,10 @@ impl TorrentsPage {
                 s.sidebar_width
             };
             let table_w = viewport - nav - 2.0 * layout::PAGE_GUTTER;
-            fit_feed_columns(feed_columns(s), table_w)
+            fit_feed_columns(feed_columns(s), table_w).into()
         };
-        // Rows in the order they are drawn (collapsed groups skipped), for the arrow keys (#7).
-        let mut visible: Vec<String> = Vec::new();
+        // Visible group key slices in display order (collapsed groups skipped), for arrow keys (#7).
+        let mut visible_groups: Vec<Rc<[String]>> = Vec::with_capacity(prepared.groups.len());
 
         let header_cell = |col: Col, cx: &mut Context<Self>| {
             let caret = match sort {
@@ -968,7 +1094,7 @@ impl TorrentsPage {
                     .flex()
                     .child(header_cell(Col::Title, cx)),
             );
-        for &(col, w) in &columns {
+        for &(col, w) in columns.iter() {
             let grip = div()
                 .id(ElementId::from(SharedString::from(format!(
                     "tor-grip-{}",
@@ -994,12 +1120,22 @@ impl TorrentsPage {
                             if ev.drag(cx).0 != col {
                                 return;
                             }
-                            let width = f32::from(ev.event.position.x - ev.bounds.left())
-                                .clamp(24.0, 640.0);
-                            this.state.update(cx, |s, _| {
-                                update_column(s, col, |c| c.width = width.round() as u32)
+                            let new_w = f32::from(ev.event.position.x - ev.bounds.left())
+                                .clamp(24.0, 640.0)
+                                .round() as u32;
+                            let changed = this.state.update(cx, |s, _| {
+                                let mut changed = false;
+                                update_column(s, col, |c| {
+                                    if c.width != new_w {
+                                        c.width = new_w;
+                                        changed = true;
+                                    }
+                                });
+                                changed
                             });
-                            cx.notify();
+                            if changed {
+                                cx.notify();
+                            }
                         },
                     )),
             );
@@ -1036,26 +1172,13 @@ impl TorrentsPage {
             }))
             .child(header);
 
-        for cat in [
-            TorrentCategory::Anime,
-            TorrentCategory::Batch,
-            TorrentCategory::Other,
-        ] {
+        for group in &prepared.groups {
+            let cat = group.cat;
             let gi = group_index(cat);
-            let mut group: Vec<&FeedRow> =
-                rows.iter().copied().filter(|r| r.group == cat).collect();
-            if group.is_empty() {
-                continue;
-            }
-            if let Some((col, desc)) = sort {
-                sort_rows(&mut group, col, desc);
-            }
             let is_collapsed = collapsed[gi];
-            // One shared list per group (#252): the group checkbox, the collapse handler and
-            // every row's shift-click handler hold a reference, not a copy each.
-            let keys: Rc<[String]> = group.iter().map(|r| r.key.clone()).collect();
+            let keys = group.keys.clone();
             let (group_keys, collapse_keys) = (keys.clone(), keys.clone());
-            let all_marked = group.iter().all(|r| r.state == ItemState::Selected);
+            let all_marked = group.all_marked;
             let group_check = checkbox(theme, all_marked)
                 .id(ElementId::from(SharedString::from(format!("tor-gc-{gi}"))))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1090,7 +1213,7 @@ impl TorrentsPage {
                     .child(SharedString::from(format!(
                         "{} ({})",
                         cat.label(),
-                        group.len()
+                        group.indices.len()
                     )))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let ui = &mut this.ui;
@@ -1112,10 +1235,66 @@ impl TorrentsPage {
             if is_collapsed {
                 continue;
             }
-            visible.extend_from_slice(&keys);
-            for r in group {
-                table =
-                    table.child(self.feed_row(theme, r, &keys, &columns, selected.as_deref(), cx));
+            visible_groups.push(keys.clone());
+            // Keyboard reveal works even when the newly selected row is off-screen: compute
+            // its exact bounds from the group's origin + index * row_h.
+            let reveal_ix = if self.ui.reveal {
+                selected
+                    .as_deref()
+                    .and_then(|sel| keys.iter().position(|k| k == sel))
+                    .inspect(|_| self.ui.reveal = false)
+            } else {
+                None
+            };
+            let theme_c = theme.clone();
+            let all_rows = prepared.rows.clone();
+            let indices = group.indices.clone();
+            let cols = columns.clone();
+            let sel = selected.clone();
+            let today_c = today.clone();
+            let rows_el = seiton_ui::windowed::windowed_rows(
+                indices.len(),
+                px(row_h),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|ix| {
+                            let r = &all_rows[indices[ix]];
+                            this.feed_row(
+                                &theme_c,
+                                r,
+                                &keys,
+                                &cols,
+                                sel.as_deref(),
+                                &today_c,
+                                now,
+                                row_h,
+                                cx,
+                            )
+                            .into_any_element()
+                        })
+                        .collect()
+                }),
+            );
+            if let Some(ix) = reveal_ix {
+                let scroll = self.scroll.clone();
+                table = table.child(
+                    div().relative().child(rows_el).child(
+                        canvas(
+                            move |bounds, window, _| {
+                                let target = Bounds::new(
+                                    point(bounds.left(), bounds.top() + px(ix as f32 * row_h)),
+                                    size(bounds.size.width, px(row_h)),
+                                );
+                                reveal_in_scroll(&scroll, target, window);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+                );
+            } else {
+                table = table.child(rows_el);
             }
         }
         table.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
@@ -1126,15 +1305,28 @@ impl TorrentsPage {
             // Arrow keys, Home/End and PageUp/PageDown move the selection (#7).
             if let Some(mv) = selection_move(k) {
                 let ui = &mut this.ui;
-                let current = ui
-                    .selected
-                    .as_ref()
-                    .and_then(|s| visible.iter().position(|v| v == s));
+                let total: usize = visible_groups.iter().map(|g| g.len()).sum();
+                let current = ui.selected.as_deref().and_then(|sel| {
+                    let mut off = 0;
+                    for g in &visible_groups {
+                        if let Some(p) = g.iter().position(|v| v == sel) {
+                            return Some(off + p);
+                        }
+                        off += g.len();
+                    }
+                    None
+                });
                 let page =
                     rows_per_page(f32::from(this.scroll.bounds().size.height), ui.row_h.get());
-                if let Some(i) = move_selection(current, visible.len(), mv, page) {
-                    ui.selected = Some(visible[i].clone());
-                    ui.reveal = true;
+                if let Some(mut i) = move_selection(current, total, mv, page) {
+                    for g in &visible_groups {
+                        if i < g.len() {
+                            ui.selected = Some(g[i].clone());
+                            ui.reveal = true;
+                            break;
+                        }
+                        i -= g.len();
+                    }
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -1155,6 +1347,7 @@ impl TorrentsPage {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn feed_row(
         &mut self,
         theme: &Theme,
@@ -1162,6 +1355,9 @@ impl TorrentsPage {
         group_keys: &Rc<[String]>,
         columns: &[(Col, f32)],
         selected: Option<&str>,
+        today: &str,
+        now: i64,
+        row_h: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let key = r.key.clone();
@@ -1250,12 +1446,12 @@ impl TorrentsPage {
         let mut row = div()
             .id(ElementId::from(SharedString::from(format!("tor-r-{key}"))))
             .group("tor-row")
+            .h(px(row_h))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(12.0))
             .px(px(12.0))
-            .py(px(7.0))
             .border_b_1()
             .border_color(hairline(0.04))
             .text_size(ui_size(layout::TEXT_BODY))
@@ -1297,7 +1493,7 @@ impl TorrentsPage {
                 }
                 Col::Filename => cell(r.filename.clone(), w).text_size(ui_size(layout::TEXT_SMALL)),
                 Col::Date | Col::Title => {
-                    cell(short_date(&r.date, self.ui.now), w).text_size(ui_size(layout::TEXT_SMALL))
+                    cell(short_date_with(&r.date, today), w).text_size(ui_size(layout::TEXT_SMALL))
                 }
             });
         }
@@ -1305,29 +1501,9 @@ impl TorrentsPage {
             theme,
             &key,
             self.state.read(cx).torrent.verdicts.get(&r.key),
-            self.ui.now,
+            now,
         );
         row = row.child(verdict);
-        // The selected row reports its height (PageUp/PageDown step) and, after a keyboard
-        // move, scrolls itself into view (#7).
-        if is_selected {
-            let reveal = std::mem::take(&mut self.ui.reveal);
-            let row_h = self.ui.row_h.clone();
-            let scroll = self.scroll.clone();
-            row = row.relative().child(
-                canvas(
-                    move |bounds, window, _| {
-                        row_h.set(f32::from(bounds.size.height));
-                        if reveal {
-                            reveal_in_scroll(&scroll, bounds, window);
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
         row.child(actions)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.ui.selected = Some(k_click.clone());
@@ -1427,5 +1603,77 @@ mod tests {
             assert_eq!(FeedView::parse(v.as_str()), v);
         }
         assert_eq!(FeedView::parse("something old"), FeedView::All);
+    }
+
+    #[test]
+    fn prepared_feed_counts_groups_and_sorts_in_one_pass() {
+        let make = |key: &str, title: &str, group: TorrentCategory, state: ItemState| FeedRow {
+            key: key.into(),
+            group,
+            state,
+            title: title.to_string().into(),
+            raw_title: title.to_string().into(),
+            parsed_title: title.into(),
+            episode: "1".into(),
+            episode_range: (1, 1),
+            release_group: "Sub".into(),
+            resolution: "1080p".into(),
+            size: "1 GB".into(),
+            size_bytes: 1,
+            video: "1080p".into(),
+            seeders: Some(10),
+            leechers: Some(1),
+            downloads: Some(5),
+            date: "2026-11-04 12:00".into(),
+            pub_date: Some(100),
+            description: "".into(),
+            filename: "".into(),
+            new_episode: false,
+            media_id: None,
+            airing: SeriesStatus::Unknown,
+            info_link: None,
+            link: String::new(),
+            magnet: None,
+        };
+        let rows = Arc::new(vec![
+            make("k1", "zeta", TorrentCategory::Anime, ItemState::Selected),
+            make("k2", "Alpha", TorrentCategory::Anime, ItemState::Blank),
+            make(
+                "k3",
+                "hidden",
+                TorrentCategory::Anime,
+                ItemState::DiscardedHidden,
+            ),
+            make("k4", "batch", TorrentCategory::Batch, ItemState::Selected),
+        ]);
+        let mut verdicts = HashMap::new();
+        verdicts.insert("k1".to_string(), Verdict::Selected);
+        verdicts.insert("k4".to_string(), Verdict::WillDownload);
+        let verdicts = Arc::new(verdicts);
+
+        let prepared = PreparedFeed::build(
+            rows.clone(),
+            verdicts.clone(),
+            FeedView::All,
+            false,
+            Some((Col::Title, false)),
+        );
+        assert!(prepared.matches(
+            &rows,
+            &verdicts,
+            FeedView::All,
+            false,
+            Some((Col::Title, false)),
+        ));
+        assert!(!prepared.matches(&rows, &verdicts, FeedView::Download, false, None));
+        assert_eq!(&*prepared.marked, ["k1", "k4"]);
+        assert_eq!(prepared.counts, (2, 1));
+        assert_eq!(prepared.hidden, 1);
+        assert_eq!(prepared.total_rows, 3);
+        assert_eq!(prepared.groups.len(), 2);
+        // Case-insensitive sort puts "Alpha" before "zeta" in Anime group.
+        assert_eq!(&*prepared.groups[0].keys, ["k2", "k1"]);
+        assert!(!prepared.groups[0].all_marked);
+        assert!(prepared.groups[1].all_marked);
     }
 }

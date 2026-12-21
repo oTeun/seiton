@@ -91,10 +91,20 @@ impl GlowStyle {
     /// would not show, so there it is a tint: deeper and more saturated than the page,
     /// strongest at the source and paler as it fades, set from the page's own lightness.
     pub fn of(theme: &Theme, strength: f32) -> Self {
-        let (la, c, h) = rgb_to_oklch(theme.accent_pick);
+        Self::from_palette(
+            theme.background,
+            theme.accent_pick,
+            theme.appearance.is_dark(),
+            strength,
+        )
+    }
+
+    /// Like [`Self::of`], from raw palette inputs so background threads can build styles
+    /// without holding a [`Theme`] and the UI thread can key caches without running OKLCH math.
+    pub fn from_palette(background: u32, accent_pick: u32, dark: bool, strength: f32) -> Self {
+        let (la, c, h) = rgb_to_oklch(accent_pick);
         let share = (c / max_chroma(la, h).max(1e-4)).clamp(0.0, 1.0);
-        let dark = theme.appearance.is_dark();
-        let (lb, _, _) = rgb_to_oklch(theme.background);
+        let (lb, _, _) = rgb_to_oklch(background);
         // Light pages take the accent as a tint: at full chroma it fights a warm paper.
         let share = if dark { share } else { share * 0.7 };
         let tone = |l: f32, dh: f32| {
@@ -181,7 +191,13 @@ pub fn paint(shape: GlowShape, style: &GlowStyle, width: u32) -> Vec<u8> {
                     (a, mix(&deep, &hot, t))
                 }
             };
+            if a <= 1e-4 {
+                continue;
+            }
             let a = cover(shape, a, fx, fy) * style.strength;
+            if a <= 1e-4 {
+                continue;
+            }
             let i = (y * w + x) * 4;
             for (c, byte) in rgb.into_iter().enumerate() {
                 out[i + c] = dither(byte, &mut seed);
@@ -467,16 +483,112 @@ pub fn paint_sidebar_bleed(
 
 /// Dot size and opacity follow the wave. Density changes the spacing, never the phase.
 pub fn grid_dot(style: &GlowStyle, fx: f32, fy: f32) -> Option<(f32, [f32; 3], f32)> {
+    let hot = style.hot.map(to_linear);
+    let glint = style.glint.map(to_linear);
+    grid_dot_linear(style, &hot, &glint, fx, fy)
+}
+
+fn grid_dot_linear(
+    style: &GlowStyle,
+    hot: &[f32; 3],
+    glint: &[f32; 3],
+    fx: f32,
+    fy: f32,
+) -> Option<(f32, [f32; 3], f32)> {
     let light = grid_light(fx, fy);
     let a = cover(GlowShape::DotGrid, light * 1.7, fx, fy) * style.strength;
-    (a >= 1.0 / 255.0).then(|| {
-        let rgb = mix(
-            &style.hot.map(to_linear),
-            &style.glint.map(to_linear),
-            light,
-        );
-        (a, rgb, 1.35 + light * 2.2)
-    })
+    (a >= 1.0 / 255.0).then(|| (a, mix(hot, glint, light), 1.35 + light * 2.2))
+}
+
+/// Rasterize the complete [`GlowShape::DotGrid`] layer (background wash + crisp anti-aliased
+/// dots) into one straight-alpha RGBA texture at device pixel resolution, so painting costs a
+/// single textured quad per frame instead of thousands of individual circle quads.
+pub fn paint_dot_grid(
+    style: &GlowStyle,
+    logical_w: f32,
+    logical_h: f32,
+    device_scale: f32,
+    preview: bool,
+) -> (Vec<u8>, u32, u32) {
+    let px_scale = device_scale.clamp(1.0, 2.0);
+    let w = (logical_w * px_scale).round().max(1.0) as u32;
+    let h = (logical_h * px_scale).round().max(1.0) as u32;
+    let (wu, hu) = (w as usize, h as usize);
+    let mut out = vec![0u8; wu * hu * 4];
+
+    let hot = style.hot.map(to_linear);
+    let deep = style.deep.map(to_linear);
+    let glint = style.glint.map(to_linear);
+    let mut seed = 0x9e37_79b9_u32;
+
+    for y in 0..hu {
+        let fy = (y as f32 + 0.5) / hu as f32 * ASPECT;
+        for x in 0..wu {
+            let fx = (x as f32 + 0.5) / wu as f32;
+            let light = grid_light(fx, fy);
+            let a = cover(GlowShape::DotGrid, light * 0.32, fx, fy) * style.strength;
+            if a <= 1e-4 {
+                continue;
+            }
+            let rgb = mix(&deep, &hot, light * 0.5);
+            let i = (y * wu + x) * 4;
+            for (c, byte) in rgb.into_iter().enumerate() {
+                out[i + c] = dither(byte, &mut seed);
+            }
+            out[i + 3] = dither(a, &mut seed);
+        }
+    }
+
+    let dot_scale = if preview { 0.38 } else { 1.0 };
+    let spacing = grid_spacing(style) * dot_scale;
+    let (cols, rows) = (
+        (logical_w / spacing) as usize,
+        (logical_h / spacing) as usize,
+    );
+    for row in 0..rows {
+        let ly = (row as f32 + 0.5) * spacing;
+        let fy = ly / logical_h * ASPECT;
+        let cy = ly * px_scale;
+        for col in 0..cols {
+            let lx = (col as f32 + 0.5) * spacing;
+            let fx = lx / logical_w;
+            let Some((alpha, rgb, diameter)) = grid_dot_linear(style, &hot, &glint, fx, fy) else {
+                continue;
+            };
+            let cx = lx * px_scale;
+            let r = diameter * dot_scale * 0.5 * px_scale;
+            let x0 = ((cx - r - 1.0).floor().max(0.0) as usize).min(wu);
+            let x1 = ((cx + r + 1.0).ceil().max(0.0) as usize).min(wu);
+            let y0 = ((cy - r - 1.0).floor().max(0.0) as usize).min(hu);
+            let y1 = ((cy + r + 1.0).ceil().max(0.0) as usize).min(hu);
+            for py in y0..y1 {
+                let dy = py as f32 + 0.5 - cy;
+                for px in x0..x1 {
+                    let dx = px as f32 + 0.5 - cx;
+                    let dist = dx.hypot(dy);
+                    let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let sa = (alpha * cov).clamp(0.0, 1.0);
+                    let idx = (py * wu + px) * 4;
+                    let da = out[idx + 3] as f32 / 255.0;
+                    let out_a = sa + da * (1.0 - sa);
+                    if out_a > 1e-5 {
+                        let inv = 1.0 / out_a;
+                        for c in 0..3 {
+                            let dc = out[idx + c] as f32 / 255.0;
+                            let v = (rgb[c] * sa + dc * da * (1.0 - sa)) * inv;
+                            out[idx + c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                        }
+                        out[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    (out, w, h)
 }
 
 /// Logical pixels. Even at full density leave room between the brightest dots.
@@ -820,6 +932,37 @@ mod tests {
             assert_eq!(bleed.len(), 48 * 96 * 4);
             // Right edge (adjacent to the content card) is brighter than the far left edge.
             assert!(alpha(&bleed, 48, 47, 12) > alpha(&bleed, 48, 0, 12));
+        }
+    }
+
+    #[test]
+    fn dot_grid_texture_renders_dots_and_follows_density() {
+        let low = GlowStyle {
+            tuning: 0,
+            ..style()
+        };
+        let high = GlowStyle {
+            tuning: 100,
+            ..style()
+        };
+        let (a, w, h) = paint_dot_grid(&low, 320.0, 320.0 * ASPECT, 1.0, false);
+        let (b, w2, h2) = paint_dot_grid(&high, 320.0, 320.0 * ASPECT, 1.0, false);
+        assert_eq!((w, h), (w2, h2));
+        assert_eq!(a.len(), (w * h * 4) as usize);
+        assert_ne!(a, b);
+        // Lit upper-right region has visibly brighter pixels than the faded left edge.
+        let peak_right = a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| (i % w as usize) > (w as usize * 3 / 4) && (i / w as usize) < 40)
+            .map(|(_, p)| p[3])
+            .max()
+            .unwrap_or(0);
+        assert!(peak_right > 100, "peak_right={peak_right}");
+        for y in 0..h {
+            assert!(alpha(&a, w, 0, y) <= 2, "left edge at {y}");
         }
     }
 }

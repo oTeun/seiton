@@ -282,6 +282,15 @@ pub fn poster_for(state: &Entity<AppState>, anime: &Anime, cx: &mut App) -> Opti
     poster_for_url(state, anime.cover_url.as_deref()?, cx)
 }
 
+/// Batched poster URLs collected during a frame and flushed in one `cx.defer`.
+#[derive(Default)]
+struct PendingPosters {
+    urls: Vec<String>,
+    scheduled: bool,
+}
+
+impl gpui::Global for PendingPosters {}
+
 /// [`poster_for`] by cover url, for views that keep the url rather than the anime.
 pub fn poster_for_url(state: &Entity<AppState>, url: &str, cx: &mut App) -> Option<ImageSource> {
     let posters = &state.read(cx).posters;
@@ -289,9 +298,22 @@ pub fn poster_for_url(state: &Entity<AppState>, url: &str, cx: &mut App) -> Opti
         return Some(source);
     }
     if posters.is_unknown(url) {
-        let url = url.to_owned();
-        let state = state.clone();
-        cx.defer(move |cx| state.update(cx, |s, cx| s.request_poster_urls([url], cx)));
+        let pending = cx.default_global::<PendingPosters>();
+        pending.urls.push(url.to_owned());
+        if !pending.scheduled {
+            pending.scheduled = true;
+            let state = state.clone();
+            cx.defer(move |cx| {
+                let urls = {
+                    let pending = cx.default_global::<PendingPosters>();
+                    pending.scheduled = false;
+                    std::mem::take(&mut pending.urls)
+                };
+                if !urls.is_empty() {
+                    state.update(cx, |s, cx| s.request_poster_urls(urls, cx));
+                }
+            });
+        }
     }
     None
 }
@@ -359,10 +381,7 @@ impl AppState {
             return;
         }
         self.banner.set(Some(key.clone()), None, cx);
-        let cached = self.services.images.cached(url);
-        if cached.is_none() && self.connectivity == seiton_sync::Connectivity::Offline {
-            return;
-        }
+        let online = self.connectivity != seiton_sync::Connectivity::Offline;
         let images = self.services.images.clone();
         let width = if blur {
             BLUR_W
@@ -371,9 +390,18 @@ impl AppState {
         };
         let url = url.to_owned();
         let fetch = gpui_tokio::Tokio::spawn(cx, async move {
+            let cached = {
+                let images = images.clone();
+                let url = url.clone();
+                tokio::task::spawn_blocking(move || images.cached(&url))
+                    .await
+                    .ok()
+                    .flatten()
+            };
             let path = match cached {
                 Some(p) => p,
-                None => images.get(&url, true).await?,
+                None if online => images.get(&url, true).await?,
+                None => return None,
             };
             tokio::task::spawn_blocking(move || {
                 let img = load(&path)?;

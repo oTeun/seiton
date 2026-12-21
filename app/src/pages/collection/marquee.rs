@@ -44,34 +44,63 @@ pub fn hits(rect: Bounds<Pixels>, cards: &[(AnimeId, Bounds<Pixels>)]) -> Vec<An
 }
 
 impl CollectionPage {
-    /// Window bounds of every card of `c` drawn last frame.
-    fn card_rects(&self, c: Collection) -> Vec<(AnimeId, Bounds<Pixels>)> {
+    /// Window bounds of every visible card of `c` (and whether `hit_point`, if any, falls on
+    /// any visible card line). Calls `bounds_for_item` once per visible line instead of once
+    /// per item across the whole collection.
+    fn visible_cards(
+        &self,
+        c: Collection,
+        hit_point: Option<Point<Pixels>>,
+    ) -> (Vec<(AnimeId, Bounds<Pixels>)>, bool) {
         let v = self.views.get(c);
         let Some(state) = v.list.as_ref() else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
+        let vp = state.viewport_bounds();
+        let top_line = state.logical_scroll_top().item_ix;
         let card_w = v.card_w as f32;
+        let card_h = card_height(card_w);
         let order = self.items.order(c);
         let mut out = Vec::new();
-        for (k, &id) in order.iter().enumerate() {
-            let Some(&line) = v.item_line.get(k) else {
+        let mut on_grid = false;
+
+        // First card line at or above the visible top line (in case it partially overlaps).
+        let start_slot = v
+            .line_start
+            .partition_point(|&first_item| {
+                v.item_line.get(first_item).copied().unwrap_or(0) < top_line
+            })
+            .saturating_sub(1);
+
+        for slot in start_slot..v.line_start.len() {
+            let first = v.line_start[slot];
+            let Some(&line) = v.item_line.get(first) else {
                 break;
             };
             let Some(b) = state.bounds_for_item(line) else {
                 continue;
             };
-            let start = v.line_start.partition_point(|&s| s <= k).saturating_sub(1);
-            let col = k - v.line_start.get(start).copied().unwrap_or(k);
-            let x = b.origin.x + px(PAGE_X + col as f32 * (card_w + CARD_GAP));
-            out.push((
-                id,
-                Bounds::new(
-                    point(x, b.origin.y),
-                    size(px(card_w), px(card_height(card_w))),
-                ),
-            ));
+            if b.origin.y > vp.bottom() {
+                break;
+            }
+            if b.bottom() < vp.top() {
+                continue;
+            }
+            if let Some(p) = hit_point
+                && b.contains(&p)
+            {
+                on_grid = true;
+            }
+            let end = v.line_start.get(slot + 1).copied().unwrap_or(order.len());
+            for (col, &id) in order[first..end.min(order.len())].iter().enumerate() {
+                let x = b.origin.x + px(PAGE_X + col as f32 * (card_w + CARD_GAP));
+                out.push((
+                    id,
+                    Bounds::new(point(x, b.origin.y), size(px(card_w), px(card_h))),
+                ));
+            }
         }
-        out
+        (out, on_grid)
     }
 
     /// A press in `c`'s card grid: arm a marquee when it is on empty space beside the cards.
@@ -81,16 +110,7 @@ impl CollectionPage {
         ev: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let rects = self.card_rects(c);
-        let v = self.views.get(c);
-        let on_grid = v.list.as_ref().is_some_and(|state| {
-            let mut lines: Vec<usize> = v.item_line.clone();
-            lines.dedup();
-            lines
-                .iter()
-                .filter_map(|&l| state.bounds_for_item(l))
-                .any(|b| b.contains(&ev.position))
-        });
+        let (rects, on_grid) = self.visible_cards(c, Some(ev.position));
         if !on_grid || rects.iter().any(|(_, b)| b.contains(&ev.position)) {
             return;
         }
@@ -125,8 +145,9 @@ impl CollectionPage {
         }
         m.dragging = true;
         let (c, rect, base) = (m.c, span(m.from, m.to), m.base.clone());
-        let hit = hits(rect, &self.card_rects(c));
-        let order = self.items.order(c).to_vec();
+        let (rects, _) = self.visible_cards(c, None);
+        let hit = hits(rect, &rects);
+        let order = self.items.order_rc(c);
         self.items.selection_mut(c).set_marquee(&base, &hit, &order);
         cx.notify();
     }

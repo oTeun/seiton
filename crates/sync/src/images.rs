@@ -192,7 +192,11 @@ impl ImageCache {
         }
         let now = self.clock.now();
         let meta = self.store.image_get(url).ok().flatten();
-        let cached = self.cached(url);
+        let cached = meta
+            .as_ref()
+            .filter(|m| !m.path.is_empty())
+            .map(|m| PathBuf::from(&m.path))
+            .filter(|p| p.is_file());
 
         if let (Some(path), Some(m)) = (&cached, &meta) {
             if !revalidate

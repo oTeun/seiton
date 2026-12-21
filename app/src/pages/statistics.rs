@@ -135,6 +135,10 @@ pub struct StatisticsPage {
     local: Option<LocalData>,
     /// A measurement is running.
     busy: bool,
+    /// Last observed `(list_version, score_format)` so unrelated `AppState` notifies skip redraws.
+    seen_state: (u64, ScoreFormat),
+    /// Cached list statistics for `list_version`.
+    cached_stats: Option<(u64, ListStats)>,
 }
 
 /// Count regular files and their total size directly inside `dir` (recursing into
@@ -368,13 +372,27 @@ fn local_database(theme: &Theme, local: Option<LocalData>) -> Div {
 
 impl StatisticsPage {
     pub fn new(state: Entity<AppState>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
-        // The totals follow the list and the score format.
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let initial = {
+            let s = state.read(cx);
+            (s.list_version(), s.score_format())
+        };
+        // The totals follow the list and the score format only.
+        cx.observe(&state, |this, state, cx| {
+            let s = state.read(cx);
+            let sig = (s.list_version(), s.score_format());
+            if sig != this.seen_state {
+                this.seen_state = sig;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             state,
             scroll,
             local: None,
             busy: false,
+            seen_state: initial,
+            cached_stats: None,
         }
     }
 
@@ -414,10 +432,19 @@ impl StatisticsPage {
     }
 
     /// Everything under the page title.
-    fn body(&self, theme: &Theme, cx: &Context<Self>) -> Div {
+    fn body(&mut self, theme: &Theme, cx: &Context<Self>) -> Div {
         let state = self.state.read(cx);
         let format = state.score_format();
-        let stats = ListStats::compute(state.rows.iter().map(|r| (&r.entry, &r.anime)));
+        let list_version = state.list_version();
+        let needs_compute = self
+            .cached_stats
+            .as_ref()
+            .is_none_or(|(v, _)| *v != list_version);
+        if needs_compute {
+            let computed = ListStats::compute(state.rows.iter().map(|r| (&r.entry, &r.anime)));
+            self.cached_stats = Some((list_version, computed));
+        }
+        let stats = &self.cached_stats.as_ref().expect("cached stats").1;
         div()
             .flex()
             .flex_col()
@@ -427,10 +454,10 @@ impl StatisticsPage {
                 theme,
                 stats.anime_count.to_string(),
                 &stats.by_group,
-                total_figures(theme, format, &stats),
+                total_figures(theme, format, stats),
             ))
             .child(section_title(theme, "Score distribution"))
-            .child(score_distribution(theme, format, &stats))
+            .child(score_distribution(theme, format, stats))
             .child(section_title(theme, "Local storage"))
             .child(local_database(theme, self.local))
     }

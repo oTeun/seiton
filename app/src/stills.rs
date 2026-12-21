@@ -108,16 +108,6 @@ impl AppState {
         if self.stills.is_pending_or_ready(&job.key) {
             return;
         }
-        if job.cached.is_none()
-            && let Some(url) = &job.url
-        {
-            let cached = self.services.images.cached(url);
-            if cached.is_none() && self.connectivity == seiton_sync::Connectivity::Offline {
-                self.stills.set_missing(job.key);
-                return;
-            }
-            return self.stills_enqueue(Job { cached, ..job }, cx);
-        }
         self.stills_enqueue(job, cx);
     }
 
@@ -129,6 +119,7 @@ impl AppState {
     /// Start queued stills, newest first. Stills never change at their URL, so a cached one
     /// is never revalidated: one request per still, ever (#145).
     fn pump_stills(&mut self, cx: &mut Context<Self>) {
+        let online = self.connectivity != seiton_sync::Connectivity::Offline;
         while let Some(job) = self.stills.next_job() {
             let images = self.services.images.clone();
             let width = self.stills.thumb_width();
@@ -144,7 +135,19 @@ impl AppState {
             let fetch = gpui_tokio::Tokio::spawn(cx, async move {
                 let path = match (cached, url) {
                     (Some(p), _) => p,
-                    (None, Some(url)) => images.get_kept(&url, true).await?,
+                    (None, Some(url)) => {
+                        let images_c = images.clone();
+                        let url_c = url.clone();
+                        let hit = tokio::task::spawn_blocking(move || images_c.cached(&url_c))
+                            .await
+                            .ok()
+                            .flatten();
+                        match hit {
+                            Some(p) => p,
+                            None if online => images.get_kept(&url, true).await?,
+                            None => return None,
+                        }
+                    }
                     (None, None) => return None,
                 };
                 tokio::task::spawn_blocking(move || {

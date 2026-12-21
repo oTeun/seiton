@@ -5,11 +5,15 @@
 //! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
 //! the context menu, the global search box) through [`ScheduleEvent`]s.
 
+use std::rc::Rc;
+
 use chrono::{Datelike as _, Duration, Local, TimeZone as _};
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AvailableSpace, Bounds, Context, Div, Element, ElementId, Entity,
+    EventEmitter, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement,
+    LayoutId, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Style, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px, relative, size,
 };
 use gpui_base::input::InputState;
 use seiton_core::{Anime, AnimeId, FuzzyDate, ListStatus};
@@ -90,6 +94,13 @@ fn card_fit(column: f32) -> CardFit {
     }
 }
 
+/// Vertical overdraw (logical pixels) above and below the viewport when culling a day column.
+const DAY_OVERDRAW_PX: f32 = 240.0;
+/// Vertical gap between groups (and around the "now" line) on a day's rail.
+const RAIL_GROUP_GAP: f32 = 18.0;
+/// Vertical gap between a group's time label and its cards, and between cards in a group.
+const GROUP_ITEM_GAP: f32 = 8.0;
+
 /// The week's sizes, known before layout. Without them every card is measured several times a
 /// frame: 118 episodes in All airing took 100 ms of layout with `flex_1` columns, 13 ms with these.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,15 +109,273 @@ struct WeekLayout {
     fit: CardFit,
     /// Height of a card with the title beside its cover. It follows the text size (UI-18).
     beside_h: f32,
+    /// Height of a card with the cover above the title.
+    above_h: f32,
+    /// Height of a text-only card on narrow columns.
+    bare_h: f32,
+    /// Height of a time-group header (`"23:30 · in 2h"`).
+    time_h: f32,
+    /// Height of the "now" line on today's rail.
+    now_h: f32,
+}
+
+impl WeekLayout {
+    fn card_h(self) -> f32 {
+        match self.fit {
+            CardFit::Beside => self.beside_h,
+            CardFit::Above => self.above_h,
+            CardFit::Bare => self.bare_h,
+        }
+    }
+
+    /// Layout height of a card slot inside a day column (cards carry `-CARD_PAD` margin so
+    /// their hover wash extends outside their slot).
+    fn card_slot_h(self) -> f32 {
+        (self.card_h() - 2.0 * CARD_PAD).max(1.0)
+    }
 }
 
 fn week_layout(content: f32, rem_size: f32) -> WeekLayout {
     let column = ((content - 6.0 * COLUMN_GAP) / 7.0).max(0.0);
     let text = f32::from(ui_size(BESIDE_TEXT_H).to_pixels(px(rem_size)));
+    let cover_h = COVER_W / ASPECT;
+    let time_h = f32::from(ui_size(20.0).to_pixels(px(rem_size)))
+        .max(20.0)
+        .round();
+    let now_h = f32::from(ui_size(16.0).to_pixels(px(rem_size)))
+        .max(16.0)
+        .round();
     WeekLayout {
         column,
         fit: card_fit(column),
-        beside_h: text.max(COVER_W / ASPECT) + 2.0 * CARD_PAD,
+        beside_h: text.max(cover_h) + 2.0 * CARD_PAD,
+        above_h: cover_h + 6.0 + text + 2.0 * CARD_PAD,
+        bare_h: text + 2.0 * CARD_PAD,
+        time_h,
+        now_h,
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct WeekCacheKey {
+    week: i32,
+    today: chrono::NaiveDate,
+    all: bool,
+    filter: SharedString,
+    hidden: [bool; 3],
+    list_version: u64,
+    data_version: u64,
+    titles_version: u64,
+    title_language: seiton_core::TitleLanguage,
+    all_airing_gen: u64,
+}
+
+struct CachedTimeGroup {
+    at: i64,
+    time_label: SharedString,
+    own: bool,
+    slots: Vec<Slot>,
+}
+
+struct CachedDay {
+    d1: i64,
+    is_today: bool,
+    day_num: SharedString,
+    head_label: SharedString,
+    groups: Rc<[CachedTimeGroup]>,
+}
+
+struct CachedWeek {
+    key: WeekCacheKey,
+    bounds: [i64; 8],
+    range_label: SharedString,
+    total_count: usize,
+    on_list_count: usize,
+    days: [CachedDay; 7],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DayRowKind {
+    TimeHeader(usize),
+    NowLine,
+    Card(usize, usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DayRow {
+    y: f32,
+    h: f32,
+    kind: DayRowKind,
+}
+
+/// Lay out a day's groups and optional "now" line into vertical slots `(rows, total_height)`.
+fn layout_day_rows(
+    groups: &[CachedTimeGroup],
+    is_today: bool,
+    now: i64,
+    week: WeekLayout,
+) -> (Vec<DayRow>, f32) {
+    let card_h = week.card_slot_h();
+    let mut rows = Vec::with_capacity(groups.len() * 3 + 1);
+    let mut y = 0.0_f32;
+    let mut now_drawn = !is_today;
+
+    for (gi, group) in groups.iter().enumerate() {
+        if !now_drawn && group.at > now {
+            if !rows.is_empty() {
+                y += RAIL_GROUP_GAP;
+            }
+            rows.push(DayRow {
+                y,
+                h: week.now_h,
+                kind: DayRowKind::NowLine,
+            });
+            y += week.now_h;
+            now_drawn = true;
+        }
+        if !rows.is_empty() {
+            y += RAIL_GROUP_GAP;
+        }
+        rows.push(DayRow {
+            y,
+            h: week.time_h,
+            kind: DayRowKind::TimeHeader(gi),
+        });
+        y += week.time_h;
+        for si in 0..group.slots.len() {
+            y += GROUP_ITEM_GAP;
+            rows.push(DayRow {
+                y,
+                h: card_h,
+                kind: DayRowKind::Card(gi, si),
+            });
+            y += card_h;
+        }
+    }
+    if !now_drawn {
+        if !rows.is_empty() {
+            y += RAIL_GROUP_GAP;
+        }
+        rows.push(DayRow {
+            y,
+            h: week.now_h,
+            kind: DayRowKind::NowLine,
+        });
+        y += week.now_h;
+    }
+    (rows, y)
+}
+
+/// Indices of `rows` overlapping `[view_top - DAY_OVERDRAW_PX, view_bottom + DAY_OVERDRAW_PX]`.
+fn visible_day_rows(
+    rows: &[DayRow],
+    col_top: f32,
+    view_top: f32,
+    view_bottom: f32,
+) -> std::ops::Range<usize> {
+    if rows.is_empty() || view_bottom <= view_top {
+        return 0..0;
+    }
+    let lo = view_top - DAY_OVERDRAW_PX - col_top;
+    let hi = view_bottom + DAY_OVERDRAW_PX - col_top;
+    let start = rows.partition_point(|r| r.y + r.h <= lo);
+    let end = rows.partition_point(|r| r.y < hi);
+    start..end.max(start)
+}
+
+type RenderDayRow = Box<dyn Fn(DayRowKind, &mut Window, &mut App) -> AnyElement>;
+
+/// Viewport-culled day column inside the page's outer scroll container: only items intersecting
+/// the visible viewport (+ overdraw) are built, laid out, painted, and request posters.
+struct WindowedDay {
+    rows: Vec<DayRow>,
+    total_h: f32,
+    render: RenderDayRow,
+    built: Vec<AnyElement>,
+}
+
+impl Element for WindowedDay {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        };
+        style.size.width = relative(1.0).into();
+        style.size.height = px(self.total_h).into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _state: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let view = window.content_mask().bounds;
+        let range = visible_day_rows(
+            &self.rows,
+            f32::from(bounds.top()),
+            f32::from(view.top()),
+            f32::from(view.bottom()),
+        );
+        self.built.clear();
+        if range.is_empty() {
+            return;
+        }
+        self.built.reserve(range.len());
+        for row in &self.rows[range] {
+            let mut el = (self.render)(row.kind, window, cx);
+            let origin = bounds.origin + point(px(0.0), px(row.y));
+            let space = size(
+                AvailableSpace::Definite(bounds.size.width),
+                AvailableSpace::Definite(px(row.h)),
+            );
+            el.prepaint_as_root(origin, space, window, cx);
+            self.built.push(el);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for el in &mut self.built {
+            el.paint(window, cx);
+        }
+    }
+}
+
+impl IntoElement for WindowedDay {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
     }
 }
 
@@ -293,6 +562,8 @@ pub struct SchedulePage {
     /// First midnight of the week the `all_airing` rows belong to.
     all_airing_week: Option<i64>,
     all_airing: Vec<seiton_anilist::AiringEntry>,
+    /// Bumped whenever `all_airing` is replaced, to invalidate `cached_week`.
+    all_airing_gen: u64,
     all_airing_busy: bool,
     /// The week (its first midnight) whose All airing fetch failed, and why; no reason when it
     /// was only offline. The page does not load that week again on its own: Try again, Refresh,
@@ -304,6 +575,19 @@ pub struct SchedulePage {
     error: Option<String>,
     /// Statuses switched off: Watching, Planning, Rewatching (AIR-01).
     hidden: [bool; 3],
+    /// Cached week bounds, day headers, and sorted time groups.
+    cached_week: Option<Rc<CachedWeek>>,
+    /// Snapshot of `AppState` fields this page depends on, so unrelated notifies skip redraws.
+    seen_state: (
+        u64,
+        u64,
+        u64,
+        Connectivity,
+        Option<i64>,
+        bool,
+        u32,
+        seiton_core::TitleLanguage,
+    ),
 }
 
 impl EventEmitter<ScheduleEvent> for SchedulePage {}
@@ -315,8 +599,29 @@ impl SchedulePage {
         scroll: ScrollHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        // The cached schedule, the list, posters and the connection live in `AppState`.
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let state_sig = |s: &AppState| {
+            (
+                s.list_version(),
+                s.data_version,
+                s.titles_version,
+                s.connectivity,
+                s.airing_fetched_at,
+                s.sidebar_collapsed,
+                s.sidebar_width.to_bits(),
+                s.settings.app.title_language,
+            )
+        };
+        let initial = state_sig(state.read(cx));
+        // The cached schedule, the list, and the connection live in `AppState`; poster loads
+        // arrive via `Shell::watch_posters`.
+        cx.observe(&state, move |this, state, cx| {
+            let sig = state_sig(state.read(cx));
+            if sig != this.seen_state {
+                this.seen_state = sig;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             state,
             scroll,
@@ -330,10 +635,13 @@ impl SchedulePage {
             show_all: false,
             all_airing_week: None,
             all_airing: Vec::new(),
+            all_airing_gen: 0,
             all_airing_busy: false,
             all_airing_failed: None,
             error: None,
             hidden: [false; 3],
+            cached_week: None,
+            seen_state: initial,
         }
     }
 
@@ -511,6 +819,7 @@ impl SchedulePage {
                 match result {
                     Ok(Ok(entries)) => {
                         st.all_airing = entries;
+                        st.all_airing_gen = st.all_airing_gen.wrapping_add(1);
                         st.all_airing_week = Some(start);
                         st.all_airing_failed = None;
                     }
@@ -577,6 +886,123 @@ impl SchedulePage {
         slots
     }
 
+    /// Cached week bounds, day headers, and time-grouped slots; recomputed only when week,
+    /// filters, list/schedule data, or the local calendar day changes.
+    fn prepared_week(&mut self, now: i64, all: bool, cx: &App) -> Rc<CachedWeek> {
+        let state = self.state.read(cx);
+        let today = local_date(now);
+        let key = WeekCacheKey {
+            week: self.week,
+            today,
+            all,
+            filter: self.filter.clone(),
+            hidden: self.hidden,
+            list_version: state.list_version(),
+            data_version: state.data_version,
+            titles_version: state.titles_version,
+            title_language: state.settings.app.title_language,
+            all_airing_gen: self.all_airing_gen,
+        };
+        if let Some(cached) = &self.cached_week
+            && cached.key == key
+        {
+            return cached.clone();
+        }
+        let bounds = week_bounds(now, self.week);
+        let today_midnight = local_midnight(today);
+        let range_label: SharedString = format!(
+            "{} – {}",
+            local_format(bounds[0], "%b %-d"),
+            local_format(bounds[7] - 1, "%b %-d")
+        )
+        .into();
+        let slots = self.schedule_slots(bounds[0], bounds[7], all, cx);
+        let total_count = slots.len();
+        let on_list_count = slots.iter().filter(|s| s.entry.is_some()).count();
+
+        let mut day_buckets: [Vec<Slot>; 7] = Default::default();
+        let mut day_ix = 0usize;
+        for slot in slots {
+            while day_ix < 7 && slot.at >= bounds[day_ix + 1] {
+                day_ix += 1;
+            }
+            if day_ix < 7 && slot.at >= bounds[day_ix] {
+                day_buckets[day_ix].push(slot);
+            }
+        }
+
+        let days = std::array::from_fn(|day| {
+            let (d0, d1) = (bounds[day], bounds[day + 1]);
+            let is_today = d0 == today_midnight;
+            let date = local_date(d0);
+            let weekday = local_format(d0, "%a");
+            let head_label: SharedString = if is_today {
+                format!("{weekday} · Today").into()
+            } else {
+                weekday.into()
+            };
+            let bucket = std::mem::take(&mut day_buckets[day]);
+            let mut groups: Vec<CachedTimeGroup> = Vec::new();
+            for slot in bucket {
+                if let Some(last) = groups.last_mut()
+                    && last.at == slot.at
+                {
+                    if slot.entry.is_some() {
+                        last.own = true;
+                    }
+                    last.slots.push(slot);
+                } else {
+                    let at = slot.at;
+                    let own = slot.entry.is_some();
+                    groups.push(CachedTimeGroup {
+                        at,
+                        time_label: local_format(at, "%H:%M").into(),
+                        own,
+                        slots: vec![slot],
+                    });
+                }
+            }
+            CachedDay {
+                d1,
+                is_today,
+                day_num: date.day().to_string().into(),
+                head_label,
+                groups: groups.into(),
+            }
+        });
+
+        let built = Rc::new(CachedWeek {
+            key,
+            bounds,
+            range_label,
+            total_count,
+            on_list_count,
+            days,
+        });
+        self.cached_week = Some(built.clone());
+        built
+    }
+
+    /// The very next list episode airing within [`UP_NEXT_SECS`], found in one scan without
+    /// cloning covers or sorting.
+    fn next_up(&self, now: i64, cx: &App) -> Option<(SharedString, i64)> {
+        let state = self.state.read(cx);
+        let filter = self.filter.as_ref();
+        let hidden = self.hidden;
+        airing_between(&state.airing, now, now + UP_NEXT_SECS)
+            .iter()
+            .find_map(|a| {
+                let r = state.row(a.anime_id)?;
+                if !status_shown(&hidden, r.entry.status) {
+                    return None;
+                }
+                if !filter.is_empty() && !r.title.to_lowercase().contains(filter) {
+                    return None;
+                }
+                Some((r.title.clone(), a.airing_at))
+            })
+    }
+
     fn slot_poster(&self, theme: &Theme, slot: &Slot, width: f32, cx: &mut Context<Self>) -> Div {
         let source = slot
             .cover
@@ -584,10 +1010,10 @@ impl SchedulePage {
             .and_then(|url| crate::posters::poster_for_url(&self.state, url, cx));
         poster(
             theme,
-            ElementId::from(SharedString::from(format!(
-                "air-poster-{}-{}",
-                slot.id.0, slot.episode
-            ))),
+            ElementId::NamedInteger(
+                "air-poster".into(),
+                (u64::from(slot.id.0) << 20) | u64::from(slot.episode),
+            ),
             source,
             width,
         )
@@ -597,8 +1023,6 @@ impl SchedulePage {
     fn page(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let now = AppState::now();
         let offset = self.week;
-        let bounds = week_bounds(now, offset);
-        let (start, end) = (bounds[0], bounds[7]);
         let offline = self.state.read(cx).connectivity == Connectivity::Offline;
         let show_all = self.show_all;
         // AIR-02 needs AniList; offline the page shows the saved schedule of the list.
@@ -610,18 +1034,13 @@ impl SchedulePage {
         if all {
             self.load_all_airing(cx);
         }
+        let prepared = self.prepared_week(now, all, cx);
+        let start = prepared.bounds[0];
         let failed = self.all_airing_failed.as_ref();
         let loading =
             all && self.all_airing_week != Some(start) && failed.map(|f| f.0) != Some(start);
-        let slots = if loading {
-            Vec::new()
-        } else {
-            self.schedule_slots(start, end, all, cx)
-        };
         let next = if offset == 0 && !loading {
-            self.schedule_slots(now, now + UP_NEXT_SECS, false, cx)
-                .into_iter()
-                .next()
+            self.next_up(now, cx)
         } else {
             None
         };
@@ -630,7 +1049,7 @@ impl SchedulePage {
             - 2.0 * layout::PAGE_GUTTER;
         let week = week_layout(content, f32::from(window.rem_size()));
 
-        let header = self.schedule_header(theme, now, &slots, next.as_ref(), loading, all, cx);
+        let header = self.schedule_header(theme, now, &prepared, next.as_ref(), loading, all, cx);
         let mut page = div()
             .flex()
             .flex_col()
@@ -693,13 +1112,12 @@ impl SchedulePage {
                 ),
             );
         }
-        if !loading && slots.is_empty() && error.is_none() {
+        if !loading && prepared.total_count == 0 && error.is_none() {
             page = page.child(self.empty_week(theme, all, cx));
-        } else if !loading && slots.is_empty() {
+        } else if !loading && prepared.total_count == 0 {
             // The notice above explains; no "Nothing airing" under it.
         } else {
-            page =
-                page.child(self.week_columns(theme, now, &bounds, &slots, loading, all, week, cx));
+            page = page.child(self.week_columns(theme, now, &prepared, loading, all, week, cx));
         }
         let page = div()
             .flex()
@@ -716,19 +1134,13 @@ impl SchedulePage {
         &mut self,
         theme: &Theme,
         now: i64,
-        slots: &[Slot],
-        next: Option<&Slot>,
+        prepared: &CachedWeek,
+        next: Option<&(SharedString, i64)>,
         loading: bool,
         all: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let offset = self.week;
-        let bounds = week_bounds(now, offset);
-        let range = format!(
-            "{} – {}",
-            local_format(bounds[0], "%b %-d"),
-            local_format(bounds[7] - 1, "%b %-d")
-        );
+        let range = prepared.range_label.to_string();
 
         let mut summary: Vec<AnyElement> = Vec::new();
         if loading {
@@ -736,21 +1148,19 @@ impl SchedulePage {
         } else {
             let mut count = format!(
                 "{} episode{}",
-                slots.len(),
-                if slots.len() == 1 { "" } else { "s" }
+                prepared.total_count,
+                if prepared.total_count == 1 { "" } else { "s" }
             );
             if all {
-                let mine = slots.iter().filter(|s| s.entry.is_some()).count();
-                count.push_str(&format!(" · {mine} on your list"));
+                count.push_str(&format!(" · {} on your list", prepared.on_list_count));
             }
             summary.push(div().child(count).into_any_element());
-            if let Some(n) = next {
+            if let Some((title, at)) = next {
                 summary.push(
                     div()
                         .child(format!(
-                            "Next: {} \u{b7} {}",
-                            n.title,
-                            relative_airing(n.at, now)
+                            "Next: {title} \u{b7} {}",
+                            relative_airing(*at, now)
                         ))
                         .into_any_element(),
                 );
@@ -758,7 +1168,7 @@ impl SchedulePage {
         }
 
         // The title is the week (a date picker); the eyebrow names it (C1).
-        let picker = self.week_picker(theme, range, bounds[0], cx);
+        let picker = self.week_picker(theme, range, prepared.bounds[0], cx);
         // The arrows come first: after the range they would jump as its width changes, away
         // from a pointer clicking through the weeks.
         let title = div()
@@ -1090,36 +1500,27 @@ impl SchedulePage {
         &self,
         theme: &Theme,
         now: i64,
-        bounds: &[i64; 8],
-        slots: &[Slot],
+        prepared: &CachedWeek,
         loading: bool,
         all: bool,
         week: WeekLayout,
         cx: &mut Context<Self>,
     ) -> Div {
-        let today = local_midnight(local_date(now));
-        let mut columns = Vec::new();
-        for day in 0..7 {
-            let (d0, d1) = (bounds[day], bounds[day + 1]);
-            let is_today = d0 == today;
-            let date = local_date(d0);
-            let head_label = if is_today {
-                format!("{} · Today", local_format(d0, "%a"))
-            } else {
-                local_format(d0, "%a")
-            };
+        let mut columns = Vec::with_capacity(7);
+        for (day_ix, day) in prepared.days.iter().enumerate() {
+            let is_today = day.is_today;
             let head = div()
                 .flex()
                 .flex_row()
                 .items_end()
                 .gap(px(6.0))
-                .when(d1 <= now, |el| el.opacity(0.7))
+                .when(day.d1 <= now, |el| el.opacity(0.7))
                 .child(
                     div()
                         .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .when(is_today, |el| el.text_color(theme.accent))
-                        .child(date.day().to_string()),
+                        .child(day.day_num.clone()),
                 )
                 .child(
                     div()
@@ -1131,11 +1532,11 @@ impl SchedulePage {
                         } else {
                             theme.text_muted
                         })
-                        .child(head_label),
+                        .child(day.head_label.clone()),
                 );
             let mut track = rail(theme);
             if loading {
-                for _ in 0..1 + (day * 5) % 3 {
+                for _ in 0..1 + (day_ix * 5) % 3 {
                     track = track.child(
                         div()
                             .h(px(92.0))
@@ -1144,8 +1545,7 @@ impl SchedulePage {
                     );
                 }
             } else {
-                let items: Vec<&Slot> = slots.iter().filter(|s| s.at >= d0 && s.at < d1).collect();
-                if items.is_empty() {
+                if day.groups.is_empty() {
                     track = track.child(
                         div()
                             .text_size(ui_size(layout::TEXT_SMALL))
@@ -1153,16 +1553,33 @@ impl SchedulePage {
                             .child("No episodes"),
                     );
                 }
-                let mut now_drawn = !is_today;
-                for group in items.chunk_by(|a, b| a.at == b.at) {
-                    if !now_drawn && group[0].at > now {
-                        track = track.child(now_line(theme, now));
-                        now_drawn = true;
-                    }
-                    track = track.child(self.airing_group(theme, now, group, all, week, cx));
-                }
-                if !now_drawn {
-                    track = track.child(now_line(theme, now));
+                let (rows, total_h) = layout_day_rows(&day.groups, is_today, now, week);
+                if !rows.is_empty() {
+                    let groups = day.groups.clone();
+                    let theme_c = theme.clone();
+                    track = track.child(WindowedDay {
+                        rows,
+                        total_h,
+                        render: Box::new(cx.processor(move |this, kind, _, cx| {
+                            match kind {
+                                DayRowKind::TimeHeader(gi) => this
+                                    .airing_time_header(&theme_c, now, &groups[gi])
+                                    .into_any_element(),
+                                DayRowKind::NowLine => now_line(&theme_c, now).into_any_element(),
+                                DayRowKind::Card(gi, si) => this
+                                    .airing_card(
+                                        &theme_c,
+                                        now,
+                                        &groups[gi].slots[si],
+                                        all,
+                                        week,
+                                        cx,
+                                    )
+                                    .into_any_element(),
+                            }
+                        })),
+                        built: Vec::new(),
+                    });
                 }
             }
             columns.push(
@@ -1185,25 +1602,16 @@ impl SchedulePage {
             .children(columns)
     }
 
-    /// The episodes airing at one moment: the time and countdown on the rail, then their cards.
-    fn airing_group(
-        &self,
-        theme: &Theme,
-        now: i64,
-        group: &[&Slot],
-        all: bool,
-        week: WeekLayout,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let at = group[0].at;
+    /// The time and countdown header on the rail for one airing group.
+    fn airing_time_header(&self, theme: &Theme, now: i64, group: &CachedTimeGroup) -> Div {
+        let at = group.at;
         let aired = at <= now;
-        let own = group.iter().any(|s| s.entry.is_some());
-        let dot = if own && !aired {
+        let dot = if group.own && !aired {
             theme.accent
         } else {
             theme.text_faint
         };
-        let time = div()
+        div()
             .relative()
             .flex()
             .flex_row()
@@ -1218,7 +1626,7 @@ impl SchedulePage {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .text_color(if aired { theme.text_muted } else { theme.text })
-                    .child(local_format(at, "%H:%M")),
+                    .child(group.time_label.clone()),
             )
             .when(!aired, |el| {
                 el.child(
@@ -1232,12 +1640,7 @@ impl SchedulePage {
                         })
                         .child(relative_airing(at, now)),
                 )
-            });
-        let mut el = div().flex().flex_col().gap(px(8.0)).child(time);
-        for slot in group {
-            el = el.child(self.airing_card(theme, now, slot, all, week, cx));
-        }
-        el
+            })
     }
 
     /// AIR-03/05: cover, title, episode and its state (watched, behind, or on the list when
@@ -1309,19 +1712,17 @@ impl SchedulePage {
             )
             .child(meta);
         let card = div()
-            .id(ElementId::from(SharedString::from(format!(
-                "air-{}-{}",
-                slot.id.0, slot.episode
-            ))))
+            .id(ElementId::NamedInteger(
+                "air-card".into(),
+                (u64::from(slot.id.0) << 20) | u64::from(slot.episode),
+            ))
             .flex()
             .when(fit == CardFit::Beside, |el| {
-                el.flex_row()
-                    .items_start()
-                    .gap(px(10.0))
-                    .h(px(week.beside_h))
-                    .overflow_hidden()
+                el.flex_row().items_start().gap(px(10.0))
             })
             .when(fit != CardFit::Beside, |el| el.flex_col().gap(px(6.0)))
+            .h(px(week.card_h()))
+            .overflow_hidden()
             .p(px(CARD_PAD))
             .m(px(-CARD_PAD))
             .rounded(px(layout::CONTROL_RADIUS))
@@ -1474,10 +1875,38 @@ fn airing_between(
 #[cfg(test)]
 mod tests {
     use super::{
-        COLUMN_GAP, CardFit, STATUSES, airing_anime, airing_between, all_airing_due,
-        all_airing_error, behind, card_fit, local_date, local_midnight, relative_airing,
-        status_shown, week_bounds, week_layout, week_offset,
+        COLUMN_GAP, CachedTimeGroup, CardFit, DayRowKind, STATUSES, Slot, airing_anime,
+        airing_between, all_airing_due, all_airing_error, behind, card_fit, layout_day_rows,
+        local_date, local_midnight, relative_airing, status_shown, visible_day_rows, week_bounds,
+        week_layout, week_offset,
     };
+
+    #[test]
+    fn day_column_culls_offscreen_cards() {
+        let week = week_layout(1400.0, 14.0);
+        let groups: Vec<CachedTimeGroup> = (0..15)
+            .map(|i| CachedTimeGroup {
+                at: 1000 + i * 3600,
+                time_label: "12:00".into(),
+                own: false,
+                slots: vec![Slot {
+                    id: seiton_core::AnimeId(i as u32 + 1),
+                    title: "Show".into(),
+                    episode: 1,
+                    at: 1000 + i * 3600,
+                    entry: None,
+                    cover: None,
+                }],
+            })
+            .collect();
+        let (rows, total_h) = layout_day_rows(&groups, true, 5000, week);
+        assert!(total_h > 1800.0);
+        assert!(rows.iter().any(|r| r.kind == DayRowKind::NowLine));
+        let top_slice = visible_day_rows(&rows, 100.0, 0.0, 700.0);
+        assert!(top_slice.start == 0 && top_slice.end < rows.len());
+        let off_bottom = visible_day_rows(&rows, 2000.0, 0.0, 700.0);
+        assert!(off_bottom.is_empty());
+    }
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
     use seiton_core::ListStatus;

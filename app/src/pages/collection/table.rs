@@ -201,11 +201,11 @@ impl CollectionPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let order = self.items.order(c);
+        let order_len = self.items.order(c).len();
         let (all, some) = {
-            let sel = self.items.selection(c);
-            let hits = order.iter().filter(|id| sel.contains(**id)).count();
-            (hits > 0 && hits == order.len(), hits > 0)
+            // `set_order` keeps the selection within `order`, so `len()` is O(1).
+            let hits = self.items.selection(c).len();
+            (hits > 0 && hits == order_len, hits > 0)
         };
         div()
             .id("select-all")
@@ -424,6 +424,8 @@ impl CollectionPage {
         c: Collection,
         theme: &Theme,
         item: &Item,
+        columns: &[(Column, f32)],
+        now: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let anime = item.anime();
@@ -431,22 +433,31 @@ impl CollectionPage {
         let scope = ItemScope::In(c);
         let m = self.row_model(anime, "row", scope, (ROW_PL, PAGE_X), cx);
         let preview = self.preview_fn(id, cx);
-        let (row, columns, subline, ready, tip) = {
+        let (row, subline, ready, tip) = {
             let state = self.state.read(cx);
             let row = match item {
                 Item::Listed(r) => Some(r.clone()),
                 Item::Remote(_) => state.row(id).cloned(),
             };
-            let now = AppState::now();
             let subline = Self::row_subline(theme, state, anime, row.as_deref(), now);
             let ready = row.as_ref().is_some_and(|r| highlight_row(state, r));
             let tip = title_tooltip(&m.title, anime, row.as_deref());
-            let columns = columns::visible(&column_layout(state, c));
-            (row, columns, subline, ready, tip)
+            (row, subline, ready, tip)
         };
         let cells: Vec<AnyElement> = columns
             .iter()
-            .map(|&(col, w)| self.cell(theme, col, w, anime, row.as_deref(), m.state.selected, cx))
+            .map(|&(col, w)| {
+                self.cell(
+                    theme,
+                    col,
+                    w,
+                    anime,
+                    row.as_deref(),
+                    m.state.selected,
+                    now,
+                    cx,
+                )
+            })
             .collect();
         let next = row.as_ref().map_or(1, |r| r.entry.progress + 1);
         let slots = RowSlots {
@@ -488,9 +499,9 @@ impl CollectionPage {
         anime: &Anime,
         row: Option<&Row>,
         lead: bool,
+        now: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let now = AppState::now();
         let text = |t: String, tip: Option<String>| {
             div()
                 .id(col.id())
@@ -549,10 +560,20 @@ impl CollectionPage {
                 None,
             ),
             Column::Updated => match entry {
-                Some(e) => text(
-                    format_relative_time(e.updated_at, now, "\u{2013}"),
-                    Some(absolute_time(e.updated_at)),
-                ),
+                Some(e) => {
+                    let updated_at = e.updated_at;
+                    div()
+                        .id(col.id())
+                        .w(px(w))
+                        .flex_none()
+                        .truncate()
+                        .text_color(theme.text_muted)
+                        .child(format_relative_time(updated_at, now, "\u{2013}"))
+                        .tooltip(move |window, cx| {
+                            text_tooltip(absolute_time(updated_at))(window, cx)
+                        })
+                        .into_any_element()
+                }
                 None => text("\u{2013}".into(), None),
             },
             Column::Notes => {

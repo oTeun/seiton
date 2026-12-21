@@ -129,13 +129,15 @@ the timing familiar:
 | Token | ms | Curve | For |
 |---|---|---|---|
 | `MICRO` | 90 | `EASE_OUT` | press down / up, checkbox tick, chip toggle |
-| `FAST` | 140 | `EASE_OUT_QUINT` | hover-in, tab indicator, tooltip in, menu out |
+| `FAST` | 140 | `EASE_OUT_QUINT` | hover-in, tab indicator, tooltip in, menu out, page enter |
 | `BASE` | 200 | `EASE_OUT_QUINT` | menu in, toggle, collapse, crossfades, dialog out |
-| `SLOW` | 260 | `EASE_OUT_EXPO` | dialog in, page enter, Now Playing bar |
+| `SLOW` | 260 | `EASE_OUT_EXPO` | dialog in, Now Playing bar |
 | `LONG` | 450 | `EASE_OUT_EXPO` | first-load entrance, success flash |
 | `HOVER_OUT` | 260 | `EASE` | hover-out (the asymmetric partner of `FAST`) |
 
-Curves: `ENTER` = expo / quint out, `EXIT` = `cubic-bezier(0.4, 0, 1, 1)` (accelerate),
+Curves: `ENTER` = expo / quint out, `EXIT` = 115 ms `EASE_OUT_QUINT` (ease-out too: a close answers
+the click at once instead of starting slow and snapping shut; #366). `MENU_IN`, `MENU_OUT` and
+`DIALOG_IN` use `EASE_OUT_QUINT` as well,
 `MOVE` = `EASE_TAILWIND` (on-screen elements moving between two positions).
 
 `HoverFades` gets the asymmetric pair: `set(hovered=true)` uses `FAST` and `set(false)` uses
@@ -240,9 +242,10 @@ Effort: S = under a day, M = 1–3 days, L = more. Value: ★ to ★★★.
 ### 4.4 Navigation and pages (★★★, M)
 
 - **Directional page enter**: `Nav` already knows whether a move is a push (sidebar, open anime)
-  or Back/Forward. The content card's page layer enters over `SLOW`, with opacity 0 → 1 plus a
-  10 px offset: from the right on push and Forward, from the left on Back, and a 4 px rise for
-  sidebar switches between siblings. Only the incoming page animates. The old page is not kept
+  or Back/Forward. The content card's page layer enters over `FAST`, with opacity 0.75 → 1 plus a
+  4 px offset: from the right on push and Forward, from the left on Back, and a 4 px rise for
+  sidebar switches between siblings. Pages change many times a session, so this stays close to
+  invisible (#366). Only the incoming page animates. The old page is not kept
   alive for a crossfade, which halves the cost and avoids double-rendering two heavy pages.
 - **Scroll position restore** on Back/Forward (not an animation, but the biggest "this feels
   native" win here). Store the offset per history entry; restore it before the enter animation
@@ -314,7 +317,7 @@ from `seiton_ui::tabs`.
 ### 4.11 Lists and grids (★, M)
 
 - **First-load entrance** on Home and on a collection's first paint after startup: cards fade
-  and rise 4 px with a 12 ms stagger, capped at the first 24 items (~300 ms total). **Never** on
+  and rise 4 px with a 16 ms stagger, capped at the first 10 items (~470 ms total, #366). **Never** on
   filter, sort or search changes. Those swap instantly, or crossfade the container over `FAST`,
   because they happen dozens of times per session.
 - Grouped tables: group headers collapse with `COLLAPSE`.

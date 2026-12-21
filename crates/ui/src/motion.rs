@@ -146,11 +146,11 @@ impl MotionSpec {
 pub const FADE_IN: MotionSpec = MotionSpec::new(500, EASE_OUT_EXPO);
 /// Quick fade.
 pub const FADE_QUICK: MotionSpec = MotionSpec::new(150, EASE);
-/// Popover in / out.
-pub const MENU_IN: MotionSpec = MotionSpec::new(140, EASE);
-pub const MENU_OUT: MotionSpec = MotionSpec::new(100, EASE);
+/// Popover in / out: ease-out, so the card responds at once and settles.
+pub const MENU_IN: MotionSpec = MotionSpec::new(140, EASE_OUT_QUINT);
+pub const MENU_OUT: MotionSpec = MotionSpec::new(100, EASE_OUT_QUINT);
 /// Dialog entrance.
-pub const DIALOG_IN: MotionSpec = MotionSpec::new(180, EASE);
+pub const DIALOG_IN: MotionSpec = MotionSpec::new(180, EASE_OUT_QUINT);
 /// Sidebar / pane width transitions.
 pub const RESIZE: MotionSpec = MotionSpec::new(200, EASE_OUT);
 /// Tab indicator slide.
@@ -166,20 +166,21 @@ pub const HOVER_FADE: MotionSpec = MotionSpec::new(150, EASE_TAILWIND);
 //
 // Call sites pick a token by what moves, not a duration: the whole app's feel is tuned here.
 
-/// Accelerate: things leaving the screen.
-pub const EASE_EXIT: CubicBezier = CubicBezier::new(0.4, 0.0, 1.0, 1.0);
 /// Press down / up, checkbox tick, chip toggle.
 pub const MICRO: MotionSpec = MotionSpec::new(90, EASE_OUT);
 /// Tab indicator, tooltip in, menu out, value crossfades.
 pub const FAST: MotionSpec = MotionSpec::new(140, EASE_OUT_QUINT);
 /// Menus in, collapses, dialog out, toasts.
 pub const BASE: MotionSpec = MotionSpec::new(200, EASE_OUT_QUINT);
-/// Dialog in, page enter, the Now Playing bar.
+/// Dialog in, the Now Playing bar.
 pub const SLOW: MotionSpec = MotionSpec::new(260, EASE_OUT_EXPO);
 /// First-load entrances, the changed-value flash.
 pub const LONG: MotionSpec = MotionSpec::new(450, EASE_OUT_EXPO);
-/// Leaving: about two thirds of an entrance, accelerating.
-pub const EXIT: MotionSpec = MotionSpec::new(130, EASE_EXIT);
+/// Leaving: shorter than an entrance and ease-out too, so a close answers the click at once
+/// instead of starting slow and snapping shut (no ease-in on UI).
+pub const EXIT: MotionSpec = MotionSpec::new(115, EASE_OUT_QUINT);
+// Exits stay shorter than entrances.
+const _: () = assert!(EXIT.duration_ms < MENU_IN.duration_ms);
 /// An element moving between two on-screen positions (tab indicator, selection).
 pub const MOVE: MotionSpec = MotionSpec::new(160, EASE_TAILWIND);
 
@@ -464,18 +465,19 @@ pub enum NavDirection {
     Back,
 }
 
-/// Page entrance: fade plus a short slide in the navigation direction over [`SLOW`].
+/// Page entrance: a light fade plus a 4 px slide in the navigation direction over [`FAST`].
+/// Pages change many times a session, so the motion stays close to invisible.
 pub fn page_enter<E>(id: impl Into<ElementId>, element: E, dir: NavDirection) -> AnimationElement<E>
 where
     E: Styled + IntoElement + 'static,
 {
-    element.with_animation(id, SLOW.animation(), move |el, t| {
+    element.with_animation(id, FAST.animation(), move |el, t| {
         let rest = 1.0 - t;
-        let el = el.relative().opacity(0.35 + 0.65 * t);
+        let el = el.relative().opacity(0.75 + 0.25 * t);
         match dir {
-            NavDirection::Jump => el.top(px(6.0 * rest)),
-            NavDirection::Forward => el.left(px(14.0 * rest)),
-            NavDirection::Back => el.left(px(-14.0 * rest)),
+            NavDirection::Jump => el.top(px(4.0 * rest)),
+            NavDirection::Forward => el.left(px(4.0 * rest)),
+            NavDirection::Back => el.left(px(-4.0 * rest)),
         }
     })
 }
@@ -540,11 +542,17 @@ pub fn shake_offset(t: f32) -> f32 {
     4.0 * swing * (1.0 - t)
 }
 
-/// Stagger delay for the `index`th item of a first-load entrance (MOTION.md 4.11): 12 ms
-/// apart, only the first 24 items move at all.
+/// Items that get a first-load entrance; the rest draw at once (~470 ms in total).
+pub const STAGGER_CAP: usize = 10;
+/// Delay between two staggered items.
+pub const STAGGER_STEP_MS: u64 = 16;
+
+/// Stagger delay for the `index`th item of a first-load entrance (MOTION.md 4.11):
+/// [`STAGGER_STEP_MS`] apart, only the first [`STAGGER_CAP`] items move at all.
 pub fn stagger(index: usize) -> Option<MotionSpec> {
-    (index < 24).then(|| {
-        MotionSpec::new(FADE_IN.duration_ms.min(320), EASE_OUT_EXPO).with_delay(index as u64 * 12)
+    (index < STAGGER_CAP).then(|| {
+        MotionSpec::new(FADE_IN.duration_ms.min(320), EASE_OUT_EXPO)
+            .with_delay(index as u64 * STAGGER_STEP_MS)
     })
 }
 
@@ -708,7 +716,21 @@ mod tests {
     #[test]
     fn shake_starts_and_ends_at_rest() {
         assert!(shake_offset(0.0).abs() < 1e-4 && shake_offset(1.0).abs() < 1e-4);
-        assert!(stagger(0).is_some() && stagger(24).is_none());
+        assert!(stagger(0).is_some() && stagger(STAGGER_CAP).is_none());
+    }
+
+    #[test]
+    fn overlay_tokens_ease_out() {
+        // #366: no ease-in on UI. A quarter of the way through, an ease-out curve is already
+        // past a quarter of its travel; an ease-in one (the old EXIT) is not.
+        for (name, spec) in [
+            ("EXIT", EXIT),
+            ("MENU_IN", MENU_IN),
+            ("MENU_OUT", MENU_OUT),
+            ("DIALOG_IN", DIALOG_IN),
+        ] {
+            assert!(spec.progress(0.25) > 0.25, "{name} starts slow");
+        }
     }
 
     #[test]

@@ -1476,7 +1476,7 @@ mod tests {
     use super::{
         COLUMN_GAP, CardFit, STATUSES, airing_anime, airing_between, all_airing_due,
         all_airing_error, behind, card_fit, local_date, local_midnight, relative_airing,
-        status_shown, week_bounds, week_layout, week_name, week_offset,
+        status_shown, week_bounds, week_layout, week_offset,
     };
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;

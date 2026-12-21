@@ -334,13 +334,13 @@ impl SettingsView {
             .row(
                 theme,
                 "Rescan interval (minutes)",
-                "0 to disable.",
+                "",
                 self.field(theme, &rescan, Some(90.0)).into_any_element(),
             )
             .row(
                 theme,
                 "Minimum file size (MB)",
-                "Smaller files are skipped as samples.",
+                "",
                 self.field(theme, &min_size, Some(90.0)).into_any_element(),
             );
 

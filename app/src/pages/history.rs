@@ -569,12 +569,14 @@ impl HistoryPage {
     fn body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let s = self.snapshot(cx);
         let groups = self.log_groups(theme, &s, cx);
+        // Signed out with nothing queued: the status strip already says so.
+        let sync = (s.signed_in || !s.queue.is_empty()).then(|| self.sync_card(theme, &s, cx));
         div()
             .flex()
             .flex_col()
             .gap(px(32.0))
             .pt(px(4.0))
-            .child(self.sync_card(theme, &s, cx))
+            .children(sync)
             .child(
                 div()
                     .flex()

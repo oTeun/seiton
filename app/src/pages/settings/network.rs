@@ -547,7 +547,7 @@ impl SettingsView {
                 .stacked(
                     theme,
                     "Proxy authentication",
-                    "Optional.",
+                    "",
                     div()
                         .flex_1()
                         .min_w_0()
@@ -636,9 +636,8 @@ impl SettingsView {
                 |c| &mut c.images_secs,
             ),
         ];
-        let mut lifetimes = Section::new("Cache lifetimes")
-            .keywords("cache ttl refresh lifetime stale expire")
-            .description("How long cached data stays fresh before refreshing in the background.");
+        let mut lifetimes =
+            Section::new("Cache lifetimes").keywords("cache ttl refresh lifetime stale expire");
         for (key, label, help, current, field) in ttl_rows {
             let select = self.ttl_select(theme, key, current, field, cx);
             lifetimes = lifetimes.row(theme, label, help, select);

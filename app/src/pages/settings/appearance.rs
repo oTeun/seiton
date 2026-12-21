@@ -405,7 +405,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Background",
-                "Light or dark theme adapts automatically.",
+                "",
                 background,
             )
             .row(theme, "Accent", "", accent)

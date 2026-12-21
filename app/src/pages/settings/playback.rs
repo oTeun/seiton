@@ -91,7 +91,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Check my mpv setup",
-                "Finds mpv, checks that Seiton can start and see it, and fixes what it can.",
+                "",
                 btn_ghost(theme, "Check setup…")
                     .id("mpv-setup")
                     .on_click(cx.listener(|_, _, _, cx| {
@@ -132,11 +132,7 @@ impl SettingsView {
             .row(
                 theme,
                 "IPC name",
-                if cfg!(windows) {
-                    "Named pipe name."
-                } else {
-                    "Socket name."
-                },
+                "",
                 self.field(theme, &mpv_ipc, Some(220.0)).into_any_element(),
             )
             .advanced()
@@ -286,7 +282,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Notify when unrecognized",
-                "When a playing file doesn't match your list.",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-notify-fail",
@@ -310,7 +306,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Focus Seiton when unrecognized",
-                "Lets you pick the right anime.",
+                "",
                 self.setting_toggle(
                     theme,
                     "rec-show-fail",

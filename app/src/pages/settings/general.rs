@@ -92,7 +92,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Check for updates at startup",
-                "Notifies once when a new release is out.",
+                "",
                 self.setting_toggle(
                     theme,
                     "check-updates",
@@ -104,7 +104,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Download updates automatically",
-                "Downloads verified updates in the background and waits for you to restart.",
+                "",
                 self.setting_toggle(
                     theme,
                     "auto-update",
@@ -118,7 +118,7 @@ impl SettingsView {
             .row(
                 theme,
                 "New episodes",
-                "When an episode you're watching airs.",
+                "",
                 self.setting_toggle(
                     theme,
                     "notify-airing",
@@ -130,7 +130,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Failed syncs",
-                "When AniList rejects a change. Click to retry.",
+                "",
                 self.setting_toggle(
                     theme,
                     "notify-failed",
@@ -142,7 +142,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Torrents",
-                "New releases, automatic downloads, and client errors.",
+                "",
                 self.setting_toggle(
                     theme,
                     "notify-torrents",
@@ -155,7 +155,7 @@ impl SettingsView {
         let content = Section::new("Content").row(
             theme,
             "Show adult content",
-            "Include 18+ anime in search, seasons, and schedule.",
+            "",
             self.setting_toggle(
                 theme,
                 "show-adult",

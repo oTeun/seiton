@@ -279,7 +279,6 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> Stateful<Div> {
             el.relative()
                 .bg(theme.selected_bg())
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .child(crate::sidebar::sel_tick(theme, 32.0))
         })
         .when(!active, |el| {
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))

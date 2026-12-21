@@ -472,10 +472,22 @@ impl HomePage {
                         .opacity(if has_banner { 1.0 } else { 0.6 }),
                 )
             })
+            // A left scrim (0.9 -> 0.6 at 55 % -> 0.1, as two stacked fades) and a bottom
+            // one, so the meta line and progress read over bright art.
             .child(clip::layer(radius).bg(linear_gradient(
                 90.0,
-                linear_color_stop(gpui::black().opacity(0.78), 0.0),
-                linear_color_stop(gpui::black().opacity(0.05), 1.0),
+                linear_color_stop(theme.deep.opacity(0.6), 0.55),
+                linear_color_stop(theme.deep.opacity(0.1), 1.0),
+            )))
+            .child(clip::layer(radius).bg(linear_gradient(
+                90.0,
+                linear_color_stop(theme.deep.opacity(0.75), 0.0),
+                linear_color_stop(theme.deep.opacity(0.0), 0.55),
+            )))
+            .child(clip::layer(radius).bg(linear_gradient(
+                180.0,
+                linear_color_stop(theme.deep.opacity(0.0), 0.35),
+                linear_color_stop(theme.deep.opacity(0.7), 1.0),
             )));
 
         let eyebrow = div()
@@ -537,7 +549,7 @@ impl HomePage {
                         .flex_1()
                         .h(px(5.0))
                         .rounded_full()
-                        .bg(white.opacity(0.2))
+                        .bg(white.opacity(0.32))
                         .child(
                             div()
                                 .h_full()
@@ -1121,7 +1133,7 @@ fn hero_button(label: impl Into<SharedString>, glyph: Option<Icon>, primary: boo
     let fg = if primary {
         gpui::hsla(0.0, 0.0, 0.07, 1.0)
     } else {
-        white.opacity(0.85)
+        white
     };
     let base = div()
         .flex_none()
@@ -1135,16 +1147,18 @@ fn hero_button(label: impl Into<SharedString>, glyph: Option<Icon>, primary: boo
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(fg)
         .cursor_pointer();
+    // Hover always gains contrast over the art.
     let base = if primary {
-        base.bg(white)
+        base.bg(gpui::hsla(0.0, 0.0, 0.92, 1.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .hover(|s| s.opacity(0.9))
+            .hover(move |s| s.bg(white))
     } else {
-        // A real button over the art, not bare text (R3).
-        base.bg(white.opacity(0.20))
+        // A real button over the art, not bare text (R3): a dark plate, not glass.
+        let plate = gpui::black();
+        base.bg(plate.opacity(0.5))
             .border_1()
-            .border_color(white.opacity(0.38))
-            .hover(move |s| s.bg(white.opacity(0.30)).text_color(white))
+            .border_color(white.opacity(0.18))
+            .hover(move |s| s.bg(plate.opacity(0.68)))
     };
     base.when_some(glyph, |el, glyph| {
         el.child(icon(glyph).size(px(12.0)).text_color(fg))

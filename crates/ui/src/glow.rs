@@ -441,7 +441,8 @@ pub fn paint_sidebar_bleed(
             let fx = (x as f32 + 0.5) / w as f32;
             // Bleed in from the right border (adjacent to the content card) near the top, plus
             // a whisper of secondary light near the bottom-right.
-            let top = blob(fx, fy, 1.04, 0.12, 0.95, 0.30);
+            // Zero behind the titlebar (top ~5 %), so it never ends in a seam under the launcher.
+            let top = blob(fx, fy, 1.04, 0.12, 0.95, 0.30) * smoothstep(0.045, 0.14, fy);
             let low = blob(fx, fy, 1.04, 0.90, 0.85, 0.26);
             let w_side = top * 0.22;
             let w_deep = top * 0.08;

@@ -21,7 +21,7 @@ use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
-use seiton_ui::typography::{MONO_FONT, ui_size};
+use seiton_ui::typography::{tabular, ui_size};
 
 use super::widgets::{caption, checkbox, clock_time, read_input, state_pill};
 use super::{PageEvent, TorrentsPage};
@@ -178,7 +178,7 @@ pub(super) fn feed_columns(s: &AppState) -> Vec<(Col, f32)> {
 const FEED_TITLE_MIN_W: f32 = 180.0;
 
 /// Width of a feed row's fixed parts: its padding, checkbox, marker, Status and hover actions.
-const FEED_ROW_CHROME: f32 = 268.0;
+const FEED_ROW_CHROME: f32 = 284.0;
 
 /// Gap before each optional column.
 const FEED_COLUMN_GAP: f32 = 12.0;
@@ -269,8 +269,8 @@ fn short_date(date: &SharedString, now: i64) -> SharedString {
     }
 }
 
-/// Width of the Feed's verdict column (8.11.4).
-const VERDICT_W: f32 = 136.0;
+/// Width of the Feed's verdict column (8.11.4, #348: room for "Waiting · Mon 14:05").
+const VERDICT_W: f32 = 152.0;
 
 /// The Feed's verdict cell (8.11.4): what happens to the item, in a few words; the tooltip
 /// has the whole text when it is cut.
@@ -297,6 +297,10 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
             ),
         ),
         Some(Verdict::Held(h)) => (String::new(), caption(theme, h.label())),
+        // The common case stays blank; the column shows only exceptions.
+        Some(Verdict::Skipped(reason)) if reason == seiton_torrent::automatic::NOT_MATCHED => {
+            (String::new(), div())
+        }
         Some(Verdict::Skipped(reason) | Verdict::Outranked(reason)) => (
             match v {
                 Some(Verdict::Skipped(_)) => format!("Skipped: {reason}"),
@@ -317,7 +321,8 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
         .min_w_0()
         .overflow_hidden()
         .when(!text.is_empty(), |el| el.tooltip(text_tooltip(text)))
-        .child(el.truncate())
+        // Let pills shrink and ellipsize inside the column rather than clipping their edge (#348).
+        .child(el.flex_shrink(1.0).min_w_0().truncate())
 }
 
 fn sort_rows(rows: &mut [&FeedRow], col: Col, desc: bool) {
@@ -415,19 +420,12 @@ impl TorrentsPage {
     /// Where the feed on screen came from and how fresh it is.
     fn feed_status(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let now = AppState::now();
-        // Only the feed's source name is copied out, not every source (#253).
-        let (feed, checking, source_name, offline) = {
+        let (feed, checking, offline) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
-            let source_name = t
-                .sources
-                .iter()
-                .find(|s| s.id == t.feed.source_id)
-                .map_or_else(|| t.feed.source_id.clone(), |s| s.name.clone());
             (
                 t.feed.clone(),
                 t.checking,
-                source_name,
                 s.connectivity == seiton_sync::Connectivity::Offline,
             )
         };
@@ -443,20 +441,14 @@ impl TorrentsPage {
                 },
             )
         } else {
-            let mut parts: Vec<String> = Vec::new();
-            if !source_name.is_empty() {
-                parts.push(source_name.clone());
+            // The header already names the source and the last check: only a cached feed,
+            // which the header does not show, is worth a line here.
+            match feed.fetched_at {
+                Some(at) if feed.from_cache && !checking => {
+                    caption(theme, format!("cached {}", clock_time(at, now)))
+                }
+                _ => div(),
             }
-            if checking {
-                parts.push("checking\u{2026}".into());
-            } else if let Some(at) = feed.fetched_at {
-                parts.push(if feed.from_cache {
-                    format!("cached {}", clock_time(at, now))
-                } else {
-                    format!("updated {}", clock_time(at, now))
-                });
-            }
-            caption(theme, parts.join(" · "))
         }
     }
 
@@ -1180,10 +1172,10 @@ impl TorrentsPage {
         );
         let is_selected = selected == Some(key.as_str());
         let cell = |text: SharedString, w: f32| div().w(px(w)).flex_none().truncate().child(text);
-        // Figures line up down the column: mono and right-aligned (Style DNA rule 6).
+        // Figures line up down the column: tabular and right-aligned (Style DNA rule 6).
         let figure = |text: SharedString, w: f32| {
             cell(text, w)
-                .font_family(MONO_FONT)
+                .font_features(tabular())
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_right()
         };

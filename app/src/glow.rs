@@ -113,7 +113,9 @@ impl GlowCache {
     }
 
     /// Subtle bleed layer for the left sidebar, reusing the cached texture built by [`layer`].
-    /// `round` are the sidebar's corners (the window's, when its frame is rounded).
+    /// It starts below the titlebar so the titlebar stays one continuous surface; `round` are
+    /// the corners of the sidebar under it (the window's bottom-left, when its frame is
+    /// rounded).
     pub fn sidebar_layer(&self, round: Corners<Pixels>) -> Option<AnyElement> {
         let image = self
             .shown
@@ -297,16 +299,25 @@ fn render(key: Key) -> RenderedGlow {
         (None, None)
     } else {
         let palette = sample_ambient(&top_px, w, h, &key.style);
-        let amb_px = paint_ambient(
-            key.shape,
-            &key.style,
-            &palette,
-            AMBIENT_SIZE.0,
-            AMBIENT_SIZE.1,
-        );
+        // Only the styles picked for their lower echo (Aurora, Stars) light the lower card;
+        // Leak, Lamp and the dot grid keep it flat. The flat ones still paint a (blank)
+        // texture so the card's edge renders exactly as with an echo.
+        let echo = matches!(key.shape, GlowShape::Aurora | GlowShape::Stars);
+        let amb_px = if echo {
+            paint_ambient(
+                key.shape,
+                &key.style,
+                &palette,
+                AMBIENT_SIZE.0,
+                AMBIENT_SIZE.1,
+            )
+        } else {
+            vec![0u8; AMBIENT_SIZE.0 as usize * AMBIENT_SIZE.1 as usize * 4]
+        };
+        let ambient = Some(to_render_image(amb_px, AMBIENT_SIZE.0, AMBIENT_SIZE.1));
         let side_px = paint_sidebar_bleed(&key.style, &palette, SIDEBAR_SIZE.0, SIDEBAR_SIZE.1);
         (
-            Some(to_render_image(amb_px, AMBIENT_SIZE.0, AMBIENT_SIZE.1)),
+            ambient,
             Some(to_render_image(side_px, SIDEBAR_SIZE.0, SIDEBAR_SIZE.1)),
         )
     };

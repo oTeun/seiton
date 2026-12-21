@@ -114,12 +114,14 @@ impl Shell {
         let (can_back, can_forward) = (state.can_go_back(), state.can_go_forward());
 
         let cluster = div()
+            // Shared vertical centre across every titlebar group (#348).
+            .h(px(layout::TITLEBAR_HEIGHT))
+            .pt(px(layout::TITLEBAR_TOP_PAD))
+            .pl(px(10.0))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(2.0))
-            .pt(px(layout::TITLEBAR_TOP_PAD))
-            .pl(px(10.0))
             .when(cfg!(target_os = "macos"), |el| {
                 el.child(
                     div()
@@ -298,17 +300,15 @@ impl Shell {
         if buttons.is_empty() {
             return None;
         }
-        let row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .pt(px(layout::TITLEBAR_TOP_PAD));
-        // The left group sits inside the nav cluster (which already pads the window
-        // edge), so it only needs a gap before the sidebar toggle.
+        let row = div().flex().flex_row().items_center().gap(px(2.0));
+        // The left group sits inside the nav cluster (which already carries TITLEBAR_HEIGHT and
+        // TITLEBAR_TOP_PAD), so only the right group sets its own vertical frame (#348).
         let row = match side {
             CaptionSide::Left => row.mr(px(8.0)),
-            CaptionSide::Right => row.pr(px(10.0)),
+            CaptionSide::Right => row
+                .h(px(layout::TITLEBAR_HEIGHT))
+                .pt(px(layout::TITLEBAR_TOP_PAD))
+                .pr(px(10.0)),
         };
         Some(
             row.children(buttons.into_iter().map(|button| {
@@ -741,8 +741,11 @@ impl Shell {
             });
         div()
             .relative()
+            .h(px(layout::TITLEBAR_HEIGHT))
             .pt(px(layout::TITLEBAR_TOP_PAD))
             .pr(px(6.0))
+            .flex()
+            .items_center()
             .child(
                 titlebar_button(theme, Icon::More, true, "titlebar-main-menu", window, cx)
                     .when(open, |el| el.bg(theme.selected_bg()))

@@ -625,6 +625,7 @@ impl CollectionPage {
         div()
             .w(px(w))
             .flex_none()
+            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
@@ -641,6 +642,7 @@ impl CollectionPage {
                     .flex()
                     .justify_end()
                     .text_size(ui_size(layout::TEXT_SMALL))
+                    .font_features(seiton_ui::typography::tabular())
                     .text_color(seiton_ui::hover::blend(theme.text, theme.accent, flash))
                     .child(model.label.clone()),
             )
@@ -680,6 +682,7 @@ impl CollectionPage {
         } else {
             "\u{2013}".into()
         };
+        const SCORE_TRIGGER_H: f32 = 26.0;
         div()
             .w(px(w))
             .flex_none()
@@ -692,12 +695,12 @@ impl CollectionPage {
                     // padding and border hang out to the left.
                     .ml(px(-9.0))
                     .relative()
+                    .h(ui_size(SCORE_TRIGGER_H))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(5.0))
                     .px(px(8.0))
-                    .py(px(3.0))
                     .rounded(px(layout::CONTROL_RADIUS))
                     .border_1()
                     .border_color(gpui::transparent_black())
@@ -752,7 +755,7 @@ impl CollectionPage {
                         el.child(float(
                             ("score-menu", id.0 as usize),
                             card,
-                            26.0,
+                            SCORE_TRIGGER_H + 4.0,
                             cx.listener(|this, _, _, cx| {
                                 this.score_open = None;
                                 cx.notify();

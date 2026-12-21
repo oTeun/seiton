@@ -28,7 +28,7 @@ use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable, text_toolt
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::toggle::toggle_switch;
-use seiton_ui::typography::{MONO_FONT, ui_size};
+use seiton_ui::typography::ui_size;
 
 use super::TorrentsPage;
 use super::filters::new_input;
@@ -908,7 +908,8 @@ fn episode_stepper(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>
     let can_up = d.episode_max.is_none_or(|m| ep < m);
     let step_btn = |id: &'static str, glyph: Icon, enabled: bool, delta: i64| {
         icon_button(theme, glyph, enabled)
-            .size(px(26.0))
+            .w(px(28.0))
+            .h_full()
             .id(id)
             .when(enabled, |el| {
                 el.on_click(
@@ -919,7 +920,8 @@ fn episode_stepper(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>
     field_frame(theme)
         .flex_none()
         .w(px(96.0))
-        .h(px(28.0))
+        // Matches the Episode/Batch segmented control beside it (#348).
+        .h(ui_size(layout::CONTROL_H))
         .items_center()
         .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
             cx.stop_propagation();
@@ -949,6 +951,8 @@ fn filter_row(
 ) -> gpui::Div {
     div()
         .mt(px(layout::SPACE_MD))
+        // Keep the row height steady when Episode/Batch appears or hides (#348).
+        .min_h(ui_size(layout::CONTROL_H))
         .flex()
         .flex_row()
         .flex_wrap()
@@ -1240,7 +1244,6 @@ fn no_results(
         )
         .child(
             div()
-                .font_family(MONO_FONT)
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
                 .child(SharedString::from(searched)),

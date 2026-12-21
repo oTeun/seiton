@@ -20,11 +20,11 @@ use seiton_core::AnimeId;
 use seiton_library::LibraryIndex;
 use seiton_library::files::{DirEntryInfo, is_executable, list_dir};
 use seiton_store::{FileAction, LocalFileRow};
-use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
+use seiton_ui::button::{btn_danger, btn_ghost, btn_ghost_danger, btn_primary};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -340,13 +340,9 @@ pub(super) fn btn_outline(theme: &Theme, label: impl Into<SharedString>) -> Div 
     btn_ghost(theme, label).text_color(theme.text)
 }
 
-/// Uppercase group label inside the inspector.
+/// Group label inside the inspector.
 fn group_label(theme: &Theme, label: &str) -> Div {
-    div()
-        .text_size(ui_size(layout::TEXT_TINY))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(theme.text_faint)
-        .child(SharedString::from(seiton_ui::menu::tracked_upper(label)))
+    super::section_title(theme, label)
 }
 
 impl Shell {
@@ -529,28 +525,17 @@ impl Shell {
             .pr(px(14.0))
             .py(px(9.0))
             .bg(ink(0.02))
-            .text_size(ui_size(layout::TEXT_TINY))
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(seiton_ui::menu::tracked_upper("Name")),
-            )
-            .child(
-                div()
-                    .w(px(210.0))
-                    .flex_none()
-                    .child(seiton_ui::menu::tracked_upper("Anime")),
-            )
+            .child(div().flex_1().min_w_0().child("Name"))
+            .child(div().w(px(210.0)).flex_none().child("Anime"))
             .child(
                 div()
                     .w(px(52.0))
                     .flex_none()
                     .flex()
                     .justify_end()
-                    .child(seiton_ui::menu::tracked_upper("Ep")),
+                    .child("Ep"),
             )
             .child(
                 div()
@@ -558,7 +543,7 @@ impl Shell {
                     .flex_none()
                     .flex()
                     .justify_end()
-                    .child(seiton_ui::menu::tracked_upper("Size")),
+                    .child("Size"),
             );
         let mut list = div()
             .flex_1()
@@ -990,8 +975,10 @@ impl Shell {
         if menu.editable {
             let p = menu.path.clone();
             card = card.child(menu_separator()).child(
-                item("lib-menu-delete", Icon::Trash, "Delete\u{2026}".into())
-                    .text_color(theme.danger)
+                menu_row_danger(theme)
+                    .id("lib-menu-delete")
+                    .child(icon(Icon::Trash).size(px(14.0)))
+                    .child("Delete\u{2026}")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         close(this);
                         // The inspector asks before anything moves to the recycle bin.
@@ -1276,8 +1263,7 @@ impl Shell {
                 )
                 .child(reveal)
                 .child(
-                    btn_ghost(theme, "Delete\u{2026}")
-                        .text_color(theme.danger)
+                    btn_ghost_danger(theme, "Delete\u{2026}")
                         .id("lib-delete")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();

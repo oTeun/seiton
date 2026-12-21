@@ -81,6 +81,9 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
     } else {
         theme.text_muted
     };
+    let detection_off = !s.settings.recognition.detection_enabled;
+    let show_queue = (s.queue_len > 0 && !matches!(s.activity, Activity::Pushing { .. }))
+        || !s.settings.account.sync_enabled;
     div()
         .h(px(seiton_ui::theme::layout::STATUS_STRIP_HEIGHT))
         .flex_none()
@@ -102,30 +105,29 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .child(icon(glyph).size(px(12.0)).text_color(color))
-                .child(div().truncate().child(text.clone()))
+                .child(icon(glyph).flex_none().size(px(12.0)).text_color(color))
+                .child(div().flex_1().min_w_0().truncate().child(text.clone()))
                 .with_animation(
                     gpui::ElementId::NamedInteger("status-msg".into(), message_key(&text)),
                     seiton_ui::motion::FAST.animation(),
                     |el, t| el.opacity(t),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .text_color(theme.text_muted)
-                // NAV-04: the main menu's switches, when off.
-                .when(!s.settings.recognition.detection_enabled, |el| {
-                    el.child(SharedString::from("Detection off"))
-                })
-                // The queue only when something waits (UX.md F4), or sending is paused.
-                .when(
-                    (s.queue_len > 0 && !matches!(s.activity, Activity::Pushing { .. }))
-                        || !s.settings.account.sync_enabled,
-                    |el| {
+        .when(detection_off || show_queue, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_color(theme.text_muted)
+                    // NAV-04: the main menu's switches, when off.
+                    .when(detection_off, |el| {
+                        el.child(SharedString::from("Detection off"))
+                    })
+                    // The queue only when something waits (UX.md F4), or sending is paused.
+                    .when(show_queue, |el| {
                         el.child(SharedString::from(if s.settings.account.sync_enabled {
                             "Waiting to sync"
                         } else {
@@ -134,9 +136,9 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
                         .when(s.queue_len > 0, |el| {
                             el.child(badge_accent(theme, s.queue_len.to_string()))
                         })
-                    },
-                ),
-        )
+                    }),
+            )
+        })
 }
 
 #[cfg(test)]

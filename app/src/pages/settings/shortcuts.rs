@@ -18,12 +18,15 @@ use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::SettingsView;
-use super::kit::{ROW_SEPARATOR_OVERLAP, Section, card_actions};
+use super::kit::{ROW_PAD_X, ROW_SEPARATOR_OVERLAP, Section, card_actions};
 use crate::keymap::{self, Keymap, RecordOutcome};
 
 /// Width of the reset / clear icons at the end of a row; fixed rows keep it empty so
 /// every row's keys line up.
 const ACTION_SLOT_W: f32 = 52.0;
+/// Minimum height of the key-caps slot (20 px key cap + 4 px top/bottom padding) so
+/// recording and "Not set" states never shrink the row (#348).
+const CAPS_MIN_H: f32 = 28.0;
 
 /// Keys that are not actions, so they cannot be changed (#14): label and key strings.
 const FIXED_KEYS: [(&str, &[&str]); 3] = [
@@ -148,6 +151,10 @@ impl SettingsView {
         // The keys are the button: a click (or Enter / Space when focused) records new ones,
         // or cancels while recording.
         let change = seiton_ui::focus::control(div().id(id("change")), theme)
+            .min_h(px(CAPS_MIN_H))
+            .flex()
+            .flex_row()
+            .items_center()
             .px(px(6.0))
             .py(px(4.0))
             .rounded(px(layout::CONTROL_RADIUS))
@@ -210,7 +217,7 @@ impl SettingsView {
             .flex_row()
             .items_center()
             .gap(px(12.0))
-            .px(px(16.0))
+            .px(px(ROW_PAD_X))
             .py(px(5.0))
             .border_b_1()
             .border_color(theme.hairline(0.06))
@@ -235,7 +242,7 @@ impl SettingsView {
             .flex_row()
             .items_center()
             .gap(px(12.0))
-            .px(px(16.0))
+            .px(px(ROW_PAD_X))
             .py(px(5.0))
             .border_b_1()
             .border_color(theme.hairline(0.06))
@@ -251,10 +258,12 @@ impl SettingsView {
             // both kinds of row line up.
             .child(
                 div()
+                    .min_h(px(CAPS_MIN_H))
                     .px(px(6.0))
                     .py(px(4.0))
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(8.0))
                     .children(
                         keys.iter()

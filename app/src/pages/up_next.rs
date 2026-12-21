@@ -225,6 +225,7 @@ fn queue_row<V: 'static>(
                 .justify_end()
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
+                .font_features(seiton_ui::typography::tabular())
                 .child(progress),
         )
         .child(div().flex_none().w(px(28.0)).when(w.next_on_disk, |el| {

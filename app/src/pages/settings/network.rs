@@ -400,7 +400,7 @@ impl SettingsView {
                 el.child(float(
                     "ttl-menu",
                     card,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     SettingsView::dismiss_select(cx),
                 ))
             })
@@ -457,7 +457,7 @@ impl SettingsView {
                 el.child(float(
                     "history-limit-menu",
                     card,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     SettingsView::dismiss_select(cx),
                 ))
             })
@@ -527,30 +527,33 @@ impl SettingsView {
             )
             .row(theme, "Proxy", "Applies after restarting Seiton.", kind)
             .when(s.proxy.kind != ProxyKind::None, |sec| {
-                sec.row(
+                // Stacked so multi-field rows don't crush their labels (#348).
+                sec.stacked(
                     theme,
                     "Proxy server",
                     "",
                     div()
                         .flex_1()
-                        .max_w(px(560.0))
+                        .min_w_0()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_start()
                         .gap(px(8.0))
                         .child(self.field(theme, &host, None))
                         .child(self.field(theme, &port, Some(90.0)))
                         .into_any_element(),
                 )
-                .row(
+                .stacked(
                     theme,
                     "Proxy authentication",
-                    "Optional.",
+                    "",
                     div()
                         .flex_1()
-                        .max_w(px(560.0))
+                        .min_w_0()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_start()
                         .gap(px(8.0))
                         .child(self.field(theme, &user, None))
@@ -633,9 +636,8 @@ impl SettingsView {
                 |c| &mut c.images_secs,
             ),
         ];
-        let mut lifetimes = Section::new("Cache lifetimes")
-            .keywords("cache ttl refresh lifetime stale expire")
-            .description("How long cached data stays fresh before refreshing in the background.");
+        let mut lifetimes =
+            Section::new("Cache lifetimes").keywords("cache ttl refresh lifetime stale expire");
         for (key, label, help, current, field) in ttl_rows {
             let select = self.ttl_select(theme, key, current, field, cx);
             lifetimes = lifetimes.row(theme, label, help, select);

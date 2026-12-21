@@ -126,7 +126,7 @@ impl CollectionPage {
         )
         .bottom(layout::SPACE_MD);
         if self.sidebar_shows_statuses(window, cx) {
-            return header.eyebrow("Anime List").into_any_element();
+            return header.into_any_element();
         }
         let mut tabs = underline_bar(theme, "list-tabs");
         for (ix, t) in ListTab::ALL.into_iter().enumerate() {

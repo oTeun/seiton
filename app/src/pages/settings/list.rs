@@ -11,7 +11,7 @@ use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
 
 use super::SettingsView;
-use super::kit::{Section, card_actions, card_hint};
+use super::kit::{ROW_PAD_X, Section, card_actions, card_hint};
 
 impl SettingsView {
     pub(super) fn settings_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
@@ -69,7 +69,7 @@ impl SettingsView {
             );
 
         let editor = div()
-            .mx(px(16.0))
+            .mx(px(ROW_PAD_X))
             .px(px(12.0))
             .py(px(8.0))
             .rounded(px(layout::CONTROL_RADIUS))

@@ -103,10 +103,10 @@ pub fn toast_card(theme: &Theme, error: bool, message: impl Into<SharedString>) 
         .border_color(if error {
             theme.danger.opacity(0.35)
         } else {
-            theme.border
+            theme.float_border()
         })
         .bg(theme.float_bg())
-        .when(!theme.is_frost(), |el| el.shadow_lg())
+        .shadow(theme.float_shadow())
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .child(

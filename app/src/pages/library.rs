@@ -19,7 +19,7 @@ use seiton_store::{FileAction, LocalFileRow};
 use seiton_ui::anime::{AnimeRowModel, ROW_H, RowSlots, anime_row};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::{float, menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{float, menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::page::page_header;
 use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
@@ -319,14 +319,7 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div().px(px(GUTTER)).pt(px(32.0)).child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Library"),
-                ),
-            )
+            .child(page_header("Library").bottom(0.0))
             .child(
                 div()
                     .flex_1()
@@ -349,18 +342,9 @@ impl Shell {
                             .border_dashed()
                             .border_color(theme.border_strong)
                             .child(
-                                div()
-                                    .size(px(48.0))
-                                    .rounded(px(layout::CARD_RADIUS))
-                                    .bg(ink(0.06))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        icon(Icon::Folder)
-                                            .size(px(22.0))
-                                            .text_color(theme.text_muted),
-                                    ),
+                                icon(Icon::Folder)
+                                    .size(px(20.0))
+                                    .text_color(theme.text_faint),
                             )
                             .child(
                                 div()
@@ -462,7 +446,6 @@ impl Shell {
                 .flex()
                 .items_center()
                 .px(px(8.0))
-                .py(px(6.0))
                 .h_full()
                 .rounded_r(px(8.0))
                 .border_l_1()
@@ -517,7 +500,7 @@ impl Shell {
             caret = caret.child(float(
                 "library-scan-float",
                 card,
-                34.0,
+                layout::CONTROL_H + 4.0,
                 cx.listener(|this, _, _, cx| {
                     this.pages.browser.menu = None;
                     cx.notify();
@@ -540,7 +523,8 @@ impl Shell {
                     .flex_row()
                     .items_stretch()
                     .child(
-                        btn_primary(theme, if busy { "Scanning\u{2026}" } else { "Scan" })
+                        // Keep the label steady while scanning so the split button does not jump (#348).
+                        btn_primary(theme, "Scan")
                             .rounded_l(px(8.0))
                             .rounded_r(px(0.0))
                             .when(busy, |el| el.opacity(0.6))
@@ -755,10 +739,9 @@ impl Shell {
                     )
                     .child(menu_separator())
                     .child(
-                        menu_row(theme, false)
+                        menu_row_danger(theme)
                             .id(("library-folder-remove", i))
-                            .text_color(theme.danger)
-                            .child(icon(Icon::Trash).size(px(14.0)).text_color(theme.danger))
+                            .child(icon(Icon::Trash).size(px(14.0)))
                             .child("Remove from library")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages.browser.menu = None;
@@ -1253,7 +1236,7 @@ impl Shell {
                 .flex()
                 .flex_row()
                 .flex_none()
-                .gap(px(2.0))
+                .gap(px(layout::SPACE_XS_SM))
                 .opacity(0.0)
                 .group_hover("library-unrec", |s| s.opacity(1.0))
                 .child(
@@ -1313,12 +1296,12 @@ impl Shell {
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .flex_wrap()
+                                    .items_center()
                                     .gap_x(px(10.0))
                                     .text_size(ui_size(layout::TEXT_SMALL))
                                     .text_color(theme.text_faint)
-                                    .child(parsed)
-                                    .child(dir),
+                                    .child(div().flex_none().child(parsed))
+                                    .child(div().flex_1().min_w_0().truncate().child(dir)),
                             ),
                     )
                     .child(actions),

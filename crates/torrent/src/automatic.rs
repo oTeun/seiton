@@ -400,11 +400,14 @@ pub const VIA_SEARCH: &str = "seiton:via_search";
 
 // ---- reasons and the check summary --------------------------------------------------------
 
+/// [`reason_label`] for an item no filter matched.
+pub const NOT_MATCHED: &str = "Not matched by any filter";
+
 /// Short words for what left an item unselected (Feed verdicts, the check summary). Default
 /// filters get plain words; other filters show their name.
 pub fn reason_label(decision: Option<&Decision>, filters: &[Filter]) -> String {
     let Some(d) = decision else {
-        return "Not matched by any filter".into();
+        return NOT_MATCHED.into();
     };
     match d {
         Decision::Archived => "Already downloaded or skipped".into(),

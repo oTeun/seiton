@@ -2,14 +2,14 @@
 //! The notices are embedded in the binary so they are available offline and in a bare exe.
 
 use gpui::{
-    Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px, relative,
 };
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::theme::{Theme, layout};
 
 use super::SettingsView;
-use super::kit::{Section, setting_row};
+use super::kit::Section;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SOURCE_URL: &str = "https://github.com/oTeun/seiton";
@@ -35,9 +35,9 @@ impl SettingsView {
     pub(super) fn settings_about(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
         let data_dir = self.state.read(cx).services.dirs.root().to_path_buf();
         let shown_dir = data_dir.display().to_string();
-        let update = self.update_row(theme, cx);
+        let (update_hint, update_control) = self.update_row(theme, cx);
         let about = Section::new("Seiton")
-            .keywords("version licence license")
+            .keywords("version licence license check for updates release")
             .row(
                 theme,
                 "Version",
@@ -56,7 +56,7 @@ impl SettingsView {
                     .on_click(cx.listener(|this, _, _, cx| this.open_notices(cx)))
                     .into_any_element(),
             )
-            .row_el("Updates check for updates release", update)
+            .row(theme, "Updates", &update_hint, update_control)
             .row(
                 theme,
                 "Data folder",
@@ -70,7 +70,7 @@ impl SettingsView {
     }
 
     /// SHELL-12 / #362: check, download+verify with progress, and apply updates.
-    fn update_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn update_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> (String, AnyElement) {
         use crate::system::{SystemState, UpdateStatus};
         let status = cx
             .try_global::<SystemState>()
@@ -198,7 +198,7 @@ impl SettingsView {
                 }))
                 .into_any_element(),
         };
-        setting_row(theme, "Updates", &hint, control)
+        (hint, control)
     }
 
     /// Write the notices next to the data and open them in the system text viewer.

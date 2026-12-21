@@ -66,6 +66,11 @@ pub fn notice_chip(theme: &Theme, warning: bool, message: impl Into<SharedString
         .text_size(ui_size(layout::TEXT_SMALL))
         .line_height(ui_size(16.0))
         .text_color(muted.opacity(0.9))
-        .child(icon(Icon::Warning).size(px(14.0)).text_color(accent))
-        .child(message.into())
+        .child(
+            icon(Icon::Warning)
+                .flex_none()
+                .size(px(14.0))
+                .text_color(accent),
+        )
+        .child(div().flex_1().min_w_0().child(message.into()))
 }

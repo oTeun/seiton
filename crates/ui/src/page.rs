@@ -2,7 +2,6 @@
 //! page's left edge sit in the same place everywhere.
 //!
 //! ```text
-//! EYEBROW (optional)
 //! Title  summary ................................ actions
 //! subtitle (optional)
 //! tabs (optional)
@@ -24,7 +23,6 @@ use crate::typography::ui_size;
 pub struct PageHeader {
     title: Option<SharedString>,
     title_slot: Option<AnyElement>,
-    eyebrow: Option<SharedString>,
     summary: Option<SharedString>,
     subtitle: Vec<AnyElement>,
     actions: Vec<AnyElement>,
@@ -37,7 +35,6 @@ pub fn page_header(title: impl Into<SharedString>) -> PageHeader {
     PageHeader {
         title: Some(title.into()),
         title_slot: None,
-        eyebrow: None,
         summary: None,
         subtitle: Vec::new(),
         actions: Vec::new(),
@@ -51,13 +48,6 @@ impl PageHeader {
     /// arrows around it); it keeps the title's size.
     pub fn title_slot(mut self, el: impl IntoElement) -> Self {
         self.title_slot = Some(el.into_any_element());
-        self
-    }
-
-    /// A small line above the title ("Browse AniList"), set in tracked capitals like every
-    /// section label so the eyebrow looks the same on every page.
-    pub fn eyebrow(mut self, text: impl Into<SharedString>) -> Self {
-        self.eyebrow = Some(crate::menu::tracked_upper(&text.into()).into());
         self
     }
 
@@ -116,15 +106,6 @@ impl RenderOnce for PageHeader {
             .px(px(layout::PAGE_GUTTER))
             .pt(px(layout::PAGE_TOP))
             .pb(px(self.bottom))
-            .when_some(self.eyebrow, |el, e| {
-                el.child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_TINY))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_faint)
-                        .child(e),
-                )
-            })
             .child(
                 div()
                     .min_h(px(32.0))

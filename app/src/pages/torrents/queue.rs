@@ -18,7 +18,8 @@ use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
 
 use super::widgets::{
-    caption, client_short, clock_time, countdown, float_top, list_card, section_head, state_pill,
+    POPOVER_OFFSET, caption, client_short, clock_time, countdown, float_top, list_card,
+    section_head, state_pill,
 };
 use super::{PageEvent, TorConfirm, TorTab, TorrentsPage};
 use crate::nav::Page;
@@ -229,7 +230,7 @@ impl TorrentsPage {
                 };
                 cx.notify();
             }));
-        let mut el = div().relative().child(button);
+        let mut el = div().relative().flex_none().child(button);
         if open {
             let now = AppState::now();
             let mut list = div().flex().flex_col();
@@ -296,7 +297,12 @@ impl TorrentsPage {
                                 })),
                         ),
                 );
-            el = el.child(float_top("tor-dl-pop-float", div().child(card), 34.0, cx));
+            el = el.child(float_top(
+                "tor-dl-pop-float",
+                div().child(card),
+                POPOVER_OFFSET,
+                cx,
+            ));
         }
         el.into_any_element()
     }
@@ -388,6 +394,7 @@ impl TorrentsPage {
                 } else {
                     Icon::Warning
                 })
+                .flex_none()
                 .size(px(14.0))
                 .text_color(if w.starting {
                     theme.accent
@@ -404,6 +411,7 @@ impl TorrentsPage {
                     .gap(px(1.0))
                     .child(
                         div()
+                            .truncate()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(SharedString::from(client_wait_text(w))),
                     )
@@ -468,7 +476,12 @@ impl TorrentsPage {
                 .and_then(|p| p.parent().map(Into::into))
         });
         let eid = |what: &str| ElementId::from(SharedString::from(format!("{prefix}-{what}-{id}")));
-        let mut actions = div().flex().flex_row().gap(px(4.0)).flex_none();
+        let mut actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .flex_none();
         let client_wait = matches!(wait, Some(QueueWait::Client { .. }));
         if matches!(d.state, DownloadState::Failed | DownloadState::Cancelled)
             || (d.state == DownloadState::Queued && d.next_attempt_at.is_some() && !client_wait)
@@ -480,13 +493,15 @@ impl TorrentsPage {
             ));
         }
         // #285: held downloads wait for Start; queued ones can be put on hold.
+        // In the compact popover, the banner above already has Start client, and "Open folder"
+        // would squeeze out the title and clip the state pill (#348).
         if d.state == DownloadState::Held {
             actions = actions.child(btn_ghost(theme, "Start").id(eid("start")).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.tor_svc(cx).start_download(id);
                 }),
             ));
-        } else if wait == Some(QueueWait::Client { starting: false }) {
+        } else if !compact && wait == Some(QueueWait::Client { starting: false }) {
             let start =
                 self.start_client_button(theme, eid("start-client"), d.client, can_start, cx);
             actions = actions.child(start);
@@ -510,7 +525,7 @@ impl TorrentsPage {
                 }),
             ));
         }
-        if let Some(f) = folder.filter(|f| f.is_dir()) {
+        if !compact && let Some(f) = folder.filter(|f| f.is_dir()) {
             actions = actions.child(btn_ghost(theme, "Open folder").id(eid("open")).on_click(
                 cx.listener(move |_, _, _, _| {
                     let _ = seiton_platform::shell::open_path(&f);

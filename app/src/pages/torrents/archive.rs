@@ -4,11 +4,11 @@ use gpui::{
     Context, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::button::{btn_ghost, btn_ghost_danger, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::Icon;
 use seiton_ui::input::search_field;
-use seiton_ui::theme::{Theme, hairline, ink, layout};
+use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
 
 use super::widgets::{caption, list_card, read_input, state_pill};
@@ -73,10 +73,9 @@ impl TorrentsPage {
                         .px(px(16.0))
                         .pt(px(14.0))
                         .pb(px(6.0))
-                        .text_size(ui_size(layout::TEXT_TINY))
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_faint)
-                        .child(SharedString::from(seiton_ui::menu::tracked_upper(&label))),
+                        .child(SharedString::from(label)),
                 );
             }
             let (label, color) = archive_reason_label(theme, &e.reason);
@@ -129,32 +128,17 @@ impl TorrentsPage {
             (Some("discarded"), "Skipped"),
             (Some("rule"), "Auto-downloaded"),
         ];
-        let mut seg = div()
-            .flex()
-            .flex_row()
-            .gap(px(2.0))
-            .p(px(2.0))
-            .rounded(px(layout::CONTROL_RADIUS + 2.0))
-            .bg(ink(0.06));
-        for (i, (r, l)) in reasons.into_iter().enumerate() {
-            let on = r == reason;
-            seg = seg.child(
-                div()
-                    .id(ElementId::from(SharedString::from(format!("arch-r-{i}"))))
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(layout::CONTROL_RADIUS))
-                    .cursor_pointer()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(if on { theme.text } else { theme.text_muted })
-                    .when(on, |el| el.bg(theme.surface_card))
-                    .child(SharedString::new_static(l))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ui.archive_reason = r;
-                        cx.notify();
-                    })),
-            );
-        }
+        let seg = self.segmented(
+            theme,
+            "arch-reason",
+            &reasons,
+            reason,
+            |this, r, cx| {
+                this.ui.archive_reason = r;
+                cx.notify();
+            },
+            cx,
+        );
         div()
             .flex()
             .flex_col()
@@ -187,9 +171,8 @@ impl TorrentsPage {
                     )
                     .when(total > 0, |el| {
                         el.child(
-                            btn_ghost(theme, "Clear all\u{2026}")
+                            btn_ghost_danger(theme, "Clear all\u{2026}")
                                 .id("arch-clear")
-                                .text_color(theme.danger)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ui.confirm = Some(TorConfirm::ClearArchive);
                                     cx.notify();

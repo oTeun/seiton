@@ -49,8 +49,6 @@ const PAGE_SIZE: u32 = 15;
 const SHAKE: Duration = Duration::from_millis(360);
 /// The ring flashed on the card "Go to episode" jumped to.
 const FLASH: Duration = Duration::from_millis(1200);
-/// Height of the pager row: fits the "Go to next episode" button whether it shows or not.
-const PAGER_H: f32 = 32.0;
 /// Up to this many pages the pager is a row of ranges; more get the minimap and arrows.
 const PAGE_CHIPS_MAX: usize = 8;
 /// Grid width before the first paint measured it.
@@ -976,8 +974,8 @@ impl AnimePage {
             .flex_wrap()
             .items_center()
             .gap(px(4.0))
-            // Tall enough for the button, so the grid below stays put when it appears.
-            .min_h(px(PAGER_H))
+            // Tall enough for the Up next button, so the grid below stays put when it appears (#348).
+            .min_h(ui_size(layout::CONTROL_H))
             .children(chips)
             .child(div().flex_1())
             .when(current != up_next, |el| {
@@ -1190,8 +1188,8 @@ impl AnimePage {
             .flex_wrap()
             .items_center()
             .gap(px(12.0))
-            .min_h(px(PAGER_H))
-            .pt(px(4.0))
+            .min_h(ui_size(layout::CONTROL_H))
+            .mt(px(4.0))
             .child(arrows)
             .child(div().flex_1())
             .child(goto)

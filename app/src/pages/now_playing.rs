@@ -23,6 +23,7 @@ use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::frost::faded_out;
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::page::page_header;
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::{MONO_FONT, ui_size};
@@ -515,12 +516,15 @@ impl NowPlayingPage {
                     .child(panel_head(theme, "List update", None))
                     .child(change_line(theme, progress, n, &total, new_status))
                     .child(ask_box(theme, title, detail))
+                    // Full-width primary above, secondary choices sharing the row below (#348).
                     .child(
-                        button_row()
-                            .flex_wrap()
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
                             .child(
                                 btn_primary(theme, format!("Update to {n}"))
-                                    .flex_1()
+                                    .w_full()
                                     .id("np-page-confirm")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.state.update(cx, |s, cx| s.accept_update(cx))
@@ -529,6 +533,7 @@ impl NowPlayingPage {
                             .when(asked && new_status.is_some(), |el| {
                                 el.child(
                                     btn_ghost(theme, "Update episode only")
+                                        .w_full()
                                         .id("np-page-keep")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.state
@@ -536,21 +541,29 @@ impl NowPlayingPage {
                                         })),
                                 )
                             })
-                            .when(asked, |el| {
-                                el.child(
-                                    btn_ghost(theme, "Always update")
-                                        .id("np-page-dont-ask")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state
-                                                .update(cx, |s, cx| s.accept_update_dont_ask(cx))
-                                        })),
-                                )
-                            })
-                            .child(btn_ghost(theme, "Cancel").id("np-page-ignore").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.cancel_update(cx))
-                                }),
-                            )),
+                            .child(
+                                button_row()
+                                    .when(asked, |el| {
+                                        el.child(
+                                            btn_ghost(theme, "Always update")
+                                                .flex_1()
+                                                .id("np-page-dont-ask")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.state.update(cx, |s, cx| {
+                                                        s.accept_update_dont_ask(cx)
+                                                    })
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        btn_ghost(theme, "Cancel")
+                                            .flex_1()
+                                            .id("np-page-ignore")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.state.update(cx, |s, cx| s.cancel_update(cx))
+                                            })),
+                                    ),
+                            ),
                     )
             }
             Phase::Committed => {
@@ -1054,13 +1067,6 @@ impl NowPlayingPage {
                     .gap(px(layout::SPACE_SM))
                     .child(
                         div()
-                            .text_size(ui_size(layout::TEXT_TINY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_faint)
-                            .child(seiton_ui::menu::tracked_upper("Continue watching")),
-                    )
-                    .child(
-                        div()
                             .truncate()
                             .text_size(ui_size(layout::TEXT_SECTION))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1120,41 +1126,6 @@ fn player_chip(theme: &Theme, connected: bool) -> Div {
         })
 }
 
-fn player_card(theme: &Theme, connected: bool, detection: bool) -> Div {
-    let note = match (detection, connected) {
-        (false, _) => "Player detection is off in Settings \u{203a} Playback.",
-        (true, true) => "Waiting for playback.",
-        (true, false) => "",
-    };
-    div()
-        .w(px(280.0))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(layout::SPACE_MD))
-        .p(px(layout::SPACE_XL))
-        .rounded(px(layout::CARD_RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface_card)
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_TINY))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_faint)
-                .child(seiton_ui::menu::tracked_upper("Player")),
-        )
-        .child(div().flex().child(player_chip(theme, connected)))
-        .when(!note.is_empty(), |el| {
-            el.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child(note),
-            )
-        })
-}
-
 fn nothing_playing(
     theme: &Theme,
     connected: bool,
@@ -1179,44 +1150,41 @@ fn nothing_playing(
             .child(empty_state(theme, Icon::Play, "Nothing playing", hint).flex_none())
             .child(player_chip(theme, connected));
     };
+    // Idle: the player's state sits in the header; Continue watching takes the full width.
+    let subtitle = if hint.is_empty() {
+        "Nothing playing"
+    } else {
+        hint
+    };
     div()
-        .px(px(PAGE_PAD))
-        .pt(px(layout::PAGE_TOP + 8.0))
         .flex()
         .flex_col()
-        .gap(px(layout::SPACE_LG))
+        .child(
+            page_header("Now Playing")
+                .subtitle(subtitle)
+                .action(player_chip(theme, connected)),
+        )
         .child(
             div()
+                .px(px(PAGE_PAD))
                 .flex()
                 .flex_col()
-                .gap(px(layout::SPACE_XS))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Now Playing"),
-                )
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .text_color(theme.text_muted)
-                        .child("Nothing playing"),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
                 .gap(px(layout::SPACE_LG))
-                .child(card)
-                .child(player_card(theme, connected, detection)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(layout::SPACE_SM))
+                        .child(section_title(theme, "Continue watching"))
+                        .child(div().flex().flex_row().child(card)),
+                )
+                .children(shelf.map(|s| {
+                    div()
+                        .pt(px(layout::SPACE_XL))
+                        .pb(px(layout::SPACE_XL))
+                        .child(s)
+                })),
         )
-        .children(shelf.map(|s| {
-            div()
-                .pt(px(layout::SPACE_XL))
-                .pb(px(layout::SPACE_XL))
-                .child(s)
-        }))
 }
 
 /// The blurred cover at the top of the page, fading to transparent over a frosted page (#137)
@@ -1324,13 +1292,13 @@ fn episode_line(theme: &Theme, n: u32, total: &str, title: Option<SharedString>)
         .flex()
         .flex_row()
         .flex_wrap()
-        .items_end()
+        .items_baseline()
         .gap(px(12.0))
         .child(
             div()
                 .flex()
                 .flex_row()
-                .items_end()
+                .items_baseline()
                 .gap(px(4.0))
                 .child(
                     div()
@@ -1397,6 +1365,7 @@ fn playback(theme: &Theme, t: f64, d: f64, marker: Option<u8>) -> Div {
             div()
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_faint)
+                .font_features(seiton_ui::typography::tabular())
                 .child(format!("{} / {}", clock(t), clock(d))),
         )
 }
@@ -1441,7 +1410,7 @@ fn change_line(
         .flex()
         .flex_row()
         .flex_wrap()
-        .items_end()
+        .items_baseline()
         .gap(px(8.0))
         .child(
             div()

@@ -24,7 +24,7 @@ use crate::pages::section_title;
 pub(crate) const ROW_SEPARATOR_OVERLAP: f32 = 1.0;
 
 /// Horizontal padding of settings rows (the redesign's roomier rows).
-const ROW_PAD_X: f32 = 20.0;
+pub(crate) const ROW_PAD_X: f32 = 20.0;
 /// Vertical padding of settings rows.
 const ROW_PAD_Y: f32 = 16.0;
 /// Rows that depend on a switch are indented by this much, behind a thin line.
@@ -164,7 +164,7 @@ pub(crate) fn card_hint(theme: &Theme, text: impl Into<SharedString>) -> Div {
 /// Buttons at the bottom right of a card.
 pub(crate) fn card_actions() -> Div {
     div()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .py(px(12.0))
         .flex()
         .flex_row()
@@ -643,7 +643,7 @@ impl SettingsView {
                 el.child(float(
                     (key, 0usize),
                     card,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     SettingsView::dismiss_select(cx),
                 ))
             })

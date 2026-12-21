@@ -1202,7 +1202,6 @@ impl CollectionPage {
                 el.child(
                     seiton_ui::button::btn_ghost(theme, format!("Filters {filters}"))
                         .id("compact-filters")
-                        .py(px(layout::SPACE_2XS))
                         .tooltip(text_tooltip("Show filters"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if c == Collection::List {

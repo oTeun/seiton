@@ -24,10 +24,10 @@ pub fn popover_card(theme: &Theme) -> Div {
         .on_key_down(focus::menu_keys)
         .child(focus::scope_marker(focus::MENU))
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.float_border())
         .rounded(px(layout::CARD_RADIUS))
         .bg(theme.float_bg())
-        .when(!theme.is_frost(), |el| el.shadow_lg())
+        .shadow(theme.float_shadow())
         .p(px(layout::CARD_INSET))
         .flex()
         .flex_col()
@@ -119,7 +119,16 @@ pub fn menu_list(id: impl Into<ElementId>) -> Stateful<Div> {
 /// selected wash; otherwise hover does. The caller adds `.id(..)` and click, which
 /// makes the row a keyboard control ([`focus::menu_item`]).
 pub fn menu_row(theme: &Theme, active: bool) -> Div {
-    let text = theme.text;
+    menu_row_toned(theme, active, theme.text)
+}
+
+/// [`menu_row`] for a destructive item (Remove, Delete…): danger text that stays danger on
+/// hover, with its icon (#348).
+pub fn menu_row_danger(theme: &Theme) -> Div {
+    menu_row_toned(theme, false, theme.danger)
+}
+
+fn menu_row_toned(theme: &Theme, active: bool, text: Hsla) -> Div {
     focus::menu_item(div(), theme)
         .flex()
         .flex_row()
@@ -144,16 +153,15 @@ pub fn menu_row(theme: &Theme, active: bool) -> Div {
         })
 }
 
-/// Small uppercase section heading inside a menu.
+/// Small sentence-case section heading inside a menu.
 pub fn menu_heading(theme: &Theme, label: &str) -> Div {
     div()
         .px(px(8.0))
         .pb(px(4.0))
         .pt(px(6.0))
-        .text_size(ui_size(layout::TEXT_TINY))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(theme.text_muted)
-        .child(SharedString::from(tracked_upper(label)))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_faint)
+        .child(SharedString::from(label.to_string()))
 }
 
 /// Uppercase with hair-space tracking; gpui has no letter-spacing at this rev.
@@ -215,7 +223,8 @@ pub fn date_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -
 
 fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon) -> Div {
     focus::control(div(), theme)
-        .h(px(30.0))
+        .h(ui_size(layout::CONTROL_H))
+        .overflow_hidden()
         .px(px(10.0))
         .flex()
         .flex_row()
@@ -240,8 +249,14 @@ fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .cursor_pointer()
-        .child(label)
-        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+        // A long label (a font family, a feed name) ends in an ellipsis, not a second line.
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            icon(glyph)
+                .flex_none()
+                .size(px(14.0))
+                .text_color(theme.text_muted),
+        )
 }
 
 /// A select option row: label plus a check mark when `selected`.

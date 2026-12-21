@@ -27,6 +27,9 @@ use crate::pages::text_field;
 use crate::pages::torrents::{caption, read_input, select_box, set_input};
 use crate::torrent_service::{QBT_SECRET, TRANSMISSION_SECRET};
 
+/// Horizontal padding of settings rows (matches `settings::kit::ROW_PAD_X`, #348).
+const SETTINGS_ROW_PAD_X: f32 = 20.0;
+
 #[derive(Clone)]
 pub struct TorSettingsForm {
     interval: Entity<InputState>,
@@ -691,7 +694,7 @@ impl SettingsView {
                 .flex_row()
                 .items_start()
                 .gap(px(10.0))
-                .px(px(layout::SPACE_LG))
+                .px(px(SETTINGS_ROW_PAD_X))
                 .py(px(5.0))
                 .child(
                     div()
@@ -716,11 +719,8 @@ impl SettingsView {
         };
         let mut section = Section::new("What gets downloaded")
             .keywords("filters select prefer rank skip discard folder client where")
-            .description(if s.filter.enabled {
-                "Downloads when a Select filter matches and no Skip filter does; Prefer and \
-                 Rank pick the best release."
-            } else {
-                "Filters are off, so nothing is selected or downloaded."
+            .when(!s.filter.enabled, |sec| {
+                sec.description("Filters are off, so nothing is selected or downloaded.")
             });
         for action in [
             FilterAction::Select,
@@ -735,7 +735,7 @@ impl SettingsView {
         if enabled.is_empty() {
             section = section.child(
                 div()
-                    .px(px(layout::SPACE_LG))
+                    .px(px(SETTINGS_ROW_PAD_X))
                     .py(px(layout::SPACE_SM))
                     .child(caption(
                         theme,
@@ -855,8 +855,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Download new episodes automatically",
-                "Download releases matched by your filters automatically; when off, only select \
-                 them in the feed.",
+                "",
                 self.tor_toggle(
                     theme,
                     "st-automatic",
@@ -868,15 +867,14 @@ impl SettingsView {
             .sub(
                 theme,
                 "Wait for a better release",
-                "Wait after an episode's first release, then download the best match.",
+                "",
                 wait,
                 on,
             )
             .sub(
                 theme,
                 "Also search for groups your filters name",
-                "Example: \"SubsPlease 1080p\" \u{2014} catches releases that fell off the main \
-                 feed.",
+                "",
                 self.tor_toggle(
                     theme,
                     "st-group-searches",
@@ -909,7 +907,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Download notifications",
-                "For downloads and new matches. Requires General \u{203a} Notifications \u{203a} Torrents.",
+                "Requires General \u{203a} Notifications \u{203a} Torrents.",
                 self.tor_toggle(
                     theme,
                     "st-auto-notify",
@@ -972,10 +970,11 @@ impl SettingsView {
             .row(
                 theme,
                 "New releases feed",
-                "Nothing is contacted until a feed is chosen.",
+                "",
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(6.0))
                     .child(source_sel)
                     .child(
@@ -987,7 +986,7 @@ impl SettingsView {
             )
             .children(feed_test.map(|t| {
                 div()
-                    .px(px(layout::SPACE_LG))
+                    .px(px(SETTINGS_ROW_PAD_X))
                     .py(px(6.0))
                     .child(caption(theme, t))
             }))
@@ -1118,6 +1117,7 @@ impl SettingsView {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(6.0))
                     .child(sort_sel)
                     .child(order_sel)
@@ -1203,12 +1203,7 @@ impl SettingsView {
             |this, v, _, cx| this.tor_set(cx, |s| s.download.client = v),
             cx,
         );
-        let section = section.row(
-            theme,
-            "BitTorrent client",
-            "qBittorrent (recommended) and Transmission connect via web API.",
-            client_sel,
-        );
+        let section = section.row(theme, "BitTorrent client", "", client_sel);
         if client == ClientKind::External {
             self.external_client_rows(section, theme, s, cx)
         } else {
@@ -1269,7 +1264,7 @@ impl SettingsView {
                     self.field(theme, &app_args, None).into_any_element(),
                 )
             })
-            .child(div().px(px(16.0)).py(px(6.0)).child(caption(
+            .child(div().px(px(SETTINGS_ROW_PAD_X)).py(px(6.0)).child(caption(
                 theme,
                 "Folder selection is supported by aria2, Deluge (deluge-console), PicoTorrent, \
                  qBittorrent, Transmission (transmission-remote), and \u{b5}Torrent.",
@@ -1375,7 +1370,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Check my qBittorrent setup",
-                "Finds qBittorrent, checks its Web UI and the connection, and fixes what it can.",
+                "",
                 btn_ghost(theme, "Check setup…")
                     .id("st-qbt-setup")
                     .on_click(cx.listener(|_, _, _, cx| {
@@ -1403,7 +1398,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Login",
-                "Stored in the system keyring.",
+                "",
                 div()
                     .flex_1()
                     .max_w(px(560.0))
@@ -1425,15 +1420,10 @@ impl SettingsView {
             .row(
                 theme,
                 "Category",
-                "Optional.",
+                "",
                 self.field(theme, &f.qbt_category, None).into_any_element(),
             )
-            .row(
-                theme,
-                "Tags",
-                "Optional.",
-                self.qbt_tag_editor(theme, &qbt.tags, cx),
-            )
+            .row(theme, "Tags", "", self.qbt_tag_editor(theme, &qbt.tags, cx))
             .row(
                 theme,
                 "Executable",
@@ -1456,7 +1446,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Automatic torrent management",
-                "Let qBittorrent choose the save path by category.",
+                "",
                 self.tor_toggle(
                     theme,
                     "st-qbt-tmm",
@@ -1521,7 +1511,7 @@ impl SettingsView {
             .row(
                 theme,
                 "Login",
-                "Stored in the system keyring.",
+                "",
                 div()
                     .flex_1()
                     .max_w(px(560.0))

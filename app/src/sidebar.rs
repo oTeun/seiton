@@ -106,18 +106,6 @@ fn record_top(slot: impl Fn(f32) + 'static) -> impl gpui::IntoElement {
 /// Full height of the expanded status-children block.
 pub const LIST_CHILDREN_HEIGHT: f32 = ListTab::ALL.len() as f32 * (ROW_HEIGHT + ROW_GAP);
 
-/// The accent tick on the selected row: "where you are" is accent, like progress.
-pub(crate) fn sel_tick(theme: &Theme, row_height: f32) -> Div {
-    div()
-        .absolute()
-        .left_0()
-        .top(px((row_height - 14.0) / 2.0))
-        .w(px(3.0))
-        .h(px(14.0))
-        .rounded_full()
-        .bg(theme.accent)
-}
-
 /// A sidebar row: icon, label, optional trailing element. Active rows carry the
 /// selected wash; others wash on hover. Rows are keyboard controls with an accessible
 /// name (#14).
@@ -147,19 +135,14 @@ fn nav_row(
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })
         // With `slide` the shared indicator draws the selected wash (MOTION.md 4.4).
-        .when(active && !slide, |el| {
-            el.relative()
-                .bg(theme.selected_bg())
-                .child(sel_tick(theme, ROW_HEIGHT))
-        })
+        .when(active && !slide, |el| el.relative().bg(theme.selected_bg()))
         .when(active, |el| el.font_weight(gpui::FontWeight::MEDIUM))
         .when(!active, |el| {
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))
         })
         .child(match glyph {
-            Some(glyph) => icon(glyph)
-                .text_color(if active { text } else { theme.text_muted })
-                .into_any_element(),
+            // Inherits the row's text colour so hover brightens the glyph too (#348).
+            Some(glyph) => icon(glyph).into_any_element(),
             // Children align their labels with the parent's label column.
             None => div().w(px(16.0)).flex_none().into_any_element(),
         })
@@ -226,7 +209,6 @@ impl Shell {
                 .h(px(ROW_HEIGHT))
                 .rounded(px(layout::CONTROL_RADIUS))
                 .bg(Theme::of(cx).selected_bg())
-                .child(sel_tick(Theme::of(cx), ROW_HEIGHT))
                 .into_any_element(),
         )
     }
@@ -286,11 +268,13 @@ impl Shell {
                     &n,
                     window,
                 );
-                badge(&theme, n.to_string()).text_color(seiton_ui::hover::blend(
-                    theme.text_muted,
-                    theme.accent,
-                    flash,
-                ))
+                badge(&theme, n.to_string())
+                    .font_features(seiton_ui::typography::tabular())
+                    .text_color(seiton_ui::hover::blend(
+                        theme.text_muted,
+                        theme.accent,
+                        flash,
+                    ))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         });
@@ -445,9 +429,7 @@ impl Shell {
                 .rounded(px(layout::CONTROL_RADIUS))
                 .cursor_pointer()
                 .text_color(if active { text } else { theme.text_muted })
-                .when(active, |el| {
-                    el.bg(theme.selected_bg()).child(sel_tick(&theme, 36.0))
-                })
+                .when(active, |el| el.bg(theme.selected_bg()))
                 .when(!active, |el| {
                     el.hover(move |s| s.bg(wash(0.06)).text_color(text))
                 })

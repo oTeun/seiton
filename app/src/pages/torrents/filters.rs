@@ -23,10 +23,15 @@ use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 use std::collections::HashSet;
 
-use super::widgets::{caption, checkbox, labeled, read_input, select_box, set_input};
+use super::widgets::{
+    POPOVER_OFFSET, caption, checkbox, labeled, read_input, select_box, select_box_full, set_input,
+};
 use super::{TorConfirm, TorrentsPage};
 use crate::date_picker::date_popover;
 use crate::pages::settings::{setting_row, settings_card};
+
+/// Horizontal padding of settings rows (matches `settings::kit::ROW_PAD_X`, #348).
+const SETTINGS_ROW_PAD_X: f32 = 20.0;
 
 #[derive(Default)]
 pub(super) struct FilterUi {
@@ -207,6 +212,7 @@ impl TorrentsPage {
                     .relative()
                     .child(
                         icon_button(theme, Icon::Calendar, true)
+                            .size(ui_size(layout::CONTROL_H))
                             .id(ElementId::from(key.clone()))
                             .on_click({
                                 let key = key.clone();
@@ -223,7 +229,7 @@ impl TorrentsPage {
                             view,
                             value,
                             false,
-                            30.0,
+                            POPOVER_OFFSET,
                             |this: &mut Self| &mut this.dates,
                             move |_, d, window, cx| set_input(&input, d.to_iso(), window, cx),
                             cx,
@@ -337,7 +343,7 @@ impl TorrentsPage {
                     .flex_row()
                     .items_center()
                     .gap(px(10.0))
-                    .px(px(16.0))
+                    .px(px(SETTINGS_ROW_PAD_X))
                     .py(px(6.0))
                     .border_b_1()
                     .border_color(hairline(0.05))
@@ -421,9 +427,10 @@ impl TorrentsPage {
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(4.0))
-                .px(px(12.0))
-                .py(px(8.0))
+                .items_center()
+                .gap(px(layout::SPACE_SM))
+                .px(px(SETTINGS_ROW_PAD_X))
+                .py(px(12.0))
                 .child(
                     btn_primary(theme, "Add filter\u{2026}")
                         .id("tf-add")
@@ -453,23 +460,29 @@ impl TorrentsPage {
                 .into_any_element()
         };
         settings_card(theme)
-            .child(setting_row(
-                theme,
-                "Enable torrent filters",
-                "",
-                toggle("tf-enabled", enabled, |t, v| t.filter.enabled = v, cx),
-            ))
-            .child(setting_row(
-                theme,
-                "Record filter traces",
-                "Save \"Why?\" details for every feed item (slower).",
-                toggle(
-                    "tf-trace",
-                    settings.filter.debug_trace,
-                    |t, v| t.filter.debug_trace = v,
-                    cx,
-                ),
-            ))
+            .child(
+                setting_row(
+                    theme,
+                    "Enable torrent filters",
+                    "",
+                    toggle("tf-enabled", enabled, |t, v| t.filter.enabled = v, cx),
+                )
+                .px(px(SETTINGS_ROW_PAD_X)),
+            )
+            .child(
+                setting_row(
+                    theme,
+                    "Record filter traces",
+                    "Save \"Why?\" details for every feed item (slower).",
+                    toggle(
+                        "tf-trace",
+                        settings.filter.debug_trace,
+                        |t, v| t.filter.debug_trace = v,
+                        cx,
+                    ),
+                )
+                .px(px(SETTINGS_ROW_PAD_X)),
+            )
             .child(list)
             .child(toolbar)
     }
@@ -778,11 +791,11 @@ impl TorrentsPage {
         };
         let current_value = input.read(cx).value().to_string();
         if let Some(choices) = condition_choices(c.element, &current_value, list_anime) {
-            return select_box(
+            return select_box_full(
                 theme,
                 open,
                 format!("fe-val-{i}"),
-                200.0,
+                220.0,
                 &current_value,
                 choices,
                 move |_, v: String, window, cx| set_input(&input, v, window, cx),
@@ -940,11 +953,12 @@ fn filter_rule_row(
     open: Option<&str>,
     cx: &mut Context<TorrentsPage>,
 ) -> Div {
-    let match_sel = select_box(
+    // Stretch selects to fit the 678 px dialog content box without overflowing (#348).
+    let match_sel = select_box_full(
         theme,
         open,
         "fe-match",
-        170.0,
+        160.0,
         &f.match_mode,
         MatchMode::ALL
             .iter()
@@ -957,7 +971,7 @@ fn filter_rule_row(
         },
         cx,
     );
-    let action_sel = select_box(
+    let action_sel = select_box_full(
         theme,
         open,
         "fe-action",
@@ -978,11 +992,11 @@ fn filter_rule_row(
         cx,
     );
     let option_sel = (!matches!(f.action, FilterAction::Select | FilterAction::Rank)).then(|| {
-        select_box(
+        select_box_full(
             theme,
             open,
             "fe-option",
-            220.0,
+            180.0,
             &f.option,
             DiscardOption::ALL
                 .iter()
@@ -1000,9 +1014,9 @@ fn filter_rule_row(
         .flex()
         .flex_row()
         .gap(px(12.0))
-        .child(labeled(theme, "Match", match_sel))
-        .child(labeled(theme, "Action", action_sel))
-        .children(option_sel.map(|s| labeled(theme, "Skipped items", s)))
+        .child(labeled(theme, "Match", match_sel).w(px(150.0)).flex_none())
+        .child(labeled(theme, "Action", action_sel).flex_1())
+        .children(option_sel.map(|s| labeled(theme, "Skipped items", s).w(px(180.0)).flex_none()))
 }
 
 /// What Prefer and Rank filters do.
@@ -1127,6 +1141,8 @@ fn condition_row(
     open: Option<&str>,
     cx: &mut Context<TorrentsPage>,
 ) -> Div {
+    // Keep `items_start` so suggestion badges below the value field do not pull the selects or
+    // buttons down; the buttons share a CONTROL_H box to centre on the controls (#348).
     div()
         .flex()
         .flex_row()
@@ -1135,7 +1151,16 @@ fn condition_row(
         .child(element_select(theme, i, c, open, cx))
         .child(operator_select(theme, i, c, open, cx))
         .child(div().flex_1().min_w_0().child(value))
-        .children(condition_buttons(theme, i, n, cx))
+        .child(
+            div()
+                .h(ui_size(layout::CONTROL_H))
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .children(condition_buttons(theme, i, n, cx)),
+        )
 }
 
 /// What condition `i` looks at. Another element starts with its first operator and value.

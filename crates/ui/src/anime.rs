@@ -226,7 +226,8 @@ pub fn play_pill(theme: &Theme, next: u32) -> Div {
         .cursor_pointer()
         .hover(|s| s.bg(theme.accent.opacity(0.14)).text_color(theme.text))
         // Quiet: a table of these must not read as a column of primary buttons.
-        .child(icon(Icon::Play).size(px(10.0)).text_color(theme.text_muted))
+        // Glyph inherits the pill's text colour so hover brightens both (#348).
+        .child(icon(Icon::Play).size(px(10.0)))
         .child(format!("Play {next}"))
 }
 
@@ -420,6 +421,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                         el.child(
                             div()
                                 .flex_none()
+                                .font_features(crate::typography::tabular())
                                 .text_color(blend(grey(255), theme.accent, m.flash))
                                 .child(l),
                         )
@@ -842,7 +844,7 @@ impl Render for AnimePreview {
             .border_color(theme.border_strong)
             // Text over posters: nearly solid, unlike the menus, and lifted off the art.
             .bg(theme.surface_overlay.opacity(0.97))
-            .shadow_lg()
+            .shadow(theme.float_shadow())
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
             .child(

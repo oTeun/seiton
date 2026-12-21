@@ -245,6 +245,9 @@ impl ColorPicker {
 const SLIDER_W: f32 = 248.0;
 const THUMB: f32 = 18.0;
 const TRACK_H: f32 = 10.0;
+/// Padding inside the colour picker popover card (plus `popover_card`'s 1 px border).
+const CARD_PAD: f32 = 12.0;
+const CARD_BORDER: f32 = 1.0;
 
 impl SettingsView {
     /// A colour row's control: its swatch and hex, opening the picker.
@@ -272,7 +275,7 @@ impl SettingsView {
             el = el.child(float(
                 (id, 1usize),
                 self.color_picker_card(theme, target, rgb, hsb, cx),
-                34.0,
+                layout::CONTROL_H + 4.0,
                 cx.listener(|this, _, _, cx| this.close_color_picker(cx)),
             ));
         }
@@ -476,7 +479,9 @@ impl SettingsView {
         let sliders = Channel::ALL.map(|c| self.colour_slider(theme, c, hsb, rgb, cx));
         let hex = self.colors.hex.clone();
         popover_card(theme)
-            .w(px(SLIDER_W + 2.0 * layout::CARD_INSET))
+            .p(px(CARD_PAD))
+            // Account for the 1 px border and padding so the slider thumb never clips (#348).
+            .w(px(SLIDER_W + 2.0 * (CARD_PAD + CARD_BORDER)))
             .gap(px(12.0))
             .child(
                 div()
@@ -501,7 +506,7 @@ impl SettingsView {
 /// The hex field: [`seiton_ui::input::search_field`]'s frame without the magnifier.
 fn hex_field(theme: &Theme, state: &Entity<InputState>) -> AnyElement {
     div()
-        .h(px(28.0))
+        .h(ui_size(layout::CONTROL_H))
         .px(px(8.0))
         .flex()
         .items_center()
@@ -511,7 +516,7 @@ fn hex_field(theme: &Theme, state: &Entity<InputState>) -> AnyElement {
         .bg(seiton_ui::theme::ink(0.04))
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
-        .child(div().flex_1().child(Input::new(state)))
+        .child(div().flex_1().min_w_0().child(Input::new(state)))
         .into_any_element()
 }
 

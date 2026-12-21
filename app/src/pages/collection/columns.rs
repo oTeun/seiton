@@ -153,7 +153,8 @@ impl Column {
     /// Narrowest a drag can make the column.
     pub fn min_width(self) -> f32 {
         match self {
-            Column::Progress => 110.0,
+            // Room for the bar, label and +/- stepper without clipping (#348).
+            Column::Progress => 150.0,
             Column::Notes => 60.0,
             _ => 40.0,
         }
@@ -388,7 +389,7 @@ mod tests {
         assert_eq!(l[3].width, 90.0);
         assert!(!set_width(&mut l, Column::Score, 90.0));
         assert!(set_width(&mut l, Column::Progress, 1.0));
-        assert_eq!(l[0].width, 110.0);
+        assert_eq!(l[0].width, Column::Progress.min_width());
         assert!(set_width(&mut l, Column::Progress, 5000.0));
         assert_eq!(l[0].width, MAX_WIDTH);
         let s = to_state(&l);

@@ -63,10 +63,10 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
         .flex_none()
         .items_center()
         .gap(px(6.0))
-        // The filter pills' height, so the toolbar row shares one centre line.
-        .h(px(30.0))
+        // The shared control height (#348), so the toolbar row shares one centre line.
+        .h(ui_size(layout::CONTROL_H))
         .px(px(9.0))
-        .rounded(px(layout::MENU_ITEM_RADIUS))
+        .rounded(px(layout::CONTROL_RADIUS))
         .border_1()
         .border_color(theme.border_strong)
         .text_size(ui_size(layout::TEXT_SMALL))
@@ -173,7 +173,7 @@ fn pill(
     let on = value.is_some();
     let text = theme.text;
     let trigger = div()
-        .h(px(28.0))
+        .h_full()
         .flex()
         .flex_row()
         .items_center()
@@ -238,6 +238,7 @@ fn pill_frame(theme: &Theme, on: bool) -> Div {
     div()
         .relative()
         .flex_none()
+        .h(ui_size(layout::CONTROL_H))
         .flex()
         .flex_row()
         .items_center()
@@ -454,6 +455,7 @@ impl CollectionPage {
         let columns_open = self.column_menu.is_some();
         let columns_button = (view == ViewMode::Table).then(|| {
             tool_button(theme, columns_open)
+                .when(c == Collection::List, |el| el.bg(theme.bg.opacity(0.62)))
                 .id("collection-columns")
                 .child(icon(Icon::Settings).size(px(13.0)))
                 .child("Columns")
@@ -609,10 +611,8 @@ impl CollectionPage {
             el.child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(theme.border))
                 .child(
                     // Pill height and text size, so it sits in the row like the filters it
-                    // clears instead of towering over them.
+                    // clears instead of towering over them (#348).
                     btn_ghost(theme, "Clear all")
-                        .h(px(30.0))
-                        .py_0()
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .id("collection-clear-filters")
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -674,7 +674,7 @@ impl CollectionPage {
             el.child(float(
                 ElementId::from(SharedString::from(format!("{key}-menu"))),
                 card,
-                34.0,
+                layout::CONTROL_H + 4.0,
                 CollectionPage::dismiss_select(cx),
             ))
         })
@@ -695,7 +695,7 @@ impl CollectionPage {
         pill_frame(theme, on).child(
             div()
                 .id(key)
-                .h(px(28.0))
+                .h_full()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -738,7 +738,8 @@ impl CollectionPage {
         };
         let this_year = chrono::Datelike::year(&chrono::Local::now()) as u16;
         pill(theme, key, "Season", value, open, cx).when(open, |el| {
-            let mut years = menu_list("when-years").w(px(92.0)).max_h(px(236.0)).child(
+            // Wide enough for "Any year" and its check mark on one line (#348).
+            let mut years = menu_list("when-years").w(px(112.0)).max_h(px(236.0)).child(
                 select_row(theme, "Any year", year.is_none())
                     .id("when-year-any")
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -788,6 +789,7 @@ impl CollectionPage {
                 div()
                     .flex()
                     .flex_row()
+                    .items_start()
                     .gap(px(12.0))
                     .child(years)
                     .child(seasons),
@@ -795,7 +797,7 @@ impl CollectionPage {
             el.child(float(
                 "f-season-menu",
                 card,
-                34.0,
+                layout::CONTROL_H + 4.0,
                 CollectionPage::dismiss_select(cx),
             ))
         })
@@ -864,7 +866,7 @@ impl CollectionPage {
             el.child(float(
                 "f-genre-menu",
                 card,
-                34.0,
+                layout::CONTROL_H + 4.0,
                 CollectionPage::dismiss_select(cx),
             ))
         })
@@ -910,7 +912,7 @@ impl CollectionPage {
             el.child(float(
                 "f-tag-menu",
                 card,
-                34.0,
+                layout::CONTROL_H + 4.0,
                 CollectionPage::dismiss_select(cx),
             ))
         })
@@ -1022,7 +1024,7 @@ impl CollectionPage {
                 el.child(float(
                     "sort-menu",
                     card,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     CollectionPage::dismiss_select(cx),
                 ))
             })
@@ -1092,7 +1094,7 @@ impl CollectionPage {
                 el.child(float(
                     "group-menu",
                     card,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     CollectionPage::dismiss_select(cx),
                 ))
             })
@@ -1140,6 +1142,7 @@ impl CollectionPage {
             .relative()
             .child(
                 icon_button(theme, Icon::More, true)
+                    .size(ui_size(layout::CONTROL_H))
                     .id("collection-more")
                     .tooltip(text_tooltip("More"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1155,7 +1158,8 @@ impl CollectionPage {
                 let item = |key: &'static str, label: &'static str| {
                     menu_row(theme, false).id(key).child(label)
                 };
-                let mut card = popover_card(theme).w(px(240.0));
+                let menu_w = 240.0;
+                let mut card = popover_card(theme).w(px(menu_w));
                 if c == Collection::List {
                     card = card
                         .child(
@@ -1179,12 +1183,20 @@ impl CollectionPage {
                             },
                         )),
                     );
-                el.child(float(
-                    "collection-more-menu",
-                    card,
-                    34.0,
-                    CollectionPage::dismiss_select(cx),
-                ))
+                // Right-align the menu under the trailing trigger (#348).
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(px(menu_w))
+                        .child(float(
+                            "collection-more-menu",
+                            card,
+                            layout::CONTROL_H + 4.0,
+                            CollectionPage::dismiss_select(cx),
+                        )),
+                )
             })
     }
 }

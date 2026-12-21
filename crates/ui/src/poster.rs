@@ -6,7 +6,6 @@ use gpui::{
     StyledImage as _, div, img, px,
 };
 
-use crate::icons::{Icon, icon};
 use crate::loader::spinner;
 use crate::theme::{Theme, ink};
 
@@ -34,19 +33,8 @@ pub fn poster(
         .bg(wash)
         .border_1()
         .border_color(theme.border);
-    let placeholder = move || {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                icon(Icon::Play)
-                    .size(px(width * 0.22))
-                    .text_color(faint.opacity(0.5)),
-            )
-            .into_any_element()
-    };
+    // A plain plate: a glyph here would read as a button.
+    let placeholder = move || div().size_full().into_any_element();
     // The same id in both states, so a poster that arrives while shown fades in.
     let arrival = (id.clone(), "arrival");
     match source {

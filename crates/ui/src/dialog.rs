@@ -12,7 +12,7 @@ use gpui::prelude::FluentBuilder as _;
 use crate::focus;
 use crate::frost::frosted;
 use crate::motion::{Phase, dialog_overlay};
-use crate::theme::{Theme, hairline, layout, scrim};
+use crate::theme::{Theme, layout, scrim};
 
 /// Dialog card: 360 wide, padding 20, radius 16.
 pub fn dialog_card(theme: &Theme) -> Div {
@@ -21,9 +21,9 @@ pub fn dialog_card(theme: &Theme) -> Div {
         .p(px(20.0))
         .rounded(px(layout::DIALOG_RADIUS))
         .bg(theme.float_bg())
-        .when(!theme.is_frost(), |el| el.shadow_lg())
+        .shadow(theme.float_shadow())
         .border_1()
-        .border_color(hairline(0.10))
+        .border_color(theme.float_border())
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -144,9 +144,9 @@ impl Render for TextTooltip {
             .py(px(6.0))
             .rounded(px(layout::CONTROL_RADIUS))
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.float_border())
             .bg(theme.float_bg())
-            .when(!theme.is_frost(), |el| el.shadow_lg())
+            .shadow(theme.float_shadow())
             .text_size(ui_size(layout::TEXT_TINY))
             .text_color(theme.text_muted)
             .child(self.0.clone());

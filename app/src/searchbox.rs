@@ -323,8 +323,11 @@ impl Shell {
         });
         div()
             .relative()
+            .h(px(layout::TITLEBAR_HEIGHT))
             .pt(px(layout::TITLEBAR_TOP_PAD))
             .pr(px(6.0))
+            .flex()
+            .items_center()
             .child(
                 crate::chrome::titlebar_button(
                     theme,
@@ -366,11 +369,11 @@ pub(crate) fn filter_field<V: 'static>(
         // Search's field is the page's main control: taller, and it says where Enter
         // and Ctrl+Enter search.
         seiton_ui::input::search_field_large(theme, search)
-            .child(search_clear_button(theme, search, clear, cx))
+            .children(search_clear_button(theme, search, clear, cx))
             .child(search_key_hints(theme))
     } else {
         seiton_ui::input::search_field(theme, search)
-            .child(search_clear_button(theme, search, clear, cx))
+            .children(search_clear_button(theme, search, clear, cx))
     };
     div()
         .id("page-filter")
@@ -392,22 +395,20 @@ fn search_clear_button<V: 'static>(
     search: &Entity<InputState>,
     clear: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
-) -> Div {
-    div().when(!search.read(cx).value().is_empty(), |el| {
-        el.child(
-            div()
-                .id("titlebar-search-clear")
-                .flex_none()
-                .cursor_pointer()
-                .child(
-                    icon(Icon::CloseCircle)
-                        .size(px(14.0))
-                        .text_color(theme.text_faint),
-                )
-                .hover(|s| s.opacity(0.8))
-                .tooltip(text_tooltip("Clear (Esc)"))
-                .on_click(cx.listener(move |this, _, window, cx| clear(this, window, cx))),
-        )
+) -> Option<Stateful<Div>> {
+    (!search.read(cx).value().is_empty()).then(|| {
+        div()
+            .id("titlebar-search-clear")
+            .flex_none()
+            .cursor_pointer()
+            .child(
+                icon(Icon::CloseCircle)
+                    .size(px(14.0))
+                    .text_color(theme.text_faint),
+            )
+            .hover(|s| s.opacity(0.8))
+            .tooltip(text_tooltip("Clear (Esc)"))
+            .on_click(cx.listener(move |this, _, window, cx| clear(this, window, cx)))
     })
 }
 

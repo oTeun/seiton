@@ -8,7 +8,7 @@ use std::path::Path;
 use gpui::{
     Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative,
+    prelude::FluentBuilder as _, px, relative,
 };
 use seiton_core::stats::{
     ListStats, SCORE_BUCKETS, distribution_labels, format_bytes, format_deviation,
@@ -19,7 +19,7 @@ use seiton_store::CacheKind;
 use seiton_ui::anime::{group_color, status_dot};
 use seiton_ui::clip;
 use seiton_ui::theme::{Theme, ink, layout};
-use seiton_ui::typography::{MONO_FONT, ui_size};
+use seiton_ui::typography::{tabular, ui_size};
 
 use super::settings::{setting_row, settings_card};
 use super::{scrolled_page, section_title};
@@ -31,8 +31,9 @@ const BAR_MAX_H: f32 = 140.0;
 const AXIS_H: f32 = 21.0;
 
 /// The list by status as one strip with its legend, in the status colours the list itself
-/// uses, the same segmented-progress idea as the Library's episode strips.
-fn group_strip(theme: &Theme, total_label: String, by_group: &[usize; 5]) -> Div {
+/// uses, the same segmented-progress idea as the Library's episode strips; `figures` (the
+/// list totals) sit under it.
+fn group_strip(theme: &Theme, total_label: String, by_group: &[usize; 5], figures: Div) -> Div {
     let total = by_group.iter().sum::<usize>().max(1) as f32;
     let shown = || ListGroup::ALL.iter().zip(by_group).filter(|(_, n)| **n > 0);
     div()
@@ -53,8 +54,8 @@ fn group_strip(theme: &Theme, total_label: String, by_group: &[usize; 5]) -> Div
                 .child(
                     div()
                         .text_size(ui_size(layout::TEXT_DISPLAY))
-                        .font_family(MONO_FONT)
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .font_features(tabular())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(total_label),
                 )
                 .child(
@@ -110,6 +111,7 @@ fn group_strip(theme: &Theme, total_label: String, by_group: &[usize; 5]) -> Div
                         .child(format!("{n} {}", g.name().to_lowercase()))
                 })),
         )
+        .child(figures.pt(px(layout::SPACE_SM)))
 }
 
 /// Measured local data (STAT-03).
@@ -158,7 +160,7 @@ pub fn dir_usage(dir: &Path) -> (u64, u64) {
     (files, bytes)
 }
 
-/// `6 d 16 h` as `6d 16h`: a monospaced space is a full cell wide and would split the figure.
+/// `6 d 16 h` as `6d 16h`, so the figure reads as one.
 fn tight(duration: String) -> String {
     duration
         .replace(" d", "d")
@@ -166,94 +168,72 @@ fn tight(duration: String) -> String {
         .replace(" min", "m")
 }
 
-fn stat_tile(theme: &Theme, label: &str, value: String, hint: Option<String>) -> Div {
-    stat_tile_full(theme, label, value, None, hint)
+/// One list total: the figure over its label, no plate.
+fn figure(theme: &Theme, label: &str, value: String) -> Div {
+    figure_full(theme, label, value, None)
 }
 
-/// [`stat_tile`] whose value is short with the full value in a tooltip (D7).
-fn stat_tile_full(
-    theme: &Theme,
-    label: &str,
-    value: String,
-    full: Option<String>,
-    hint: Option<String>,
-) -> Div {
-    let mut el = div()
+/// [`figure`] whose value is short with the full value in a tooltip (D7).
+fn figure_full(theme: &Theme, label: &str, value: String, full: Option<String>) -> Div {
+    div()
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(4.0))
-        .p(px(14.0))
-        .rounded(px(layout::PANEL_RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface_card)
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .child(SharedString::from(label.to_string())),
-        )
+        .gap(px(2.0))
         .child(
             div()
                 .id(SharedString::from(format!("stat-{label}")))
-                .text_size(ui_size(layout::TEXT_DISPLAY))
-                .font_family(MONO_FONT)
-                .font_weight(gpui::FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .text_size(ui_size(layout::TEXT_SECTION))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_features(tabular())
                 .child(value)
                 .when_some(full, |el, full| {
                     el.tooltip(seiton_ui::dialog::text_tooltip(full))
                 }),
-        );
-    if let Some(h) = hint {
-        el = el.child(
+        )
+        .child(
+            // Figures and labels stay on one line in a narrow window (#348).
             div()
-                .text_size(ui_size(layout::TEXT_TINY))
-                .text_color(theme.text_faint)
-                .child(h),
-        );
-    }
-    el
+                .truncate()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .child(SharedString::from(label.to_string())),
+        )
 }
 
-/// STAT-01: list totals. The list total itself leads as its own band ([`group_strip`]), so
-/// these can all be the same height.
-fn total_tiles(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> Div {
+/// STAT-01: list totals, one borderless row under the list strip ([`group_strip`]).
+fn total_figures(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> Div {
     div()
         .grid()
         .grid_cols(5)
-        .gap(px(12.0))
-        .child(stat_tile(
+        .gap(px(layout::SPACE_LG))
+        .child(figure(
             theme,
             "Episodes watched",
             stats.episodes_watched.to_string(),
-            None,
         ))
-        .child(stat_tile_full(
+        .child(figure_full(
             theme,
             "Watch time",
             tight(format_short_duration(stats.minutes_watched)),
             Some(format_long_duration(stats.minutes_watched)),
-            None,
         ))
-        .child(stat_tile_full(
+        .child(figure_full(
             theme,
             "Time remaining",
             tight(format_short_duration(stats.minutes_planned)),
             Some(format_long_duration(stats.minutes_planned)),
-            None,
         ))
-        .child(stat_tile(
+        .child(figure(
             theme,
             "Mean score",
             format_mean_score(format, stats, "-"),
-            (stats.scored > 0).then(|| format!("{} scored", stats.scored)),
         ))
-        .child(stat_tile(
+        .child(figure(
             theme,
             "Standard deviation",
             format_deviation(format, stats, "-"),
-            None,
         ))
 }
 
@@ -261,7 +241,6 @@ fn total_tiles(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> Div {
 fn score_distribution(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> Div {
     let labels = distribution_labels(format);
     let ratios = stats.distribution_ratios();
-    let peak = stats.distribution.iter().copied().max().unwrap_or(0);
     let mut bars = div()
         .relative()
         .h(px(BAR_MAX_H + 44.0))
@@ -306,7 +285,7 @@ fn score_distribution(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> 
                 .child(
                     div()
                         .text_size(ui_size(layout::TEXT_TINY))
-                        .font_family(MONO_FONT)
+                        .font_features(tabular())
                         .text_color(theme.text)
                         // Empty buckets stay quiet: no column of zeros.
                         .child(if n > 0 {
@@ -320,21 +299,10 @@ fn score_distribution(theme: &Theme, format: ScoreFormat, stats: &ListStats) -> 
                         .w_full()
                         .h(px(h))
                         .rounded_t(px(layout::RADIUS_SM))
-                        .map(|el| {
-                            if n > 0 {
-                                let top = theme.accent_strong;
-                                let foot = top.opacity(if n == peak { 0.8 } else { 0.55 });
-                                el.bg(linear_gradient(
-                                    180.0,
-                                    linear_color_stop(
-                                        top.opacity(if n == peak { 1.0 } else { 0.85 }),
-                                        0.0,
-                                    ),
-                                    linear_color_stop(foot, 1.0),
-                                ))
-                            } else {
-                                el.bg(ink(0.06))
-                            }
+                        .bg(if n > 0 {
+                            theme.accent_strong
+                        } else {
+                            ink(0.06)
                         }),
                 )
                 .child(
@@ -459,8 +427,8 @@ impl StatisticsPage {
                 theme,
                 stats.anime_count.to_string(),
                 &stats.by_group,
+                total_figures(theme, format, &stats),
             ))
-            .child(total_tiles(theme, format, &stats))
             .child(section_title(theme, "Score distribution"))
             .child(score_distribution(theme, format, &stats))
             .child(section_title(theme, "Local storage"))

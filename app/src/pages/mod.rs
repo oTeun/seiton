@@ -114,16 +114,7 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
         .justify_center()
         .gap(px(10.0))
         .py(px(48.0))
-        .child(
-            div()
-                .size(px(44.0))
-                .rounded_full()
-                .bg(ink(0.05))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(glyph).size(px(20.0)).text_color(theme.text_faint)),
-        )
+        .child(icon(glyph).size(px(20.0)).text_color(theme.text_faint))
         .child(
             div()
                 .text_size(ui_size(layout::TEXT_TITLE))
@@ -261,8 +252,33 @@ pub(crate) fn scrolled_page(
     )
 }
 
+/// Data fetched less than a day ago: the freshness pill shrinks to a refresh button (Schedule,
+/// Seasons), its text in the tooltip.
+pub(crate) fn is_fresh(fetched_at: Option<i64>, now: i64) -> bool {
+    fetched_at.is_some_and(|f| now - f < 24 * 60 * 60)
+}
+
+/// The refresh button a fresh page shows in place of its freshness pill.
+pub(crate) fn refresh_button(
+    theme: &Theme,
+    id: &'static str,
+    tooltip: String,
+) -> gpui::Stateful<Div> {
+    seiton_ui::button::icon_button(theme, Icon::Sync, true)
+        .size(ui_size(layout::CONTROL_H))
+        .id(id)
+        .tooltip(seiton_ui::dialog::text_tooltip(tooltip))
+}
+
+/// A section heading inside a page: sentence case, title size, full text colour.
 pub(crate) fn section_title(theme: &Theme, title: &str) -> Div {
-    menu_heading(theme, title).px(px(0.0))
+    div()
+        .pt(px(6.0))
+        .pb(px(4.0))
+        .text_size(ui_size(layout::TEXT_TITLE))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.text)
+        .child(SharedString::from(title.to_string()))
 }
 
 impl Shell {

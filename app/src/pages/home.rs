@@ -477,10 +477,17 @@ impl HomePage {
                         .opacity(if has_banner { 1.0 } else { 0.6 }),
                 )
             })
+            // A left scrim behind the text that clears before the art's right half, plus a
+            // light bottom one, so the meta line and progress read over bright art.
             .child(clip::layer(radius).bg(linear_gradient(
                 90.0,
-                linear_color_stop(gpui::black().opacity(0.78), 0.0),
-                linear_color_stop(gpui::black().opacity(0.05), 1.0),
+                linear_color_stop(theme.deep.opacity(0.86), 0.0),
+                linear_color_stop(theme.deep.opacity(0.0), 0.72),
+            )))
+            .child(clip::layer(radius).bg(linear_gradient(
+                180.0,
+                linear_color_stop(theme.deep.opacity(0.0), 0.45),
+                linear_color_stop(theme.deep.opacity(0.45), 1.0),
             )));
 
         let eyebrow = div()
@@ -530,6 +537,7 @@ impl HomePage {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_features(seiton_ui::typography::tabular())
                     .child(match w.total {
                         Some(t) => format!("{} / {t}", w.progress),
                         None => format!("{} / ?", w.progress),
@@ -541,7 +549,7 @@ impl HomePage {
                         .flex_1()
                         .h(px(5.0))
                         .rounded_full()
-                        .bg(white.opacity(0.2))
+                        .bg(white.opacity(0.32))
                         .child(
                             div()
                                 .h_full()
@@ -948,7 +956,7 @@ impl HomePage {
                 (true, None) => "Logged in.".to_string(),
                 _ => "Skipped".to_string(),
             };
-            onboarding_step(theme, 1, "Connect AniList", Step::Done, hint)
+            onboarding_step(theme, 1, "Connect AniList", Step::Done, Some(hint))
         } else {
             let login = if busy {
                 action_button(theme, Icon::User, "Waiting for browser\u{2026}", true)
@@ -977,24 +985,18 @@ impl HomePage {
                             cx.emit(HomeEvent::AccountSettings);
                         })),
                 );
-            onboarding_step(
-                theme,
-                1,
-                "Connect AniList",
-                Step::Active,
-                "Two-way list sync (optional).".into(),
-            )
-            .child(actions)
-            .when_some(error, |d, e| {
-                d.child(
-                    div()
-                        .ml(px(38.0))
-                        .mt(px(6.0))
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.danger)
-                        .child(e),
-                )
-            })
+            onboarding_step(theme, 1, "Connect AniList", Step::Active, None)
+                .child(actions)
+                .when_some(error, |d, e| {
+                    d.child(
+                        div()
+                            .ml(px(38.0))
+                            .mt(px(6.0))
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .text_color(theme.danger)
+                            .child(e),
+                    )
+                })
         };
 
         let library = if let Some(first) = folders.first() {
@@ -1002,16 +1004,9 @@ impl HomePage {
                 1 => first.display().to_string(),
                 n => format!("{} and {} more", first.display(), n - 1),
             };
-            onboarding_step(theme, 2, "Add a library folder", Step::Done, hint)
+            onboarding_step(theme, 2, "Add a library folder", Step::Done, Some(hint))
         } else if account_done {
-            onboarding_step(
-                theme,
-                2,
-                "Add a library folder",
-                Step::Active,
-                "Play downloaded episodes in one click.".into(),
-            )
-            .child(
+            onboarding_step(theme, 2, "Add a library folder", Step::Active, None).child(
                 step_actions()
                     .child(
                         action_button(theme, Icon::Folder, "Add folder\u{2026}", true)
@@ -1027,13 +1022,7 @@ impl HomePage {
                     ),
             )
         } else {
-            onboarding_step(
-                theme,
-                2,
-                "Add a library folder",
-                Step::Waiting,
-                "Play downloaded episodes in one click.".into(),
-            )
+            onboarding_step(theme, 2, "Add a library folder", Step::Waiting, None)
         };
 
         let mut steps = div()
@@ -1064,12 +1053,6 @@ impl HomePage {
                     .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Welcome to Seiton"),
-            )
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .child("You can change these later in Settings."),
             )
             .child(steps)
     }
@@ -1160,7 +1143,7 @@ fn hero_button(label: impl Into<SharedString>, glyph: Option<Icon>, primary: boo
     let fg = if primary {
         gpui::hsla(0.0, 0.0, 0.07, 1.0)
     } else {
-        white.opacity(0.85)
+        white
     };
     let base = div()
         .flex_none()
@@ -1171,19 +1154,23 @@ fn hero_button(label: impl Into<SharedString>, glyph: Option<Icon>, primary: boo
         .px(px(14.0))
         .py(px(8.0))
         .rounded(px(layout::CONTROL_RADIUS))
+        // Both kinds carry the outline so they share one height (#348).
+        .border_1()
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(fg)
         .cursor_pointer();
+    // Hover always gains contrast over the art.
     let base = if primary {
-        base.bg(white)
+        base.bg(gpui::hsla(0.0, 0.0, 0.92, 1.0))
+            .border_color(gpui::transparent_black())
             .font_weight(gpui::FontWeight::MEDIUM)
-            .hover(|s| s.opacity(0.9))
+            .hover(move |s| s.bg(white))
     } else {
-        // A real button over the art, not bare text (R3).
-        base.bg(white.opacity(0.20))
-            .border_1()
-            .border_color(white.opacity(0.38))
-            .hover(move |s| s.bg(white.opacity(0.30)).text_color(white))
+        // A real button over the art, not bare text (R3): a dark plate, not glass.
+        let plate = gpui::black();
+        base.bg(plate.opacity(0.5))
+            .border_color(white.opacity(0.18))
+            .hover(move |s| s.bg(plate.opacity(0.68)))
     };
     base.when_some(glyph, |el, glyph| {
         el.child(icon(glyph).size(px(12.0)).text_color(fg))
@@ -1200,19 +1187,20 @@ fn action_button(theme: &Theme, glyph: Icon, label: &'static str, primary: bool)
         .flex_row()
         .items_center()
         .gap(px(7.0))
+        .h(ui_size(layout::CONTROL_H))
         .px(px(12.0))
-        .py(px(7.0))
         .rounded(px(layout::CONTROL_RADIUS))
+        .border_1()
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(fg)
         .cursor_pointer();
     let base = if primary {
         base.bg(theme.solid)
+            .border_color(theme.solid)
             .font_weight(gpui::FontWeight::MEDIUM)
             .hover(|s| s.opacity(0.9))
     } else {
-        base.border_1()
-            .border_color(theme.border_strong)
+        base.border_color(theme.border_strong)
             .hover(|s| s.bg(ink(0.06)))
     };
     base.child(icon(glyph).size(px(13.0)).text_color(fg))
@@ -1227,8 +1215,15 @@ enum Step {
     Done,
 }
 
-/// One onboarding step card: number (a tick when done), title and hint. Callers add buttons.
-fn onboarding_step(theme: &Theme, n: usize, title: &'static str, step: Step, hint: String) -> Div {
+/// One onboarding step card: number (a tick when done), title and, once done, what was set.
+/// Callers add buttons.
+fn onboarding_step(
+    theme: &Theme,
+    n: usize,
+    title: &'static str,
+    step: Step,
+    hint: Option<String>,
+) -> Div {
     let badge = div()
         .flex_none()
         .size(px(26.0))
@@ -1269,7 +1264,9 @@ fn onboarding_step(theme: &Theme, n: usize, title: &'static str, step: Step, hin
             div()
                 .flex()
                 .flex_row()
-                .items_start()
+                // Without a hint the title centres on the number.
+                .when(hint.is_some(), |el| el.items_start())
+                .when(hint.is_none(), |el| el.items_center())
                 .gap(px(12.0))
                 .child(badge)
                 .child(
@@ -1284,12 +1281,14 @@ fn onboarding_step(theme: &Theme, n: usize, title: &'static str, step: Step, hin
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(title),
                         )
-                        .child(
-                            div()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_faint)
-                                .child(hint),
-                        ),
+                        .when_some(hint, |el, hint| {
+                            el.child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.text_faint)
+                                    .child(hint),
+                            )
+                        }),
                 ),
         )
 }

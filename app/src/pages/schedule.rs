@@ -22,7 +22,7 @@ use seiton_ui::page::page_header;
 use seiton_ui::poster::{ASPECT, poster};
 use seiton_ui::tabs::{segment, segment_track};
 use seiton_ui::theme::{Theme, ink, layout, wash};
-use seiton_ui::typography::{MONO_FONT, ui_size};
+use seiton_ui::typography::{tabular, ui_size};
 
 use seiton_ui::anime::{PreviewFn, with_preview};
 
@@ -199,17 +199,6 @@ fn week_offset(now: i64, date: FuzzyDate) -> Option<i32> {
         chrono::NaiveDate::from_ymd_opt(date.year.into(), date.month.into(), date.day.into())?;
     let days = (picked - local_date(now)).num_days();
     i32::try_from(days.div_euclid(7)).ok()
-}
-
-/// "This week", "Next week", "In 3 weeks", "2 weeks ago".
-fn week_name(offset: i32) -> String {
-    match offset {
-        0 => "This week".into(),
-        1 => "Next week".into(),
-        -1 => "Last week".into(),
-        n if n > 1 => format!("In {n} weeks"),
-        n => format!("{} weeks ago", -n),
-    }
 }
 
 /// Aired episodes not watched yet, when that is more than the one that just aired.
@@ -791,7 +780,6 @@ impl SchedulePage {
             .child(self.schedule_stamp(theme, now, cx));
         div().child(
             page_header("Schedule")
-                .eyebrow(week_name(offset))
                 .title_slot(title)
                 .action(tools)
                 .subtitle(subtitle)
@@ -817,9 +805,6 @@ impl SchedulePage {
             )
             .child(
                 btn_ghost(theme, "Today")
-                    // Toolbar size: the 30 px of the page's other controls.
-                    .h(px(30.0))
-                    .py_0()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .id("week-today")
                     .when(offset == 0, |el| {
@@ -907,6 +892,20 @@ impl SchedulePage {
         let offline = state.connectivity == Connectivity::Offline;
         let fetched = state.airing_fetched_at;
         let busy = self.all_airing_busy;
+        let refresh = cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+            this.refresh(true, cx);
+            // All airing reloads the shown week as well.
+            this.reload_all_airing();
+            cx.notify();
+        });
+        if !offline && !busy && super::is_fresh(fetched, now) {
+            return super::refresh_button(
+                theme,
+                "schedule-refresh",
+                seiton_core::format::freshness(fetched, now),
+            )
+            .on_click(refresh);
+        }
 
         let stamp_text = if offline {
             match fetched {
@@ -951,12 +950,7 @@ impl SchedulePage {
                 let (text, strong) = (theme.text, theme.border_strong);
                 el.cursor_pointer()
                     .hover(move |s| s.text_color(text).border_color(strong))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh(true, cx);
-                        // All airing reloads the shown week as well.
-                        this.reload_all_airing();
-                        cx.notify();
-                    }))
+                    .on_click(refresh)
             })
     }
 
@@ -999,7 +993,7 @@ impl SchedulePage {
                     .items_center()
                     .gap(px(6.0))
                     .px(px(10.0))
-                    .h(px(30.0))
+                    .h(ui_size(layout::CONTROL_H))
                     // The collection toolbar's button recipe: radius 7, small text, a 1 px
                     // outline.
                     .rounded(px(layout::MENU_ITEM_RADIUS))
@@ -1043,7 +1037,7 @@ impl SchedulePage {
                 el.child(float(
                     "schedule-status-menu",
                     card,
-                    34.0,
+                    layout::CONTROL_H + 4.0,
                     cx.listener(|this, _, _, cx| {
                         this.close_select(cx);
                     }),
@@ -1220,7 +1214,7 @@ impl SchedulePage {
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
-                    .font_family(MONO_FONT)
+                    .font_features(tabular())
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .text_color(if aired { theme.text_muted } else { theme.text })
@@ -1458,7 +1452,7 @@ fn now_line(theme: &Theme, now: i64) -> Div {
         .items_center()
         .gap(px(6.0))
         .text_size(ui_size(layout::TEXT_TINY))
-        .font_family(MONO_FONT)
+        .font_features(tabular())
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.accent)
         .child(rail_dot(theme.accent))
@@ -1482,7 +1476,7 @@ mod tests {
     use super::{
         COLUMN_GAP, CardFit, STATUSES, airing_anime, airing_between, all_airing_due,
         all_airing_error, behind, card_fit, local_date, local_midnight, relative_airing,
-        status_shown, week_bounds, week_layout, week_name, week_offset,
+        status_shown, week_bounds, week_layout, week_offset,
     };
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
@@ -1597,15 +1591,6 @@ mod tests {
         assert_eq!(card_fit(144.0), CardFit::Above);
         assert_eq!(card_fit(110.0), CardFit::Above);
         assert_eq!(card_fit(96.0), CardFit::Bare);
-    }
-
-    #[test]
-    fn week_names() {
-        assert_eq!(week_name(0), "This week");
-        assert_eq!(week_name(1), "Next week");
-        assert_eq!(week_name(-1), "Last week");
-        assert_eq!(week_name(3), "In 3 weeks");
-        assert_eq!(week_name(-2), "2 weeks ago");
     }
 
     #[test]

@@ -66,8 +66,12 @@ pub(crate) fn restyle_all(cx: &mut App) {
 pub fn text_input(theme: &Theme, state: &Entity<InputState>) -> Div {
     div()
         .w_full()
+        // The shared control height (#348): a field and its Browse… or Add button line up.
+        .h(ui_size(layout::CONTROL_H))
+        .flex()
+        .flex_col()
+        .justify_center()
         .px(px(12.0))
-        .py(px(8.0))
         .rounded(px(layout::CONTROL_RADIUS))
         .border_1()
         .border_color(hairline(0.08))
@@ -77,11 +81,11 @@ pub fn text_input(theme: &Theme, state: &Entity<InputState>) -> Div {
         .child(Input::new(state))
 }
 
-/// A compact search field: magnifier glyph plus [`Input`], 30 px tall like the filter
-/// pills and toolbar buttons it sits beside.
+/// A compact search field: magnifier glyph plus [`Input`], the height of the filter pills
+/// and toolbar buttons it sits beside.
 pub fn search_field(theme: &Theme, state: &Entity<InputState>) -> Div {
     div()
-        .h(px(30.0))
+        .h(ui_size(layout::CONTROL_H))
         .px(px(8.0))
         .flex()
         .flex_row()
@@ -98,7 +102,7 @@ pub fn search_field(theme: &Theme, state: &Entity<InputState>) -> Div {
                 .size(px(14.0))
                 .text_color(theme.text_faint),
         )
-        .child(div().flex_1().child(Input::new(state)))
+        .child(div().flex_1().min_w_0().child(Input::new(state)))
 }
 
 /// The page's main search field (Search): [`search_field`] at 36 px with field-size text,
@@ -112,7 +116,7 @@ pub fn search_field_large(theme: &Theme, state: &Entity<InputState>) -> Div {
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .rounded(px(layout::PANEL_RADIUS))
+        .rounded(px(layout::CONTROL_RADIUS))
         .border_1()
         .border_color(hairline(0.10))
         .bg(ink(0.05))

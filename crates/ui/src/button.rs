@@ -25,8 +25,10 @@ fn base_button(theme: &Theme, hover: Hsla, press: Hsla) -> Div {
         .items_center()
         .justify_center()
         .gap(px(6.0))
+        // One height for every control (#348), so a button lines up with the select, field
+        // or segmented control beside it whatever its label.
+        .h(ui_size(layout::CONTROL_H))
         .px(px(12.0))
-        .py(px(6.0))
         .rounded(px(layout::CONTROL_RADIUS))
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
@@ -41,6 +43,19 @@ pub fn btn_ghost(theme: &Theme, label: impl Into<SharedString>) -> Div {
         .border_color(theme.border_strong)
         .text_color(muted)
         .hover(move |s| s.text_color(text))
+        .child(label.into())
+}
+
+/// [`btn_ghost`] for a destructive action (Remove, Delete…, Clear all…): danger text that
+/// stays danger on hover. gpui allows one hover style per element, so a caller's
+/// `.text_color(danger)` on a plain ghost button turned white on hover (#348).
+pub fn btn_ghost_danger(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    let danger = theme.danger;
+    base_button(theme, wash(wash_level::HOVER), wash(wash_level::PRESSED))
+        .border_1()
+        .border_color(theme.border_strong)
+        .text_color(danger.opacity(0.9))
+        .hover(move |s| s.text_color(danger))
         .child(label.into())
 }
 
@@ -98,7 +113,9 @@ pub fn icon_button(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
         .rounded(px(layout::CONTROL_RADIUS))
         // Occlude so clicks never fall through to the titlebar drag strip.
         .occlude()
-        .child(icon(glyph).text_color(muted))
+        // The glyph takes the text colour from here, so the hover below brightens it (#348).
+        .text_color(muted)
+        .child(icon(glyph))
         .when(enabled, |el| {
             crate::focus::control(el, theme)
                 .cursor_pointer()

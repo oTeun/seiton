@@ -527,10 +527,12 @@ impl TorrentsPage {
         let automatic = self.automatic_card(theme, cx);
         // One line: the page is the feed below it. Automation on the left, the client, the
         // source and Check now on the right. Every control is one control high and the status
-        // truncates instead of wrapping, so the row keeps its height in every state (#348).
+        // truncates instead of wrapping, so the row keeps its height in every state (#348); only
+        // a window too narrow for the switch and title wraps the right group whole.
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .min_h(ui_size(layout::CONTROL_H))
             .gap(px(layout::SPACE_MD))
@@ -707,7 +709,6 @@ impl TorrentsPage {
 
         div()
             .flex_1()
-            .min_w_0()
             .flex()
             .flex_row()
             .items_center()

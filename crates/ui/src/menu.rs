@@ -153,16 +153,15 @@ fn menu_row_toned(theme: &Theme, active: bool, text: Hsla) -> Div {
         })
 }
 
-/// Small uppercase section heading inside a menu.
+/// Small sentence-case section heading inside a menu.
 pub fn menu_heading(theme: &Theme, label: &str) -> Div {
     div()
         .px(px(8.0))
         .pb(px(4.0))
         .pt(px(6.0))
-        .text_size(ui_size(layout::TEXT_TINY))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(theme.text_muted)
-        .child(SharedString::from(tracked_upper(label)))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_faint)
+        .child(SharedString::from(label.to_string()))
 }
 
 /// Uppercase with hair-space tracking; gpui has no letter-spacing at this rev.

@@ -1067,13 +1067,6 @@ impl NowPlayingPage {
                     .gap(px(layout::SPACE_SM))
                     .child(
                         div()
-                            .text_size(ui_size(layout::TEXT_TINY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_faint)
-                            .child(seiton_ui::menu::tracked_upper("Continue watching")),
-                    )
-                    .child(
-                        div()
                             .truncate()
                             .text_size(ui_size(layout::TEXT_SECTION))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1150,13 +1143,7 @@ fn player_card(theme: &Theme, connected: bool, detection: bool) -> Div {
         .border_1()
         .border_color(theme.border)
         .bg(theme.surface_card)
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_TINY))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_faint)
-                .child(seiton_ui::menu::tracked_upper("Player")),
-        )
+        .child(section_title(theme, "Player"))
         .child(div().flex().child(player_chip(theme, connected)))
         .when(!note.is_empty(), |el| {
             el.child(
@@ -1205,10 +1192,17 @@ fn nothing_playing(
                 .child(
                     div()
                         .flex()
-                        .flex_row()
-                        .gap(px(layout::SPACE_LG))
-                        .child(card)
-                        .child(player_card(theme, connected, detection)),
+                        .flex_col()
+                        .gap(px(layout::SPACE_SM))
+                        .child(section_title(theme, "Continue watching"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(layout::SPACE_LG))
+                                .child(card)
+                                .child(player_card(theme, connected, detection)),
+                        ),
                 )
                 .children(shelf.map(|s| {
                     div()

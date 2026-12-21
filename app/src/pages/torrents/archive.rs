@@ -73,10 +73,9 @@ impl TorrentsPage {
                         .px(px(16.0))
                         .pt(px(14.0))
                         .pb(px(6.0))
-                        .text_size(ui_size(layout::TEXT_TINY))
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_faint)
-                        .child(SharedString::from(seiton_ui::menu::tracked_upper(&label))),
+                        .child(SharedString::from(label)),
                 );
             }
             let (label, color) = archive_reason_label(theme, &e.reason);

@@ -420,7 +420,7 @@ pub(super) fn client_short(c: seiton_torrent::ClientKind) -> &'static str {
     }
 }
 
-/// Small uppercase section title with an optional control on the right (redesign).
+/// Section title with an optional control on the right (redesign).
 pub(super) fn section_head(theme: &Theme, title: &str, right: Option<AnyElement>) -> Div {
     div()
         .flex()
@@ -428,14 +428,7 @@ pub(super) fn section_head(theme: &Theme, title: &str, right: Option<AnyElement>
         .items_center()
         .gap(px(8.0))
         .px(px(2.0))
-        .child(
-            div()
-                .flex_1()
-                .text_size(ui_size(layout::TEXT_TINY))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_faint)
-                .child(SharedString::from(seiton_ui::menu::tracked_upper(title))),
-        )
+        .child(crate::pages::section_title(theme, title).flex_1())
         .children(right)
 }
 

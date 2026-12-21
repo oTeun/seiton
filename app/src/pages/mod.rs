@@ -286,8 +286,15 @@ pub(crate) fn scrolled_page(
     )
 }
 
+/// A section heading inside a page: sentence case, title size, full text colour.
 pub(crate) fn section_title(theme: &Theme, title: &str) -> Div {
-    menu_heading(theme, title).px(px(0.0))
+    div()
+        .pt(px(6.0))
+        .pb(px(4.0))
+        .text_size(ui_size(layout::TEXT_TITLE))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.text)
+        .child(SharedString::from(title.to_string()))
 }
 
 impl Shell {

@@ -201,17 +201,6 @@ fn week_offset(now: i64, date: FuzzyDate) -> Option<i32> {
     i32::try_from(days.div_euclid(7)).ok()
 }
 
-/// "This week", "Next week", "In 3 weeks", "2 weeks ago".
-fn week_name(offset: i32) -> String {
-    match offset {
-        0 => "This week".into(),
-        1 => "Next week".into(),
-        -1 => "Last week".into(),
-        n if n > 1 => format!("In {n} weeks"),
-        n => format!("{} weeks ago", -n),
-    }
-}
-
 /// Aired episodes not watched yet, when that is more than the one that just aired.
 fn behind(episode: u32, progress: u32) -> Option<u32> {
     if episode > progress.saturating_add(1) {
@@ -791,7 +780,6 @@ impl SchedulePage {
             .child(self.schedule_stamp(theme, now, cx));
         div().child(
             page_header("Schedule")
-                .eyebrow(week_name(offset))
                 .title_slot(title)
                 .action(tools)
                 .subtitle(subtitle)
@@ -1594,15 +1582,6 @@ mod tests {
         assert_eq!(card_fit(144.0), CardFit::Above);
         assert_eq!(card_fit(110.0), CardFit::Above);
         assert_eq!(card_fit(96.0), CardFit::Bare);
-    }
-
-    #[test]
-    fn week_names() {
-        assert_eq!(week_name(0), "This week");
-        assert_eq!(week_name(1), "Next week");
-        assert_eq!(week_name(-1), "Last week");
-        assert_eq!(week_name(3), "In 3 weeks");
-        assert_eq!(week_name(-2), "2 weeks ago");
     }
 
     #[test]

@@ -96,17 +96,6 @@ pub fn heading(q: &AnimeQuery) -> String {
     }
 }
 
-/// The small label above the heading.
-pub fn eyebrow(local_only: bool, has_text: bool) -> &'static str {
-    if local_only {
-        "Local search"
-    } else if has_text {
-        "Search AniList"
-    } else {
-        "Browse AniList"
-    }
-}
-
 /// "1 result" / "14 results".
 pub fn count_label(n: usize) -> String {
     if n == 1 {
@@ -401,7 +390,7 @@ impl CollectionPage {
         let mut header = if blank {
             page_header("Search")
         } else {
-            page_header(heading(&q)).eyebrow(eyebrow(local_only, q.has_text()))
+            page_header(heading(&q))
         };
         if !sub.is_empty() {
             header = header.subtitle(sub);
@@ -703,7 +692,6 @@ mod tests {
     fn heading_names_the_query_or_filters() {
         let mut q = AnimeQuery::default();
         assert_eq!(heading(&q), "All anime");
-        assert_eq!(eyebrow(false, false), "Browse AniList");
         q = super::super::collection::default_search_query(2023, 10);
         assert_eq!(heading(&q), "Fall 2023 TV");
         q.genres = vec!["Fantasy".into()];
@@ -729,8 +717,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(heading(&adult_only), "Search results");
-        assert_eq!(eyebrow(false, true), "Search AniList");
-        assert_eq!(eyebrow(true, true), "Local search");
         assert_eq!(count_label(1), "1 result");
         assert_eq!(count_label(14), "14 results");
     }

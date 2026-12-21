@@ -342,18 +342,9 @@ impl Shell {
                             .border_dashed()
                             .border_color(theme.border_strong)
                             .child(
-                                div()
-                                    .size(px(48.0))
-                                    .rounded(px(layout::CARD_RADIUS))
-                                    .bg(ink(0.06))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        icon(Icon::Folder)
-                                            .size(px(22.0))
-                                            .text_color(theme.text_muted),
-                                    ),
+                                icon(Icon::Folder)
+                                    .size(px(20.0))
+                                    .text_color(theme.text_faint),
                             )
                             .child(
                                 div()

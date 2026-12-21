@@ -114,16 +114,7 @@ pub(crate) fn empty_state(theme: &Theme, glyph: Icon, title: &str, hint: &str) -
         .justify_center()
         .gap(px(10.0))
         .py(px(48.0))
-        .child(
-            div()
-                .size(px(44.0))
-                .rounded_full()
-                .bg(ink(0.05))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(glyph).size(px(20.0)).text_color(theme.text_faint)),
-        )
+        .child(icon(glyph).size(px(20.0)).text_color(theme.text_faint))
         .child(
             div()
                 .text_size(ui_size(layout::TEXT_TITLE))

@@ -130,10 +130,9 @@ impl GlowCache {
                 },
             )
             .absolute()
-            .top(px(seiton_ui::theme::layout::TITLEBAR_HEIGHT))
+            .top_0()
             .left_0()
-            .right_0()
-            .bottom_0()
+            .size_full()
             .into_any_element(),
         )
     }

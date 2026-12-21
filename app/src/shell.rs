@@ -910,6 +910,7 @@ impl Render for Shell {
         let glow = self.glow.layer(&theme, &self.state, card_round, window, cx);
         let window_r = px(frame.corner_radius());
         let sidebar_bleed = self.glow.sidebar_layer(gpui::Corners {
+            top_left: window_r,
             bottom_left: window_r,
             ..Default::default()
         });

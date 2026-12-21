@@ -472,22 +472,17 @@ impl HomePage {
                         .opacity(if has_banner { 1.0 } else { 0.6 }),
                 )
             })
-            // A left scrim (0.9 -> 0.6 at 55 % -> 0.1, as two stacked fades) and a bottom
-            // one, so the meta line and progress read over bright art.
+            // A left scrim behind the text that clears before the art's right half, plus a
+            // light bottom one, so the meta line and progress read over bright art.
             .child(clip::layer(radius).bg(linear_gradient(
                 90.0,
-                linear_color_stop(theme.deep.opacity(0.6), 0.55),
-                linear_color_stop(theme.deep.opacity(0.1), 1.0),
-            )))
-            .child(clip::layer(radius).bg(linear_gradient(
-                90.0,
-                linear_color_stop(theme.deep.opacity(0.75), 0.0),
-                linear_color_stop(theme.deep.opacity(0.0), 0.55),
+                linear_color_stop(theme.deep.opacity(0.86), 0.0),
+                linear_color_stop(theme.deep.opacity(0.0), 0.72),
             )))
             .child(clip::layer(radius).bg(linear_gradient(
                 180.0,
-                linear_color_stop(theme.deep.opacity(0.0), 0.35),
-                linear_color_stop(theme.deep.opacity(0.7), 1.0),
+                linear_color_stop(theme.deep.opacity(0.0), 0.45),
+                linear_color_stop(theme.deep.opacity(0.45), 1.0),
             )));
 
         let eyebrow = div()

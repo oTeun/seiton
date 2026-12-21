@@ -1,6 +1,7 @@
 //! One episode card (#144): 16:9 art with the number badge, progress bar and one action ring,
-//! then two title lines and a meta line. Data in, element out, like [`crate::anime`]: the app attaches the click rules, the menu, the tooltip, the shake and
-//! the sync icon's Retry. No app logic here.
+//! then two title lines and a meta line. Data in, element out, like [`crate::anime`]: the app
+//! attaches the click rules, the menu, the tooltip, the shake and the sync icon's Retry. No app
+//! logic here.
 
 use std::sync::Arc;
 

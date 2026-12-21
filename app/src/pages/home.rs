@@ -1154,19 +1154,21 @@ fn hero_button(label: impl Into<SharedString>, glyph: Option<Icon>, primary: boo
         .px(px(14.0))
         .py(px(8.0))
         .rounded(px(layout::CONTROL_RADIUS))
+        // Both kinds carry the outline so they share one height (#348).
+        .border_1()
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(fg)
         .cursor_pointer();
     // Hover always gains contrast over the art.
     let base = if primary {
         base.bg(gpui::hsla(0.0, 0.0, 0.92, 1.0))
+            .border_color(gpui::transparent_black())
             .font_weight(gpui::FontWeight::MEDIUM)
             .hover(move |s| s.bg(white))
     } else {
         // A real button over the art, not bare text (R3): a dark plate, not glass.
         let plate = gpui::black();
         base.bg(plate.opacity(0.5))
-            .border_1()
             .border_color(white.opacity(0.18))
             .hover(move |s| s.bg(plate.opacity(0.68)))
     };

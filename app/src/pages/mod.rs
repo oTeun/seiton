@@ -265,7 +265,7 @@ pub(crate) fn refresh_button(
     tooltip: String,
 ) -> gpui::Stateful<Div> {
     seiton_ui::button::icon_button(theme, Icon::Sync, true)
-        .size(px(28.0))
+        .size(ui_size(layout::CONTROL_H))
         .id(id)
         .tooltip(seiton_ui::dialog::text_tooltip(tooltip))
 }

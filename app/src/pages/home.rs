@@ -146,6 +146,9 @@ impl Shell {
             HomeEvent::OpenMenu(menu) => self.open_menu(menu.clone(), cx),
             HomeEvent::FindTorrents(id) => self.open_find_torrents(*id, None, window, cx),
             HomeEvent::Login => self.login_in_browser(cx),
+            HomeEvent::AccountSettings => {
+                self.open_settings_at(super::settings::SettingsPage::Account, cx)
+            }
         }
     }
 }
@@ -165,6 +168,8 @@ pub enum HomeEvent {
     FindTorrents(AnimeId),
     /// First run: log in to AniList through the browser (SYNC-02).
     Login,
+    /// First run: the other ways to log in, in Settings > Account & Sync.
+    AccountSettings,
 }
 
 /// Home as its own view (#299, like Torrents in #126).
@@ -951,7 +956,7 @@ impl HomePage {
                 (true, None) => "Logged in.".to_string(),
                 _ => "Skipped".to_string(),
             };
-            onboarding_step(theme, "Connect AniList", Step::Done, Some(hint))
+            onboarding_step(theme, 1, "Connect AniList", Step::Done, Some(hint))
         } else {
             let login = if busy {
                 action_button(theme, Icon::User, "Waiting for browser\u{2026}", true)
@@ -963,19 +968,29 @@ impl HomePage {
                     .id("onboard-login")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Login)))
             };
-            let actions = step_actions().child(login).child(
-                action_button(theme, Icon::ArrowRight, "Skip", false)
-                    .id("onboard-skip-account")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.skipped_account = true;
-                        cx.notify();
-                    })),
-            );
-            onboarding_step(theme, "Connect AniList", Step::Active, None)
+            let actions = step_actions()
+                .child(login)
+                .child(
+                    action_button(theme, Icon::ArrowRight, "Skip", false)
+                        .id("onboard-skip-account")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.skipped_account = true;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    action_button(theme, Icon::Settings, "Account settings", false)
+                        .id("onboard-account-settings")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(HomeEvent::AccountSettings);
+                        })),
+                );
+            onboarding_step(theme, 1, "Connect AniList", Step::Active, None)
                 .child(actions)
                 .when_some(error, |d, e| {
                     d.child(
                         div()
+                            .ml(px(38.0))
                             .mt(px(6.0))
                             .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.danger)
@@ -989,9 +1004,9 @@ impl HomePage {
                 1 => first.display().to_string(),
                 n => format!("{} and {} more", first.display(), n - 1),
             };
-            onboarding_step(theme, "Add a library folder", Step::Done, Some(hint))
+            onboarding_step(theme, 2, "Add a library folder", Step::Done, Some(hint))
         } else if account_done {
-            onboarding_step(theme, "Add a library folder", Step::Active, None).child(
+            onboarding_step(theme, 2, "Add a library folder", Step::Active, None).child(
                 step_actions()
                     .child(
                         action_button(theme, Icon::Folder, "Add folder\u{2026}", true)
@@ -1007,7 +1022,7 @@ impl HomePage {
                     ),
             )
         } else {
-            onboarding_step(theme, "Add a library folder", Step::Waiting, None)
+            onboarding_step(theme, 2, "Add a library folder", Step::Waiting, None)
         };
 
         let mut steps = div()
@@ -1198,9 +1213,38 @@ enum Step {
     Done,
 }
 
-/// One onboarding step card: the title (a tick when done) and, once done, what was set.
+/// One onboarding step card: number (a tick when done), title and, once done, what was set.
 /// Callers add buttons.
-fn onboarding_step(theme: &Theme, title: &'static str, step: Step, done: Option<String>) -> Div {
+fn onboarding_step(
+    theme: &Theme,
+    n: usize,
+    title: &'static str,
+    step: Step,
+    hint: Option<String>,
+) -> Div {
+    let badge = div()
+        .flex_none()
+        .size(px(26.0))
+        .rounded(px(layout::MENU_ITEM_RADIUS))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::SEMIBOLD);
+    let badge = match step {
+        Step::Active => badge
+            .bg(theme.accent_strong)
+            .text_color(theme.on_accent)
+            .child(n.to_string()),
+        Step::Done => badge
+            .bg(ink(0.06))
+            .text_color(theme.accent)
+            .child(icon(Icon::Check).size(px(14.0))),
+        Step::Waiting => badge
+            .bg(ink(0.06))
+            .text_color(theme.text_muted)
+            .child(n.to_string()),
+    };
     div()
         .flex()
         .flex_col()
@@ -1218,30 +1262,33 @@ fn onboarding_step(theme: &Theme, title: &'static str, step: Step, done: Option<
             div()
                 .flex()
                 .flex_row()
-                .items_center()
-                .gap(px(8.0))
+                // Without a hint the title centres on the number.
+                .when(hint.is_some(), |el| el.items_start())
+                .when(hint.is_none(), |el| el.items_center())
+                .gap(px(12.0))
+                .child(badge)
                 .child(
                     div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(title),
-                )
-                .when(step == Step::Done, |el| {
-                    el.child(
-                        icon(Icon::Check)
-                            .size(px(14.0))
-                            .text_color(theme.text_faint),
-                    )
-                }),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_BODY))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .when_some(hint, |el, hint| {
+                            el.child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.text_faint)
+                                    .child(hint),
+                            )
+                        }),
+                ),
         )
-        .when_some(done, |el, d| {
-            el.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(d),
-            )
-        })
 }
 
 /// The button row of an active step, lined up with the step's title.
@@ -1252,6 +1299,7 @@ fn step_actions() -> Div {
         .flex_wrap()
         .gap(px(6.0))
         .mt(px(10.0))
+        .ml(px(38.0))
 }
 
 /// Empty list: the outline of the shelf that will fill in.

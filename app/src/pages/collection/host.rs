@@ -14,16 +14,19 @@ use crate::shell::Shell;
 use crate::state::{AppState, PosterLoaded};
 
 impl Shell {
-    /// Poster loads (#302, #246): on a collection page only the page draws again, and the
-    /// Shell only while the now playing bar shows a cover; elsewhere every `AppState`
+    /// Poster loads (#302, #246): on a collection or history page only that page draws again,
+    /// and the Shell only while the now playing bar shows a cover; elsewhere every `AppState`
     /// observer draws again, as for any other change.
     pub(crate) fn watch_posters(state: &Entity<AppState>, cx: &mut Context<Self>) {
         cx.subscribe(state, |this, state, _: &PosterLoaded, cx| {
-            if this.shown_collection(cx).is_none() {
+            if this.shown_collection(cx).is_some() {
+                this.collections.update(cx, |_, cx| cx.notify());
+            } else if state.read(cx).page() == Page::History {
+                this.history.update(cx, |_, cx| cx.notify());
+            } else {
                 state.update(cx, |_, cx| cx.notify());
                 return;
             }
-            this.collections.update(cx, |_, cx| cx.notify());
             if state.read(cx).now.recognized.is_some() {
                 cx.notify();
             }

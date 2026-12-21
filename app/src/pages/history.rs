@@ -7,16 +7,17 @@
 //! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
 //! the confirmation dialogs, off-list anime) through [`HistoryEvent`]s.
 
-use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use chrono::{Datelike as _, Local, NaiveDate};
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, Hsla, ImageSource, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, Hsla, ImageSource,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use seiton_core::{Anime, AnimeId, EntryPatch, ScoreFormat};
+use seiton_core::{AnimeId, EntryPatch, ScoreFormat};
 use seiton_store::{HistoryKind, HistoryRow, QueueAction, QueueItem};
 use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::button::{btn_ghost, btn_ghost_danger, icon_button};
@@ -27,10 +28,10 @@ use seiton_ui::menu::{float, menu_row, menu_row_danger, menu_separator, popover_
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
+use seiton_ui::windowed::windowed_rows;
 
 use super::{empty_state, scrolled_page, section_title};
 use crate::nav::Page;
-use crate::posters::poster_for;
 use crate::shell::{Confirm, Shell};
 use crate::state::AppState;
 
@@ -40,6 +41,9 @@ const HISTORY_LIMIT: usize = 300;
 /// Poster widths: queue rows, and the dense log rows.
 const QUEUE_POSTER_W: f32 = 28.0;
 const LOG_POSTER_W: f32 = 20.0;
+/// Uniform row heights at the default base text size: poster + vertical padding + 1 px top border.
+const QUEUE_ROW_H: f32 = 63.0;
+const LOG_ROW_H: f32 = 39.0;
 const QUEUE_MENU: &str = "history-queue-menu";
 const LOG_MENU: &str = "history-log-menu";
 
@@ -141,15 +145,13 @@ impl Period {
     }
 }
 
-fn local_date(ts: i64, fallback: NaiveDate) -> NaiveDate {
-    chrono::DateTime::from_timestamp(ts, 0)
-        .map(|t| t.with_timezone(&Local).date_naive())
-        .unwrap_or(fallback)
+fn local_time(ts: i64) -> Option<chrono::DateTime<Local>> {
+    chrono::DateTime::from_timestamp(ts, 0).map(|t| t.with_timezone(&Local))
 }
 
 /// Clock time for today and yesterday, the date further back ("Sep 28", "Dec 12, 2025").
-fn when_label(ts: i64, period: Period, today: NaiveDate) -> String {
-    let Some(t) = chrono::DateTime::from_timestamp(ts, 0).map(|t| t.with_timezone(&Local)) else {
+fn when_label(local: Option<chrono::DateTime<Local>>, period: Period, today: NaiveDate) -> String {
+    let Some(t) = local else {
         return String::new();
     };
     match period {
@@ -199,16 +201,107 @@ fn episode_runs(steps: &[EpisodeStep]) -> Vec<std::ops::Range<usize>> {
     runs
 }
 
-/// The change text of an update row or merged run.
-fn update_text(newest: &HistoryRow, run: &[HistoryRow], fmt: ScoreFormat) -> String {
+/// The change text of an update row or merged run, reusing `newest_desc` from step building.
+fn update_text(newest: &HistoryRow, run: &[HistoryRow], newest_desc: String) -> String {
     match (run.last().and_then(|h| h.episode), newest.episode) {
         (Some(oldest), Some(latest)) if run.len() > 1 => {
             format!("Episodes {oldest}\u{2013}{latest}")
         }
-        (_, Some(latest)) if describe_patch(&newest.details, fmt).is_empty() => {
+        (_, Some(latest)) if newest_desc.is_empty() => {
             format!("Episode {latest}")
         }
-        _ => describe_patch(&newest.details, fmt),
+        _ => newest_desc,
+    }
+}
+
+/// One pre-merged log line cached across scroll frames.
+struct PreparedRow {
+    id: i64,
+    /// Slice of `PreparedLog::history` belonging to this merged run (for deletion).
+    run: Range<usize>,
+    anime_id: AnimeId,
+    kind: HistoryKind,
+    when: SharedString,
+    rest: SharedString,
+}
+
+/// One period's pre-merged rows cached across scroll frames.
+struct PreparedGroup {
+    period: Period,
+    rows: Vec<PreparedRow>,
+}
+
+/// Cached log grouping and pre-formatted text, rebuilt only when `history`, `fmt` or `today`
+/// changes so scroll frames do no grouping, timezone conversion or patch formatting.
+struct PreparedLog {
+    history: Arc<Vec<HistoryRow>>,
+    fmt: ScoreFormat,
+    today: NaiveDate,
+    groups: Vec<PreparedGroup>,
+}
+
+impl PreparedLog {
+    fn build(history: Arc<Vec<HistoryRow>>, fmt: ScoreFormat, today: NaiveDate) -> Self {
+        let rows = &history[..history.len().min(HISTORY_LIMIT)];
+        let mut locals = Vec::with_capacity(rows.len());
+        let mut descs = Vec::with_capacity(rows.len());
+        let mut steps = Vec::with_capacity(rows.len());
+        for h in rows {
+            let local = local_time(h.time);
+            let date = local.map(|t| t.date_naive()).unwrap_or(today);
+            let period = Period::of((today - date).num_days());
+            let desc = match h.kind {
+                HistoryKind::Remove => String::new(),
+                HistoryKind::Add | HistoryKind::Update => describe_patch(&h.details, fmt),
+            };
+            let episode = (h.kind == HistoryKind::Update && only_progress(&desc, h.episode))
+                .then_some(h.episode)
+                .flatten();
+            locals.push(local);
+            descs.push(desc);
+            steps.push(EpisodeStep {
+                anime: h.anime_id.0,
+                period,
+                episode,
+            });
+        }
+        let mut groups: Vec<PreparedGroup> = Vec::new();
+        for run in episode_runs(&steps) {
+            let period = steps[run.start].period;
+            let newest = &rows[run.start];
+            let desc = std::mem::take(&mut descs[run.start]);
+            let rest = match newest.kind {
+                HistoryKind::Add => desc,
+                HistoryKind::Remove => String::new(),
+                HistoryKind::Update => update_text(newest, &rows[run.clone()], desc),
+            };
+            let prepared = PreparedRow {
+                id: newest.id,
+                run: run.clone(),
+                anime_id: newest.anime_id,
+                kind: newest.kind,
+                when: when_label(locals[run.start], period, today).into(),
+                rest: rest.into(),
+            };
+            // `history_list` is newest first, so periods arrive in order.
+            match groups.last_mut() {
+                Some(group) if group.period == period => group.rows.push(prepared),
+                Some(_) | None => groups.push(PreparedGroup {
+                    period,
+                    rows: vec![prepared],
+                }),
+            }
+        }
+        Self {
+            history,
+            fmt,
+            today,
+            groups,
+        }
+    }
+
+    fn matches(&self, history: &Arc<Vec<HistoryRow>>, fmt: ScoreFormat, today: NaiveDate) -> bool {
+        Arc::ptr_eq(&self.history, history) && self.fmt == fmt && self.today == today
     }
 }
 
@@ -216,28 +309,23 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Title and poster of an anime on a row.
+/// Title and poster of an anime on a visible row.
 #[derive(Clone, Default)]
 struct Shown {
     title: SharedString,
     poster: Option<ImageSource>,
 }
 
+/// Row height scaled with the window's rem size, never below `base` (so posters never clip).
+fn scaled_row_height(base: f32, window: &Window) -> Pixels {
+    ui_size(base)
+        .to_pixels(window.rem_size())
+        .round()
+        .max(px(base))
+}
+
 /// One "what changed" line: an optional tinted lead ("Added", "Remove from list") and the rest.
-fn change_line(theme: &Theme, lead: Option<(&'static str, Hsla)>, rest: String) -> Div {
-    let mut text = Vec::new();
-    if let Some((label, color)) = lead {
-        text.push(
-            div()
-                .flex_none()
-                .text_color(color)
-                .child(label)
-                .into_any_element(),
-        );
-    }
-    if !rest.is_empty() {
-        text.push(div().min_w_0().truncate().child(rest).into_any_element());
-    }
+fn change_line(theme: &Theme, lead: Option<(&'static str, Hsla)>, rest: SharedString) -> Div {
     div()
         .min_w_0()
         .flex()
@@ -246,7 +334,12 @@ fn change_line(theme: &Theme, lead: Option<(&'static str, Hsla)>, rest: String) 
         .gap(px(8.0))
         .text_size(ui_size(layout::TEXT_SMALL))
         .text_color(theme.text_muted)
-        .children(text)
+        .when_some(lead, |el, (label, color)| {
+            el.child(div().flex_none().text_color(color).child(label))
+        })
+        .when(!rest.is_empty(), |el| {
+            el.child(div().min_w_0().truncate().child(rest))
+        })
 }
 
 /// Zero-height box whose left edge sits `menu_w` px left of its parent's right edge.
@@ -298,6 +391,8 @@ pub struct HistoryPage {
     select_open: Option<&'static str>,
     /// HIST-02: row whose inline "Remove?" confirmation is showing.
     pending_remove: Option<i64>,
+    /// Cached grouped & formatted log, reused across scroll frames.
+    prepared: Option<Arc<PreparedLog>>,
 }
 
 impl EventEmitter<HistoryEvent> for HistoryPage {}
@@ -306,7 +401,6 @@ impl EventEmitter<HistoryEvent> for HistoryPage {}
 struct Snapshot {
     queue: Arc<Vec<QueueItem>>,
     history: Arc<Vec<HistoryRow>>,
-    animes: HashMap<AnimeId, Shown>,
     fmt: ScoreFormat,
     now: i64,
     online: bool,
@@ -316,10 +410,6 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn shown(&self, id: AnimeId) -> Shown {
-        self.animes.get(&id).cloned().unwrap_or_default()
-    }
-
     /// HIST-03: no queue edits while an update is being sent.
     fn busy(&self) -> bool {
         self.pushing.is_some() || self.queue.iter().any(|q| q.in_flight)
@@ -327,8 +417,13 @@ impl Snapshot {
 
     /// Offline errors are not the change's fault; only count refusals made while online.
     fn rejected(&self, q: &QueueItem) -> bool {
-        self.online && !q.in_flight && q.last_error.is_some()
+        is_rejected(self.online, q)
     }
+}
+
+/// Offline errors are not the change's fault; only count refusals made while online.
+fn is_rejected(online: bool, q: &QueueItem) -> bool {
+    online && !q.in_flight && q.last_error.is_some()
 }
 
 /// The sync card's head: icon (none while sending, a spinner shows then), its tint, title and
@@ -427,7 +522,7 @@ fn queue_menu_item(
 }
 
 /// The log's rows of one period under its name and count.
-fn period_group(theme: &Theme, period: Period, rows: Vec<Stateful<Div>>) -> Div {
+fn period_group(theme: &Theme, period: Period, count: usize, rows: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -445,13 +540,9 @@ fn period_group(theme: &Theme, period: Period, rows: Vec<Stateful<Div>>) -> Div 
                         .text_color(theme.text_muted)
                         .child(period.label()),
                 )
-                .child(
-                    div()
-                        .text_color(theme.text_faint)
-                        .child(rows.len().to_string()),
-                ),
+                .child(div().text_color(theme.text_faint).child(count.to_string())),
         )
-        .child(div().flex().flex_col().children(rows))
+        .child(rows)
 }
 
 impl HistoryPage {
@@ -463,6 +554,7 @@ impl HistoryPage {
             scroll,
             select_open: None,
             pending_remove: None,
+            prepared: None,
         }
     }
 
@@ -513,64 +605,105 @@ impl HistoryPage {
         });
     }
 
-    /// Read everything first: the rows need `cx` for their click handlers.
-    fn snapshot(&mut self, cx: &mut Context<Self>) -> Snapshot {
+    /// Read lightweight frame metadata; per-row titles and posters are resolved only for rows
+    /// currently in view.
+    fn snapshot(&self, cx: &Context<Self>) -> Snapshot {
         let state = self.state.read(cx);
-        let queue = state.queue.clone();
-        let history = state.history.clone();
-        let ids: Vec<AnimeId> = queue
-            .iter()
-            .map(|q| q.anime_id)
-            .chain(history.iter().take(HISTORY_LIMIT).map(|h| h.anime_id))
-            .collect();
-        // Anime that left the list still show their title and poster (#125: loaded once,
-        // not on every render).
-        let missing = state.unknown_anime(ids.iter().copied());
-        let mut animes: HashMap<AnimeId, (SharedString, Option<Anime>)> = HashMap::new();
-        for id in ids {
-            animes.entry(id).or_insert_with(|| match state.row(id) {
-                Some(r) => (r.title.clone(), Some(r.anime.clone())),
-                None => match state.anime(id) {
-                    Some(a) => (state.title_of(a), Some(a.clone())),
-                    None => (format!("#{}", id.0).into(), None),
-                },
+        Snapshot {
+            queue: state.queue.clone(),
+            history: state.history.clone(),
+            fmt: state.score_format(),
+            now: AppState::now(),
+            online: state.connectivity != Connectivity::Offline,
+            signed_in: matches!(state.auth, AuthState::LoggedIn),
+            pushing: match state.activity {
+                Activity::Pushing { remaining } => Some(remaining),
+                _ => None,
+            },
+        }
+    }
+
+    /// Reuse the grouped and formatted log while `history`, `fmt` and `today` are unchanged.
+    fn prepare_log(
+        &mut self,
+        history: &Arc<Vec<HistoryRow>>,
+        fmt: ScoreFormat,
+        today: NaiveDate,
+    ) -> Arc<PreparedLog> {
+        if let Some(cached) = &self.prepared
+            && cached.matches(history, fmt, today)
+        {
+            return cached.clone();
+        }
+        let log = Arc::new(PreparedLog::build(history.clone(), fmt, today));
+        self.prepared = Some(log.clone());
+        log
+    }
+
+    /// Resolve title and cached poster for one visible row, recording any missing off-list anime
+    /// or poster URL so the visible batch can request them once after the frame.
+    fn shown_for(
+        state: &AppState,
+        id: AnimeId,
+        missing_anime: &mut Vec<AnimeId>,
+        missing_posters: &mut Vec<String>,
+    ) -> Shown {
+        let (title, cover_url) = if let Some(r) = state.row(id) {
+            (r.title.clone(), r.anime.cover_url.as_deref())
+        } else if let Some(cached) = state.off_list.get(&id) {
+            match cached {
+                Some(a) => (state.title_of(a), a.cover_url.as_deref()),
+                None => (format!("#{}", id.0).into(), None),
+            }
+        } else {
+            if !missing_anime.contains(&id) {
+                missing_anime.push(id);
+            }
+            (format!("#{}", id.0).into(), None)
+        };
+        let poster = cover_url.and_then(|url| {
+            if let Some(source) = state.posters.get(url) {
+                return Some(source);
+            }
+            if state.posters.is_unknown(url) && !missing_posters.iter().any(|u| u == url) {
+                missing_posters.push(url.to_owned());
+            }
+            None
+        });
+        Shown { title, poster }
+    }
+
+    /// Defer any off-list anime or poster loads needed by the currently visible rows.
+    fn request_missing(
+        &self,
+        missing_anime: Vec<AnimeId>,
+        missing_posters: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !missing_posters.is_empty() {
+            let state = self.state.clone();
+            cx.defer(move |cx| {
+                state.update(cx, |s, cx| s.request_poster_urls(missing_posters, cx))
             });
         }
-        let fmt = state.score_format();
-        let online = state.connectivity != Connectivity::Offline;
-        let signed_in = matches!(state.auth, AuthState::LoggedIn);
-        let pushing = match state.activity {
-            Activity::Pushing { remaining } => Some(remaining),
-            _ => None,
-        };
-        if !missing.is_empty() {
-            cx.emit(HistoryEvent::WantAnime(missing));
-        }
-        let animes = animes
-            .into_iter()
-            .map(|(id, (title, anime))| {
-                let poster = anime.and_then(|a| poster_for(&self.state, &a, cx));
-                (id, Shown { title, poster })
-            })
-            .collect();
-        Snapshot {
-            queue,
-            history,
-            animes,
-            fmt,
-            now: AppState::now(),
-            online,
-            signed_in,
-            pushing,
+        if !missing_anime.is_empty() {
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, |_, cx| cx.emit(HistoryEvent::WantAnime(missing_anime)));
+            });
         }
     }
 
     /// Everything under the page title: the sync card, then the log.
-    fn body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn body(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let s = self.snapshot(cx);
-        let groups = self.log_groups(theme, &s, cx);
+        let today = Local::now().date_naive();
+        let log = self.prepare_log(&s.history, s.fmt, today);
+        let queue_row_h = scaled_row_height(QUEUE_ROW_H, window);
+        let log_row_h = scaled_row_height(LOG_ROW_H, window);
         // Signed out with nothing queued: the status strip already says so.
-        let sync = (s.signed_in || !s.queue.is_empty()).then(|| self.sync_card(theme, &s, cx));
+        let sync = (s.signed_in || !s.queue.is_empty())
+            .then(|| self.sync_card(theme, &s, queue_row_h, cx));
         div()
             .flex()
             .flex_col()
@@ -582,20 +715,63 @@ impl HistoryPage {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(self.log_head(theme, !groups.is_empty(), cx))
-                    .child(Self::log(theme, groups, s.history.len())),
+                    .child(self.log_head(theme, !log.groups.is_empty(), cx))
+                    .child(self.log(theme, log, log_row_h, cx)),
             )
     }
 
     // ---- sync card ---------------------------------------------------------------------------
 
-    /// HIST-03: the sync state with its actions, then one row per queued change.
-    fn sync_card(&self, theme: &Theme, s: &Snapshot, cx: &mut Context<Self>) -> Div {
-        let rows: Vec<_> = s
-            .queue
-            .iter()
-            .map(|q| self.queue_row(theme, s, q, cx))
-            .collect();
+    /// HIST-03: the sync state with its actions, then one row per queued change. Normal rows are
+    /// windowed; rejected rows render inline so their error caption keeps its natural height.
+    fn sync_card(&self, theme: &Theme, s: &Snapshot, row_h: Pixels, cx: &mut Context<Self>) -> Div {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut start = 0;
+        let push_stretch =
+            |out: &mut Vec<AnyElement>, range: Range<usize>, cx: &mut Context<Self>| {
+                if range.is_empty() {
+                    return;
+                }
+                let queue = s.queue.clone();
+                let (fmt, now, online, offset) = (s.fmt, s.now, s.online, range.start);
+                out.push(
+                    windowed_rows(
+                        range.len(),
+                        row_h,
+                        cx.processor(move |this, vis: Range<usize>, _, cx| {
+                            let theme = Theme::of(cx).clone();
+                            this.render_queue_range(
+                                &theme,
+                                &queue,
+                                offset + vis.start..offset + vis.end,
+                                fmt,
+                                now,
+                                online,
+                                None,
+                                cx,
+                            )
+                        }),
+                    )
+                    .into_any_element(),
+                );
+            };
+        for (i, q) in s.queue.iter().enumerate() {
+            if s.rejected(q) {
+                push_stretch(&mut rows, start..i, cx);
+                rows.extend(self.render_queue_range(
+                    theme,
+                    &s.queue,
+                    i..i + 1,
+                    s.fmt,
+                    s.now,
+                    s.online,
+                    Some(row_h),
+                    cx,
+                ));
+                start = i + 1;
+            }
+        }
+        push_stretch(&mut rows, start..s.queue.len(), cx);
         div()
             .flex()
             .flex_col()
@@ -606,6 +782,46 @@ impl HistoryPage {
             .overflow_hidden()
             .child(self.sync_head(theme, s, cx))
             .children(rows)
+    }
+
+    /// Build only the queue rows in `range`. `min_h` is `None` inside `windowed_rows` (fixed
+    /// slot via `.size_full()`), or `Some(row_h)` for inline rejected rows.
+    #[allow(clippy::too_many_arguments)]
+    fn render_queue_range(
+        &self,
+        theme: &Theme,
+        queue: &[QueueItem],
+        range: Range<usize>,
+        fmt: ScoreFormat,
+        now: i64,
+        online: bool,
+        min_h: Option<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut missing_anime = Vec::new();
+        let mut missing_posters = Vec::new();
+        let shown: Vec<Shown> = {
+            let state = self.state.read(cx);
+            queue[range.clone()]
+                .iter()
+                .map(|q| {
+                    Self::shown_for(state, q.anime_id, &mut missing_anime, &mut missing_posters)
+                })
+                .collect()
+        };
+        self.request_missing(missing_anime, missing_posters, cx);
+        queue[range]
+            .iter()
+            .zip(shown)
+            .map(|(q, shown)| {
+                let row = self.queue_row(theme, q, shown, fmt, now, online, cx);
+                match min_h {
+                    Some(h) => row.min_h(h),
+                    None => row.size_full(),
+                }
+                .into_any_element()
+            })
+            .collect()
     }
 
     fn sync_head(&self, theme: &Theme, s: &Snapshot, cx: &mut Context<Self>) -> Div {
@@ -767,17 +983,20 @@ impl HistoryPage {
     }
 
     /// One queued change: the anime, what changes, and how its sending stands.
+    #[allow(clippy::too_many_arguments)]
     fn queue_row(
         &self,
         theme: &Theme,
-        s: &Snapshot,
         q: &QueueItem,
+        shown: Shown,
+        fmt: ScoreFormat,
+        now: i64,
+        online: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let anime_id = q.anime_id;
-        let shown = s.shown(anime_id);
-        let failed = s.rejected(q);
-        let queued = || describe_queued(&q.patch, q.base_progress, s.fmt);
+        let failed = is_rejected(online, q);
+        let queued = || describe_queued(&q.patch, q.base_progress, fmt);
         let (lead, rest) = match q.action {
             QueueAction::Delete => (Some(("Remove from list", theme.danger)), String::new()),
             QueueAction::Add => (Some(("Add to list", theme.success)), queued()),
@@ -797,7 +1016,7 @@ impl HistoryPage {
         let when = if q.in_flight {
             "now".to_string()
         } else {
-            seiton_core::format::format_relative_time(q.updated_at, s.now, "")
+            seiton_core::format::format_relative_time(q.updated_at, now, "")
         };
         let error = q.last_error.clone().filter(|_| failed);
         let row_id = q.id;
@@ -846,7 +1065,7 @@ impl HistoryPage {
                                 cx.emit(HistoryEvent::OpenDetails(anime_id))
                             })),
                     )
-                    .child(change_line(theme, lead, rest))
+                    .child(change_line(theme, lead, rest.into()))
                     .when_some(error, |el, e| {
                         el.child(
                             div()
@@ -874,71 +1093,59 @@ impl HistoryPage {
 
     // ---- history log -------------------------------------------------------------------------
 
-    /// HIST-01: the log's rows by period, newest first, merged episode runs as one row.
-    fn log_groups(
+    /// Build only the visible log rows in `range` of `group_ix`.
+    fn render_log_range(
         &self,
         theme: &Theme,
-        s: &Snapshot,
+        log: &PreparedLog,
+        group_ix: usize,
+        range: Range<usize>,
         cx: &mut Context<Self>,
-    ) -> Vec<(Period, Vec<Stateful<Div>>)> {
-        let today = Local::now().date_naive();
-        let rows = &s.history[..s.history.len().min(HISTORY_LIMIT)];
-        let steps: Vec<EpisodeStep> = rows
-            .iter()
-            .map(|h| EpisodeStep {
-                anime: h.anime_id.0,
-                period: Period::of((today - local_date(h.time, today)).num_days()),
-                episode: (h.kind == HistoryKind::Update
-                    && only_progress(&describe_patch(&h.details, s.fmt), h.episode))
-                .then_some(h.episode)
-                .flatten(),
-            })
-            .collect();
-        let mut groups: Vec<(Period, Vec<Stateful<Div>>)> = Vec::new();
-        for run in episode_runs(&steps) {
-            let period = steps[run.start].period;
-            let row = self.log_row(theme, s, &rows[run], period, today, cx);
-            // `history_list` is newest first, so periods arrive in order.
-            match groups.last_mut() {
-                Some((p, rows)) if *p == period => rows.push(row),
-                Some(_) | None => groups.push((period, vec![row])),
-            }
-        }
-        groups
+    ) -> Vec<AnyElement> {
+        let rows = &log.groups[group_ix].rows[range];
+        let mut missing_anime = Vec::new();
+        let mut missing_posters = Vec::new();
+        let shown: Vec<Shown> = {
+            let state = self.state.read(cx);
+            rows.iter()
+                .map(|r| {
+                    Self::shown_for(state, r.anime_id, &mut missing_anime, &mut missing_posters)
+                })
+                .collect()
+        };
+        self.request_missing(missing_anime, missing_posters, cx);
+        rows.iter()
+            .zip(shown)
+            .map(|(row, shown)| self.log_row(theme, log, row, shown, cx).into_any_element())
+            .collect()
     }
 
-    /// One log line for `run` (never empty): its date, the anime and what changed.
+    /// One log line: its date, the anime and what changed.
     fn log_row(
         &self,
         theme: &Theme,
-        s: &Snapshot,
-        run: &[HistoryRow],
-        period: Period,
-        today: NaiveDate,
+        log: &PreparedLog,
+        row: &PreparedRow,
+        shown: Shown,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let h = &run[0];
-        let hid = h.id;
-        let anime_id = h.anime_id;
-        let shown = s.shown(anime_id);
-        let (lead, rest) = match h.kind {
-            HistoryKind::Add => (
-                Some(("Added", theme.success)),
-                describe_patch(&h.details, s.fmt),
-            ),
-            HistoryKind::Remove => (Some(("Removed", theme.danger)), String::new()),
-            HistoryKind::Update => (None, update_text(h, run, s.fmt)),
+        let hid = row.id;
+        let anime_id = row.anime_id;
+        let lead = match row.kind {
+            HistoryKind::Add => Some(("Added", theme.success)),
+            HistoryKind::Remove => Some(("Removed", theme.danger)),
+            HistoryKind::Update => None,
         };
         div()
             .id(("history-h", hid as usize))
             .group("history-line")
+            .size_full()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(10.0))
             .px(px(2.0))
             .py(px(4.0))
-            .min_h(px(38.0))
             .border_t_1()
             .border_color(hairline(0.05))
             .hover(|s| s.bg(wash(0.03)))
@@ -949,7 +1156,7 @@ impl HistoryPage {
                     .w(px(LOG_WHEN_W))
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
-                    .child(when_label(h.time, period, today)),
+                    .child(row.when.clone()),
             )
             .child(poster(
                 theme,
@@ -978,14 +1185,20 @@ impl HistoryPage {
                                 cx.emit(HistoryEvent::OpenDetails(anime_id))
                             })),
                     )
-                    .child(change_line(theme, lead, rest).flex_1()),
+                    .child(change_line(theme, lead, row.rest.clone()).flex_1()),
             )
-            .child(self.remove_control(theme, run, cx))
+            .child(self.remove_control(theme, log, row, cx))
     }
 
     /// HIST-02: each log row can be removed, behind an inline confirmation.
-    fn remove_control(&self, theme: &Theme, run: &[HistoryRow], cx: &mut Context<Self>) -> Div {
-        let hid = run[0].id;
+    fn remove_control(
+        &self,
+        theme: &Theme,
+        log: &PreparedLog,
+        row: &PreparedRow,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let hid = row.id;
         if self.pending_remove != Some(hid) {
             return div()
                 .opacity(0.0)
@@ -1000,7 +1213,7 @@ impl HistoryPage {
                         })),
                 );
         }
-        let ids: Vec<i64> = run.iter().map(|h| h.id).collect();
+        let ids: Vec<i64> = log.history[row.run.clone()].iter().map(|h| h.id).collect();
         div()
             .flex()
             .flex_row()
@@ -1065,20 +1278,40 @@ impl HistoryPage {
             })
     }
 
-    /// The groups of the log, of `total` rows in the history.
-    fn log(theme: &Theme, groups: Vec<(Period, Vec<Stateful<Div>>)>, total: usize) -> Div {
-        if groups.is_empty() {
+    /// The groups of the log, windowed per period so only rows in view are built.
+    fn log(
+        &self,
+        theme: &Theme,
+        log: Arc<PreparedLog>,
+        row_h: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if log.groups.is_empty() {
             return empty_state(theme, Icon::History, "No history yet", "");
         }
+        let total = log.history.len();
+        let groups: Vec<Div> = log
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(group_ix, group)| {
+                let log = log.clone();
+                let rows = windowed_rows(
+                    group.rows.len(),
+                    row_h,
+                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                        let theme = Theme::of(cx).clone();
+                        this.render_log_range(&theme, &log, group_ix, range, cx)
+                    }),
+                );
+                period_group(theme, group.period, group.rows.len(), rows)
+            })
+            .collect();
         div()
             .flex()
             .flex_col()
             .gap(px(20.0))
-            .children(
-                groups
-                    .into_iter()
-                    .map(|(period, rows)| period_group(theme, period, rows)),
-            )
+            .children(groups)
             .when(total > HISTORY_LIMIT, |el| {
                 el.child(
                     div()
@@ -1093,9 +1326,9 @@ impl HistoryPage {
 }
 
 impl Render for HistoryPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
-        let body = self.body(&theme, cx);
+        let body = self.body(&theme, window, cx);
         scrolled_page(&theme, Page::History.title(), &self.scroll, body)
     }
 }
@@ -1195,5 +1428,66 @@ mod tests {
         assert_eq!(describe_queued(&p, Some(17), fmt), "Episode 17 → 19");
         assert_eq!(describe_queued(&p, None, fmt), "Episode 19");
         assert_eq!(describe_queued(&p, Some(19), fmt), "Episode 19");
+    }
+
+    #[test]
+    fn prepared_log_merges_runs_groups_periods_and_validates_cache() {
+        let now = Local::now();
+        let today = now.date_naive();
+        let today_ts = now.timestamp();
+        let old_ts = today_ts - 40 * 24 * 60 * 60;
+        let ep = |id, anime, time, ep| HistoryRow {
+            id,
+            anime_id: AnimeId(anime),
+            time,
+            kind: HistoryKind::Update,
+            episode: Some(ep),
+            details: EntryPatch {
+                progress: Some(ep),
+                ..Default::default()
+            },
+        };
+        let rows = Arc::new(vec![
+            ep(10, 1, today_ts, 6),
+            ep(9, 1, today_ts - 60, 5),
+            HistoryRow {
+                id: 8,
+                anime_id: AnimeId(2),
+                time: today_ts - 120,
+                kind: HistoryKind::Add,
+                episode: None,
+                details: EntryPatch {
+                    score: Some(80),
+                    ..Default::default()
+                },
+            },
+            HistoryRow {
+                id: 7,
+                anime_id: AnimeId(3),
+                time: old_ts,
+                kind: HistoryKind::Remove,
+                episode: None,
+                details: EntryPatch::default(),
+            },
+        ]);
+        let fmt = ScoreFormat::Point100;
+        let log = PreparedLog::build(rows.clone(), fmt, today);
+        assert_eq!(log.groups.len(), 2);
+        assert_eq!(log.groups[0].period, Period::Today);
+        assert_eq!(log.groups[0].rows.len(), 2);
+        assert_eq!(log.groups[0].rows[0].id, 10);
+        assert_eq!(log.groups[0].rows[0].run, 0..2);
+        assert_eq!(log.groups[0].rows[0].rest.as_ref(), "Episodes 5\u{2013}6");
+        assert_eq!(log.groups[0].rows[1].id, 8);
+        assert_eq!(log.groups[0].rows[1].rest.as_ref(), "Score 80");
+        assert_eq!(log.groups[1].period, Period::Last3Months);
+        assert_eq!(log.groups[1].rows.len(), 1);
+        assert_eq!(log.groups[1].rows[0].rest.as_ref(), "");
+
+        // Cache hit on identical inputs; miss when history Arc, score format or day changes.
+        assert!(log.matches(&rows, fmt, today));
+        assert!(!log.matches(&Arc::new((*rows).clone()), fmt, today));
+        assert!(!log.matches(&rows, ScoreFormat::Point10, today));
+        assert!(!log.matches(&rows, fmt, today.succ_opt().unwrap()));
     }
 }

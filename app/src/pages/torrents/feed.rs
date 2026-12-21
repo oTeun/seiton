@@ -297,6 +297,10 @@ fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui
             ),
         ),
         Some(Verdict::Held(h)) => (String::new(), caption(theme, h.label())),
+        // The common case stays blank; the column shows only exceptions.
+        Some(Verdict::Skipped(reason)) if reason == seiton_torrent::automatic::NOT_MATCHED => {
+            (String::new(), div())
+        }
         Some(Verdict::Skipped(reason) | Verdict::Outranked(reason)) => (
             match v {
                 Some(Verdict::Skipped(_)) => format!("Skipped: {reason}"),
@@ -416,19 +420,12 @@ impl TorrentsPage {
     /// Where the feed on screen came from and how fresh it is.
     fn feed_status(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let now = AppState::now();
-        // Only the feed's source name is copied out, not every source (#253).
-        let (feed, checking, source_name, offline) = {
+        let (feed, checking, offline) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
-            let source_name = t
-                .sources
-                .iter()
-                .find(|s| s.id == t.feed.source_id)
-                .map_or_else(|| t.feed.source_id.clone(), |s| s.name.clone());
             (
                 t.feed.clone(),
                 t.checking,
-                source_name,
                 s.connectivity == seiton_sync::Connectivity::Offline,
             )
         };
@@ -444,20 +441,14 @@ impl TorrentsPage {
                 },
             )
         } else {
-            let mut parts: Vec<String> = Vec::new();
-            if !source_name.is_empty() {
-                parts.push(source_name.clone());
+            // The header already names the source and the last check: only a cached feed,
+            // which the header does not show, is worth a line here.
+            match feed.fetched_at {
+                Some(at) if feed.from_cache && !checking => {
+                    caption(theme, format!("cached {}", clock_time(at, now)))
+                }
+                _ => div(),
             }
-            if checking {
-                parts.push("checking\u{2026}".into());
-            } else if let Some(at) = feed.fetched_at {
-                parts.push(if feed.from_cache {
-                    format!("cached {}", clock_time(at, now))
-                } else {
-                    format!("updated {}", clock_time(at, now))
-                });
-            }
-            caption(theme, parts.join(" · "))
         }
     }
 

@@ -87,6 +87,8 @@ pub(crate) struct TorrentsUi {
     reveal: bool,
     /// Height of the last drawn selected row, for the PageUp/PageDown step (#7).
     row_h: Rc<Cell<f32>>,
+    /// Cached filtered, counted and sorted Feed groups for the current feed/verdicts/view/sort.
+    feed_cache: Option<Rc<feed::PreparedFeed>>,
     transfers_polling: bool,
     /// The "Why?" dialog: raw title, filter trace, the row's verdict (8.11.4) and its anime.
     explain: Option<Explain>,
@@ -121,6 +123,7 @@ impl TorrentsUi {
             now: 0,
             reveal: false,
             row_h: Rc::default(),
+            feed_cache: None,
             transfers_polling: false,
             explain: None,
             explain_seq: 0,
@@ -192,6 +195,8 @@ pub struct TorrentsPage {
     dates: crate::date_picker::DatePickers,
     /// The Shell's focus, given back when the feed table goes away (#7).
     shell_focus: FocusHandle,
+    /// Snapshot of `AppState` fields this page reads, so unrelated notifies skip redraws.
+    seen_state: (u64, u64, u64, u64, seiton_sync::Connectivity, bool, u32),
 }
 
 impl gpui::EventEmitter<PageEvent> for TorrentsPage {}
@@ -220,14 +225,43 @@ impl TorrentsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial = {
+            let s = state.read(cx);
+            (
+                s.torrent.version,
+                s.list_version(),
+                s.data_version,
+                s.titles_version,
+                s.connectivity,
+                s.sidebar_collapsed,
+                s.sidebar_width.to_bits(),
+            )
+        };
         // The torrent caches, settings and list live in `AppState`.
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this, state, cx| {
+            let s = state.read(cx);
+            let sig = (
+                s.torrent.version,
+                s.list_version(),
+                s.data_version,
+                s.titles_version,
+                s.connectivity,
+                s.sidebar_collapsed,
+                s.sidebar_width.to_bits(),
+            );
+            if sig != this.seen_state {
+                this.seen_state = sig;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             state,
             ui: TorrentsUi::new(window, cx),
             scroll: ScrollHandle::new(),
             dates: Default::default(),
             shell_focus,
+            seen_state: initial,
         }
     }
 

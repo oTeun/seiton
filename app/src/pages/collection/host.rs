@@ -14,18 +14,25 @@ use crate::shell::Shell;
 use crate::state::{AppState, PosterLoaded};
 
 impl Shell {
-    /// Poster loads (#302, #246): on a collection or history page only that page draws again,
-    /// and the Shell only while the now playing bar shows a cover; elsewhere every `AppState`
-    /// observer draws again, as for any other change.
+    /// Poster loads (#302, #246): notify only the active page entity that displays posters,
+    /// and the Shell only while the now playing bar shows a cover (or on the inline Library
+    /// page), avoiding full-Shell and sidebar redraw storms on every decoded cover.
     pub(crate) fn watch_posters(state: &Entity<AppState>, cx: &mut Context<Self>) {
         cx.subscribe(state, |this, state, _: &PosterLoaded, cx| {
-            if this.shown_collection(cx).is_some() {
-                this.collections.update(cx, |_, cx| cx.notify());
-            } else if state.read(cx).page() == Page::History {
-                this.history.update(cx, |_, cx| cx.notify());
-            } else {
-                state.update(cx, |_, cx| cx.notify());
-                return;
+            match state.read(cx).page() {
+                Page::AnimeList(_) | Page::Search | Page::Seasons => {
+                    this.collections.update(cx, |_, cx| cx.notify());
+                }
+                Page::Home => this.home.update(cx, |_, cx| cx.notify()),
+                Page::Schedule => this.schedule.update(cx, |_, cx| cx.notify()),
+                Page::History => this.history.update(cx, |_, cx| cx.notify()),
+                Page::Anime(_) => this.anime.update(cx, |_, cx| cx.notify()),
+                Page::NowPlaying => this.now_playing.update(cx, |_, cx| cx.notify()),
+                Page::Library => {
+                    cx.notify();
+                    return;
+                }
+                Page::Torrents | Page::Statistics | Page::Settings => {}
             }
             if state.read(cx).now.recognized.is_some() {
                 cx.notify();
@@ -92,9 +99,18 @@ impl Shell {
             Some(page) => page.update(cx, |p, cx| p.scroll_to_top(target, cx)),
             None => {
                 seiton_ui::scroll::glide_to("page-scroll", &self.scroll, 0.0, cx);
-                // The page advances the glide as it draws, and a cached page (#299) draws only
-                // when notified: every page observes `AppState`.
-                self.state.update(cx, |_, cx| cx.notify());
+                // The page advances the glide as it draws; notify only the active cached view.
+                match target {
+                    Page::Home => self.home.update(cx, |_, cx| cx.notify()),
+                    Page::Schedule => self.schedule.update(cx, |_, cx| cx.notify()),
+                    Page::History => self.history.update(cx, |_, cx| cx.notify()),
+                    Page::Statistics => self.statistics.update(cx, |_, cx| cx.notify()),
+                    Page::Settings => self.settings.update(cx, |_, cx| cx.notify()),
+                    Page::Torrents => self.torrents.update(cx, |_, cx| cx.notify()),
+                    Page::Anime(_) => self.anime.update(cx, |_, cx| cx.notify()),
+                    Page::NowPlaying => self.now_playing.update(cx, |_, cx| cx.notify()),
+                    Page::Library | Page::AnimeList(_) | Page::Search | Page::Seasons => {}
+                }
             }
         }
         cx.notify();

@@ -1014,22 +1014,18 @@ impl AppState {
     }
 
     /// Fetch (when needed) and decode covers not decoded or loading yet.
+    /// Disk-cache lookups run on the background worker so scrolling never blocks the UI thread
+    /// on SQLite or filesystem `stat()` calls.
     pub fn request_poster_urls(
         &mut self,
         urls: impl IntoIterator<Item = String>,
         cx: &mut Context<Self>,
     ) {
-        let online = self.connectivity != Connectivity::Offline;
         for url in urls {
             if self.posters.is_pending_or_ready(&url) {
                 continue;
             }
-            let cached = self.services.images.cached(&url);
-            if cached.is_none() && !online {
-                self.posters.set_missing(url);
-                continue;
-            }
-            self.posters.enqueue(url, cached);
+            self.posters.enqueue(url, None);
         }
         self.pump_posters(cx);
     }
@@ -1037,6 +1033,7 @@ impl AppState {
     /// Start queued poster jobs, newest request first, so the cards on screen load before
     /// the ones scrolled past (those still finish later and land in the disk cache).
     fn pump_posters(&mut self, cx: &mut Context<Self>) {
+        let online = self.connectivity != Connectivity::Offline;
         while let Some(job) = self.posters.next_job() {
             let images = self.services.images.clone();
             let width = self.posters.thumb_width();
@@ -1045,7 +1042,19 @@ impl AppState {
             let fetch = gpui_tokio::Tokio::spawn(cx, async move {
                 let path = match cached {
                     Some(p) => p,
-                    None => images.get(&url, true).await?,
+                    None => {
+                        let images_c = images.clone();
+                        let url_c = url.clone();
+                        let hit = tokio::task::spawn_blocking(move || images_c.cached(&url_c))
+                            .await
+                            .ok()
+                            .flatten();
+                        match hit {
+                            Some(p) => p,
+                            None if online => images.get(&url, true).await?,
+                            None => return None,
+                        }
+                    }
                 };
                 tokio::task::spawn_blocking(move || crate::posters::decode_thumbnail(&path, width))
                     .await

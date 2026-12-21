@@ -3,6 +3,8 @@
 //! anchor in the displayed order, Ctrl+A selects everything shown, and the selection can be
 //! inverted. Pure, so the rules are unit-tested.
 
+use std::collections::HashSet;
+
 use seiton_core::AnimeId;
 
 use crate::nav::Page;
@@ -18,8 +20,8 @@ pub enum Click {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
-    /// Selected ids in selection order (no duplicates).
-    ids: Vec<AnimeId>,
+    /// Selected ids (O(1) membership for per-frame rendering and bulk selection).
+    ids: HashSet<AnimeId>,
     /// Where Shift+click ranges start.
     anchor: Option<AnimeId>,
 }
@@ -44,7 +46,8 @@ impl Selection {
 
     /// Only `id`.
     pub fn set_single(&mut self, id: AnimeId) {
-        self.ids = vec![id];
+        self.ids.clear();
+        self.ids.insert(id);
         self.anchor = Some(id);
     }
 
@@ -66,11 +69,7 @@ impl Selection {
                 if !toggle {
                     self.ids.clear();
                 }
-                for &x in &order[lo..=hi] {
-                    if !self.ids.contains(&x) {
-                        self.ids.push(x);
-                    }
-                }
+                self.ids.extend(order[lo..=hi].iter().copied());
                 // The anchor stays put so further Shift+clicks re-span from it.
             }
             (true, None) if !toggle => self.set_single(id),
@@ -82,10 +81,8 @@ impl Selection {
 
     /// Add or remove `id` and make it the anchor; an emptied selection has no anchor.
     pub fn toggle(&mut self, id: AnimeId) {
-        if let Some(i) = self.ids.iter().position(|&x| x == id) {
-            self.ids.remove(i);
-        } else {
-            self.ids.push(id);
+        if !self.ids.remove(&id) {
+            self.ids.insert(id);
         }
         self.anchor = (!self.ids.is_empty()).then_some(id);
     }
@@ -105,42 +102,51 @@ impl Selection {
         if self.ids.is_empty() && self.anchor.is_none() {
             return;
         }
-        let shown: std::collections::HashSet<AnimeId> = order.iter().copied().collect();
+        let shown: HashSet<AnimeId> = order.iter().copied().collect();
         self.ids.retain(|id| shown.contains(id));
         if self.anchor.is_some_and(|a| !shown.contains(&a)) || self.ids.is_empty() {
-            self.anchor = self.ids.first().copied();
+            self.anchor = order.iter().copied().find(|id| self.ids.contains(id));
         }
     }
 
     /// A marquee drag (MOTION.md G5): `base` (the selection kept with Shift) plus `hits`,
-    /// in display order. The first hit anchors later Shift+clicks.
+    /// filtered to `order`. The first hit anchors later Shift+clicks.
     pub fn set_marquee(&mut self, base: &[AnimeId], hits: &[AnimeId], order: &[AnimeId]) {
-        self.ids = order
-            .iter()
-            .copied()
-            .filter(|id| base.contains(id) || hits.contains(id))
-            .collect();
+        self.ids.clear();
+        self.ids.reserve(base.len() + hits.len());
+        self.ids.extend(base.iter().copied());
+        self.ids.extend(hits.iter().copied());
+        if !order.is_empty() && self.ids.len() > order.len() {
+            let shown: HashSet<AnimeId> = order.iter().copied().collect();
+            self.ids.retain(|id| shown.contains(id));
+        }
         self.anchor = hits.first().or(base.first()).copied();
     }
 
     /// Ctrl+A: everything shown.
     pub fn select_all(&mut self, order: &[AnimeId]) {
-        self.ids = order.to_vec();
+        self.ids.clear();
+        self.ids.reserve(order.len());
+        self.ids.extend(order.iter().copied());
         self.anchor = order.first().copied();
     }
 
     /// Everything shown that is not selected (selected rows that are filtered out drop out).
     pub fn invert(&mut self, order: &[AnimeId]) {
+        let prev = std::mem::take(&mut self.ids);
         self.ids = order
             .iter()
             .copied()
-            .filter(|id| !self.ids.contains(id))
+            .filter(|id| !prev.contains(id))
             .collect();
-        self.anchor = self.ids.first().copied();
+        self.anchor = order.iter().copied().find(|id| self.ids.contains(id));
     }
 
     /// The selected ids among `order`, in displayed order.
     pub fn in_order(&self, order: &[AnimeId]) -> Vec<AnimeId> {
+        if self.ids.is_empty() {
+            return Vec::new();
+        }
         order
             .iter()
             .copied()
@@ -309,5 +315,19 @@ mod tests {
             assert_eq!(page_selection(page, sel, listed), None, "{page:?}");
         }
         assert_eq!(page_selection(Page::Search, None, listed), None);
+    }
+
+    #[test]
+    fn marquee_and_large_selection_preserve_display_order() {
+        let order: Vec<AnimeId> = (1..=500).map(AnimeId).collect();
+        let mut s = Selection::default();
+        s.set_marquee(&ids(&[400, 10]), &ids(&[250, 10, 3]), &order);
+        assert_eq!(s.in_order(&order), ids(&[3, 10, 250, 400]));
+        s.select_all(&order);
+        assert_eq!(s.len(), 500);
+        assert_eq!(s.in_order(&order), order);
+        s.invert(&order);
+        assert!(s.is_empty());
+        assert!(s.in_order(&order).is_empty());
     }
 }

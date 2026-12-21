@@ -244,9 +244,13 @@ impl Shell {
 
 impl NowPlayingPage {
     pub fn new(state: Entity<AppState>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
-        // The session, the list, posters and the player live in `AppState`; its ticker
-        // notifies once a second while something is tracked.
+        // The session, the list, posters and the player live in `AppState`; 1 Hz clock ticks
+        // arrive via `PlaybackTick` so other pages stay untouched.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&state, |_, _, _: &crate::playing::PlaybackTick, cx| {
+            cx.notify()
+        })
+        .detach();
         Self {
             state,
             scroll,

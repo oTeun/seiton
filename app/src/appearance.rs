@@ -94,14 +94,21 @@ fn change(
     save: bool,
     f: impl FnOnce(&mut AppearanceSettings),
 ) {
-    let prefs = state.update(cx, |s, cx| {
+    let (prefs, changed) = state.update(cx, |s, cx| {
+        let before = s.settings.appearance.clone();
         f(&mut s.settings.appearance);
+        let changed = s.settings.appearance != before;
         if save {
             s.save_settings();
         }
-        cx.notify();
-        s.settings.appearance.clone()
+        if changed || save {
+            cx.notify();
+        }
+        (s.settings.appearance.clone(), changed)
     });
+    if !changed {
+        return;
+    }
     if let Some(st) = cx.try_global::<AppearanceState>()
         && st.prefs == prefs
     {

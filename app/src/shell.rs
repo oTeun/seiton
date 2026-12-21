@@ -142,6 +142,13 @@ impl Shell {
         // themselves (#302).
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         Self::watch_posters(&state, cx);
+        cx.subscribe(&state, |_, state, _: &crate::playing::PlaybackTick, cx| {
+            let now = &state.read(cx).now;
+            if now.recognized.is_some() || now.unrecognized.is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         let (collapsed, expanded, sidebar_full) = {
             let s = state.read(cx);
             (s.sidebar_collapsed, s.list_expanded, s.sidebar_width)

@@ -20,6 +20,13 @@ use seiton_store::settings::EpisodeAhead;
 
 use crate::state::{AppState, OrLog};
 
+/// A 1 Hz playback clock/countdown tick. Only the Shell (now playing bar) and NowPlayingPage
+/// show the live timer, so they subscribe to this instead of notifying every `AppState` observer.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaybackTick;
+
+impl gpui::EventEmitter<PlaybackTick> for AppState {}
+
 /// What is playing, as shown in the now-playing bar.
 #[derive(Clone, Debug)]
 pub struct Recognized {
@@ -211,13 +218,12 @@ impl AppState {
                 let out = self.now.session.position(time_pos, duration);
                 let acted = !out.is_empty();
                 self.handle_outputs(out, cx);
-                // #246: mpv reports the position many times a second. Draw (and with that
-                // redraw the whole window) only when something shown changed.
-                if !acted
-                    && !saved
-                    && phase == self.now.phase()
-                    && same_clock(before, self.now.position)
-                {
+                // #246: mpv reports the position many times a second. Draw only when something
+                // shown changed; pure clock ticks notify only the Shell nowbar and NowPlayingPage.
+                if !acted && !saved && phase == self.now.phase() {
+                    if !same_clock(before, self.now.position) {
+                        cx.emit(PlaybackTick);
+                    }
                     return;
                 }
             }
@@ -472,9 +478,15 @@ impl AppState {
                             s.now.ticking = false;
                             return false;
                         }
+                        let phase_before = s.now.phase();
                         let out = s.now.session.tick();
+                        let acted = !out.is_empty();
                         s.handle_outputs(out, cx);
-                        cx.notify();
+                        if !acted && phase_before == s.now.phase() {
+                            cx.emit(PlaybackTick);
+                        } else {
+                            cx.notify();
+                        }
                         true
                     })
                     .unwrap_or(false);

@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 
 use gpui::{
-    App, DispatchPhase, Div, Global, HitboxBehavior, InteractiveElement as _, IntoElement,
-    ListState, ParentElement as _, ScrollDelta, ScrollHandle, ScrollWheelEvent,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    App, Bounds, DispatchPhase, Div, Edges, Element, ElementId, Global, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, ListState,
+    ParentElement as _, Pixels, Position, ScrollDelta, ScrollHandle, ScrollWheelEvent,
+    StatefulInteractiveElement as _, Style, Styled as _, Window, div, px,
 };
 use gpui_base::Scrollbar;
 
@@ -96,12 +97,11 @@ impl Glidable for Sideways {
 /// Advances a glide started with [`glide_to`] without taking the wheel: for containers
 /// that scroll only from buttons (shelf arrows).
 pub fn glide_layer(id: &'static str, handle: impl Glidable) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |_, _, window: &mut Window, cx: &mut App| tick(id, &handle, window, cx),
-    )
-    .absolute()
-    .inset_0()
+    GlideLayer {
+        id,
+        handle,
+        capture_wheel: false,
+    }
 }
 
 /// Move the glide of `id` one frame on.
@@ -153,46 +153,118 @@ pub fn stop_glides(cx: &mut App) {
 /// deltas and pass through, as do Shift+wheel (horizontal) and Ctrl+wheel (zoom).
 /// [`scroll_column`] has one; put one over a [`gpui::list`] as its last child.
 pub fn smooth_wheel(id: &'static str, handle: impl Glidable) -> impl IntoElement {
-    canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |_, hitbox, window: &mut Window, cx: &mut App| {
-            tick(id, &handle, window, cx);
-            let view = window.current_view();
-            let wheel_handle = handle.clone();
-            window.on_mouse_event(move |ev: &ScrollWheelEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture || !hitbox.is_hovered(window) {
-                    return;
-                }
-                let ScrollDelta::Lines(lines) = ev.delta else {
-                    // A touchpad took over: it owns the offset now.
-                    cx.default_global::<Glides>().by_id.remove(id);
-                    return;
-                };
-                let m = ev.modifiers;
-                if lines.y == 0.0 || lines.x != 0.0 || m.shift || m.control || m.platform {
-                    return;
-                }
-                if cx.reduce_motion() {
-                    return;
-                }
-                let max = wheel_handle.max_y();
-                if max <= 0.0 {
-                    return;
-                }
-                cx.stop_propagation();
-                let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
-                let current = wheel_handle.offset_y();
-                let glides = cx.default_global::<Glides>();
-                let spring = glides
-                    .by_id
-                    .entry(id)
-                    .or_insert_with(|| Spring::new(current, GLIDE_RESPONSE, 1.0));
-                let target = (spring.target + dy).clamp(-max, 0.0);
-                spring.set_target(target);
-                cx.notify(view);
-            });
-        },
-    )
-    .absolute()
-    .inset_0()
+    GlideLayer {
+        id,
+        handle,
+        capture_wheel: true,
+    }
+}
+
+/// Advances a glide during `request_layout` — before sibling scroll containers, virtualized
+/// lists, and scrollbars run `prepaint` — so content and scrollbar always read the new offset
+/// on the same frame without a 1-frame lag or a dropped settle frame.
+struct GlideLayer<H> {
+    id: &'static str,
+    handle: H,
+    capture_wheel: bool,
+}
+
+impl<H: Glidable> Element for GlideLayer<H> {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Hitbox>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        tick(self.id, &self.handle, window, cx);
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.0).into()),
+            ..Default::default()
+        };
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<Hitbox> {
+        self.capture_wheel
+            .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        hitbox: &mut Option<Hitbox>,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let Some(hitbox) = hitbox.clone() else {
+            return;
+        };
+        let id = self.id;
+        let view = window.current_view();
+        let wheel_handle = self.handle.clone();
+        window.on_mouse_event(move |ev: &ScrollWheelEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || !hitbox.is_hovered(window) {
+                return;
+            }
+            let ScrollDelta::Lines(lines) = ev.delta else {
+                // A touchpad took over: it owns the offset now.
+                cx.default_global::<Glides>().by_id.remove(id);
+                return;
+            };
+            let m = ev.modifiers;
+            if lines.y == 0.0 || lines.x != 0.0 || m.shift || m.control || m.platform {
+                return;
+            }
+            if cx.reduce_motion() {
+                return;
+            }
+            let max = wheel_handle.max_y();
+            if max <= 0.0 {
+                return;
+            }
+            cx.stop_propagation();
+            let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+            let current = wheel_handle.offset_y();
+            let glides = cx.default_global::<Glides>();
+            let spring = glides
+                .by_id
+                .entry(id)
+                .or_insert_with(|| Spring::new(current, GLIDE_RESPONSE, 1.0));
+            let target = (spring.target + dy).clamp(-max, 0.0);
+            spring.set_target(target);
+            cx.notify(view);
+        });
+    }
+}
+
+impl<H: Glidable> IntoElement for GlideLayer<H> {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
 }

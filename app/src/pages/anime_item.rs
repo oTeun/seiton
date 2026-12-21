@@ -67,15 +67,25 @@ pub enum ItemScope {
 
 /// Selection, displayed order and keyboard focus of every collection. The Shell keeps one
 /// for the Library, the collection page entity one for the Anime List, Search and Seasons.
-#[derive(Default)]
 pub struct Collections {
     selections: [Selection; 4],
     /// Ids as last drawn, for Shift ranges, Ctrl+A and the arrow keys.
-    order: [Vec<AnimeId>; 4],
+    order: [std::rc::Rc<[AnimeId]>; 4],
     /// Items per line as last drawn (1 in a table), for Up and Down.
     per_line: [usize; 4],
     /// The arrow keys moved the focus since the last click: draw the focus ring.
     pub keyboard: bool,
+}
+
+impl Default for Collections {
+    fn default() -> Self {
+        Self {
+            selections: Default::default(),
+            order: std::array::from_fn(|_| std::rc::Rc::from([])),
+            per_line: [0; 4],
+            keyboard: false,
+        }
+    }
 }
 
 impl Collections {
@@ -90,15 +100,28 @@ impl Collections {
     /// Record what `c` shows, in order, and how many items share a line.
     /// A selection keeps only what is still shown once the items change.
     pub fn set_order(&mut self, c: Collection, ids: Vec<AnimeId>, per_line: usize) {
-        self.per_line[c.index()] = per_line.max(1);
-        if self.order[c.index()] != ids {
-            self.selections[c.index()].retain(&ids);
-            self.order[c.index()] = ids;
+        self.set_order_rc(c, ids.into(), per_line);
+    }
+
+    /// [`Self::set_order`] from a shared `Rc<[AnimeId]>`, skipping slice comparison on cache hits.
+    pub fn set_order_rc(&mut self, c: Collection, ids: std::rc::Rc<[AnimeId]>, per_line: usize) {
+        let i = c.index();
+        self.per_line[i] = per_line.max(1);
+        if std::rc::Rc::ptr_eq(&self.order[i], &ids) {
+            return;
         }
+        if *self.order[i] != *ids {
+            self.selections[i].retain(&ids);
+        }
+        self.order[i] = ids;
     }
 
     pub fn order(&self, c: Collection) -> &[AnimeId] {
         &self.order[c.index()]
+    }
+
+    pub fn order_rc(&self, c: Collection) -> std::rc::Rc<[AnimeId]> {
+        self.order[c.index()].clone()
     }
 
     pub fn per_line(&self, c: Collection) -> usize {

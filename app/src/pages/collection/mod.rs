@@ -223,10 +223,44 @@ impl StateInputs {
 struct ShownItems {
     key: ItemsKey,
     items: Rc<Vec<Item>>,
+    /// Ids in display order, built once per cache miss so render frames never collect `Vec<AnimeId>`.
+    ids: Rc<[AnimeId]>,
     /// Label and length of every group, in order; one unnamed group without a group-by.
     groups: Vec<(Option<&'static str>, usize)>,
     /// Items before the filters.
     total: usize,
+}
+
+/// Cached output of [`build_lines`] so scroll/hover/poster frames never reallocate `lines`.
+struct BuiltLines {
+    shown: Rc<ShownItems>,
+    layout: Layout,
+    has_footer: bool,
+    lines: Rc<Vec<Line>>,
+}
+
+/// Compact key for factors that can change the height of `Line::Top`, so `remeasure_items(0..1)`
+/// only runs when the header could actually have changed height.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TopHeightKey {
+    list_filters_open: bool,
+    sidebar_shows_statuses: bool,
+    width_bucket: u32,
+    rem_bits: u32,
+    offline: bool,
+    busy: bool,
+    has_error: bool,
+    local_only: bool,
+    list_version: u64,
+}
+
+/// Compact key for factors that can change the height of `Line::Foot`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FootHeightKey {
+    has_footer: bool,
+    busy: bool,
+    offline: bool,
+    rem_bits: u32,
 }
 
 /// Query, view and scroll state of one collection (in `PageState`).
@@ -250,6 +284,9 @@ pub(crate) struct CollectionView {
     /// Items shown and before the filters, as last drawn.
     counts: (usize, usize),
     items: Option<Rc<ShownItems>>,
+    built_lines: Option<BuiltLines>,
+    top_sig: Option<TopHeightKey>,
+    foot_sig: Option<FootHeightKey>,
 }
 
 /// Every collection's view, indexed like [`Collection`].
@@ -270,6 +307,7 @@ impl Views {
     pub fn invalidate(&mut self) {
         for v in &mut self.0 {
             v.items = None;
+            v.built_lines = None;
         }
     }
 }
@@ -538,9 +576,16 @@ fn build_lines(
     layout: Layout,
     has_footer: bool,
 ) -> (Vec<Line>, Vec<usize>, Vec<usize>) {
-    let mut lines = Vec::new();
-    let mut item_line = Vec::new();
-    let mut line_start = Vec::new();
+    let total_items: usize = groups.iter().map(|(_, n)| *n).sum();
+    let est_lines = match layout.view {
+        ViewMode::Table => total_items + groups.len() + 3,
+        ViewMode::Cards | ViewMode::Details => {
+            total_items.div_ceil(layout.per_line.max(1)) + groups.len() + 3
+        }
+    };
+    let mut lines = Vec::with_capacity(est_lines);
+    let mut item_line = Vec::with_capacity(total_items);
+    let mut line_start = Vec::with_capacity(est_lines);
     if layout.top_scrolls {
         lines.push(Line::Top);
         if layout.view == ViewMode::Table {
@@ -904,9 +949,11 @@ impl CollectionPage {
                 (items, vec![(None, n)])
             }
         };
+        let ids: Rc<[AnimeId]> = items.iter().map(Item::id).collect();
         let shown = Rc::new(ShownItems {
             key,
             items: Rc::new(items),
+            ids,
             groups,
             total,
         });
@@ -949,13 +996,13 @@ impl CollectionPage {
             top_scrolls: true,
         };
 
-        let ids: Vec<AnimeId> = items.iter().map(Item::id).collect();
         let keyboard_per_line = if view == ViewMode::Table {
             1
         } else {
             layout.per_line
         };
-        self.items.set_order(c, ids, keyboard_per_line);
+        self.items
+            .set_order_rc(c, shown.ids.clone(), keyboard_per_line);
 
         let empty = items.is_empty();
         let body = if empty {
@@ -968,7 +1015,7 @@ impl CollectionPage {
                 group_by,
                 query: self.collection_query(c, cx),
             };
-            self.items_body(c, &shown, shape, layout, cx)
+            self.items_body(c, &shown, shape, layout, window, cx)
         };
 
         let selected = self.items.selected(c);
@@ -1022,21 +1069,51 @@ impl CollectionPage {
     fn items_body(
         &mut self,
         c: Collection,
-        shown: &ShownItems,
+        shown: &Rc<ShownItems>,
         shape: Shape,
         layout: Layout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_footer = self.collection_has_footer(c);
-        let (lines, item_line, line_start) = build_lines(&shown.groups, layout, has_footer);
-        let state = self.sync_list(c, shape, lines.len(), layout, has_footer);
-        let v = self.views.get_mut(c);
-        v.item_line = item_line;
-        v.line_start = line_start;
-        v.card_w = layout.card_w;
-        let lines = Rc::new(lines);
+        let top_sig = self.top_height_key(c, window, cx);
+        let foot_sig = FootHeightKey {
+            has_footer,
+            busy: self.collection_busy(c),
+            offline: self.state.read(cx).connectivity == seiton_sync::Connectivity::Offline,
+            rem_bits: f32::from(window.rem_size()).to_bits(),
+        };
+        let lines = {
+            let v = self.views.get_mut(c);
+            let hit = v.built_lines.as_ref().filter(|b| {
+                Rc::ptr_eq(&b.shown, shown) && b.layout == layout && b.has_footer == has_footer
+            });
+            if let Some(b) = hit {
+                b.lines.clone()
+            } else {
+                let (built, item_line, line_start) = build_lines(&shown.groups, layout, has_footer);
+                let lines = Rc::new(built);
+                v.item_line = item_line;
+                v.line_start = line_start;
+                v.built_lines = Some(BuiltLines {
+                    shown: shown.clone(),
+                    layout,
+                    has_footer,
+                    lines: lines.clone(),
+                });
+                lines
+            }
+        };
+        let state = self.sync_list(c, shape, lines.len(), layout, has_footer, top_sig, foot_sig);
+        self.views.get_mut(c).card_w = layout.card_w;
         let items = shown.items.clone();
         let busy = self.collection_busy(c);
+        let now = AppState::now();
+        let table_columns: Rc<[(Column, f32)]> = if layout.view == ViewMode::Table {
+            columns::visible(&column_layout(self.state.read(cx), c)).into()
+        } else {
+            Rc::from([])
+        };
         div()
             .relative()
             .size_full()
@@ -1044,9 +1121,17 @@ impl CollectionPage {
                 list(
                     state.clone(),
                     cx.processor(move |this, ix: usize, window, cx| match lines.get(ix) {
-                        Some(line) => {
-                            this.collection_line(c, line, &items, layout, busy, window, cx)
-                        }
+                        Some(line) => this.collection_line(
+                            c,
+                            line,
+                            &items,
+                            layout,
+                            busy,
+                            &table_columns,
+                            now,
+                            window,
+                            cx,
+                        ),
                         None => div().into_any_element(),
                     }),
                 )
@@ -1078,8 +1163,35 @@ impl CollectionPage {
             .into_any_element()
     }
 
+    fn top_height_key(&self, c: Collection, window: &Window, cx: &Context<Self>) -> TopHeightKey {
+        let s = self.state.read(cx);
+        let width_bucket = (self.content_width(window, cx) / 16.0).round().max(0.0) as u32;
+        let (has_error, local_only) = match c {
+            Collection::Search => (self.search.error.is_some(), self.search.local_only),
+            Collection::Seasons => (self.seasons.error.is_some(), false),
+            Collection::List | Collection::Library => (false, false),
+        };
+        TopHeightKey {
+            list_filters_open: c == Collection::List && self.list_filters_open,
+            sidebar_shows_statuses: c == Collection::List
+                && self.sidebar_shows_statuses(window, cx),
+            width_bucket,
+            rem_bits: f32::from(window.rem_size()).to_bits(),
+            offline: s.connectivity == seiton_sync::Connectivity::Offline,
+            busy: self.collection_busy(c),
+            has_error,
+            local_only,
+            list_version: if c == Collection::List {
+                s.list_version()
+            } else {
+                0
+            },
+        }
+    }
+
     /// The list state of `c` for `count` lines: reset (and put back where Back or Forward
     /// left it) when the shape changed, else grown or shrunk in place.
+    #[allow(clippy::too_many_arguments)]
     fn sync_list(
         &mut self,
         c: Collection,
@@ -1087,6 +1199,8 @@ impl CollectionPage {
         count: usize,
         layout: Layout,
         has_footer: bool,
+        top_sig: TopHeightKey,
+        foot_sig: FootHeightKey,
     ) -> ListState {
         let restore = self.list_restore.take().filter(|(p, _)| *p == shape.page);
         let v = self.views.get_mut(c);
@@ -1097,6 +1211,8 @@ impl CollectionPage {
         if v.shape.as_ref() != Some(&shape) {
             state.reset(count);
             v.shape = Some(shape);
+            v.top_sig = Some(top_sig);
+            v.foot_sig = Some(foot_sig);
             // Back or Forward to this page: where it was left (UX.md N3).
             if let Some((_, top)) = restore {
                 state.scroll_to(top);
@@ -1111,12 +1227,18 @@ impl CollectionPage {
             } else if count < old {
                 state.splice(count..old, 0);
             }
-            // The top and the footer change height with their content.
-            if layout.top_scrolls {
-                state.remeasure_items(0..1);
+            // Remeasure header/footer only when something that can change their height changed.
+            if layout.top_scrolls && v.top_sig != Some(top_sig) {
+                v.top_sig = Some(top_sig);
+                if count > 0 {
+                    state.remeasure_items(0..1);
+                }
             }
-            if has_footer && count > 0 {
-                state.remeasure_items(count - 1..count);
+            if v.foot_sig != Some(foot_sig) {
+                v.foot_sig = Some(foot_sig);
+                if has_footer && count > 0 {
+                    state.remeasure_items(count - 1..count);
+                }
             }
         }
         state
@@ -1276,6 +1398,7 @@ impl CollectionPage {
     }
 
     #[allow(clippy::too_many_arguments)] // one line = its kind, the items and how they lay out
+    #[allow(clippy::too_many_arguments)]
     fn collection_line(
         &mut self,
         c: Collection,
@@ -1283,6 +1406,8 @@ impl CollectionPage {
         items: &[Item],
         layout: Layout,
         busy: bool,
+        table_columns: &[(Column, f32)],
+        now: i64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1311,7 +1436,7 @@ impl CollectionPage {
                 dim(self.card_line(c, range, items, layout, &theme, cx)).into_any_element()
             }
             Line::Row(i) => {
-                let row = self.collection_row(c, &theme, &items[*i], cx);
+                let row = self.collection_row(c, &theme, &items[*i], table_columns, now, cx);
                 dim(div().child(row)).into_any_element()
             }
             Line::Details(range) => {

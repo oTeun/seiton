@@ -844,7 +844,7 @@ impl Render for AnimePreview {
             .border_color(theme.border_strong)
             // Text over posters: nearly solid, unlike the menus, and lifted off the art.
             .bg(theme.surface_overlay.opacity(0.97))
-            .shadow_lg()
+            .shadow(theme.float_shadow())
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
             .child(

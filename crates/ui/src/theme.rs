@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use gpui::{App, Global, Hsla, WindowBackgroundAppearance, hsla};
+use gpui::{App, BoxShadow, Global, Hsla, WindowBackgroundAppearance, hsla, px};
 
 /// Fixed layout constants (px), lifted from Zeron's `theme.rs`.
 pub mod layout {
@@ -695,6 +695,24 @@ impl Theme {
             (true, Appearance::Light) => self.surface_overlay.opacity(self.frost_alpha(0.92)),
             (false, _) => self.surface_overlay,
         }
+    }
+
+    /// Elevation of a floating card (popover, menu, dialog, tooltip, palette, toast), in every
+    /// surface mode: a tight contact shadow plus a soft ambient one.
+    pub fn float_shadow(&self) -> Vec<BoxShadow> {
+        let (contact, ambient) = match self.appearance {
+            Appearance::Dark => (0.30, 0.35),
+            Appearance::Light => (0.08, 0.12),
+        };
+        vec![
+            BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, contact)).blur_radius(px(2.0)),
+            BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, ambient)).blur_radius(px(24.0)),
+        ]
+    }
+
+    /// The outline of a floating card; pairs with [`Theme::float_shadow`].
+    pub fn float_border(&self) -> Hsla {
+        self.hairline(0.08)
     }
 
     /// Background of the selected/active row.

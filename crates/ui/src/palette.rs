@@ -1,23 +1,20 @@
 //! Command-palette recipes (UI-20): the card, recessed header/footer bands, key caps
 //! and accelerator hints. Free functions over [`Theme`], like the rest of the crate.
 
-use gpui::{
-    Div, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, px,
-};
+use gpui::{Div, ParentElement as _, SharedString, Styled as _, div, px};
 
-use crate::theme::{Theme, hairline, layout};
+use crate::theme::{Theme, layout};
 use crate::typography::ui_size;
 
-/// The palette's floating card: hairline .10 outline, radius 14, clipped. Opaque
-/// surfaces get a drop shadow (it would show through frost).
+/// The palette's floating card: the floating outline and shadow, radius 14, clipped.
 pub fn palette_card(theme: &Theme, width: f32) -> Div {
     div()
         .w(px(width))
         .rounded(px(layout::PALETTE_RADIUS))
         .border_1()
-        .border_color(hairline(0.10))
+        .border_color(theme.float_border())
         .bg(theme.float_bg())
-        .when(!theme.is_frost(), |el| el.shadow_lg())
+        .shadow(theme.float_shadow())
         .overflow_hidden()
         .flex()
         .flex_col()

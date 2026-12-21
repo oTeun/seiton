@@ -64,6 +64,17 @@ fn marker(bar: SharedString, ix: usize, active: bool) -> impl IntoElement {
     .inset_0()
 }
 
+/// The segment track's outer radius.
+const TRACK_RADIUS: f32 = layout::CONTROL_RADIUS + 2.0;
+
+/// A segment's radius: concentric with the track inside its 1 px outline and padding.
+fn segment_radius() -> f32 {
+    crate::clip::inner_radius(
+        crate::clip::inner_radius(TRACK_RADIUS, 1.0),
+        layout::SPACE_2XS,
+    )
+}
+
 /// The sliding indicator of `bar`, drawn first inside the bar.
 fn indicator(theme: &Theme, bar: SharedString, style: Style) -> impl IntoElement {
     let (underline, plate, edge) = (theme.text, theme.surface_card, theme.border);
@@ -111,7 +122,7 @@ fn indicator(theme: &Theme, bar: SharedString, style: Style) -> impl IntoElement
                         ),
                         plate,
                     )
-                    .corner_radii(px(layout::CONTROL_RADIUS))
+                    .corner_radii(px(segment_radius()))
                     .border_widths(px(1.0))
                     .border_color(edge),
                 ),
@@ -185,7 +196,7 @@ pub fn segment_track(theme: &Theme, bar: impl Into<SharedString>) -> Div {
         // The shared control height (#348); segments fill the track inside its padding.
         .h(ui_size(layout::CONTROL_H))
         .p(px(layout::SPACE_2XS))
-        .rounded(px(layout::CONTROL_RADIUS + 2.0))
+        .rounded(px(TRACK_RADIUS))
         .bg(crate::theme::ink(0.04))
         .border_1()
         .border_color(theme.border_strong)
@@ -208,7 +219,7 @@ pub fn segment(
         .flex()
         .items_center()
         .px(px(10.0))
-        .rounded(px(layout::CONTROL_RADIUS))
+        .rounded(px(segment_radius()))
         .text_size(ui_size(layout::TEXT_SMALL))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })
@@ -234,7 +245,7 @@ pub fn segment_icon(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(layout::CONTROL_RADIUS))
+        .rounded(px(segment_radius()))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_faint })
         .when(!active, |el| el.hover(move |s| s.text_color(text)))
@@ -253,7 +264,7 @@ pub fn tab(theme: &Theme, label: impl Into<SharedString>, active: bool) -> Div {
     crate::focus::control(div(), theme)
         .px(px(10.0))
         .py(px(5.0))
-        .rounded(px(layout::CONTROL_RADIUS))
+        .rounded(px(segment_radius()))
         .text_size(ui_size(layout::TEXT_BODY))
         .cursor_pointer()
         .text_color(if active { text } else { theme.text_muted })

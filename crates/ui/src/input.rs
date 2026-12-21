@@ -116,7 +116,7 @@ pub fn search_field_large(theme: &Theme, state: &Entity<InputState>) -> Div {
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .rounded(px(layout::PANEL_RADIUS))
+        .rounded(px(layout::CONTROL_RADIUS))
         .border_1()
         .border_color(hairline(0.10))
         .bg(ink(0.05))

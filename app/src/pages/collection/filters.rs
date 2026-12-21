@@ -66,7 +66,7 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
         // The shared control height (#348), so the toolbar row shares one centre line.
         .h(ui_size(layout::CONTROL_H))
         .px(px(9.0))
-        .rounded(px(layout::MENU_ITEM_RADIUS))
+        .rounded(px(layout::CONTROL_RADIUS))
         .border_1()
         .border_color(theme.border_strong)
         .text_size(ui_size(layout::TEXT_SMALL))

@@ -1,12 +1,15 @@
-//! List statistics (STAT-01/02; Taiga v1 `taiga/stats.cpp`). Pure: the caller passes the
+//! List statistics (STAT-01/02/05; Taiga v1 `taiga/stats.cpp`). Pure: the caller passes the
 //! list's entries with their anime.
 //!
 //! Deviation from Taiga: a rewatch in progress (`REPEATING`) also counts the first, completed
 //! watch, since AniList only bumps `repeat` when a rewatch is finished.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use crate::anime::Anime;
 use crate::entry::ListEntry;
-use crate::enums::ListStatus;
+use crate::enums::{ListStatus, MediaFormat};
 use crate::score::ScoreFormat;
 
 /// Number of bars in the score distribution (1-10, 11-20, ..., 91-100).
@@ -32,12 +35,94 @@ pub struct ListStats {
     pub score_deviation: f64,
     /// Scored entries per bucket: index `i` holds scores `10*i+1 ..= 10*(i+1)`.
     pub distribution: [u32; SCORE_BUCKETS],
+    /// Remaining episodes of everything not completed or dropped (the episodes behind
+    /// `minutes_planned`).
+    pub episodes_planned: u64,
+    /// Scored entries whose anime has an AniList score.
+    pub community_scored: usize,
+    /// Mean AniList score (average, else mean; 0-100) of those anime: what everyone else gave
+    /// the shows the user scored (0 when there are none).
+    pub community_mean: f64,
+    /// STAT-05: entries per genre, most first.
+    pub genres: Vec<Tally<String>>,
+    /// Entries per format, most first; unknown formats are left out.
+    pub formats: Vec<Tally<MediaFormat>>,
+    /// Entries per main studio, most first.
+    pub studios: Vec<Tally<String>>,
+    /// Entries per release year as the list's year filter reads it, oldest first.
+    pub years: Vec<Tally<u16>>,
+}
+
+/// One bar of a breakdown: the entries that share `key`, and the user's scores among them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tally<K> {
+    pub key: K,
+    pub count: usize,
+    scored: usize,
+    score_sum: u64,
+}
+
+impl<K> Tally<K> {
+    fn new(key: K) -> Self {
+        Tally {
+            key,
+            count: 0,
+            scored: 0,
+            score_sum: 0,
+        }
+    }
+
+    /// Mean of the user's scores in this bar on the internal 0-100 scale; `None` when none
+    /// of its entries is scored.
+    pub fn mean_score(&self) -> Option<f64> {
+        (self.scored > 0).then(|| self.score_sum as f64 / self.scored as f64)
+    }
+}
+
+/// Counts entries per key in first-seen order, then sorts most first (ties keep that order).
+struct Counter<K> {
+    index: HashMap<K, usize>,
+    rows: Vec<Tally<K>>,
+}
+
+impl<K: Clone + Eq + Hash> Counter<K> {
+    fn new() -> Self {
+        Counter {
+            index: HashMap::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, key: &K, score: u8) {
+        let i = *self.index.entry(key.clone()).or_insert_with(|| {
+            self.rows.push(Tally::new(key.clone()));
+            self.rows.len() - 1
+        });
+        let row = &mut self.rows[i];
+        row.count += 1;
+        if score > 0 {
+            row.scored += 1;
+            row.score_sum += u64::from(score.min(100));
+        }
+    }
+
+    fn most_first(mut self) -> Vec<Tally<K>> {
+        self.rows.sort_by_key(|t| std::cmp::Reverse(t.count));
+        self.rows
+    }
 }
 
 impl ListStats {
     pub fn compute<'a>(items: impl IntoIterator<Item = (&'a ListEntry, &'a Anime)>) -> Self {
         let mut s = ListStats::default();
         let mut scores: Vec<f64> = Vec::new();
+        let mut community: Vec<f64> = Vec::new();
+        let (mut genres, mut formats, mut studios, mut years) = (
+            Counter::new(),
+            Counter::new(),
+            Counter::new(),
+            Counter::new(),
+        );
         for (entry, anime) in items {
             if entry.pending_delete {
                 continue;
@@ -56,6 +141,7 @@ impl ListStats {
             if !matches!(entry.status, ListStatus::Completed | ListStatus::Dropped) {
                 let expected = u64::from(anime.estimate_episode_count(entry.progress));
                 let remaining = expected.saturating_sub(u64::from(entry.progress));
+                s.episodes_planned += remaining;
                 s.minutes_planned += remaining * length;
             }
 
@@ -63,7 +149,32 @@ impl ListStats {
                 let score = entry.score.min(100);
                 scores.push(f64::from(score));
                 s.distribution[usize::from((score - 1) / 10)] += 1;
+                if let Some(c) = anime.average_score.or(anime.mean_score).filter(|c| *c > 0) {
+                    community.push(f64::from(c.min(100)));
+                }
             }
+
+            for g in &anime.genres {
+                genres.add(g, entry.score);
+            }
+            if let Some(f) = anime.format {
+                formats.add(&f, entry.score);
+            }
+            for st in &anime.studios {
+                studios.add(st, entry.score);
+            }
+            if let Some(y) = crate::query::year_of(anime) {
+                years.add(&y, entry.score);
+            }
+        }
+        s.genres = genres.most_first();
+        s.formats = formats.most_first();
+        s.studios = studios.most_first();
+        s.years = years.rows;
+        s.years.sort_by_key(|t| t.key);
+        s.community_scored = community.len();
+        if !community.is_empty() {
+            s.community_mean = community.iter().sum::<f64>() / community.len() as f64;
         }
         s.scored = scores.len();
         if !scores.is_empty() {
@@ -84,6 +195,72 @@ impl ListStats {
         let max = self.distribution.iter().copied().max().unwrap_or(0).max(1);
         self.distribution.map(|n| n as f32 / max as f32)
     }
+}
+
+/// One column of the release-year chart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YearSpan {
+    Year(u16),
+    /// Every year before this one, folded into the first column.
+    Before(u16),
+}
+
+/// The release-year chart's columns, oldest first: every year from the oldest to the newest
+/// (empty years included, so the axis is even), at most `max` columns. A longer range folds
+/// its oldest years into one [`YearSpan::Before`] column.
+pub fn year_columns(years: &[Tally<u16>], max: usize) -> Vec<(YearSpan, usize)> {
+    let (Some(first), Some(last)) = (years.first(), years.last()) else {
+        return Vec::new();
+    };
+    let max = max.max(2);
+    let (first, last) = (first.key, last.key);
+    let count = |y: u16| years.iter().find(|t| t.key == y).map_or(0, |t| t.count);
+    if usize::from(last - first) < max {
+        return (first..=last)
+            .map(|y| (YearSpan::Year(y), count(y)))
+            .collect();
+    }
+    let start = last - (max as u16 - 2);
+    let older = years
+        .iter()
+        .filter(|t| t.key < start)
+        .map(|t| t.count)
+        .sum();
+    std::iter::once((YearSpan::Before(start), older))
+        .chain((start..=last).map(|y| (YearSpan::Year(y), count(y))))
+        .collect()
+}
+
+/// A 0-100 score in the user's format as a bare number ("8.2", "82", "4.1"), for per-bar
+/// means and comparisons. `None` when there is no score.
+pub fn format_score_value(format: ScoreFormat, score: Option<f64>) -> Option<String> {
+    let v = score.filter(|v| *v > 0.0)?;
+    let (div, off) = scale(format);
+    let d = if format == ScoreFormat::Point100 {
+        0
+    } else {
+        1
+    };
+    Some(format!("{:.*}", d, (v + off) / div))
+}
+
+/// The user's mean minus AniList's for the same anime, signed, in the user's format units at
+/// the mean's precision ("+0.40", "-3.0", "0.00" with a plus-minus sign); `None` without
+/// both means.
+pub fn format_score_delta(format: ScoreFormat, stats: &ListStats) -> Option<String> {
+    if stats.scored == 0 || stats.community_scored == 0 {
+        return None;
+    }
+    let (div, _) = scale(format);
+    let delta = (stats.mean_score - stats.community_mean) / div;
+    let text = format!("{:.*}", decimals(format), delta.abs());
+    if text.trim_start_matches(['0', '.']).is_empty() {
+        return Some(format!("\u{00b1}{text}"));
+    }
+    Some(format!(
+        "{}{text}",
+        if delta > 0.0 { "+" } else { "\u{2212}" }
+    ))
 }
 
 /// Bar labels in the user's score format: the top score of each bucket.
@@ -123,9 +300,18 @@ pub fn format_mean_score(format: ScoreFormat, stats: &ListStats, placeholder: &s
     if stats.scored == 0 {
         return placeholder.to_owned();
     }
+    format!(
+        "{}{}",
+        format_score(format, stats.mean_score),
+        scale_suffix(format)
+    )
+}
+
+/// A 0-100 mean in the user's format at the precision of [`format_mean_score`], without the
+/// scale suffix ("82.0", "8.20", "4.10").
+pub fn format_score(format: ScoreFormat, score: f64) -> String {
     let (div, off) = scale(format);
-    let v = (stats.mean_score + off) / div;
-    format!("{:.*}{}", decimals(format), v, scale_suffix(format))
+    format!("{:.*}", decimals(format), (score + off) / div)
 }
 
 /// Standard deviation in the user's format's units; `placeholder` if nothing is scored.
@@ -260,6 +446,120 @@ mod tests {
         assert_eq!(s.episodes_watched, 36 + 5 + 13 + 2);
         assert_eq!(s.minutes_watched, 36 * 24 + 5 * 20 + 13 * 30 + 2 * 24);
         assert_eq!(s.minutes_planned, 19 * 20 + 12 * 24 + 7 * 30);
+    }
+
+    #[test]
+    fn breakdowns_and_episodes_left() {
+        let mut a1 = anime(1, Some(12), Some(24));
+        a1.genres = vec!["Action".into(), "Drama".into()];
+        a1.studios = vec!["Bones".into()];
+        a1.season_year = Some(2019);
+        a1.average_score = Some(70);
+        let mut a2 = anime(2, Some(24), Some(24));
+        a2.genres = vec!["Drama".into()];
+        a2.studios = vec!["Bones".into(), "MAPPA".into()];
+        a2.format = Some(MediaFormat::Movie);
+        a2.season_year = Some(2021);
+        a2.mean_score = Some(90); // no average: the mean stands in
+        let mut a3 = anime(3, Some(10), Some(24));
+        a3.genres = vec!["Comedy".into()];
+        a3.format = None;
+        let e = [
+            entry(1, ListStatus::Completed, 12, 80, 0),
+            entry(2, ListStatus::Current, 4, 60, 0),
+            entry(3, ListStatus::Planning, 0, 0, 0),
+        ];
+        let s = ListStats::compute(e.iter().zip([&a1, &a2, &a3]));
+        assert_eq!(s.episodes_planned, 20 + 10);
+
+        let genres: Vec<_> = s.genres.iter().map(|t| (t.key.as_str(), t.count)).collect();
+        // Most first; ties keep first-seen order.
+        assert_eq!(genres, [("Drama", 2), ("Action", 1), ("Comedy", 1)]);
+        assert_eq!(s.genres[0].mean_score(), Some(70.0));
+        assert_eq!(s.genres[2].mean_score(), None);
+        let formats: Vec<_> = s.formats.iter().map(|t| (t.key, t.count)).collect();
+        assert_eq!(formats, [(MediaFormat::Tv, 1), (MediaFormat::Movie, 1)]);
+        assert_eq!(s.studios[0].key, "Bones");
+        assert_eq!(s.studios[0].count, 2);
+        let years: Vec<_> = s.years.iter().map(|t| (t.key, t.count)).collect();
+        assert_eq!(years, [(2019, 1), (2021, 1)]);
+
+        assert_eq!(s.community_scored, 2);
+        assert!((s.community_mean - 80.0).abs() < 1e-9);
+        // The user's 70 against AniList's 80.
+        assert_eq!(
+            format_score_delta(ScoreFormat::Point10Decimal, &s).as_deref(),
+            Some("\u{2212}1.00")
+        );
+        assert_eq!(
+            format_score_delta(ScoreFormat::Point100, &s).as_deref(),
+            Some("\u{2212}10.0")
+        );
+        assert_eq!(format_score(ScoreFormat::Point10, s.community_mean), "8.00");
+        let even = ListStats {
+            scored: 1,
+            mean_score: 80.04,
+            community_scored: 1,
+            community_mean: 80.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_score_delta(ScoreFormat::Point10, &even).as_deref(),
+            Some("\u{00b1}0.00")
+        );
+        assert_eq!(
+            format_score_delta(ScoreFormat::Point10, &ListStats::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn year_columns_fill_gaps_and_fold_the_oldest() {
+        let t = |key: u16, count: usize| Tally {
+            key,
+            count,
+            scored: 0,
+            score_sum: 0,
+        };
+        assert!(year_columns(&[], 10).is_empty());
+        assert_eq!(
+            year_columns(&[t(2019, 2), t(2021, 1)], 10),
+            [
+                (YearSpan::Year(2019), 2),
+                (YearSpan::Year(2020), 0),
+                (YearSpan::Year(2021), 1)
+            ]
+        );
+        // 1990..=2024 in 4 columns: before 2022, then 2022, 2023, 2024.
+        let cols = year_columns(&[t(1990, 3), t(2010, 2), t(2023, 1), t(2024, 4)], 4);
+        assert_eq!(
+            cols,
+            [
+                (YearSpan::Before(2022), 5),
+                (YearSpan::Year(2022), 0),
+                (YearSpan::Year(2023), 1),
+                (YearSpan::Year(2024), 4)
+            ]
+        );
+        // Exactly `max` years still fit without folding.
+        assert_eq!(year_columns(&[t(2021, 1), t(2024, 1)], 4).len(), 4);
+    }
+
+    #[test]
+    fn score_values_in_format() {
+        assert_eq!(
+            format_score_value(ScoreFormat::Point10, Some(82.4)).as_deref(),
+            Some("8.2")
+        );
+        assert_eq!(
+            format_score_value(ScoreFormat::Point100, Some(82.4)).as_deref(),
+            Some("82")
+        );
+        assert_eq!(
+            format_score_value(ScoreFormat::Point5, Some(80.0)).as_deref(),
+            Some("4.5")
+        );
+        assert_eq!(format_score_value(ScoreFormat::Point10, None), None);
     }
 
     #[test]

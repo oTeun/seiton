@@ -169,6 +169,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - STAT-02 [LATER] [done] Score distribution bar chart (10 bars, format-aware labels).
 - STAT-03 [LATER] [done] Local database stats (image files, torrent files + sizes) — pairs with cache clearing.
 - STAT-04 [SKIP] Taiga connection counters, uptime, "Tigers harmed" — joke/noise.
+- STAT-05 [LATER] [done] Dashboard breakdowns: list by status, genres, formats, studios and release years, mean score against AniList's for the same anime; status, genre, format and year marks open the Anime List filtered to them.
 
 ## LIBR: library folders, scanning, playing files
 

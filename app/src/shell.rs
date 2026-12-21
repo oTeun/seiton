@@ -228,6 +228,10 @@ impl Shell {
         let statistics = cx.new(|cx| {
             crate::pages::statistics::StatisticsPage::new(state.clone(), scroll.clone(), cx)
         });
+        cx.subscribe(&statistics, |this, _, ev, cx| {
+            this.on_statistics_event(ev, cx)
+        })
+        .detach();
         let settings = {
             let (state, torrents, scroll) = (state.clone(), torrents.clone(), scroll.clone());
             cx.new(|cx| {

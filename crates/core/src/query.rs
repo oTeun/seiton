@@ -662,7 +662,7 @@ impl<'a> QueryItem<'a> {
 }
 
 /// The season year: AniList's `seasonYear`, else the start date's season (as `year:` does).
-fn year_of(a: &Anime) -> Option<u16> {
+pub(crate) fn year_of(a: &Anime) -> Option<u16> {
     let y = a.season_info().year;
     let y = if y == 0 { a.start_date.year } else { y };
     (y != 0).then_some(y)

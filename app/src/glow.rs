@@ -300,18 +300,21 @@ fn render(key: Key) -> RenderedGlow {
     } else {
         let palette = sample_ambient(&top_px, w, h, &key.style);
         // Only the styles picked for their lower echo (Aurora, Stars) light the lower card;
-        // Leak, Lamp and the dot grid keep it flat.
+        // Leak, Lamp and the dot grid keep it flat. The flat ones still paint a (blank)
+        // texture so the card's edge renders exactly as with an echo.
         let echo = matches!(key.shape, GlowShape::Aurora | GlowShape::Stars);
-        let ambient = echo.then(|| {
-            let amb_px = paint_ambient(
+        let amb_px = if echo {
+            paint_ambient(
                 key.shape,
                 &key.style,
                 &palette,
                 AMBIENT_SIZE.0,
                 AMBIENT_SIZE.1,
-            );
-            to_render_image(amb_px, AMBIENT_SIZE.0, AMBIENT_SIZE.1)
-        });
+            )
+        } else {
+            vec![0u8; AMBIENT_SIZE.0 as usize * AMBIENT_SIZE.1 as usize * 4]
+        };
+        let ambient = Some(to_render_image(amb_px, AMBIENT_SIZE.0, AMBIENT_SIZE.1));
         let side_px = paint_sidebar_bleed(&key.style, &palette, SIDEBAR_SIZE.0, SIDEBAR_SIZE.1);
         (
             ambient,

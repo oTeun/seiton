@@ -435,6 +435,14 @@ impl CollectionPage {
         now: i64,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        if !offline && !busy && !failed && super::is_fresh(fetched_at, now) {
+            return super::refresh_button(
+                theme,
+                "season-refresh",
+                seiton_core::format::freshness(fetched_at, now),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.load_season(true, cx)));
+        }
         let when = fetched_at.map(|f| format_relative_time(f, now, "earlier"));
         let (glyph, label) = match (offline, busy, &when) {
             (true, _, Some(w)) => (Icon::Offline, format!("Offline · saved {w}")),

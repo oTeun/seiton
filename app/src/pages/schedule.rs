@@ -892,6 +892,20 @@ impl SchedulePage {
         let offline = state.connectivity == Connectivity::Offline;
         let fetched = state.airing_fetched_at;
         let busy = self.all_airing_busy;
+        let refresh = cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+            this.refresh(true, cx);
+            // All airing reloads the shown week as well.
+            this.reload_all_airing();
+            cx.notify();
+        });
+        if !offline && !busy && super::is_fresh(fetched, now) {
+            return super::refresh_button(
+                theme,
+                "schedule-refresh",
+                seiton_core::format::freshness(fetched, now),
+            )
+            .on_click(refresh);
+        }
 
         let stamp_text = if offline {
             match fetched {
@@ -936,12 +950,7 @@ impl SchedulePage {
                 let (text, strong) = (theme.text, theme.border_strong);
                 el.cursor_pointer()
                     .hover(move |s| s.text_color(text).border_color(strong))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh(true, cx);
-                        // All airing reloads the shown week as well.
-                        this.reload_all_airing();
-                        cx.notify();
-                    }))
+                    .on_click(refresh)
             })
     }
 

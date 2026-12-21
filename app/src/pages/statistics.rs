@@ -27,7 +27,7 @@ use seiton_ui::button::btn_ghost;
 use seiton_ui::clip;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::theme::{Theme, layout, wash, wash_level};
 use seiton_ui::typography::{tabular, ui_size};
 
 use super::settings::SettingsPage;
@@ -331,7 +331,7 @@ fn status_card(theme: &Theme, s: &ListStats, cx: &Context<StatisticsPage>) -> Di
         .flex()
         .flex_row()
         .rounded_full()
-        .bg(ink(0.06))
+        .bg(wash(wash_level::HOVER))
         .children(shown().enumerate().map(|(i, (g, n))| {
             clip::pill_segment(div(), i, segments)
                 .h_full()
@@ -340,7 +340,7 @@ fn status_card(theme: &Theme, s: &ListStats, cx: &Context<StatisticsPage>) -> Di
                 .border_color(theme.surface_card)
                 .bg(fill(*g))
         }));
-    let hover = ink(0.05);
+    let hover = wash(wash_level::HOVER);
     let cells = ListGroup::ALL.iter().zip(&s.by_group).map(|(g, n)| {
         let (g, n) = (*g, *n);
         let empty = n == 0;
@@ -446,7 +446,7 @@ fn column_chart(
                 .right_0()
                 .bottom(relative(f))
                 .h(px(1.0))
-                .bg(ink(0.04))
+                .bg(wash(wash_level::SUBTLE))
         }))
         .child(
             div()
@@ -455,7 +455,7 @@ fn column_chart(
                 .right_0()
                 .bottom_0()
                 .h(px(1.0))
-                .bg(ink(0.14)),
+                .bg(theme.border_strong),
         )
         .children(columns.iter().enumerate().map(|(i, (_, n, tip, open))| {
             let n = *n;
@@ -685,7 +685,7 @@ fn ranked_row(
                 .min_w(px(24.0))
                 .h(px(6.0))
                 .rounded_full()
-                .bg(ink(0.06))
+                .bg(wash(wash_level::HOVER))
                 .child(
                     div()
                         .h_full()
@@ -724,7 +724,7 @@ fn ranked_row(
         );
     match open {
         Some(filter) => {
-            let hover = ink(0.05);
+            let hover = wash(wash_level::HOVER);
             row.cursor_pointer()
                 .hover(move |st| st.bg(hover))
                 .on_click(cx.listener(move |_, _, _, cx| {

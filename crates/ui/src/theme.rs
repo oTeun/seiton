@@ -9,7 +9,7 @@
 //! installed appearance is mirrored in an atomic that [`Theme::install`] writes.
 //! Values follow Zeron's `crates/ui` theme.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use gpui::{App, BoxShadow, Global, Hsla, WindowBackgroundAppearance, hsla, px};
 
@@ -302,6 +302,9 @@ pub struct Theme {
     pub surface_overlay: Hsla,
     pub element_hover: Hsla,
     pub element_active: Hsla,
+    /// The near-white that dark-mode hairlines and washes are drawn in, nudged toward the
+    /// background's hue (pure white on a neutral background).
+    pub line_ink: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
     pub input_bg: Hsla,
@@ -353,6 +356,27 @@ pub fn current_appearance() -> Appearance {
     match CURRENT_APPEARANCE.load(Ordering::Relaxed) {
         1 => Appearance::Light,
         _ => Appearance::Dark,
+    }
+}
+
+/// Process-wide mirror of the installed [`Theme::line_ink`] (hue, saturation, lightness as
+/// `f32` bits), for the context-free helpers. Starts as pure white.
+static LINE_INK: [AtomicU32; 3] = [
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0x3f80_0000), // 1.0
+];
+
+fn current_line_ink() -> Hsla {
+    let [h, s, l] = LINE_INK
+        .each_ref()
+        .map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
+    hsla(h, s, l, 1.0)
+}
+
+fn set_current_line_ink(c: Hsla) {
+    for (slot, v) in LINE_INK.iter().zip([c.h, c.s, c.l]) {
+        slot.store(v.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -440,10 +464,35 @@ impl Theme {
         let level = |dark_l: f32, light_l: f32, min: f32| {
             settle(&ink, if dark { dark_l } else { light_l }, out, reads(min))
         };
+        // The secondary levels lean slightly toward the background's hue on dark too.
+        let tinted = |l: f32| {
+            let c = if dark {
+                (cb * 0.45).min(0.015)
+            } else {
+                (cb * 0.8).min(0.025)
+            };
+            oklch(l, c.min(max_chroma(l, hb)), hb)
+        };
+        let tinted_level = |dark_l: f32, light_l: f32, min: f32| {
+            settle(
+                &tinted,
+                if dark { dark_l } else { light_l },
+                out,
+                reads(min),
+            )
+        };
         let text = level(0.922, 0.25, 12.0);
-        let text_muted = level(0.725, 0.41, 5.5);
-        let text_faint = level(0.556, 0.50, 4.5);
-        let text_dim = level(0.67, 0.48, 4.8);
+        let text_muted = tinted_level(0.725, 0.41, 5.5);
+        let text_faint = tinted_level(0.556, 0.50, 4.5);
+        let text_dim = tinted_level(0.67, 0.48, 4.8);
+        // Dark hairlines and washes: a near-white with a trace of the background's hue.
+        let line_ink = if dark {
+            let c = (cb * 0.6).min(0.02);
+            oklch(0.97, c.min(max_chroma(0.97, hb)), hb)
+        } else {
+            hsla(0.0, 0.0, 0.0, 1.0)
+        };
+        let line = |a: f32| line_ink.opacity(a);
         let (solid, on_solid, thumb) = if dark {
             (text, grey(14), text)
         } else {
@@ -518,22 +567,23 @@ impl Theme {
             surface_dialog,
             surface_overlay,
             element_hover: if dark {
-                hsla(0.0, 0.0, 0.92, 0.11)
+                line(0.105)
             } else {
                 hsla(0.0, 0.0, 0.10, 0.06)
             },
             element_active: if dark {
-                hsla(0.0, 0.0, 0.92, 0.16)
+                line(0.155)
             } else {
                 hsla(0.0, 0.0, 0.10, 0.10)
             },
+            line_ink,
             border: if dark {
-                hsla(0.0, 0.0, 1.0, 0.10)
+                line(0.10)
             } else {
                 hsla(0.0, 0.0, 0.0, 0.12)
             },
             border_strong: if dark {
-                hsla(0.0, 0.0, 1.0, 0.14)
+                line(0.14)
             } else {
                 hsla(0.0, 0.0, 0.0, 0.17)
             },
@@ -576,6 +626,7 @@ impl Theme {
     /// theme at runtime also call `cx.refresh_windows()`.
     pub fn install(self, cx: &mut App) {
         set_current_appearance(self.appearance);
+        set_current_line_ink(self.line_ink);
         let (normal, hover, active) = (
             self.text.opacity(0.30),
             self.text.opacity(0.42),
@@ -718,7 +769,7 @@ impl Theme {
     /// Background of the selected/active row.
     pub fn selected_bg(&self) -> Hsla {
         match self.appearance {
-            Appearance::Dark => wash_for(self.appearance, 0.11),
+            Appearance::Dark => self.wash(0.11),
             Appearance::Light => wash_for(self.appearance, 0.06),
         }
     }
@@ -742,12 +793,19 @@ impl Theme {
 
     /// Hairline for borders and dividers; see [`hairline`].
     pub fn hairline(&self, alpha: f32) -> Hsla {
-        hairline_for(self.appearance, alpha)
+        match self.appearance {
+            Appearance::Dark => self.line_ink.opacity(alpha),
+            Appearance::Light => hairline_for(self.appearance, alpha),
+        }
     }
 
     /// Interactive-state wash; see [`wash`].
     pub fn wash(&self, alpha: f32) -> Hsla {
-        wash_for(self.appearance, alpha)
+        let ink = self.line_ink;
+        match self.appearance {
+            Appearance::Dark => hsla(ink.h, ink.s, ink.l.min(0.92), alpha),
+            Appearance::Light => wash_for(self.appearance, alpha),
+        }
     }
 
     /// Modal backdrop; see [`scrim`].
@@ -776,7 +834,7 @@ pub fn hairline(alpha: f32) -> Hsla {
 
 fn hairline_for(appearance: Appearance, alpha: f32) -> Hsla {
     match appearance {
-        Appearance::Dark => hsla(0.0, 0.0, 1.0, alpha),
+        Appearance::Dark => current_line_ink().opacity(alpha),
         Appearance::Light => hsla(0.0, 0.0, 0.0, (alpha * INK_HAIRLINE_SCALE).min(0.5)),
     }
 }
@@ -789,7 +847,10 @@ pub fn wash(alpha: f32) -> Hsla {
 
 fn wash_for(appearance: Appearance, alpha: f32) -> Hsla {
     match appearance {
-        Appearance::Dark => hsla(0.0, 0.0, 0.92, alpha),
+        Appearance::Dark => {
+            let ink = current_line_ink();
+            hsla(ink.h, ink.s, ink.l.min(0.92), alpha)
+        }
         Appearance::Light => hsla(0.0, 0.0, 0.10, alpha * INK_FILL_SCALE),
     }
 }

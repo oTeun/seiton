@@ -1,6 +1,5 @@
-//! One episode card (#144): 16:9 art with the number badge, UP NEXT chip, progress bar and one
-//! action ring, then two title lines and a meta line. Data in, element out, like
-//! [`crate::anime`]: the app attaches the click rules, the menu, the tooltip, the shake and
+//! One episode card (#144): 16:9 art with the number badge, progress bar and one action ring,
+//! then two title lines and a meta line. Data in, element out, like [`crate::anime`]: the app attaches the click rules, the menu, the tooltip, the shake and
 //! the sync icon's Retry. No app logic here.
 
 use std::sync::Arc;
@@ -14,7 +13,6 @@ use gpui::{
 
 use crate::hover::blend;
 use crate::icons::{Icon, icon};
-use crate::menu::tracked_upper;
 use crate::theme::{Theme, grey, layout};
 use crate::typography::ui_size;
 
@@ -234,30 +232,13 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .rounded(px(layout::RADIUS_SM))
         .text_size(ui_size(layout::TEXT_SMALL))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .map(|el| {
-            if m.watched {
-                el.bg(theme.accent_strong)
-                    .text_color(theme.on_accent)
-                    .child(icon(Icon::Check).size(px(11.0)).text_color(theme.on_accent))
-            } else {
-                el.bg(grey(0).opacity(0.65)).text_color(white)
-            }
+        // A neutral plate either way: the accent is kept for progress and the up-next outline.
+        .bg(grey(0).opacity(0.65))
+        .text_color(white)
+        .when(m.watched, |el| {
+            el.child(icon(Icon::Check).size(px(11.0)).text_color(white))
         })
         .child(SharedString::from(m.number.to_string()));
-    let up_next = m.up_next.then(|| {
-        div()
-            .absolute()
-            .top(px(7.0))
-            .right(px(7.0))
-            .px(px(6.0))
-            .py(px(2.0))
-            .rounded(px(layout::RADIUS_SM))
-            .bg(theme.accent_strong)
-            .text_color(theme.on_accent)
-            .text_size(ui_size(layout::TEXT_TINY))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(SharedString::from(tracked_upper("Up next")))
-    });
     // The bar is the bottom border of a rounded box the size of the art, so it bends with the
     // art's corners; the filled part is that box cut off at the progress.
     let bar = m.progress.filter(|p| *p > 0.0).map(|p| {
@@ -300,7 +281,6 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         )))
         .child(ring)
         .child(badge)
-        .children(up_next)
         .children(bar)
         .child(layer().border_1().border_color(theme.border));
     // The outline of the next episode sits 2 px outside the art, so it is not clipped.

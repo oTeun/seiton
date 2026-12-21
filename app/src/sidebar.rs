@@ -285,11 +285,13 @@ impl Shell {
                     &n,
                     window,
                 );
-                badge(&theme, n.to_string()).text_color(seiton_ui::hover::blend(
-                    theme.text_muted,
-                    theme.accent,
-                    flash,
-                ))
+                badge(&theme, n.to_string())
+                    .font_features(seiton_ui::typography::tabular())
+                    .text_color(seiton_ui::hover::blend(
+                        theme.text_muted,
+                        theme.accent,
+                        flash,
+                    ))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         });

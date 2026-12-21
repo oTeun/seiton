@@ -642,6 +642,7 @@ impl CollectionPage {
                     .flex()
                     .justify_end()
                     .text_size(ui_size(layout::TEXT_SMALL))
+                    .font_features(seiton_ui::typography::tabular())
                     .text_color(seiton_ui::hover::blend(theme.text, theme.accent, flash))
                     .child(model.label.clone()),
             )

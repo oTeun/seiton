@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{App, FontWeight, Global, Rems, SharedString, Styled, rems};
+use gpui::{App, FontFeatures, FontWeight, Global, Rems, SharedString, Styled, rems};
 
 /// UI font family name.
 pub const UI_FONT: &str = "Geist";
@@ -47,6 +47,12 @@ pub fn register_fonts(cx: &App) {
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         tracing::warn!(error = %err, "failed to register bundled fonts");
     }
+}
+
+/// Tabular (fixed-width) numerals in the UI font, for figures that line up or tick in place
+/// (progress, counts, sizes, times). Use it instead of the mono family on numbers.
+pub fn tabular() -> FontFeatures {
+    FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
 }
 
 /// A text size (or line height) that follows the UI base size: `px_at_16` px at the

@@ -421,6 +421,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                         el.child(
                             div()
                                 .flex_none()
+                                .font_features(crate::typography::tabular())
                                 .text_color(blend(grey(255), theme.accent, m.flash))
                                 .child(l),
                         )

@@ -22,7 +22,7 @@ use seiton_ui::page::page_header;
 use seiton_ui::poster::{ASPECT, poster};
 use seiton_ui::tabs::{segment, segment_track};
 use seiton_ui::theme::{Theme, ink, layout, wash};
-use seiton_ui::typography::{MONO_FONT, ui_size};
+use seiton_ui::typography::{tabular, ui_size};
 
 use seiton_ui::anime::{PreviewFn, with_preview};
 
@@ -1205,7 +1205,7 @@ impl SchedulePage {
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
-                    .font_family(MONO_FONT)
+                    .font_features(tabular())
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .text_color(if aired { theme.text_muted } else { theme.text })
@@ -1443,7 +1443,7 @@ fn now_line(theme: &Theme, now: i64) -> Div {
         .items_center()
         .gap(px(6.0))
         .text_size(ui_size(layout::TEXT_TINY))
-        .font_family(MONO_FONT)
+        .font_features(tabular())
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.accent)
         .child(rail_dot(theme.accent))

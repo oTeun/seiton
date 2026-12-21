@@ -530,6 +530,7 @@ impl HomePage {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_features(seiton_ui::typography::tabular())
                     .child(match w.total {
                         Some(t) => format!("{} / {t}", w.progress),
                         None => format!("{} / ?", w.progress),

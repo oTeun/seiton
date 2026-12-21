@@ -28,7 +28,7 @@ use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable, text_toolt
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::toggle::toggle_switch;
-use seiton_ui::typography::{MONO_FONT, ui_size};
+use seiton_ui::typography::ui_size;
 
 use super::TorrentsPage;
 use super::filters::new_input;
@@ -1244,7 +1244,6 @@ fn no_results(
         )
         .child(
             div()
-                .font_family(MONO_FONT)
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
                 .child(SharedString::from(searched)),

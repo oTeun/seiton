@@ -1391,6 +1391,7 @@ fn playback(theme: &Theme, t: f64, d: f64, marker: Option<u8>) -> Div {
             div()
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_faint)
+                .font_features(seiton_ui::typography::tabular())
                 .child(format!("{} / {}", clock(t), clock(d))),
         )
 }

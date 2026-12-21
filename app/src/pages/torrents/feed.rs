@@ -21,7 +21,7 @@ use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
-use seiton_ui::typography::{MONO_FONT, ui_size};
+use seiton_ui::typography::{tabular, ui_size};
 
 use super::widgets::{caption, checkbox, clock_time, read_input, state_pill};
 use super::{PageEvent, TorrentsPage};
@@ -1181,10 +1181,10 @@ impl TorrentsPage {
         );
         let is_selected = selected == Some(key.as_str());
         let cell = |text: SharedString, w: f32| div().w(px(w)).flex_none().truncate().child(text);
-        // Figures line up down the column: mono and right-aligned (Style DNA rule 6).
+        // Figures line up down the column: tabular and right-aligned (Style DNA rule 6).
         let figure = |text: SharedString, w: f32| {
             cell(text, w)
-                .font_family(MONO_FONT)
+                .font_features(tabular())
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_right()
         };

@@ -1126,35 +1126,6 @@ fn player_chip(theme: &Theme, connected: bool) -> Div {
         })
 }
 
-fn player_card(theme: &Theme, connected: bool, detection: bool) -> Div {
-    let note = match (detection, connected) {
-        (false, _) => "Player detection is off in Settings \u{203a} Playback.",
-        (true, true) => "Waiting for playback.",
-        (true, false) => "",
-    };
-    div()
-        .w(px(280.0))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(layout::SPACE_MD))
-        .p(px(layout::SPACE_XL))
-        .rounded(px(layout::CARD_RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface_card)
-        .child(section_title(theme, "Player"))
-        .child(div().flex().child(player_chip(theme, connected)))
-        .when(!note.is_empty(), |el| {
-            el.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child(note),
-            )
-        })
-}
-
 fn nothing_playing(
     theme: &Theme,
     connected: bool,
@@ -1179,10 +1150,20 @@ fn nothing_playing(
             .child(empty_state(theme, Icon::Play, "Nothing playing", hint).flex_none())
             .child(player_chip(theme, connected));
     };
+    // Idle: the player's state sits in the header; Continue watching takes the full width.
+    let subtitle = if hint.is_empty() {
+        "Nothing playing"
+    } else {
+        hint
+    };
     div()
         .flex()
         .flex_col()
-        .child(page_header("Now Playing").subtitle("Nothing playing"))
+        .child(
+            page_header("Now Playing")
+                .subtitle(subtitle)
+                .action(player_chip(theme, connected)),
+        )
         .child(
             div()
                 .px(px(PAGE_PAD))
@@ -1195,14 +1176,7 @@ fn nothing_playing(
                         .flex_col()
                         .gap(px(layout::SPACE_SM))
                         .child(section_title(theme, "Continue watching"))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(layout::SPACE_LG))
-                                .child(card)
-                                .child(player_card(theme, connected, detection)),
-                        ),
+                        .child(div().flex().flex_row().child(card)),
                 )
                 .children(shelf.map(|s| {
                     div()

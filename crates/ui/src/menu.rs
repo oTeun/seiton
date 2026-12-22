@@ -188,8 +188,8 @@ pub fn menu_separator() -> Div {
 /// The closed state of a select: label, chevron, field chrome. `open` brightens
 /// the border. The caller wires `.id(..)`, click, and mounts [`float`] as a
 /// child of a `relative` wrapper when open.
-pub fn select_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
-    field_trigger(theme, label.into(), open, Icon::ChevronDown)
+pub fn select_trigger(theme: &Theme, label: impl IntoElement, open: bool) -> Div {
+    field_trigger(theme, label, open, Icon::ChevronDown)
 }
 
 /// A colour field (#161): a swatch of `colour` and its `hex`, opening a picker.
@@ -260,10 +260,10 @@ fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon
 }
 
 /// A select option row: label plus a check mark when `selected`.
-pub fn select_row(theme: &Theme, label: impl Into<SharedString>, selected: bool) -> Div {
+pub fn select_row(theme: &Theme, label: impl IntoElement, selected: bool) -> Div {
     menu_row(theme, selected)
         .justify_between()
-        .child(label.into())
+        .child(label)
         .when(selected, |el| {
             el.child(icon(Icon::Check).size(px(14.0)).text_color(theme.accent))
         })

@@ -27,6 +27,7 @@ pub mod notice;
 pub mod page;
 pub mod palette;
 pub mod poster;
+pub mod score;
 pub mod scroll;
 pub mod tabs;
 pub mod theme;

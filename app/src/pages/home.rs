@@ -26,6 +26,7 @@ use seiton_ui::button::icon_button;
 use seiton_ui::clip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
+use seiton_ui::score::score_text;
 use seiton_ui::scroll::Sideways;
 use seiton_ui::theme::{Theme, ink, layout};
 
@@ -873,7 +874,7 @@ impl HomePage {
                     } else {
                         theme.text_faint
                     })
-                    .child(d.trailing.clone())
+                    .child(score_text(theme, d.trailing.clone()))
                     .into_any_element()
             }),
             cells: Vec::new(),

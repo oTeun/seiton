@@ -26,6 +26,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::{float, menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::poster::poster;
+use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 use seiton_ui::windowed::windowed_rows;
@@ -338,7 +339,7 @@ fn change_line(theme: &Theme, lead: Option<(&'static str, Hsla)>, rest: SharedSt
             el.child(div().flex_none().text_color(color).child(label))
         })
         .when(!rest.is_empty(), |el| {
-            el.child(div().min_w_0().truncate().child(rest))
+            el.child(div().min_w_0().truncate().child(score_text(theme, rest)))
         })
 }
 

@@ -21,6 +21,7 @@ use crate::frost::frosted;
 use crate::hover::blend;
 use crate::icons::{Icon, icon};
 use crate::poster::poster;
+use crate::score::score_text;
 use crate::theme::{Theme, grey, hairline, ink, layout, wash};
 use crate::typography::ui_size;
 
@@ -278,7 +279,7 @@ pub fn playing_badge(theme: &Theme) -> Div {
 
 /// The user's score on a cover, in their own format: a star and the number, or the smiley.
 /// `None` without a score.
-fn score_badge(format: ScoreFormat, score: u8) -> Option<Div> {
+fn score_badge(theme: &Theme, format: ScoreFormat, score: u8) -> Option<Div> {
     let label = format.badge(score)?;
     Some(
         div()
@@ -294,10 +295,12 @@ fn score_badge(format: ScoreFormat, score: u8) -> Option<Div> {
             .text_size(ui_size(layout::TEXT_TINY))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .font_features(crate::typography::tabular())
-            .when(format != ScoreFormat::Point3, |el| {
-                el.child(icon(Icon::Star).size(px(11.0)).text_color(grey(255)))
-            })
-            .child(label),
+            .map(|el| match crate::score::cover_face(theme, &label) {
+                Some(face) => el.child(face),
+                None => el
+                    .child(icon(Icon::Star).size(px(11.0)).text_color(grey(255)))
+                    .child(label),
+            }),
     )
 }
 
@@ -506,7 +509,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
     // completed anime.
     let score = m
         .score
-        .and_then(|(format, score)| score_badge(format, score))
+        .and_then(|(format, score)| score_badge(theme, format, score))
         .map(|el| {
             el.absolute()
                 .top(px(if m.playing { 34.0 } else { 6.0 }))
@@ -594,7 +597,12 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
                 .gap(px(6.0))
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_faint)
-                .child(div().min_w_0().truncate().child(m.caption.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(score_text(theme, m.caption.clone())),
+                )
                 .when(m.waiting, |el| el.child(waiting_icon(theme))),
         );
     with_preview(card, slots.preview)
@@ -867,7 +875,7 @@ impl Render for AnimePreview {
                             .flex_1()
                             .min_w_0()
                             .text_color(theme.text)
-                            .child(SharedString::from(v.clone())),
+                            .child(score_text(theme, v.clone())),
                     ),
             );
         }

@@ -21,6 +21,7 @@ use seiton_ui::input::text_input;
 use seiton_ui::menu::{
     menu_heading, menu_list, menu_row, menu_row_danger, menu_separator, popover_card,
 };
+use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, layout};
 
 use super::anime_item::{Collections, ItemHost as _};
@@ -774,11 +775,14 @@ impl Shell {
                                     "batch-score-{v}"
                                 ))))
                                 .child(div().w(px(14.0)))
-                                .child(if v == 0 {
-                                    "No score".to_string()
-                                } else {
-                                    label
-                                })
+                                .child(score_text(
+                                    theme,
+                                    if v == 0 {
+                                        "No score".to_string()
+                                    } else {
+                                        label
+                                    },
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.batch(ids.clone(), BatchEdit::Score(v), cx)
                                 }))

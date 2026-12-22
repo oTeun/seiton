@@ -416,6 +416,30 @@ impl SyncService {
         Ok(v)
     }
 
+    /// The viewer as AniList has it now. Each pull asks, so a scoring system (or name, avatar)
+    /// changed on AniList reaches the app without logging in again.
+    async fn refresh_viewer(&self) -> std::result::Result<Viewer, ApiError> {
+        let Some(cached) = self.viewer() else {
+            return self.ensure_viewer().await;
+        };
+        let fresh = match self.inner.api.viewer().await {
+            Ok(v) => v,
+            // Not worth losing the list pull over: the cached viewer still names the account.
+            Err(e) if matches!(classify(&e), Failure::Unreadable | Failure::Permanent) => {
+                return Ok(cached);
+            }
+            Err(e) => return Err(e),
+        };
+        let mut s = self.state();
+        // Logged out or switched account meanwhile: the answer is not this account's.
+        if s.viewer.as_ref().is_some_and(|v| v.id == fresh.id) {
+            let json = serde_json::to_string(&fresh).unwrap_or_default();
+            let _ = self.inner.store.kv_set(VIEWER_KEY, &json);
+            s.viewer = Some(fresh.clone());
+        }
+        Ok(fresh)
+    }
+
     // ---- commands -------------------------------------------------------------------------
 
     /// "Synchronize" (Ctrl+S): push queued edits, then pull the list. Probes at once when
@@ -827,7 +851,7 @@ impl SyncService {
                 self.state().pull_at = Some(next.unwrap_or(now + RETRY_SECS));
                 return;
             }
-            match self.ensure_viewer().await {
+            match self.refresh_viewer().await {
                 Ok(v) => UserRef::Id(v.id),
                 Err(e) => return self.pull_failed(&e, epoch),
             }

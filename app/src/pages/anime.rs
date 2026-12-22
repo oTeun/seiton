@@ -34,6 +34,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
+use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -906,19 +907,23 @@ impl AnimePage {
             // Wide enough for "No score" and the chevron.
             .w(px(118.0))
             .child(
-                select_trigger(theme, fmt.format_or(current, "No score"), open)
-                    .id("anime-score")
-                    .on_click(cx.listener(Self::toggle_select("anime-score"))),
+                select_trigger(
+                    theme,
+                    score_text(theme, fmt.format_or(current, "No score")),
+                    open,
+                )
+                .id("anime-score")
+                .on_click(cx.listener(Self::toggle_select("anime-score"))),
             )
             .when(open, |el| {
                 // At least the trigger's 118 px width so "No score" stays on one line (#348).
                 let menu = popover_card(theme).min_w(px(118.0)).child(
-                    menu_list("anime-score-list").children(fmt.steps().into_iter().map(
-                        |(v, l)| {
+                    menu_list("anime-score-list").children(
+                        fmt.choices(Some(current)).into_iter().map(|(v, l, on)| {
                             select_row(
                                 theme,
-                                if v == 0 { "No score".to_string() } else { l },
-                                v == current,
+                                score_text(theme, if v == 0 { "No score".to_string() } else { l }),
+                                on,
                             )
                             .id(ElementId::from(SharedString::from(format!(
                                 "anime-score-{v}"
@@ -929,8 +934,8 @@ impl AnimePage {
                                     this.state.update(cx, |s, cx| s.set_score(id, v, cx));
                                 },
                             ))
-                        },
-                    )),
+                        }),
+                    ),
                 );
                 el.child(float(
                     "anime-score-menu",

@@ -37,6 +37,7 @@ use seiton_ui::anime::{CARD_W, DETAILS_W, anime_details, card_height};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::score::score_text;
 use seiton_ui::tabs::{segment_icon, segment_track};
 use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
@@ -541,6 +542,8 @@ fn caption(c: Collection, anime: &Anime, row: Option<&Row>, state: &AppState, no
     let parts: Vec<String> = match c {
         Collection::List => {
             let score = match row {
+                // On the cover already.
+                Some(r) if super::cards::shows_score_badge(r) => String::new(),
                 Some(r) if r.entry.score > 0 => state.score_format().format_or(r.entry.score, ""),
                 _ => seiton_core::score::format_average(anime.average_score, ""),
             };
@@ -1645,7 +1648,7 @@ impl CollectionPage {
                     .mr(px(8.0))
                     .text_size(ui_size(layout::TEXT_BODY))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(summary),
+                    .child(score_text(theme, summary)),
             )
             .child(menu_button(
                 "batch-bar-status",

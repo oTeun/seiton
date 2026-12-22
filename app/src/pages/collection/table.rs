@@ -10,11 +10,12 @@ use gpui::{
 use seiton_core::format::{format_date_range, format_name, format_relative_time, format_season};
 use seiton_core::preview::compact_count;
 use seiton_core::query::{Sort, SortKey};
-use seiton_core::{Anime, ListGroup};
+use seiton_core::{Anime, ListGroup, ScoreFormat};
 use seiton_ui::anime::{CHECK_W, RowSlots, anime_row, checkbox, status_dot};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_heading, menu_list, popover_card, select_row};
+use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -733,10 +734,10 @@ impl CollectionPage {
                     } else {
                         theme.text_faint
                     })
-                    .when(current > 0, |el| {
+                    .when(current > 0 && fmt != ScoreFormat::Point3, |el| {
                         el.child(icon(Icon::Star).size(px(11.0)).text_color(theme.text_muted))
                     })
-                    .child(label)
+                    .child(score_text(theme, label))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.score_open = if this.score_open == Some(id) {
@@ -749,28 +750,34 @@ impl CollectionPage {
                     .when(score_open, |el| {
                         let card = popover_card(theme).w(px(110.0)).child(
                             menu_list(("score-list", id.0 as usize)).children(
-                                fmt.steps().into_iter().map(|(v, label)| {
-                                    select_row(
-                                        theme,
-                                        if v == 0 {
-                                            "No score".to_string()
-                                        } else {
-                                            label
-                                        },
-                                        v == current,
-                                    )
-                                    .id(ElementId::from(SharedString::from(format!(
-                                        "score-{}-{v}",
-                                        id.0
-                                    ))))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.score_open = None;
-                                            this.state.update(cx, |s, cx| s.set_score(id, v, cx));
-                                        },
-                                    ))
-                                }),
+                                fmt.choices(Some(current))
+                                    .into_iter()
+                                    .map(|(v, label, on)| {
+                                        select_row(
+                                            theme,
+                                            score_text(
+                                                theme,
+                                                if v == 0 {
+                                                    "No score".to_string()
+                                                } else {
+                                                    label
+                                                },
+                                            ),
+                                            on,
+                                        )
+                                        .id(ElementId::from(SharedString::from(format!(
+                                            "score-{}-{v}",
+                                            id.0
+                                        ))))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.score_open = None;
+                                                this.state
+                                                    .update(cx, |s, cx| s.set_score(id, v, cx));
+                                            }),
+                                        )
+                                    }),
                             ),
                         );
                         el.child(float(

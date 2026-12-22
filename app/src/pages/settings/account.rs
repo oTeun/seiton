@@ -17,6 +17,7 @@ use seiton_sync::{AuthState, QueuedEdits, SyncError};
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
 
@@ -639,7 +640,7 @@ fn pending_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .child(format!("{title} · {what}")),
+                .child(score_text(theme, format!("{title} · {what}"))),
         )
         // Offline errors are just "no connection": not worth showing.
         .when_some(error.filter(|_| !offline), |el, e| {

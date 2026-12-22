@@ -115,5 +115,10 @@ pub fn toast_card(theme: &Theme, error: bool, message: impl Into<SharedString>) 
                 .flex_none()
                 .text_color(tone),
         )
-        .child(div().flex_1().min_w_0().child(message.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(crate::score::score_text(theme, message)),
+        )
 }

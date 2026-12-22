@@ -49,6 +49,41 @@ impl ScoreFormat {
         }
     }
 
+    /// The picker rows for an entry scored `current`: `(internal 0-100, label, selected)`.
+    /// The selected row is the one that reads like `current` (75 is "★★★★☆", whose step is
+    /// 70). A score between the steps (87, or 8.7) gets a row of its own, so the picker always
+    /// shows the score the entry has. `None` (entries with different scores) selects nothing.
+    pub fn choices(self, current: Option<u8>) -> Vec<(u8, String, bool)> {
+        let same = |v: u8| {
+            current.is_some_and(|c| (v == 0) == (c == 0) && self.format(v) == self.format(c))
+        };
+        let mut rows: Vec<_> = self
+            .steps()
+            .into_iter()
+            .map(|(v, label)| (v, label, same(v)))
+            .collect();
+        if let Some(c) = current
+            && !rows.iter().any(|(_, _, selected)| *selected)
+        {
+            let at = rows.partition_point(|(v, _, _)| *v < c);
+            rows.insert(at, (c, self.format(c), true));
+        }
+        rows
+    }
+
+    /// The short form for a cover badge, `None` without a score: the star count as a digit
+    /// ("4"), otherwise as [`format`](Self::format).
+    pub fn badge(self, score: u8) -> Option<String> {
+        if score == 0 {
+            return None;
+        }
+        let text = self.format(score);
+        Some(match self {
+            Self::Point5 => text.chars().filter(|c| *c == '★').count().to_string(),
+            _ => text,
+        })
+    }
+
     /// Format an internal 0-100 score (Taiga `formatRating`, integer arithmetic included:
     /// POINT_10 truncates, so 75 shows as "7").
     pub fn format(self, score: u8) -> String {
@@ -153,9 +188,17 @@ impl ScoreFormat {
         Some(self.snap(internal.round() as u8))
     }
 
-    /// Ctrl+0..9 shortcut: digit sets the score in tens (0 clears), snapped to this format.
+    /// Ctrl+0..9 shortcut (0 clears): the digit is the score in tens, or the number of stars
+    /// or the smiley on the short scales, where higher digits give the top score.
     pub fn score_from_digit(self, digit: u8) -> Option<u8> {
-        (digit <= 9).then(|| self.snap(digit * 10))
+        if digit > 9 {
+            return None;
+        }
+        match self {
+            Self::Point5 => self.parse(&digit.min(5).to_string()),
+            Self::Point3 => self.parse(&digit.min(3).to_string()),
+            _ => Some(digit * 10),
+        }
     }
 }
 
@@ -248,6 +291,53 @@ mod tests {
         assert_eq!(Point5.score_from_digit(9), Some(90));
         assert_eq!(Point3.score_from_digit(8), Some(85));
         assert_eq!(Point100.score_from_digit(10), None);
+        // The short scales count stars and smileys; no digit but 0 clears.
+        assert_eq!(Point5.score_from_digit(4), Some(70));
+        assert_eq!(Point3.score_from_digit(1), Some(35));
+        assert_eq!(Point3.score_from_digit(2), Some(60));
+        for f in [Point100, Point10Decimal, Point10, Point5, Point3] {
+            assert_eq!(f.score_from_digit(0), Some(0));
+            assert!((1..=9).all(|d| f.score_from_digit(d) > Some(0)));
+        }
+    }
+
+    #[test]
+    fn choices_always_show_the_current_score() {
+        let selected = |f: ScoreFormat, c: u8| -> Vec<(u8, String)> {
+            f.choices(Some(c))
+                .into_iter()
+                .filter(|(_, _, s)| *s)
+                .map(|(v, l, _)| (v, l))
+                .collect()
+        };
+        for f in [Point100, Point10Decimal, Point10, Point5, Point3] {
+            for c in 0..=100 {
+                let s = selected(f, c);
+                assert_eq!(s.len(), 1, "{f:?} {c}");
+                assert_eq!(s[0].1, f.format(c));
+            }
+            assert!(f.choices(None).iter().all(|(_, _, s)| !s));
+            assert!(f.choices(Some(87)).is_sorted_by_key(|(v, _, _)| *v));
+        }
+        // Between the steps: a row of its own.
+        assert_eq!(selected(Point100, 87), [(87, "87".into())]);
+        assert_eq!(selected(Point10Decimal, 87), [(87, "8.7".into())]);
+        // Scored on another scale: the step that reads the same.
+        assert_eq!(selected(Point5, 75), [(70, "★★★★☆".into())]);
+        assert_eq!(Point5.choices(Some(75)).len(), 6);
+        assert_eq!(selected(Point3, 100), [(85, ":)".into())]);
+    }
+
+    #[test]
+    fn badges() {
+        for f in [Point100, Point10Decimal, Point10, Point5, Point3] {
+            assert_eq!(f.badge(0), None);
+        }
+        assert_eq!(Point100.badge(100).as_deref(), Some("100"));
+        assert_eq!(Point10Decimal.badge(85).as_deref(), Some("8.5"));
+        assert_eq!(Point10.badge(80).as_deref(), Some("8"));
+        assert_eq!(Point5.badge(70).as_deref(), Some("4"));
+        assert_eq!(Point3.badge(85).as_deref(), Some(":)"));
     }
 
     #[test]

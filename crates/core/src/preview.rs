@@ -151,7 +151,12 @@ fn my_list(a: &Anime, entry: Option<&PreviewEntry>) -> String {
         parts.push(format!("{}/{total}", e.progress));
     }
     if e.score > 0 {
-        parts.push(format!("★ {}", e.score_format.format_or(e.score, "-")));
+        let score = e.score_format.format(e.score);
+        parts.push(match e.score_format {
+            // Drawn as a face, which needs no star.
+            ScoreFormat::Point3 => score,
+            _ => format!("★ {score}"),
+        });
     }
     if e.next_on_disk {
         parts.push("on disk".to_owned());
@@ -356,6 +361,11 @@ mod tests {
         assert_eq!(
             my(&e, &unknown).as_deref(),
             Some("Dropped · 0/? · ★ 70 · waiting to sync")
+        );
+        e.score_format = ScoreFormat::Point3;
+        assert_eq!(
+            my(&e, &unknown).as_deref(),
+            Some("Dropped · 0/? · :) · waiting to sync")
         );
         assert_eq!(PreviewEntry::default().status, ListStatus::Planning);
     }

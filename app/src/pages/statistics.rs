@@ -27,6 +27,7 @@ use seiton_ui::button::btn_ghost;
 use seiton_ui::clip;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, layout, wash, wash_level};
 use seiton_ui::typography::{tabular, ui_size};
 
@@ -527,7 +528,7 @@ fn column_chart(
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .font_features(tabular())
                 .text_color(theme.text_muted)
-                .child(div().truncate().child(label))
+                .child(div().truncate().child(score_text(theme, label)))
         }));
     div()
         .when(grow, |el| el.flex_1())
@@ -633,7 +634,12 @@ fn scores_card(
     let columns = (0..SCORE_BUCKETS)
         .map(|i| {
             let n = s.distribution[i] as usize;
-            let tip = format!("{}: {n} ({})", labels[i], percent(n, s.scored));
+            let share = format!("{n} ({})", percent(n, s.scored));
+            let tip = match format {
+                // The face is on the axis; a tooltip is plain text.
+                ScoreFormat::Point3 => share,
+                _ => format!("{}: {share}", labels[i]),
+            };
             (labels[i].clone(), n, tip, None)
         })
         .collect();

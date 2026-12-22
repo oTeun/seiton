@@ -235,13 +235,12 @@ pub fn year_columns(years: &[Tally<u16>], max: usize) -> Vec<(YearSpan, usize)> 
 /// means and comparisons. `None` when there is no score.
 pub fn format_score_value(format: ScoreFormat, score: Option<f64>) -> Option<String> {
     let v = score.filter(|v| *v > 0.0)?;
-    let (div, off) = scale(format);
     let d = if format == ScoreFormat::Point100 {
         0
     } else {
         1
     };
-    Some(format!("{:.*}", d, (v + off) / div))
+    Some(format!("{:.*}", d, shown(format, v)))
 }
 
 /// The user's mean minus AniList's for the same anime, signed, in the user's format units at
@@ -251,8 +250,7 @@ pub fn format_score_delta(format: ScoreFormat, stats: &ListStats) -> Option<Stri
     if stats.scored == 0 || stats.community_scored == 0 {
         return None;
     }
-    let (div, _) = scale(format);
-    let delta = (stats.mean_score - stats.community_mean) / div;
+    let delta = shown(format, stats.mean_score) - shown(format, stats.community_mean);
     let text = format!("{:.*}", decimals(format), delta.abs());
     if text.trim_start_matches(['0', '.']).is_empty() {
         return Some(format!("\u{00b1}{text}"));
@@ -276,6 +274,18 @@ fn scale(format: ScoreFormat) -> (f64, f64) {
         ScoreFormat::Point10Decimal | ScoreFormat::Point10 => (10.0, 0.0),
         ScoreFormat::Point5 => (20.0, 10.0),
         ScoreFormat::Point3 => (25.0, -10.0),
+    }
+}
+
+/// A 0-100 mean on the format's own numbers. Scores given on a finer scale can lie past the
+/// last star or smiley (95 against 85), so the short scales stop at their ends.
+fn shown(format: ScoreFormat, score: f64) -> f64 {
+    let (div, off) = scale(format);
+    let v = (score + off) / div;
+    match format {
+        ScoreFormat::Point5 => v.clamp(1.0, 5.0),
+        ScoreFormat::Point3 => v.clamp(1.0, 3.0),
+        _ => v,
     }
 }
 
@@ -310,8 +320,7 @@ pub fn format_mean_score(format: ScoreFormat, stats: &ListStats, placeholder: &s
 /// A 0-100 mean in the user's format at the precision of [`format_mean_score`], without the
 /// scale suffix ("82.0", "8.20", "4.10").
 pub fn format_score(format: ScoreFormat, score: f64) -> String {
-    let (div, off) = scale(format);
-    format!("{:.*}", decimals(format), (score + off) / div)
+    format!("{:.*}", decimals(format), shown(format, score))
 }
 
 /// Standard deviation in the user's format's units; `placeholder` if nothing is scored.
@@ -560,6 +569,11 @@ mod tests {
             Some("4.5")
         );
         assert_eq!(format_score_value(ScoreFormat::Point10, None), None);
+        // Given on a finer scale: never past the ends of the short ones.
+        for (f, top) in [(ScoreFormat::Point5, "5.0"), (ScoreFormat::Point3, "3.0")] {
+            assert_eq!(format_score_value(f, Some(100.0)).as_deref(), Some(top));
+            assert_eq!(format_score_value(f, Some(5.0)).as_deref(), Some("1.0"));
+        }
     }
 
     #[test]

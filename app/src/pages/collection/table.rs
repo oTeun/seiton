@@ -749,28 +749,31 @@ impl CollectionPage {
                     .when(score_open, |el| {
                         let card = popover_card(theme).w(px(110.0)).child(
                             menu_list(("score-list", id.0 as usize)).children(
-                                fmt.steps().into_iter().map(|(v, label)| {
-                                    select_row(
-                                        theme,
-                                        if v == 0 {
-                                            "No score".to_string()
-                                        } else {
-                                            label
-                                        },
-                                        v == current,
-                                    )
-                                    .id(ElementId::from(SharedString::from(format!(
-                                        "score-{}-{v}",
-                                        id.0
-                                    ))))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.score_open = None;
-                                            this.state.update(cx, |s, cx| s.set_score(id, v, cx));
-                                        },
-                                    ))
-                                }),
+                                fmt.choices(Some(current))
+                                    .into_iter()
+                                    .map(|(v, label, on)| {
+                                        select_row(
+                                            theme,
+                                            if v == 0 {
+                                                "No score".to_string()
+                                            } else {
+                                                label
+                                            },
+                                            on,
+                                        )
+                                        .id(ElementId::from(SharedString::from(format!(
+                                            "score-{}-{v}",
+                                            id.0
+                                        ))))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.score_open = None;
+                                                this.state
+                                                    .update(cx, |s, cx| s.set_score(id, v, cx));
+                                            }),
+                                        )
+                                    }),
                             ),
                         );
                         el.child(float(

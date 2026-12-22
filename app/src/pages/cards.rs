@@ -93,6 +93,11 @@ fn progress_counts(group: ListGroup) -> bool {
     )
 }
 
+/// The cover carries the user's score: completed and scored, on every page with cards.
+pub(crate) fn shows_score_badge(row: &Row) -> bool {
+    row.entry.status.group() == ListGroup::Completed && row.entry.score > 0
+}
+
 /// "Ep 10 · Fri" for the next episode in local time, when it is still ahead.
 pub(crate) fn next_episode_day(a: &Anime, now: i64) -> Option<String> {
     let next = a.next_airing.filter(|n| n.airing_at > now)?;
@@ -292,6 +297,9 @@ pub(crate) trait CardHost: ItemHost {
             caption: spec.caption.clone(),
             list: group.filter(|_| spec.foot == Foot::Status),
             progress,
+            score: row
+                .filter(|r| shows_score_badge(r))
+                .map(|r| (state.score_format(), r.entry.score)),
             new: row.is_some_and(|r| highlight_row(state, r)),
             fresh: row.is_some_and(|r| is_next_new(state, r)),
             playing: is_playing(state, id),

@@ -14,7 +14,7 @@ use gpui::{
     div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
 };
 use seiton_core::preview::Preview;
-use seiton_core::{AnimeId, ListGroup};
+use seiton_core::{AnimeId, ListGroup, ScoreFormat};
 
 use crate::focus::ring;
 use crate::frost::frosted;
@@ -82,6 +82,8 @@ pub struct AnimeCardModel {
     /// The list status shown on the cover's foot.
     pub list: Option<ListGroup>,
     pub progress: Option<ProgressModel>,
+    /// The user's score (0-100) and the format to show it in: the badge top-left (LIST-04).
+    pub score: Option<(ScoreFormat, u8)>,
     /// The next episode is on disk: the Play pill on hover.
     pub new: bool,
     /// The next episode arrived recently: the "New" badge (UX.md D3).
@@ -272,6 +274,31 @@ pub fn playing_badge(theme: &Theme) -> Div {
         .items_center()
         .justify_center()
         .child(icon(Icon::Play).size(px(11.0)).text_color(theme.on_accent))
+}
+
+/// The user's score on a cover, in their own format: a star and the number, or the smiley.
+/// `None` without a score.
+fn score_badge(format: ScoreFormat, score: u8) -> Option<Div> {
+    let label = format.badge(score)?;
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_XS))
+            .px(px(layout::SPACE_XS_SM))
+            .py(px(layout::SPACE_2XS))
+            .rounded(px(layout::SPACE_XS_SM))
+            .bg(grey(10).opacity(0.76))
+            .text_color(grey(255))
+            .text_size(ui_size(layout::TEXT_TINY))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .font_features(crate::typography::tabular())
+            .when(format != ScoreFormat::Point3, |el| {
+                el.child(icon(Icon::Star).size(px(11.0)).text_color(grey(255)))
+            })
+            .child(label),
+    )
 }
 
 /// LIST-11 progress bar: filled = watched, outlined = in the library, grey = aired (the
@@ -475,6 +502,16 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
             })
             .child(p)
     });
+    // Below the playing mark while that has the corner; "New" and Play never apply to a
+    // completed anime.
+    let score = m
+        .score
+        .and_then(|(format, score)| score_badge(format, score))
+        .map(|el| {
+            el.absolute()
+                .top(px(if m.playing { 34.0 } else { 6.0 }))
+                .left(px(6.0))
+        });
     let check = slots.check.map(|c| {
         div()
             .absolute()
@@ -487,6 +524,7 @@ pub fn anime_card(theme: &Theme, m: &AnimeCardModel, slots: CardSlots) -> Statef
     let cover = poster(theme, item_id("poster", m.id), m.poster.clone(), w)
         .children(foot)
         .when(m.playing, |el| el.child(playing_badge(theme)))
+        .children(score)
         .children(new_badge)
         .children(play)
         .children(check)

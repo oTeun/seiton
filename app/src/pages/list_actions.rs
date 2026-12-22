@@ -763,22 +763,26 @@ impl Shell {
                 let common = common_value(rows.iter().map(|r| r.entry.score));
                 // Scroll long score scales inside the submenu (#348).
                 let list = menu_list("batch-score-list").children(
-                    state.score_format().steps().into_iter().map(|(v, label)| {
-                        let ids = ids.clone();
-                        menu_row(theme, common == Some(v))
-                            .id(ElementId::from(SharedString::from(format!(
-                                "batch-score-{v}"
-                            ))))
-                            .child(div().w(px(14.0)))
-                            .child(if v == 0 {
-                                "No score".to_string()
-                            } else {
-                                label
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.batch(ids.clone(), BatchEdit::Score(v), cx)
-                            }))
-                    }),
+                    state
+                        .score_format()
+                        .choices(common)
+                        .into_iter()
+                        .map(|(v, label, on)| {
+                            let ids = ids.clone();
+                            menu_row(theme, on)
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "batch-score-{v}"
+                                ))))
+                                .child(div().w(px(14.0)))
+                                .child(if v == 0 {
+                                    "No score".to_string()
+                                } else {
+                                    label
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.batch(ids.clone(), BatchEdit::Score(v), cx)
+                                }))
+                        }),
                 );
                 card = card.child(menu_heading(theme, "Score")).child(list);
             }

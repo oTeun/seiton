@@ -913,24 +913,18 @@ impl AnimePage {
             .when(open, |el| {
                 // At least the trigger's 118 px width so "No score" stays on one line (#348).
                 let menu = popover_card(theme).min_w(px(118.0)).child(
-                    menu_list("anime-score-list").children(fmt.steps().into_iter().map(
-                        |(v, l)| {
-                            select_row(
-                                theme,
-                                if v == 0 { "No score".to_string() } else { l },
-                                v == current,
-                            )
-                            .id(ElementId::from(SharedString::from(format!(
-                                "anime-score-{v}"
-                            ))))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                    menu_list("anime-score-list").children(
+                        fmt.choices(Some(current)).into_iter().map(|(v, l, on)| {
+                            select_row(theme, if v == 0 { "No score".to_string() } else { l }, on)
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "anime-score-{v}"
+                                ))))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_open = None;
                                     this.state.update(cx, |s, cx| s.set_score(id, v, cx));
-                                },
-                            ))
-                        },
-                    )),
+                                }))
+                        }),
+                    ),
                 );
                 el.child(float(
                     "anime-score-menu",

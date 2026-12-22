@@ -75,6 +75,8 @@ struct Server {
     /// When set, `save_entry` waits for this before answering.
     gate: Option<Arc<Notify>>,
     airing: Vec<AiringEntry>,
+    /// The scoring system set on AniList.
+    score_format: ScoreFormat,
 }
 
 #[derive(Clone, Default)]
@@ -113,6 +115,10 @@ impl AniListApi for FakeApi {
                 return Err(Self::offline());
             }
             viewer_of(s.token.as_deref())
+                .map(|v| Viewer {
+                    score_format: s.score_format,
+                    ..v
+                })
                 .ok_or_else(|| ApiError::Unauthorized("Invalid token".into()))
         });
         Box::pin(async move { r })
@@ -844,6 +850,26 @@ async fn login_verifies_and_caches_the_viewer() {
     h.svc.logout().unwrap();
     assert_eq!(h.svc.viewer(), None);
     assert_eq!(h.svc.auth_state(), AuthState::LoggedOut);
+}
+
+/// A scoring system changed on AniList arrives with the next pull and is cached.
+#[tokio::test(start_paused = true)]
+async fn a_pull_picks_up_a_changed_score_format() {
+    let h = Harness::new(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.start();
+    h.svc.login(token("good"), QueuedEdits::Ask).await.unwrap();
+    advance(1).await;
+    let format = |h: &Harness| h.svc.viewer().map(|v| v.score_format);
+    assert_eq!(format(&h), Some(ScoreFormat::Point100));
+    h.api.with(|s| s.score_format = ScoreFormat::Point5);
+    h.svc.synchronize();
+    advance(1).await;
+    assert_eq!(format(&h), Some(ScoreFormat::Point5));
+    let saved = h.store.kv_get(seiton_sync::VIEWER_KEY).unwrap().unwrap();
+    assert!(saved.contains("POINT_5"), "{saved}");
 }
 
 /// #243: account A's queued edits are never pushed with account B's token.

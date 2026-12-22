@@ -541,6 +541,8 @@ fn caption(c: Collection, anime: &Anime, row: Option<&Row>, state: &AppState, no
     let parts: Vec<String> = match c {
         Collection::List => {
             let score = match row {
+                // On the cover already.
+                Some(r) if super::cards::shows_score_badge(r) => String::new(),
                 Some(r) if r.entry.score > 0 => state.score_format().format_or(r.entry.score, ""),
                 _ => seiton_core::score::format_average(anime.average_score, ""),
             };

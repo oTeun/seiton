@@ -26,6 +26,11 @@ impl Rig {
         }
     }
 
+    /// Where a file goes, as text the same as in a row: a client has `/` on Windows too.
+    fn path(&self, f: &ClientFile) -> PathBuf {
+        self.anime().join(&f.path).components().collect()
+    }
+
     fn anime(&self) -> PathBuf {
         self.dir.path().join("anime")
     }
@@ -828,7 +833,7 @@ impl Edited {
         let read = TorrentFiles::read(&torrent).unwrap();
         // In the order the folder was read.
         let files = read.client_files();
-        let paths = [0, 1].map(|i| rig.anime().join(&files[i].path));
+        let paths = [0, 1].map(|i| rig.path(&files[i]));
         let mine = bytes(len, 90);
         std::fs::create_dir_all(paths[1].parent().unwrap()).unwrap();
         std::fs::write(&paths[1], &mine).unwrap();
@@ -1172,7 +1177,7 @@ async fn a_deleted_episode_can_be_chosen_again() {
     let torrent = rig.batch(&[100_001; 3]).await;
     let files = TorrentFiles::read(&torrent).unwrap();
     let [first, second, third] = [0, 1, 2].map(|i| files.client_files()[i].clone());
-    let path = |f: &ClientFile| rig.anime().join(&f.path);
+    let path = |f: &ClientFile| rig.path(f);
     let is_downloaded = |f: &ClientFile| {
         std::fs::read(path(f)).ok() == std::fs::read(rig.seed_dir().join(&f.path)).ok()
     };
@@ -1252,7 +1257,7 @@ impl Choice {
     }
 
     fn path(&self, i: usize) -> PathBuf {
-        self.rig.anime().join(&self.files[i].path)
+        self.rig.path(&self.files[i])
     }
 
     fn text(&self, i: usize) -> String {
@@ -1404,7 +1409,7 @@ async fn a_file_that_is_no_video_is_refused_once_it_is_chosen() {
     c.b.choose(&read.hash, &[fake[0].index], None).unwrap();
     let t = c.until("refused", |t| t.error.is_some()).await;
     assert_eq!(t.error.as_deref(), Some("Not a video file: fake.mkv"));
-    assert_eq!(on_disk(&rig.anime()), [rig.anime().join(&real[0].path)]);
+    assert_eq!(on_disk(&rig.anime()), [rig.path(&real[0])]);
     c.close().await;
 }
 
@@ -1440,7 +1445,7 @@ async fn resume_data_does_not_count_for_a_file_that_is_gone() {
     let files = TorrentFiles::read(&torrent).unwrap();
     let hash = files.hash.clone();
     let [first, second] = [0, 1].map(|i| files.client_files()[i].clone());
-    let path = rig.anime().join(&first.path);
+    let path = rig.path(&first);
     let seeded = std::fs::read(rig.seed_dir().join(&first.path)).unwrap();
     let c = rig.client(seed_forever());
     c.b.add(file(&torrent, &rig.anime())).await.unwrap();
@@ -1487,7 +1492,7 @@ async fn resume_data_does_not_count_for_a_file_that_is_gone() {
             "{case}"
         );
         assert!(std::fs::read(&path).unwrap() == seeded, "{case}");
-        assert!(rig.anime().join(&second.path).exists(), "{case}");
+        assert!(rig.path(&second).exists(), "{case}");
         c.b.pause(vec![hash.clone()]).await.unwrap();
         c.close().await;
     }

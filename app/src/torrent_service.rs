@@ -293,8 +293,11 @@ pub struct TorrentRuntime {
     pub client_probe_running: bool,
     /// Downloads waiting for a closed API client, or for one being started (#285).
     pub client_wait: Option<seiton_torrent::ClientWait>,
-    /// Client transfers (15.4), polled while the Downloads tab is visible.
+    /// Transfers of the selected API client (15.4), polled while the Downloads tab is visible.
     pub transfers: Option<Result<Vec<seiton_torrent::clients::ClientTorrent>, String>>,
+    /// Transfers of the built-in client, which sends them when they change. Kept whichever
+    /// client is selected: they go on after a switch.
+    pub builtin_transfers: Vec<seiton_torrent::clients::ClientTorrent>,
     /// Released-episode hints (TORRENTS 7.6): highest episode seen in a feed per anime,
     /// raising the list's airing estimate (LIST-11). Re-read whenever the feed changes.
     pub released: HashMap<AnimeId, u32>,
@@ -635,6 +638,7 @@ impl AppState {
         self.torrent.last_check = svc.last_check();
         self.torrent.archive = archive_rows(svc.archive());
         self.torrent.sources = svc.sources();
+        self.torrent.builtin_transfers = svc.builtin_transfers().or_log("the transfers");
         if !self.refresh_feed_rows() {
             self.refresh_verdicts();
         }
@@ -645,8 +649,9 @@ impl AppState {
         let client = self.torrent.settings.download.client;
         self.torrent.settings = self.services.torrents.settings();
         if self.torrent.settings.download.client != client {
-            // Another client's list.
+            // Another client's list and status.
             self.torrent.transfers = None;
+            self.torrent.client_status = None;
         }
         self.torrent.sources = self.services.torrents.sources();
         self.torrent.rules_notice = self.services.torrents.rules_notice();
@@ -780,10 +785,7 @@ impl AppState {
                 self.refresh_verdicts();
             }
             TorrentEvent::Transfers(list) => {
-                if self.torrent.settings.download.client != seiton_torrent::ClientKind::Builtin {
-                    return;
-                }
-                self.torrent.transfers = Some(Ok(list));
+                self.torrent.builtin_transfers = list;
                 if self.page() != Page::Torrents {
                     return;
                 }

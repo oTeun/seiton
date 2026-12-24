@@ -1,8 +1,9 @@
-//! Where the engine writes (#393): videos to their folder, everything else out of sight.
+//! Where the engine writes (#393): wanted videos to their folder, everything else out of sight.
 //!
 //! Pieces overlap files, so a part of a file nobody wants, or all of a small one, arrives with
 //! the video next to it. The engine needs it to verify the piece and to share it. It goes to a
-//! file without a name in the engine's own folder, so it is never next to the episodes.
+//! file without a name in the engine's own folder, so nothing the user did not
+//! choose is ever made or changed next to the episodes.
 
 use super::video::{HEAD, is_video};
 use librqbit::storage::filesystem::FilesystemStorageFactory;
@@ -10,17 +11,16 @@ use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, To
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
 use librqbit_core::lengths::ValidPieceIndex;
 use std::any::TypeId;
-use std::collections::HashSet;
-use std::io::IoSlice;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone)]
 pub(super) struct VideoStorage {
-    /// Absolute: for the files that are not videos.
+    /// Absolute: for the files that are not in `videos`.
     pub parts: PathBuf,
-    /// Indices of the videos.
-    pub videos: Arc<HashSet<usize>>,
+    /// The videos to write by index, with their path below the output folder.
+    pub videos: Arc<HashMap<usize, PathBuf>>,
     /// A "video" that turned out to be something else once its first piece was there.
     pub fake: Arc<OnceLock<usize>>,
 }
@@ -74,11 +74,13 @@ impl TorrentStorage for Storage {
         let piece_length = u64::from(metadata.lengths().default_piece_length());
         let mut heads = Vec::new();
         for (file, f) in file_infos.iter_mut().enumerate() {
-            if !self.to.videos.contains(&file) {
+            let Some(path) = self.to.videos.get(&file) else {
                 // Joined to the output folder, an absolute path replaces it.
                 f.relative_filename = self.to.parts.join(file.to_string());
                 continue;
-            }
+            };
+            // Not always the name in the torrent, see `disk_name`.
+            f.relative_filename = path.clone();
             let piece = f.piece_range.start;
             let len = f.len.min(HEAD as u64);
             // One that goes on in the next piece is checked when the file is complete.
@@ -127,14 +129,8 @@ impl TorrentStorage for Storage {
         self.files.pwrite_all(file, offset, buf)
     }
 
-    fn pwrite_all_vectored(
-        &self,
-        file: usize,
-        offset: u64,
-        bufs: [IoSlice<'_>; 2],
-    ) -> anyhow::Result<usize> {
-        self.files.pwrite_all_vectored(file, offset, bufs)
-    }
+    // Not its `pwrite_all_vectored`: on a disk that is almost full that writes only a part and
+    // calls it done, and its errors are not `io::Error`s.
 
     fn remove_file(&self, file: usize, filename: &Path) -> anyhow::Result<()> {
         self.files.remove_file(file, filename)
@@ -146,5 +142,51 @@ impl TorrentStorage for Storage {
 
     fn ensure_file_length(&self, file: usize, length: u64) -> anyhow::Result<()> {
         self.files.ensure_file_length(file, length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::engine::tests::{bytes, local_engine, seed};
+    use super::*;
+    use librqbit::{AddTorrent, AddTorrentOptions};
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_video_gets_the_path_it_was_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let (batch, output) = (dir.path().join("Show"), dir.path().join("anime"));
+        std::fs::create_dir_all(batch.join("In the torrent")).unwrap();
+        let episode = bytes(100_000, 1);
+        std::fs::write(batch.join("In the torrent").join("a.mkv"), &episode).unwrap();
+        let seeder = local_engine(&dir.path().join("engine-a")).await;
+        let torrent = seed(&seeder, &batch, &batch).await;
+
+        let engine = local_engine(&dir.path().join("engine-b")).await;
+        let path = Path::new("On disk").join("a.mkv");
+        let storage = VideoStorage {
+            parts: dir.path().join("parts"),
+            videos: Arc::new(HashMap::from([(0, path.clone())])),
+            fake: Arc::default(),
+        };
+        let peer = (Ipv4Addr::LOCALHOST, seeder.listen_port().unwrap()).into();
+        let options = AddTorrentOptions {
+            output_folder: Some(output.to_str().unwrap().to_owned()),
+            storage_factory: Some(storage.boxed()),
+            initial_peers: Some(vec![peer]),
+            ..Default::default()
+        };
+        let added = engine
+            .session
+            .add_torrent(AddTorrent::from_bytes(torrent), Some(options));
+        let handle = added.await.unwrap().into_handle().unwrap();
+        tokio::time::timeout(Duration::from_secs(30), handle.wait_until_completed())
+            .await
+            .expect("the local download finishes")
+            .unwrap();
+        assert_eq!(std::fs::read(output.join(path)).unwrap(), episode);
+        assert!(!output.join("In the torrent").exists());
+        tokio::join!(engine.stop(), seeder.stop());
     }
 }

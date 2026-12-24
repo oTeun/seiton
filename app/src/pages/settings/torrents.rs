@@ -13,7 +13,9 @@ use gpui_base::input::{InputEvent, InputState};
 use seiton_core::stats::format_bytes;
 use seiton_torrent::TorrentSettings;
 use seiton_torrent::model::FeedSource;
-use seiton_torrent::settings::{ClientKind, ExternalMode, QueueStart, SortBy, SortOrder};
+use seiton_torrent::settings::{
+    BuiltinSettings, ClientKind, ExternalMode, QueueStart, SortBy, SortOrder,
+};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, ink, layout};
@@ -310,8 +312,13 @@ impl TorSettingsForm {
             validate::optional_port,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.listen_port = v),
         );
-        let limit =
-            |t: &str| validate::optional_number(t, 0, 1_000_000).map(Option::unwrap_or_default);
+        let limit = |t: &str| {
+            if t.trim() == "0" {
+                return Ok(0);
+            }
+            validate::optional_number(t, BuiltinSettings::MIN_LIMIT_KIB, 1_000_000)
+                .map(Option::unwrap_or_default)
+        };
         bind(
             window,
             cx,

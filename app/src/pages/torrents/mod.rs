@@ -62,8 +62,8 @@ enum TorTab {
 enum TorConfirm {
     ClearArchive,
     ResetFilters,
-    /// Remove a transfer from the API client (files are kept).
-    RemoveTransfer(String),
+    /// Remove a transfer from its client (files are kept).
+    RemoveTransfer(seiton_torrent::ClientKind, String),
 }
 
 pub(crate) struct TorrentsUi {

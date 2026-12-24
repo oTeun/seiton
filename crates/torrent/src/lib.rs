@@ -41,7 +41,7 @@
 //!   `hold_download`. A closed API client (#285):
 //!   `client_wait` ([`service::ClientWait`], event `ClientWaitChanged`), `start_client`,
 //!   `client_reachable`, `found_client`. Client transfers (15.4): `transfers`,
-//!   `transfer_action`.
+//!   `builtin_transfers`, `transfer_action`.
 //! * Find-torrents drawer (12): `search_torrents(SearchRequest)` -> [`service::SearchResponse`]
 //!   ([`search::TorrentPreview`]), `download_results`, plus [`search::download_info`] /
 //!   [`search::should_look_for_batches`] / [`search::provider_settings`];

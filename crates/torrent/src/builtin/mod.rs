@@ -1,9 +1,10 @@
 //! The built-in BitTorrent client (15.6, #361): librqbit inside Seiton, as a [`ClientBackend`].
 //!
 //! The `builtin_torrent` table says which torrents there are and what they should be doing. The
-//! client calls only change those rows; one task ([`Builtin::run`]) owns the engine and makes it
-//! follow them. So a call never waits for the engine, a restart is the same as any other pass,
-//! and the engine runs only while a torrent needs it.
+//! client calls only change those rows, and delete resume data that no longer holds; one task
+//! ([`Builtin::run`]) owns the engine and makes it follow them. So a call never waits for the
+//! engine, a restart is the same as any other pass, and the engine runs only while a torrent
+//! needs it.
 
 mod driver;
 mod engine;
@@ -20,11 +21,12 @@ use crate::clients::{
     TorrentStatus,
 };
 use crate::magnet::extract_info_hash;
+use crate::model::MediaId;
 use crate::net::BoxFuture;
 use crate::repo::{BuiltinTorrent, TorrentDb};
 use crate::service::{Clock, TorrentEvent};
 use crate::settings::BuiltinSettings;
-use files::TorrentFiles;
+use files::{NONE_CHOSEN, TorrentFiles};
 use librqbit::ManagedTorrent;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -53,7 +55,7 @@ struct Shared {
     settings: Mutex<BuiltinSettings>,
     /// What the engine has loaded, by hash: the live numbers for [`ClientBackend::list`].
     live: Mutex<HashMap<String, Arc<ManagedTorrent>>>,
-    /// Removed torrents whose files are still to be cleaned up.
+    /// Removed torrents whose files are still to be cleaned up. Their rows are gone.
     removals: Mutex<Vec<Removal>>,
     /// Why the engine could not start.
     engine_error: Mutex<Option<String>>,
@@ -130,8 +132,15 @@ impl Builtin {
     /// Paths of files that are not complete. librqbit creates them at full length, so their size
     /// does not tell; the library scan must not take them for episodes.
     pub fn unfinished_files(&self) -> Vec<String> {
+        // Locked while the rows are read: a removed torrent is in one of the two until its files
+        // are cleaned up.
+        let removals = lock(&self.shared.removals);
         let rows = self.shared.db.builtin_torrents().unwrap_or_default();
-        rows.into_iter().flat_map(|t| t.unfinished).collect()
+        let removed = removals.iter().map(|r| r.torrent.clone());
+        rows.into_iter()
+            .chain(removed)
+            .flat_map(|t| t.unfinished)
+            .collect()
     }
 
     /// Mark the queue rows of finished torrents as done. Called when a torrent finishes and when
@@ -174,6 +183,35 @@ impl Builtin {
         Ok(())
     }
 
+    /// [`Self::edit`] for a change that looks at the disk. A drive that has to wake up must not
+    /// keep the database busy, so that is done before, again when the row changed meanwhile.
+    fn change(
+        &self,
+        hash: &str,
+        change: impl Fn(&TorrentFiles, &mut BuiltinTorrent),
+    ) -> ClientResult<()> {
+        loop {
+            let (Some(files), Some(before)) = (self.torrent_files(hash)?, self.row(hash)?) else {
+                return Err(ClientError::Other("The file list is not known yet.".into()));
+            };
+            let mut after = before.clone();
+            change(&files, &mut after);
+            if files.wanted(&after.unwanted).next().is_none() {
+                return Err(ClientError::Rejected("No files are selected.".into()));
+            }
+            let mut unchanged = false;
+            self.edit(hash, |row| {
+                unchanged = *row == before;
+                if unchanged {
+                    *row = after;
+                }
+            })?;
+            if unchanged {
+                return Ok(());
+            }
+        }
+    }
+
     async fn add_torrent(&self, req: AddRequest) -> ClientResult<AddOutcome> {
         let rejected = |e: &str| ClientError::Rejected(e.into());
         let files = req
@@ -183,39 +221,62 @@ impl Builtin {
             .transpose()?;
         let hash = match (&files, &req.magnet) {
             (Some(f), _) => f.hash.clone(),
-            (None, Some(m)) if librqbit::Magnet::parse(m).is_ok() => {
-                extract_info_hash(m).ok_or_else(|| rejected("Invalid magnet link."))?
-            }
+            // The hash the engine will know it by, which must be the one of the queue row too.
+            (None, Some(m)) => librqbit::Magnet::parse(m)
+                .ok()
+                .and_then(|m| Some(m.as_id20()?.as_string()))
+                .filter(|hash| extract_info_hash(m).as_ref() == Some(hash))
+                .ok_or_else(|| rejected("Invalid magnet link."))?,
             _ => return Err(rejected("Invalid magnet link.")),
         };
         let folder = req
             .destination
             .ok_or_else(|| rejected("No download folder."))?;
         self.removal_done(&hash).await?;
-        if let Some(t) = self.row(&hash)?
-            && !self.files_gone(&t)?
+        let before = self.row(&hash)?;
+        if let Some(t) = &before
+            && (req.choose_files || !self.files_gone(t)?)
         {
+            if !req.choose_files {
+                self.choose_all(&hash)?;
+            }
             // Asked for again: an interrupted download goes on, a finished one stays as it is.
-            if t.done_at.is_none() && (t.paused || t.error.is_some()) && !req.paused {
-                self.edit(&hash, |t| {
+            self.edit(&hash, |t| {
+                // With a choice to come, `choose` sets it.
+                if !req.choose_files {
+                    t.media_id = req.media_id.or(t.media_id);
+                }
+                if t.done_at.is_none() && !req.paused {
                     t.paused = false;
                     t.error = None;
-                })?;
-            }
+                }
+            })?;
             return Ok(AddOutcome::AlreadyExists);
         }
+        let before = before.unwrap_or_default();
         let mut torrent = BuiltinTorrent {
             hash,
+            // Broken files of the earlier one are not the user's.
+            existing: before.existing,
+            unfinished: before.unfinished,
             name: req.filename,
             magnet: req.magnet,
+            media_id: req.media_id,
             folder,
             paused: req.paused,
+            unwanted: if req.choose_files {
+                vec![NONE_CHOSEN]
+            } else {
+                Vec::new()
+            },
             added_at: self.shared.clock.now(),
             ..Default::default()
         };
         if let Some(f) = &files {
             f.describe(&mut torrent);
         }
+        // That of an earlier one with this hash says nothing about these files.
+        self.check_again(&mut torrent);
         self.shared
             .db
             .add_builtin_torrent(&torrent, req.torrent_file.as_deref())
@@ -233,7 +294,7 @@ impl Builtin {
         Ok(files.is_some_and(|f| !f.missing(t).is_empty()))
     }
 
-    /// Where the engine keeps the parts of files that are not videos.
+    /// Where the engine keeps the parts of files nobody wants.
     fn parts_dir(&self, hash: &str) -> PathBuf {
         let dir = self.shared.state_dir.join("parts").join(hash);
         std::path::absolute(&dir).unwrap_or(dir)
@@ -260,44 +321,104 @@ impl Builtin {
             return Ok(());
         };
         let removal = Removal {
-            files: self.torrent_files(hash)?,
+            files: match self.torrent_files(hash) {
+                // Refused by now: the torrent can still go, but its files stay.
+                Err(ClientError::Rejected(_)) => None,
+                files => files?,
+            },
             torrent,
             delete_files,
         };
-        // Before the row goes, so that adding it again waits for the files.
-        lock(&self.shared.removals).push(removal);
-        let deleted = self.shared.db.delete_builtin_torrent(hash);
-        if deleted.is_err() {
-            lock(&self.shared.removals).retain(|r| r.torrent.hash != hash);
-        }
+        // Locked until the row is gone too: the driver would load what it cleaned up again, and
+        // adding it again waits for the files.
+        let mut removals = lock(&self.shared.removals);
+        self.shared
+            .db
+            .delete_builtin_torrent(hash)
+            .map_err(store_error)?;
+        removals.push(removal);
+        drop(removals);
         self.shared.wake.notify_one();
-        deleted.map_err(store_error)
+        Ok(())
     }
 
-    fn set_wanted(&self, hash: &str, indices: &[u32], wanted: bool) -> ClientResult<()> {
-        let files = self
-            .torrent_files(hash)?
-            .ok_or_else(|| ClientError::Other("The file list is not known yet.".into()))?;
-        let mut any_left = true;
+    /// Delete the engine's resume data, which it believes without reading the files. The driver
+    /// loads a torrent without it again, with a full check. Before the row changes, so nothing
+    /// ever sees the new row with the old data.
+    fn check_again(&self, t: &mut BuiltinTorrent) {
+        if let Err(e) = std::fs::remove_file(self.resume_data(&t.hash))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("could not delete the resume data of {}: {e}", t.hash);
+        }
+        t.have = 0;
+    }
+
+    /// Want these files too. Of those the user moved or deleted only these come back.
+    fn want(&self, files: &TorrentFiles, t: &mut BuiltinTorrent, chosen: impl Fn(u32) -> bool) {
+        let mut unwanted = t.unwanted.clone();
+        if t.folder.is_dir() {
+            unwanted.extend(files.missing(t));
+        }
+        files.select(t, unwanted.clone());
+        unwanted.retain(|i| !chosen(*i));
+        if files.starts_over(t, &unwanted) {
+            self.check_again(t);
+        }
+        files.select(t, unwanted);
+    }
+
+    /// Download these files too, next to the ones chosen before.
+    pub(crate) fn choose(
+        &self,
+        hash: &str,
+        indices: &[u32],
+        media_id: Option<MediaId>,
+    ) -> ClientResult<()> {
+        self.change(hash, |files, t| {
+            self.want(files, t, |i| indices.contains(&i));
+            t.media_id = media_id.or(t.media_id);
+            if t.done_at.is_none() {
+                t.paused = false;
+                t.error = None;
+            }
+        })
+    }
+
+    /// Download every file, also the ones left out before.
+    fn choose_all(&self, hash: &str) -> ClientResult<()> {
+        let mut known = false;
         self.edit(hash, |t| {
-            let mut unwanted = t.unwanted.clone();
-            unwanted.retain(|i| !indices.contains(i));
-            if !wanted {
-                unwanted.extend(indices);
-            }
-            any_left = files.wanted(&unwanted).next().is_some();
-            if any_left {
-                files.select(t, unwanted);
-            }
+            known = t.has_metadata;
+            t.unwanted.retain(|i| *i != NONE_CHOSEN);
         })?;
-        if any_left {
-            Ok(())
-        } else {
-            Err(ClientError::Rejected("No files are selected.".into()))
+        if known {
+            self.change(hash, |files, t| self.want(files, t, |_| true))?;
+        }
+        Ok(())
+    }
+
+    /// Remove a torrent of which no file was ever chosen: its choice failed or was cancelled.
+    /// One with files is what an earlier download asked for, and stays.
+    pub(crate) fn remove_unchosen(&self, hash: &str) {
+        let hash = hash.to_lowercase();
+        if let Ok(Some(t)) = self.row(&hash)
+            && none_chosen(&t)
+        {
+            // The engine never wrote any of its files: what is there by now is the user's.
+            let _ = self.edit(&hash, |t| t.unfinished.clear());
+            let _ = self.remove_torrent(&hash, false);
         }
     }
 
-    fn torrents(&self) -> ClientResult<Vec<ClientTorrent>> {
+    /// Torrents of which no file was ever chosen.
+    pub(crate) fn unchosen(&self) -> Vec<String> {
+        let mut rows = self.shared.db.builtin_torrents().unwrap_or_default();
+        rows.retain(none_chosen);
+        rows.into_iter().map(|t| t.hash).collect()
+    }
+
+    pub(crate) fn torrents(&self) -> ClientResult<Vec<ClientTorrent>> {
         let rows = self.shared.db.builtin_torrents().map_err(store_error)?;
         let live = lock(&self.shared.live);
         Ok(rows
@@ -365,11 +486,29 @@ impl ClientBackend for Builtin {
         indices: Vec<u32>,
         priority: u8,
     ) -> BoxFuture<'_, ClientResult<()>> {
-        Box::pin(async move { self.set_wanted(&hash.to_lowercase(), &indices, priority > 0) })
+        Box::pin(async move {
+            self.change(&hash.to_lowercase(), |files, t| {
+                if priority > 0 {
+                    self.want(files, t, |i| indices.contains(&i));
+                } else {
+                    files.select(t, [&t.unwanted[..], &indices].concat());
+                }
+            })
+        })
     }
 
     fn name(&self) -> &'static str {
         "Built-in"
+    }
+}
+
+/// Whether the files are still to be chosen ([`AddRequest::choose_files`]).
+fn none_chosen(t: &BuiltinTorrent) -> bool {
+    if t.has_metadata {
+        // The files there are to choose from are never empty.
+        t.size == 0
+    } else {
+        t.unwanted.contains(&NONE_CHOSEN)
     }
 }
 
@@ -412,6 +551,7 @@ fn client_torrent(t: &BuiltinTorrent, stats: Option<&librqbit::TorrentStats>) ->
         },
         seeds: live.map_or(0, |l| i64::from(l.snapshot.peer_stats.live)),
         status: status(t),
+        error: t.error.clone(),
         content_path: files::content_path(t).to_string_lossy().into_owned(),
     }
 }

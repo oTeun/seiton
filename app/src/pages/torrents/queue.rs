@@ -99,6 +99,12 @@ fn client_wait_text(w: &seiton_torrent::ClientWait) -> String {
     format!("{name} is not reachable \u{b7} {} waiting", w.jobs)
 }
 
+/// Whether the Downloads tab has to ask this client for its transfers (15.4).
+fn polls_transfers(client: seiton_torrent::ClientKind) -> bool {
+    use seiton_torrent::ClientKind;
+    matches!(client, ClientKind::QBittorrent | ClientKind::Transmission)
+}
+
 /// Who started a download, for the Downloads tab (8.11.4).
 fn origin_label(o: seiton_torrent::download::DownloadOrigin) -> &'static str {
     use seiton_torrent::download::DownloadOrigin;
@@ -142,11 +148,14 @@ impl TorrentsPage {
                     if matches!(r, Ok(Ok(_))) {
                         s.services.torrents.client_reachable(kind);
                     }
-                    s.torrent.client_status = Some(match r {
-                        Ok(Ok(v)) => (true, v, now),
-                        Ok(Err(e)) => (false, e, now),
-                        Err(e) => (false, e.to_string(), now),
-                    });
+                    // The answer of a client that was switched away from says nothing.
+                    if s.torrent.settings.download.client == kind {
+                        s.torrent.client_status = Some(match r {
+                            Ok(Ok(v)) => (true, v, now),
+                            Ok(Err(e)) => (false, e, now),
+                            Err(e) => (false, e.to_string(), now),
+                        });
+                    }
                 });
                 cx.notify();
             });
@@ -578,7 +587,7 @@ impl TorrentsPage {
             )
         };
         let now = AppState::now();
-        let transfers = self.transfers_section(theme, cx);
+        let transfers = self.transfers_sections(theme, cx);
         let waiting = self.waiting_section(theme, now, cx);
         if downloads.is_empty() && waiting.is_none() {
             return div()
@@ -753,7 +762,9 @@ impl TorrentsPage {
         )
     }
 
-    /// Poll the client's transfers every 5 s while the Downloads tab is visible (15.4).
+    /// Poll the selected client's transfers every 5 s while the Downloads tab is visible (15.4).
+    /// Not for an external application, which has none, nor the built-in client, which sends its
+    /// own.
     fn poll_transfers(&mut self, cx: &mut Context<Self>) {
         if self.ui.transfers_polling {
             return;
@@ -761,15 +772,26 @@ impl TorrentsPage {
         self.ui.transfers_polling = true;
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(task) = this.update(cx, |this, cx| {
+                let started = this.update(cx, |this, cx| {
+                    let client = this.state.read(cx).torrent.settings.download.client;
+                    if !polls_transfers(client) {
+                        this.ui.transfers_polling = false;
+                        return None;
+                    }
                     let svc = this.tor_svc(cx);
-                    gpui_tokio::Tokio::spawn(cx, async move { svc.transfers().await })
-                }) else {
+                    let task =
+                        gpui_tokio::Tokio::spawn(cx, async move { svc.transfers(client).await });
+                    Some((client, task))
+                });
+                let Ok(Some((client, task))) = started else {
                     return;
                 };
                 let r = task.await;
                 let visible = this.update(cx, |this, cx| {
                     this.state.update(cx, |s, _| {
+                        if s.torrent.settings.download.client != client {
+                            return; // Another client was selected meanwhile.
+                        }
                         s.torrent.transfers = match r {
                             Ok(Ok(Some(list))) => Some(Ok(list)),
                             Ok(Ok(None)) => None,
@@ -794,19 +816,41 @@ impl TorrentsPage {
         .detach();
     }
 
-    /// "Transfers": what the API client is doing (15.4).
-    fn transfers_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let (client, transfers) = {
+    /// What the selected client is doing (15.4), then what the built-in client still does after
+    /// another one was selected.
+    fn transfers_sections(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
+        use seiton_torrent::ClientKind::Builtin;
+        let (client, transfers, builtin) = {
             let t = &self.state.read(cx).torrent;
-            (t.settings.download.client, t.transfers.clone())
+            (
+                t.settings.download.client,
+                t.transfers.clone(),
+                t.builtin_transfers.clone(),
+            )
         };
-        if client == seiton_torrent::ClientKind::External {
-            return None;
-        }
-        // The built-in client sends its transfers when they change.
-        if client != seiton_torrent::ClientKind::Builtin || transfers.is_none() {
+        let mut out = Vec::new();
+        if polls_transfers(client) {
             self.poll_transfers(cx);
+            let title = format!("In {}", client_short(client));
+            out.push(self.transfers_section(theme, client, &title, transfers, cx));
         }
+        if client == Builtin {
+            out.push(self.transfers_section(theme, Builtin, "Transfers", Some(Ok(builtin)), cx));
+        } else if !builtin.is_empty() {
+            let title = client_short(Builtin);
+            out.push(self.transfers_section(theme, Builtin, title, Some(Ok(builtin)), cx));
+        }
+        out
+    }
+
+    fn transfers_section(
+        &mut self,
+        theme: &Theme,
+        client: seiton_torrent::ClientKind,
+        title: &str,
+        transfers: Option<Result<Vec<seiton_torrent::clients::ClientTorrent>, String>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut list = list_card(theme);
         match transfers {
             None => {
@@ -826,7 +870,8 @@ impl TorrentsPage {
             Some(Ok(v)) => {
                 use seiton_torrent::clients::TorrentStatus;
                 for (i, t) in v.into_iter().enumerate() {
-                    let paused = matches!(t.status, TorrentStatus::Paused | TorrentStatus::Stopped);
+                    let paused = matches!(t.status, TorrentStatus::Paused | TorrentStatus::Stopped)
+                        || t.error.is_some();
                     let status = match t.status {
                         TorrentStatus::Downloading => {
                             state_pill(theme, "Downloading", Some(theme.accent))
@@ -834,6 +879,9 @@ impl TorrentsPage {
                         TorrentStatus::Seeding => state_pill(theme, "Seeding", Some(theme.success)),
                         TorrentStatus::Paused => state_pill(theme, "Paused", None),
                         TorrentStatus::Stopped => state_pill(theme, "Stopped", None),
+                        TorrentStatus::Other if t.error.is_some() => {
+                            state_pill(theme, "Error", Some(theme.danger))
+                        }
                         TorrentStatus::Other => state_pill(theme, "Other", None),
                     };
                     let progress = t.progress.clamp(0.0, 1.0) as f32;
@@ -846,23 +894,30 @@ impl TorrentsPage {
                     let mut details = vec![
                         format!("{:.1}%", t.progress * 100.0),
                         seiton_torrent::util::format_size(t.size),
-                        format!("↓ {}", speed(t.download_speed)),
-                        format!("↑ {}", speed(t.upload_speed)),
-                        if t.seeds == 1 {
+                    ];
+                    if let Some(e) = t.error {
+                        details.push(e);
+                    } else {
+                        details.push(format!("↓ {}", speed(t.download_speed)));
+                        details.push(format!("↑ {}", speed(t.upload_speed)));
+                        details.push(if t.seeds == 1 {
                             "1 seed".to_string()
                         } else {
                             format!("{} seeds", t.seeds)
-                        },
-                    ];
-                    if t.eta > 0 && t.eta < 8_640_000 {
-                        details.push(format!("ETA {}", countdown(t.eta)));
+                        });
+                        if t.eta > 0 && t.eta < 8_640_000 {
+                            details.push(format!("ETA {}", countdown(t.eta)));
+                        }
                     }
                     let (h1, h2) = (t.hash.clone(), t.hash.clone());
                     let folder = std::path::Path::new(&t.content_path)
                         .parent()
                         .map(std::path::Path::to_path_buf)
                         .filter(|p| p.is_dir());
-                    let eid = |w: &str| ElementId::from(SharedString::from(format!("tr-{w}-{i}")));
+                    let eid = |w: &str| {
+                        let id = format!("tr-{}-{w}-{i}", client.as_str());
+                        ElementId::from(SharedString::from(id))
+                    };
                     list =
                         list.child(
                             div()
@@ -909,13 +964,13 @@ impl TorrentsPage {
                                             } else {
                                                 TransferAction::Pause
                                             };
-                                            this.transfer_action(h1.clone(), action, cx);
+                                            this.transfer_action(client, h1.clone(), action, cx);
                                         })),
                                 )
                                 .child(btn_ghost(theme, "Remove").id(eid("rm")).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         this.ui.confirm =
-                                            Some(TorConfirm::RemoveTransfer(h2.clone()));
+                                            Some(TorConfirm::RemoveTransfer(client, h2.clone()));
                                         cx.notify();
                                     }),
                                 ))
@@ -931,32 +986,25 @@ impl TorrentsPage {
                 }
             }
         }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(section_head(
-                    theme,
-                    &match client {
-                        seiton_torrent::ClientKind::Builtin => "Transfers".to_string(),
-                        c => format!("In {}", client_short(c)),
-                    },
-                    None,
-                ))
-                .child(list),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(section_head(theme, title, None))
+            .child(list)
     }
 
     pub(super) fn transfer_action(
         &mut self,
+        client: seiton_torrent::ClientKind,
         hash: String,
         action: TransferAction,
         cx: &mut Context<Self>,
     ) {
         let svc = self.tor_svc(cx);
-        let task =
-            gpui_tokio::Tokio::spawn(cx, async move { svc.transfer_action(hash, action).await });
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            svc.transfer_action(client, hash, action).await
+        });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |this, cx| {

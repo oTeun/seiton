@@ -1,6 +1,7 @@
 //! BitTorrent client APIs (section 15): qBittorrent Web API v2 and Transmission RPC over the
 //! [`Http`] transport. Calls are serialized per client (cookie / session id).
 
+use crate::model::MediaId;
 use crate::net::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse};
 use crate::settings::{
     ClientKind, ClientSecrets, ClientSettings, QBittorrentSettings, TransmissionSettings,
@@ -42,7 +43,12 @@ pub struct AddRequest {
     pub torrent_file: Option<Vec<u8>>,
     pub filename: String,
     pub destination: Option<PathBuf>,
+    /// The anime it is for. Only the built-in client keeps it.
+    pub media_id: Option<MediaId>,
     pub paused: bool,
+    /// The files are chosen afterwards. The built-in client downloads none until then; the
+    /// others start with all of them.
+    pub choose_files: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +79,8 @@ pub struct ClientTorrent {
     pub eta: i64,
     pub seeds: i64,
     pub status: TorrentStatus,
+    /// Why it stopped; resuming tries again. Only the built-in client tells.
+    pub error: Option<String>,
     pub content_path: String,
 }
 
@@ -428,6 +436,7 @@ impl ClientBackend for QBittorrent {
                     eta: t["eta"].as_i64().unwrap_or(-1),
                     seeds: t["num_seeds"].as_i64().unwrap_or(0),
                     status: qbit_status(t["state"].as_str().unwrap_or_default()),
+                    error: None,
                     content_path: qbit_content_path(t),
                 })
                 .collect())
@@ -830,6 +839,7 @@ impl ClientBackend for Transmission {
                                 t["status"].as_i64().unwrap_or(-1),
                                 t["isFinished"].as_bool().unwrap_or(false),
                             ),
+                            error: None,
                             content_path: format!(
                                 "{}/{}",
                                 t["downloadDir"].as_str().unwrap_or_default(),

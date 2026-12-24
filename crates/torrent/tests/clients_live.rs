@@ -281,8 +281,8 @@ async fn run_jobs(svc: &TorrentService) -> Vec<Option<String>> {
     svc.downloads().into_iter().map(|d| d.last_error).collect()
 }
 
-async fn status_of(svc: &TorrentService, hash: &str) -> Option<TorrentStatus> {
-    svc.transfers()
+async fn status_of(svc: &TorrentService, kind: ClientKind, hash: &str) -> Option<TorrentStatus> {
+    svc.transfers(kind)
         .await
         .unwrap()
         .unwrap()
@@ -426,7 +426,7 @@ async fn check_client(live: Live) {
     assert_eq!(again, Ok(AddOutcome::AlreadyExists));
 
     // Transfers list: names and save path.
-    let list = svc.transfers().await.unwrap().unwrap();
+    let list = svc.transfers(live.kind).await.unwrap().unwrap();
     for (hash, name) in [(&smart_hash, &smart_name), (&pick_hash, &pick_name)] {
         let t = list.iter().find(|t| &t.hash == hash).expect("listed");
         assert_eq!(&t.name, name);
@@ -446,27 +446,27 @@ async fn check_client(live: Live) {
     );
 
     // Transfers panel: pause, resume, remove.
-    svc.transfer_action(smart_hash.clone(), TransferAction::Pause)
+    svc.transfer_action(live.kind, smart_hash.clone(), TransferAction::Pause)
         .await
         .unwrap();
     wait_for("paused", || async {
-        status_of(&svc, &smart_hash).await == Some(TorrentStatus::Paused)
+        status_of(&svc, live.kind, &smart_hash).await == Some(TorrentStatus::Paused)
     })
     .await;
-    svc.transfer_action(smart_hash.clone(), TransferAction::Resume)
+    svc.transfer_action(live.kind, smart_hash.clone(), TransferAction::Resume)
         .await
         .unwrap();
     wait_for("resumed", || async {
-        status_of(&svc, &smart_hash).await == Some(TorrentStatus::Downloading)
+        status_of(&svc, live.kind, &smart_hash).await == Some(TorrentStatus::Downloading)
     })
     .await;
     for hash in [&smart_hash, &pick_hash, &magnet_hash] {
-        svc.transfer_action(hash.clone(), TransferAction::Remove)
+        svc.transfer_action(live.kind, hash.clone(), TransferAction::Remove)
             .await
             .unwrap();
     }
     wait_for("removed", || async {
-        let list = svc.transfers().await.unwrap().unwrap();
+        let list = svc.transfers(live.kind).await.unwrap().unwrap();
         ![&smart_hash, &pick_hash, &magnet_hash]
             .iter()
             .any(|h| list.iter().any(|t| &&t.hash == h))

@@ -44,12 +44,20 @@ fn base32_decode(s: &str) -> Option<Vec<u8>> {
     (out.len() == 20).then_some(out)
 }
 
-/// `xt=urn:btih:<h>` of a magnet URI.
+/// `xt=urn:btih:<h>` of a magnet URI. Of more than one the last, the one the torrent clients
+/// take.
 pub fn extract_info_hash(magnet: &str) -> Option<String> {
-    let i = magnet.to_ascii_lowercase().find("xt=urn:btih:")?;
-    let rest = &magnet[i + "xt=urn:btih:".len()..];
-    let h = rest.split(['&', '#']).next().unwrap_or("");
-    normalize_hash(h)
+    let query = magnet.split_once('?')?.1.split('#').next()?;
+    query
+        .split('&')
+        .filter_map(|param| {
+            let (key, value) = param.split_once('=')?;
+            let value = value.replace("%3A", ":").replace("%3a", ":");
+            let urn = value.get(.."urn:btih:".len())?;
+            (key.eq_ignore_ascii_case("xt") && urn.eq_ignore_ascii_case("urn:btih:"))
+                .then(|| normalize_hash(&value[urn.len()..]))?
+        })
+        .next_back()
 }
 
 /// `magnet:?xt=urn:btih:{hash}&dn={title}&tr=...`.
@@ -251,6 +259,14 @@ mod tests {
             Some("0".repeat(40))
         );
         assert_eq!(extract_info_hash("magnet:?dn=x"), None);
+        let other = "f".repeat(40);
+        for magnet in [
+            format!("magnet:?xt=urn:btih:{other}&xt=urn:btih:{H}"),
+            format!("magnet:?dn=xt=urn:btih:{other}&xt=urn:btih:{H}"),
+            format!("magnet:?xt=urn%3Abtih%3A{H}&xt=urn:btmh:1220{other}"),
+        ] {
+            assert_eq!(extract_info_hash(&magnet).as_deref(), Some(H), "{magnet}");
+        }
         let m = build_magnet(H, "a b", &[]);
         assert!(m.starts_with(&format!(
             "magnet:?xt=urn:btih:{H}&dn=a%20b&tr=http%3A%2F%2F"

@@ -13,6 +13,9 @@ use seiton_core::{
 const NYAA: &str = include_str!("../../tests/fixtures/nyaa.xml");
 const TORRENT: &str = "d4:infod6:lengthi10e4:name5:a.mkvee";
 
+/// What the user does, once, while something else is under way.
+type Hook = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
 fn store() -> Store {
     let store = Store::open_in_memory().unwrap();
     let a = Anime {
@@ -788,8 +791,14 @@ async fn api_client_is_cached_until_its_settings_change() {
     for body in [session, list, list] {
         local.push(resp(200, &[], body));
     }
-    assert_eq!(svc.transfers().await, Ok(Some(Vec::new())));
-    assert_eq!(svc.transfers().await, Ok(Some(Vec::new())));
+    assert_eq!(
+        svc.transfers(ClientKind::Transmission).await,
+        Ok(Some(Vec::new()))
+    );
+    assert_eq!(
+        svc.transfers(ClientKind::Transmission).await,
+        Ok(Some(Vec::new()))
+    );
     assert_eq!(methods(0), ["session-get", "torrent_get", "torrent_get"]);
 
     // A new password: a new client that negotiates again.
@@ -800,7 +809,10 @@ async fn api_client_is_cached_until_its_settings_change() {
         transmission_password: "pw".into(),
         ..Default::default()
     });
-    assert_eq!(svc.transfers().await, Ok(Some(Vec::new())));
+    assert_eq!(
+        svc.transfers(ClientKind::Transmission).await,
+        Ok(Some(Vec::new()))
+    );
     assert_eq!(methods(3), ["session-get", "torrent_get"]);
 
     // Changed client settings: again a new client.
@@ -809,7 +821,10 @@ async fn api_client_is_cached_until_its_settings_change() {
     }
     s.clients.transmission.port = 9092;
     svc.set_settings(s);
-    assert_eq!(svc.transfers().await, Ok(Some(Vec::new())));
+    assert_eq!(
+        svc.transfers(ClientKind::Transmission).await,
+        Ok(Some(Vec::new()))
+    );
     assert_eq!(methods(5), ["session-get", "torrent_get"]);
     assert!(local.requests()[5].url.contains(":9092/"));
 }
@@ -1034,8 +1049,9 @@ async fn feed_downloads_go_to_the_library() {
 struct FakeQbit {
     up: std::sync::atomic::AtomicBool,
     files_after: std::sync::atomic::AtomicUsize,
-    #[allow(clippy::type_complexity)]
-    on_request: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    on_request: Hook,
+    /// The same, when a torrent is added.
+    on_add: Hook,
 }
 
 fn qbit_service(
@@ -1052,10 +1068,11 @@ fn qbit_service(
     qbit.up.store(true, SeqCst);
     let q = qbit.clone();
     let local = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
-        let hook = q.on_request.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook();
+        let mut hooks = vec![q.on_request.lock().unwrap().take()];
+        if req.url.contains("/torrents/add") {
+            hooks.push(q.on_add.lock().unwrap().take());
         }
+        hooks.into_iter().flatten().for_each(|hook| hook());
         if !q.up.load(SeqCst) {
             return None;
         }
@@ -1568,6 +1585,55 @@ async fn hold_while_the_client_is_asked_stays_held() {
     );
 }
 
+/// A job cancelled, removed or retried while the client gets its torrent stays as the user left
+/// it, and the torrent goes again.
+#[tokio::test(start_paused = true)]
+async fn cancel_while_the_torrent_is_added_takes_it_back() {
+    type Act = fn(&TorrentService, i64);
+    let retry: Act = |s, id| {
+        s.cancel_download(id);
+        s.retry_download(id);
+    };
+    // What the user does, the row after it, and how often the torrent is added.
+    let cases: [(Act, Option<DownloadState>, usize); 3] = [
+        (
+            |s, id| s.cancel_download(id),
+            Some(DownloadState::Cancelled),
+            1,
+        ),
+        (|s, id| s.remove_download(id), None, 1),
+        (retry, Some(DownloadState::HandedOff), 2),
+    ];
+    for selection in [false, true] {
+        for (act, left, adds) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let (svc, rx, qbit, local, _launcher) = qbit_service(dir.path());
+            if selection {
+                queue_magnet(&svc, dir.path());
+            } else {
+                queue_plain_magnet(&svc, 1);
+            }
+            let id = svc.downloads()[0].id;
+            let user = svc.clone();
+            *qbit.on_add.lock().unwrap() = Some(Box::new(move || act(&user, id)));
+            drain(&rx);
+            svc.process_downloads().await;
+            let state = svc.downloads().first().map(|d| d.state);
+            assert_eq!(state, left, "selection: {selection}");
+            let paths = paths(&local, 0);
+            let count = |path: &str| paths.iter().filter(|p| *p == path).count();
+            // The second run of a retried job is not taken back.
+            assert_eq!(count("/torrents/delete"), 1, "{paths:?}");
+            assert_eq!(count("/torrents/add"), adds);
+            let finished = drain(&rx)
+                .iter()
+                .filter(|e| matches!(e, TorrentEvent::DownloadFinished { .. }))
+                .count();
+            assert_eq!(finished, adds - 1);
+        }
+    }
+}
+
 /// #285: with the queue starting on a button, automatic downloads are held too, and the
 /// notification and the check summary say they were added to the queue.
 #[tokio::test(start_paused = true)]
@@ -1759,7 +1825,7 @@ async fn built_in_client_takes_downloads_and_finishes_their_rows() {
     svc.tick().await;
     assert_eq!(state(first), DownloadState::HandedOff);
     assert!(svc.client_wait().is_none());
-    let transfers = svc.transfers().await.unwrap().unwrap();
+    let transfers = svc.builtin_transfers().unwrap();
     assert_eq!(transfers[0].hash, hash);
 
     // The engine has it completely.
@@ -1811,4 +1877,494 @@ async fn built_in_client_has_a_default_folder() {
     assert_eq!(added[0].folder, folder);
     assert!(folder.is_dir());
     svc.close().await;
+}
+
+/// Torrents of the built-in client go on after another client was selected, so they stay listed
+/// and can still be stopped (15.4), next to whatever the selected client answers.
+#[cfg(feature = "builtin-client")]
+#[tokio::test]
+async fn built_in_transfers_stay_within_reach_after_a_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = Arc::new(FakeHttp::default());
+    let (svc, _rx) = TorrentService::new(
+        store(),
+        http(),
+        local.clone(),
+        Arc::new(FakeLauncher::default()),
+        Arc::new(TokioClock::new(1_711_800_000)),
+        ServiceConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(svc.builtin_transfers(), Ok(Vec::new()));
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    let row = crate::repo::BuiltinTorrent {
+        hash: hash.into(),
+        name: "Frieren".into(),
+        ..Default::default()
+    };
+    svc.db().add_builtin_torrent(&row, None).unwrap();
+    let select = |client| {
+        let mut s = svc.settings();
+        s.download.client = client;
+        svc.set_settings(s);
+    };
+    let builtin = || {
+        let list = svc.builtin_transfers().unwrap();
+        list.into_iter()
+            .map(|t| (t.hash, t.status))
+            .collect::<Vec<_>>()
+    };
+    use crate::clients::TorrentStatus::{Downloading, Paused};
+
+    // An external application has no list of its own.
+    select(ClientKind::External);
+    assert_eq!(svc.transfers(ClientKind::External).await, Ok(None));
+    assert_eq!(builtin(), [(hash.to_string(), Downloading)]);
+
+    // Nothing answers: the error stays, and so do the built-in rows.
+    select(ClientKind::Transmission);
+    assert!(svc.transfers(ClientKind::Transmission).await.is_err());
+    assert_eq!(builtin(), [(hash.to_string(), Downloading)]);
+
+    // The same torrent in both clients: each action reaches only the client it names.
+    let asked = local.requests().len();
+    svc.transfer_action(ClientKind::Builtin, hash.into(), TransferAction::Pause)
+        .await
+        .unwrap();
+    assert_eq!(builtin(), [(hash.to_string(), Paused)]);
+    assert_eq!(local.requests().len(), asked);
+
+    for body in [
+        r#"{"result":"success","arguments":{"version":"4.1.0","rpc-version-semver":"6.0.0"}}"#,
+        r#"{"jsonrpc":"2.0","result":{},"id":1}"#,
+    ] {
+        local.push(resp(200, &[], body));
+    }
+    svc.transfer_action(
+        ClientKind::Transmission,
+        hash.into(),
+        TransferAction::Remove,
+    )
+    .await
+    .unwrap();
+    let sent = local.requests().last().unwrap().body.clone().unwrap();
+    let sent: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+    assert_eq!(sent["method"], "torrent_remove");
+    assert_eq!(sent["params"]["ids"][0], hash);
+    assert_eq!(builtin(), [(hash.to_string(), Paused)]);
+
+    svc.transfer_action(ClientKind::Builtin, hash.into(), TransferAction::Remove)
+        .await
+        .unwrap();
+    assert!(builtin().is_empty());
+}
+
+/// More of a batch the built-in client already has.
+#[cfg(feature = "builtin-client")]
+mod batch {
+    use super::*;
+    use crate::download::{DownloadRequest, FileSelection};
+    use crate::repo::BuiltinTorrent;
+    use crate::service::downloads::JobStep;
+
+    /// The queue and the built-in client's rows around a batch of six episodes. The engine does not
+    /// run: the tests say what it has.
+    struct Batch {
+        svc: TorrentService,
+        launcher: Arc<FakeLauncher>,
+        /// Runs once, when the `.torrent` is fetched.
+        on_fetch: Arc<Hook>,
+        dir: tempfile::TempDir,
+        hash: String,
+        link: String,
+    }
+
+    impl Batch {
+        fn new() -> Batch {
+            let file = |n: u32| {
+                let name = format!("Sousou no Frieren - {n:02}.mkv");
+                format!("d6:lengthi1e4:pathl{}:{name}ee", name.len())
+            };
+            let files: String = (1..=6).map(file).collect();
+            let (name, pieces) = ("17:Sousou no Frieren", "x".repeat(20));
+            let torrent = format!(
+                "d4:infod5:filesl{files}e4:name{name}12:piece lengthi16384e6:pieces20:{pieces}ee"
+            );
+            let hash = crate::magnet::parse_torrent(torrent.as_bytes())
+                .unwrap()
+                .info_hash;
+            let on_fetch = Arc::<Hook>::default();
+            let hook = on_fetch.clone();
+            let http = FakeHttp::with(Box::new(move |_: &HttpRequest| {
+                let hook = hook.lock().unwrap().take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+                let headers = [("Content-Type", "application/x-bittorrent")];
+                Some(resp(200, &headers, &torrent))
+            }));
+            let dir = tempfile::tempdir().unwrap();
+            let launcher = Arc::new(FakeLauncher::default());
+            let (svc, _) = service(store(), Arc::new(http), launcher.clone(), dir.path());
+            let mut s = svc.settings();
+            s.download.client = ClientKind::Builtin;
+            svc.set_settings(s);
+            Batch {
+                svc,
+                launcher,
+                on_fetch,
+                dir,
+                hash,
+                link: "https://nyaa.si/download/1.torrent".into(),
+            }
+        }
+
+        /// Queue the batch; returns the id of its row.
+        fn queue(&self, selection: Option<FileSelection>) -> i64 {
+            let item = TorrentItem {
+                title: "Sousou no Frieren".into(),
+                link: self.link.clone(),
+                source_id: "nyaa".into(),
+                ..Default::default()
+            };
+            let mut req = DownloadRequest::from_item(
+                &item,
+                Some(AnimeId(154587)),
+                None,
+                DownloadOrigin::Search,
+            );
+            req.client = ClientKind::Builtin;
+            req.destination = Some(self.folder());
+            req.file_selection = selection;
+            self.svc.enqueue(req, self.svc.now()).expect("queued")
+        }
+
+        async fn ask(&self, selection: Option<FileSelection>) -> i64 {
+            let id = self.queue(selection);
+            self.svc.process_downloads().await;
+            id
+        }
+
+        fn folder(&self) -> PathBuf {
+            self.dir.path().join("anime")
+        }
+
+        fn state(&self, id: i64) -> DownloadState {
+            self.svc.db().download(id).unwrap().unwrap().state
+        }
+
+        fn row(&self) -> Option<BuiltinTorrent> {
+            self.svc.db().builtin_torrent(&self.hash).unwrap()
+        }
+
+        /// The episodes that are wanted, and the ones of them that are not complete.
+        fn wanted(&self) -> (Vec<u32>, Vec<u32>) {
+            let t = self.row().unwrap();
+            let wanted: Vec<u32> = (1..=6).filter(|n| !t.unwanted.contains(&(n - 1))).collect();
+            let left = |n: &u32| {
+                t.unfinished
+                    .iter()
+                    .any(|p| p.ends_with(&format!("{n:02}.mkv")))
+            };
+            (wanted.clone(), wanted.into_iter().filter(left).collect())
+        }
+
+        /// The engine has everything that is wanted.
+        fn complete(&self) {
+            for n in self.wanted().0 {
+                let path = self.row().unwrap().output;
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(path.join(format!("Sousou no Frieren - {n:02}.mkv")), "x").unwrap();
+            }
+            let edit = |t: &mut BuiltinTorrent| {
+                t.unfinished.clear();
+                t.done_at = Some(1);
+            };
+            self.svc
+                .db()
+                .edit_builtin_torrent(&self.hash, edit)
+                .unwrap();
+            self.svc.inner.builtin.finish_downloads();
+        }
+    }
+
+    fn episodes(eps: impl IntoIterator<Item = u32>) -> Option<FileSelection> {
+        Some(FileSelection::Episodes(eps.into_iter().collect()))
+    }
+
+    /// Episodes chosen from a batch the built-in client already has come next to the earlier ones.
+    #[tokio::test(start_paused = true)]
+    async fn more_episodes_of_a_batch_join_the_first_ones() {
+        let b = Batch::new();
+        let first = b.ask(episodes(1..=3)).await;
+        assert_eq!(b.state(first), DownloadState::HandedOff);
+        assert_eq!(b.wanted().0, [1, 2, 3]);
+        b.complete();
+        assert_eq!(b.state(first), DownloadState::Done);
+        // Seeded enough.
+        let stop = |t: &mut BuiltinTorrent| t.paused = true;
+        b.svc.db().edit_builtin_torrent(&b.hash, stop).unwrap();
+
+        let second = b.ask(episodes(4..=5)).await;
+        assert_eq!(b.state(second), DownloadState::HandedOff);
+        assert_eq!(b.wanted(), (vec![1, 2, 3, 4, 5], vec![4, 5]));
+        let t = b.row().unwrap();
+        assert!(!t.paused && t.done_at.is_none());
+        b.complete();
+        assert_eq!(b.state(second), DownloadState::Done);
+
+        // What is there already is done at once, and a stopped torrent stays stopped.
+        b.svc.db().edit_builtin_torrent(&b.hash, stop).unwrap();
+        let again = b
+            .ask(Some(FileSelection::Deselect(vec![1, 2, 3, 4, 5])))
+            .await;
+        assert_eq!(b.state(again), DownloadState::Done);
+        assert_eq!(b.wanted(), (vec![1, 2, 3, 4, 5], vec![]));
+        assert!(b.row().unwrap().paused);
+
+        // The whole torrent is all of it.
+        let whole = b.ask(None).await;
+        assert_eq!(b.state(whole), DownloadState::HandedOff);
+        assert_eq!(b.wanted(), (vec![1, 2, 3, 4, 5, 6], vec![6]));
+        b.complete();
+        assert_eq!(b.state(whole), DownloadState::Done);
+        b.svc.close().await;
+    }
+
+    /// The torrent itself knows its anime: the queue rows can be cleared, and Find torrents gives
+    /// them no episode.
+    #[tokio::test(start_paused = true)]
+    async fn a_torrent_keeps_its_anime() {
+        let b = Batch::new();
+        let find = |link: &str, media| {
+            let found = crate::search::ProviderTorrent {
+                item: TorrentItem {
+                    title: "Sousou no Frieren".into(),
+                    link: link.into(),
+                    source_id: "nyaa".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let folder = Some(b.folder());
+            b.svc
+                .download_results(&[found], media, folder, episodes(1..=2), false);
+        };
+        find(&b.link, Some(AnimeId(154587)));
+        b.svc.process_downloads().await;
+        for job in b.svc.downloads() {
+            assert_eq!(job.state, DownloadState::HandedOff);
+            b.svc.remove_download(job.id);
+        }
+        assert_eq!(b.row().unwrap().media_id, Some(AnimeId(154587)));
+        // Again, not identified this time.
+        find(&b.link, None);
+        b.svc.process_downloads().await;
+        assert_eq!(b.row().unwrap().media_id, Some(AnimeId(154587)));
+        b.svc.close().await;
+    }
+
+    /// Only what is asked for comes back of the episodes the user moved away or deleted.
+    #[tokio::test(start_paused = true)]
+    async fn moved_episodes_stay_away_when_others_are_chosen() {
+        let b = Batch::new();
+        b.ask(episodes(1..=3)).await;
+        b.complete();
+        let batch = b.row().unwrap().output;
+        for n in [1, 2] {
+            std::fs::remove_file(batch.join(format!("Sousou no Frieren - {n:02}.mkv"))).unwrap();
+        }
+        let second = b.ask(episodes([2, 4])).await;
+        assert_eq!(b.state(second), DownloadState::HandedOff);
+        assert_eq!(b.wanted(), (vec![2, 3, 4], vec![2, 4]));
+        b.svc.close().await;
+    }
+
+    /// A choice that cannot be made takes a new torrent along, never one from an earlier download.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_choice_keeps_an_earlier_torrent() {
+        let b = Batch::new();
+        let failed = b.ask(episodes([99])).await;
+        assert_eq!(b.state(failed), DownloadState::Failed);
+        assert_eq!(b.row(), None);
+
+        let b = Batch::new();
+        b.ask(episodes(1..=3)).await;
+        let before = b.row();
+        let failed = b.ask(episodes([99])).await;
+        assert_eq!(b.state(failed), DownloadState::Failed);
+        assert_eq!(b.row(), before);
+        b.svc.close().await;
+    }
+
+    /// Seiton closed between the add and the choice: the job adds its own torrent again.
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupted_choice_is_made_after_a_restart() {
+        let b = Batch::new();
+        let id = b.queue(episodes(1..=3));
+        let mut job = b.svc.db().download(id).unwrap().unwrap();
+        assert!(matches!(
+            b.svc.run_job(&mut job).await,
+            Ok(JobStep::AwaitFiles)
+        ));
+        assert_eq!(b.wanted().0, [] as [u32; 0]);
+        b.svc.process_downloads().await;
+        assert_eq!(b.state(id), DownloadState::HandedOff);
+        assert_eq!(b.wanted().0, [1, 2, 3]);
+        b.svc.close().await;
+    }
+
+    /// A magnet has no files until its metadata is there; nothing of it is downloaded before the
+    /// choice, and nothing is left of it when the download is cancelled first.
+    #[tokio::test(start_paused = true)]
+    async fn a_magnet_waits_for_the_choice() {
+        let queue = || {
+            let mut b = Batch::new();
+            b.link = format!("magnet:?xt=urn:btih:{}", b.hash);
+            let id = b.queue(episodes(1..=3));
+            let mut job = b.svc.db().download(id).unwrap().unwrap();
+            job.magnet = Some(b.link.clone());
+            b.svc.db().update_download(&job, b.svc.now()).unwrap();
+            (b, id)
+        };
+        let (b, id) = queue();
+        b.svc.process_downloads().await;
+        assert_eq!(b.state(id), DownloadState::AwaitingFiles);
+        b.svc.cancel_download(id);
+        assert_eq!(b.row(), None);
+
+        let (b, id) = queue();
+        b.svc.process_downloads().await;
+        assert!(b.row().is_some());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        b.svc.process_downloads().await;
+        // The two minutes start at the first look.
+        tokio::time::advance(Duration::from_secs(121)).await;
+        b.svc.process_downloads().await;
+        assert_eq!(b.state(id), DownloadState::Failed);
+        assert_eq!(b.row(), None);
+        b.svc.close().await;
+    }
+
+    /// Nothing is added for a job that was cancelled or removed while its `.torrent` was fetched.
+    #[tokio::test(start_paused = true)]
+    async fn cancel_while_fetching_adds_nothing() {
+        for selection in [None, episodes(1..=3)] {
+            for remove in [false, true] {
+                let b = Batch::new();
+                let id = b.queue(selection.clone());
+                let user = b.svc.clone();
+                *b.on_fetch.lock().unwrap() = Some(Box::new(move || {
+                    user.cancel_download(id);
+                    if remove {
+                        user.remove_download(id);
+                    }
+                }));
+                b.svc.process_downloads().await;
+                let states: Vec<_> = b.svc.downloads().iter().map(|d| d.state).collect();
+                let left = [DownloadState::Cancelled];
+                assert_eq!(states, left[usize::from(remove)..]);
+                assert_eq!(b.row(), None);
+                assert!(b.svc.archive().is_empty());
+            }
+        }
+
+        // Retried at once: the first run does not end the second.
+        let b = Batch::new();
+        let id = b.queue(episodes(1..=3));
+        let user = b.svc.clone();
+        *b.on_fetch.lock().unwrap() = Some(Box::new(move || {
+            user.cancel_download(id);
+            user.retry_download(id);
+        }));
+        b.svc.process_downloads().await;
+        assert_eq!(b.state(id), DownloadState::HandedOff);
+        assert_eq!(b.wanted().0, [1, 2, 3]);
+
+        // An external program cannot take it back, so it must not get it.
+        let b = Batch::new();
+        let mut job = b.svc.db().download(b.queue(None)).unwrap().unwrap();
+        b.svc.remove_download(job.id);
+        job.client = ClientKind::External;
+        let id = b.svc.enqueue(job, b.svc.now()).unwrap();
+        let user = b.svc.clone();
+        *b.on_fetch.lock().unwrap() = Some(Box::new(move || user.cancel_download(id)));
+        b.svc.process_downloads().await;
+        assert_eq!(b.state(id), DownloadState::Cancelled);
+        assert!(b.launcher.calls.lock().unwrap().is_empty());
+    }
+
+    /// Cancelled after the add: a new torrent goes again, an earlier job's stays.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_new_torrent_is_taken_back() {
+        for selection in [None, episodes([4])] {
+            for earlier in [false, true] {
+                let b = Batch::new();
+                if earlier {
+                    b.ask(episodes(1..=3)).await;
+                }
+                let id = b.queue(selection.clone());
+                let mut job = b.svc.db().download(id).unwrap().unwrap();
+                let added = match b.svc.run_job(&mut job).await {
+                    Ok(JobStep::Done { added, .. }) => added,
+                    Ok(JobStep::AwaitFiles) => false,
+                    _ => panic!("not added"),
+                };
+                assert!(b.row().is_some());
+                b.svc.cancel_download(id);
+                b.svc.take_back(&job, added).await;
+                assert_eq!(b.row().is_some(), earlier, "{selection:?}");
+            }
+        }
+    }
+
+    /// The engine takes the last hash of a magnet and the feed can name another one: the queue row
+    /// follows the torrent.
+    #[tokio::test(start_paused = true)]
+    async fn the_queue_row_has_the_hash_of_the_torrent() {
+        let mut b = Batch::new();
+        let other = "f".repeat(40);
+        b.link = format!(
+            "magnet:?xt=urn:btih:{other}&xt=urn:btih:{}",
+            b.hash.to_uppercase()
+        );
+        let mut job = b.svc.db().download(b.queue(None)).unwrap().unwrap();
+        b.svc.remove_download(job.id);
+        job.magnet = Some(b.link.clone());
+        job.info_hash = Some(other);
+        let id = b.svc.enqueue(job, b.svc.now()).unwrap();
+        b.svc.process_downloads().await;
+        assert_eq!(b.state(id), DownloadState::HandedOff);
+        let done = |t: &mut BuiltinTorrent| t.done_at = Some(1);
+        let row = b.svc.db().edit_builtin_torrent(&b.hash, done).unwrap();
+        assert!(row.is_some());
+        b.svc.inner.builtin.finish_downloads();
+        assert_eq!(b.state(id), DownloadState::Done);
+    }
+
+    /// Seiton ended between the add and the choice, and nobody is left to choose.
+    #[tokio::test(start_paused = true)]
+    async fn a_torrent_nobody_chooses_from_goes_at_the_start() {
+        let b = Batch::new();
+        let id = b.queue(episodes(1..=3));
+        let mut job = b.svc.db().download(id).unwrap().unwrap();
+        assert!(b.svc.run_job(&mut job).await.is_ok());
+        job.state = DownloadState::AwaitingFiles;
+        b.svc.db().update_download(&job, b.svc.now()).unwrap();
+        b.svc.startup();
+        assert!(b.row().is_some());
+        b.svc.db().delete_download(id).unwrap();
+        b.svc.startup();
+        assert_eq!(b.row(), None);
+
+        // One with files is not touched.
+        let b = Batch::new();
+        let id = b.ask(episodes(1..=3)).await;
+        b.svc.db().delete_download(id).unwrap();
+        b.svc.startup();
+        assert!(b.row().is_some());
+    }
 }

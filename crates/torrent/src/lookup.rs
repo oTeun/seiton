@@ -11,6 +11,7 @@ use seiton_core::{AiringStatus, Anime, AnimeUserSettings, FuzzyDate, ListEntry, 
 use seiton_library::StoreEpisodeData;
 use seiton_matching::{
     EpisodeData, EpisodeMapping, Hydrator, LocalFile, MatchMedia, MediaContainer, TreeMedia,
+    progress_number,
 };
 use seiton_store::Store;
 use std::collections::{HashMap, HashSet};
@@ -240,6 +241,55 @@ pub fn smart_select(
     if wanted.is_empty() {
         return Err("No episode numbers specified.".into());
     }
+    let main = main_episodes(files, media, data);
+    let mut counts: HashMap<u32, usize> = HashMap::new();
+    for (_, e) in &main {
+        *counts.entry(*e).or_default() += 1;
+    }
+    if counts.values().filter(|&&c| c > 1).count() > 2 {
+        return Err("Could not tell seasons apart when selecting files.".into());
+    }
+    let selected: HashSet<u32> = main
+        .iter()
+        .filter(|(_, e)| wanted.contains(e))
+        .map(|(i, _)| *i)
+        .collect();
+    let found: HashSet<u32> = main
+        .iter()
+        .filter(|(_, e)| wanted.contains(e))
+        .map(|(_, e)| *e)
+        .collect();
+    let distinct: HashSet<&u32> = wanted.iter().collect();
+    if selected.is_empty() || found.len() < distinct.len() {
+        return Err("Could not find matching episode files.".into());
+    }
+    Ok(files
+        .iter()
+        .map(|f| f.index)
+        .filter(|i| !selected.contains(i))
+        .collect())
+}
+
+/// The list progress at which every episode in `files` is watched. Files without an episode
+/// number (an OVA, specials) count as the whole anime.
+pub fn watched_at(files: &[ClientFile], media: &MatchMedia, data: &dyn EpisodeData) -> Option<u32> {
+    let main = main_episodes(files, media, data);
+    let total = media.episodes.filter(|n| *n > 0);
+    let Some(last) = main.iter().map(|(_, e)| *e).max() else {
+        return total;
+    };
+    let zero = main.iter().any(|(_, e)| *e == 0);
+    let progress = progress_number(last as i32, zero) as u32;
+    // An absolute number that could not be placed is past the end.
+    Some(total.map_or(progress, |n| progress.min(n)))
+}
+
+/// The main files among `files` with their episode numbers.
+fn main_episodes(
+    files: &[ClientFile],
+    media: &MatchMedia,
+    data: &dyn EpisodeData,
+) -> Vec<(u32, u32)> {
     let container = MediaContainer::new([media.clone()]);
     let hydrator = Hydrator::new(&container, data).force_media_id(media.id);
     let mut main: Vec<(u32, u32)> = Vec::new();
@@ -272,32 +322,7 @@ pub fn smart_select(
             main.push((f.index, lf.metadata.episode as u32));
         }
     }
-    let mut counts: HashMap<u32, usize> = HashMap::new();
-    for (_, e) in &main {
-        *counts.entry(*e).or_default() += 1;
-    }
-    if counts.values().filter(|&&c| c > 1).count() > 2 {
-        return Err("Could not tell seasons apart when selecting files.".into());
-    }
-    let selected: HashSet<u32> = main
-        .iter()
-        .filter(|(_, e)| wanted.contains(e))
-        .map(|(i, _)| *i)
-        .collect();
-    let found: HashSet<u32> = main
-        .iter()
-        .filter(|(_, e)| wanted.contains(e))
-        .map(|(_, e)| *e)
-        .collect();
-    let distinct: HashSet<&u32> = wanted.iter().collect();
-    if selected.is_empty() || found.len() < distinct.len() {
-        return Err("Could not find matching episode files.".into());
-    }
-    Ok(files
-        .iter()
-        .map(|f| f.index)
-        .filter(|i| !selected.contains(i))
-        .collect())
+    main
 }
 
 #[cfg(test)]
@@ -391,7 +416,36 @@ mod tests {
         };
         let unwanted = smart_select(&files, &[1, 2], &tv(Some(12)), &data).unwrap();
         assert_eq!(unwanted, (2..12).collect::<Vec<u32>>());
+        assert_eq!(watched_at(&files[..3], &tv(Some(12)), &data), Some(3));
         // Without the mapping the absolute numbers cannot be placed.
         assert!(smart_select(&files, &[1, 2], &tv(Some(12)), &NoEpisodeData).is_err());
+        let unplaced = watched_at(&files[..3], &tv(Some(12)), &NoEpisodeData);
+        assert_eq!(unplaced, Some(12));
+    }
+
+    #[test]
+    fn watched_at_the_last_episode() {
+        let at = |names: &[&str], media: &MatchMedia| {
+            let files: Vec<ClientFile> = names.iter().map(|n| f(0, n)).collect();
+            watched_at(&files, media, &NoEpisodeData)
+        };
+        let show = tv(Some(12));
+        assert_eq!(at(&["[G] Example Show - 05.mkv"], &show), Some(5));
+        assert_eq!(at(&["[G] Example Show - 05.mkv"], &tv(None)), Some(5));
+        assert_eq!(at(&["[G] Example Show - 01-03.mkv"], &show), Some(3));
+        let batch = ["S/Show - 07.mkv", "S/Show - 02.mkv", "S/Show - NCOP 09.mkv"];
+        assert_eq!(at(&batch, &show), Some(7));
+        // An episode 0 counts as the first.
+        assert_eq!(at(&["Show - 00.mkv"], &show), Some(1));
+        assert_eq!(at(&["Show - 00.mkv", "Show - 03.mkv"], &show), Some(4));
+        // No number to go by.
+        assert_eq!(at(&["Example Show OVA.mkv"], &tv(Some(1))), Some(1));
+        assert_eq!(at(&["Show OVA 2.mkv"], &show), Some(12));
+        assert_eq!(at(&["Show OVA 2.mkv"], &tv(None)), None);
+        let movie = MatchMedia {
+            format: Some(MediaFormat::Movie),
+            ..tv(None)
+        };
+        assert_eq!(at(&["Example Movie 2 (2020).mkv"], &movie), Some(1));
     }
 }

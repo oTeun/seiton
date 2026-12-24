@@ -375,7 +375,15 @@ pub fn prepare_scan(
         .filter(|(_, a)| *a)
         .map(|(p, _)| p.clone())
         .collect();
-    let discovered = discover_files(&available, opts);
+    let mut discovered = discover_files(&available, opts);
+    if !opts.unfinished.is_empty() {
+        let unfinished: HashSet<String> = opts.unfinished.iter().map(|p| key(p)).collect();
+        let stored: HashSet<String> = existing.iter().map(|r| key(&r.path)).collect();
+        discovered.retain(|d| {
+            let k = key(&d.path.to_string_lossy());
+            !unfinished.contains(&k) || stored.contains(&k)
+        });
+    }
     let found = discovered.len();
     progress(ScanStage::Matching);
     let dirs = identify_dirs(&discovered, container);
@@ -682,7 +690,10 @@ mod tests {
             }],
         );
         assert!(errors.is_empty());
-        let opts = ScanOptions { min_file_size: 1 };
+        let opts = ScanOptions {
+            min_file_size: 1,
+            ..Default::default()
+        };
         let folders = vec![root.clone()];
         let mut stages = Vec::new();
         let prep = prepare_scan(
@@ -724,6 +735,28 @@ mod tests {
         assert_eq!(again.summary.unchanged, 3);
         assert_eq!(again.index.available(AnimeId(99)), [6]);
         assert!(again.summary.message().contains("3 of 4"));
+
+        // #361: files still being downloaded are left out, one the library has already is not.
+        let paths: Vec<String> = out.put.iter().map(|r| r.path.clone()).collect();
+        let downloading = ScanOptions {
+            unfinished: paths.clone(),
+            ..opts.clone()
+        };
+        let found = |existing: Vec<LocalFileRow>| {
+            let prep = prepare_scan(
+                existing,
+                &folders,
+                &downloading,
+                &container,
+                &rules,
+                false,
+                &mut |_| {},
+            );
+            let out = finish_scan(prep, &container, &NoEpisodeData, &rules, Vec::new());
+            (out.put.len(), out.remove)
+        };
+        assert_eq!(found(Vec::new()), (0, Vec::new()));
+        assert_eq!(found(out.put.clone()), (paths.len(), Vec::new()));
 
         // The folder disappears (unplugged drive): its files are shelved, not removed.
         let gone = vec![root.join("missing-drive")];
@@ -837,7 +870,10 @@ mod tests {
             media(99, "Something Else", 12),
         ]);
         let rules = CompiledRules::default();
-        let opts = ScanOptions { min_file_size: 1 };
+        let opts = ScanOptions {
+            min_file_size: 1,
+            ..Default::default()
+        };
         let folders = vec![root.clone()];
         let store = seiton_store::Store::open_in_memory().unwrap();
         let scan = |force: bool| {

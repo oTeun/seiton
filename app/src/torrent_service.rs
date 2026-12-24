@@ -51,7 +51,7 @@ impl seiton_torrent::Launcher for AppLauncher {
         match kind {
             seiton_torrent::ClientKind::QBittorrent => find(TorrentClient::QBittorrent),
             seiton_torrent::ClientKind::Transmission => find(TorrentClient::Transmission),
-            seiton_torrent::ClientKind::External => None,
+            seiton_torrent::ClientKind::Builtin | seiton_torrent::ClientKind::External => None,
         }
     }
 }
@@ -430,7 +430,12 @@ impl TorrentRuntime {
     pub fn pending_downloads(&self) -> usize {
         self.downloads
             .iter()
-            .filter(|d| d.state != DownloadState::HandedOff && d.state != DownloadState::Cancelled)
+            .filter(|d| {
+                !matches!(
+                    d.state,
+                    DownloadState::HandedOff | DownloadState::Done | DownloadState::Cancelled
+                )
+            })
             .count()
     }
 
@@ -636,7 +641,12 @@ impl AppState {
     }
 
     pub fn refresh_torrent_settings(&mut self) {
+        let client = self.torrent.settings.download.client;
         self.torrent.settings = self.services.torrents.settings();
+        if self.torrent.settings.download.client != client {
+            // Another client's list.
+            self.torrent.transfers = None;
+        }
         self.torrent.sources = self.services.torrents.sources();
         self.torrent.rules_notice = self.services.torrents.rules_notice();
         self.refresh_verdicts();
@@ -723,7 +733,7 @@ impl AppState {
                         None => seiton_platform::shell::notify(&n.title, &n.body),
                     }
                 }
-                NotificationKind::DownloadError => {
+                NotificationKind::DownloadError | NotificationKind::DownloadDone => {
                     seiton_platform::shell::notify(&n.title, &n.body)
                 }
             },
@@ -767,6 +777,21 @@ impl AppState {
                 self.torrent.waiting = svc.waiting();
                 self.torrent.last_check = svc.last_check();
                 self.refresh_verdicts();
+            }
+            TorrentEvent::Transfers(list) => {
+                if self.torrent.settings.download.client != seiton_torrent::ClientKind::Builtin {
+                    return;
+                }
+                self.torrent.transfers = Some(Ok(list));
+                if self.page() != Page::Torrents {
+                    return;
+                }
+            }
+            // The watcher sees the files too, but only once the whole folder is quiet.
+            TorrentEvent::FilesCompleted => {
+                if self.settings.library.watch_folders {
+                    self.scan_library(false, false, cx);
+                }
             }
             TorrentEvent::Error(e) => {
                 tracing::warn!("torrents: {e}");

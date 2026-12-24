@@ -50,6 +50,7 @@ impl AppState {
     fn scan_options(&self) -> ScanOptions {
         ScanOptions {
             min_file_size: self.settings.library.min_file_size(),
+            ..Default::default()
         }
     }
 
@@ -122,7 +123,8 @@ impl AppState {
         );
         self.lib.rule_errors = errors;
         let rules = Arc::new(rules);
-        let opts = self.scan_options();
+        let mut opts = self.scan_options();
+        let torrents = self.services.torrents.clone();
         let rec = self.recognition();
         let store = self.services.store.clone();
         let sync = self.services.sync.clone();
@@ -166,6 +168,7 @@ impl AppState {
                     let mut progress = |s| {
                         let _ = ptx.try_send(s);
                     };
+                    opts.unfinished = torrents.unfinished_files();
                     Ok::<_, String>(scan::prepare_scan(
                         existing,
                         &folders,

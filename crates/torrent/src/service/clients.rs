@@ -74,8 +74,20 @@ impl TorrentService {
         r.map_err(|e| e.to_string())
     }
 
+    /// Files the built-in client has not completely: not for the library yet (#361).
+    pub fn unfinished_files(&self) -> Vec<String> {
+        #[cfg(feature = "builtin-client")]
+        return self.inner.builtin.unfinished_files();
+        #[cfg(not(feature = "builtin-client"))]
+        Vec::new()
+    }
+
     /// The API client for `kind`, cached per settings (#6).
     pub(super) fn client_for(&self, kind: ClientKind) -> Option<Arc<dyn ClientBackend>> {
+        #[cfg(feature = "builtin-client")]
+        if kind == ClientKind::Builtin {
+            return Some(Arc::new(self.inner.builtin.clone()));
+        }
         let (clients, secrets) = {
             let st = self.state();
             (st.settings.clients.clone(), st.secrets.clone())

@@ -928,7 +928,8 @@ pub struct ClientCache {
 }
 
 impl ClientCache {
-    /// The client for `kind` (`None` for the external application), built on first use and
+    /// The client for `kind` (`None` for the external application, and for the built-in client,
+    /// which the service owns), built on first use and
     /// rebuilt when its settings or password change.
     pub fn get(
         &self,
@@ -938,7 +939,7 @@ impl ClientCache {
         secrets: &ClientSecrets,
     ) -> Option<Arc<dyn ClientBackend>> {
         let key = match kind {
-            ClientKind::External => return None,
+            ClientKind::Builtin | ClientKind::External => return None,
             ClientKind::QBittorrent => CacheKey::QBittorrent(
                 clients.qbittorrent.clone(),
                 secrets.qbittorrent_password.clone(),

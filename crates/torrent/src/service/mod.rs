@@ -5,7 +5,7 @@
 //! job at a time; commands only update state and wake it. The UI listens to
 //! [`TorrentEvent`]s and reads snapshots ([`TorrentService::feed`], `downloads()`, ...).
 
-use crate::clients::ClientCache;
+use crate::clients::{ClientCache, ClientTorrent};
 use crate::examine::ReleaseIdentifier;
 use crate::filter;
 use crate::model::{ArchiveSet, ExaminedFeed, LibraryInfo, MediaId, TorrentItem};
@@ -110,6 +110,11 @@ pub enum TorrentEvent {
     /// Downloads started or stopped waiting for the API client, or it is being started
     /// (#285); read `client_wait()`.
     ClientWaitChanged,
+    /// The built-in client's torrents changed (#361): at most once a second, and only while one
+    /// is active.
+    Transfers(Vec<ClientTorrent>),
+    /// The built-in client has files completely: they are ready for the library.
+    FilesCompleted,
     Error(String),
 }
 
@@ -268,6 +273,8 @@ struct Inner {
     /// Held from reading the filter list to saving it, see `edit_filters`.
     filter_edit: Mutex<()>,
     clients: ClientCache,
+    #[cfg(feature = "builtin-client")]
+    builtin: crate::builtin::Builtin,
 }
 
 /// The torrent service. Cheap to clone.
@@ -300,6 +307,14 @@ impl TorrentService {
         let db = TorrentDb::open(store)?;
         let settings = db.settings();
         let (tx, rx) = async_channel::unbounded();
+        #[cfg(feature = "builtin-client")]
+        let builtin = crate::builtin::Builtin::new(
+            db.clone(),
+            clock.clone(),
+            tx.clone(),
+            config.data_dir.join("engine"),
+            settings.clients.builtin.clone(),
+        );
         let svc = TorrentService {
             inner: Arc::new(Inner {
                 db,
@@ -332,6 +347,8 @@ impl TorrentService {
                 }),
                 filter_edit: Mutex::new(()),
                 clients: ClientCache::default(),
+                #[cfg(feature = "builtin-client")]
+                builtin,
             }),
         };
         Ok((svc, rx))
@@ -412,6 +429,8 @@ impl TorrentService {
             st.identifier = None;
             st.pending.reexamine = true;
         }
+        #[cfg(feature = "builtin-client")]
+        self.inner.builtin.set_settings(s.clients.builtin);
         // A path typed while downloads wait makes "Start" possible at once (#285).
         self.refresh_can_start();
         self.emit(TorrentEvent::SettingsChanged);
@@ -462,6 +481,14 @@ impl TorrentService {
         self.wake_preempting();
     }
 
+    /// [`Self::shutdown`], and wait until the built-in client wrote its resume data. Quick when
+    /// it is not running.
+    pub async fn close(&self) {
+        self.shutdown();
+        #[cfg(feature = "builtin-client")]
+        self.inner.builtin.close().await;
+    }
+
     /// When the next automatic feed check runs (toolbar countdown).
     pub fn next_check_at(&self) -> Option<i64> {
         let st = self.state();
@@ -477,6 +504,11 @@ impl TorrentService {
     /// until the next deadline or a command.
     pub async fn run(&self) {
         self.startup();
+        #[cfg(feature = "builtin-client")]
+        tokio::spawn({
+            let builtin = self.inner.builtin.clone();
+            async move { builtin.run().await }
+        });
         loop {
             if self.state().shutdown {
                 break;

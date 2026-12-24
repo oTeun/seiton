@@ -1331,7 +1331,7 @@ impl SettingsView {
     ) -> Vec<Section> {
         let client = s.download.client;
         let start_label = match client {
-            ClientKind::External => "Start client automatically".to_string(),
+            ClientKind::Builtin | ClientKind::External => "Start client automatically".to_string(),
             c => format!("Start {} automatically", c.label()),
         };
         let startup = Section::new("Client")

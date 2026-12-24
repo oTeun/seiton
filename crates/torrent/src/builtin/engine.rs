@@ -1,7 +1,4 @@
-//! The built-in BitTorrent engine (#361): librqbit's `Session`, running inside Seiton.
-//!
-//! Only the engine's start, stop and options so far; nothing in the app starts it yet. The
-//! `ClientBackend` on top of it is the next step of #361.
+//! librqbit's `Session` with Seiton's options: start and stop.
 
 use crate::clients::{ClientError, ClientResult};
 use librqbit::dht::DhtPersistenceConfig;
@@ -9,44 +6,50 @@ use librqbit::{
     ConnectionOptions, DhtSessionConfig, ListenerMode, ListenerOptions, Session, SessionOptions,
     SessionPersistenceConfig,
 };
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 /// How to run the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
-    /// Holds engine state only (torrent list, resume data, DHT table). Deleting it costs a
-    /// re-check of the files, never a download.
+    /// Holds engine state only (resume data, DHT table). Deleting it costs a re-check of the
+    /// files, never a download.
     pub state_dir: PathBuf,
-    /// 0 = any free port.
-    pub listen_port: u16,
+    /// Tried in order; 0 = any free port.
+    pub listen_ports: Vec<u16>,
     pub upnp: bool,
     /// Per torrent.
     pub max_peers: usize,
+    /// No DHT, trackers or LAN discovery, and only this computer can connect (tests).
+    pub local_only: bool,
 }
 
 /// A running engine. Call [`Engine::stop`] before the process ends, so resume data is written.
 pub struct Engine {
-    session: Arc<Session>,
+    pub(super) session: Arc<Session>,
 }
 
 impl Engine {
     /// Must run on the tokio runtime that will drive the transfers.
     pub async fn start(config: &EngineConfig) -> ClientResult<Engine> {
-        Self::open(config, session_options(config)).await
+        let mut error = String::new();
+        // IPv4 alone last: `[::]` cannot be bound on a computer with IPv6 turned off.
+        for ipv4_only in [false, true] {
+            for port in &config.listen_ports {
+                let options = session_options(config, *port, ipv4_only);
+                match Session::new_with_opts(config.state_dir.clone(), options).await {
+                    Ok(session) => return Ok(Engine { session }),
+                    Err(e) => error = format!("{e:#}"),
+                }
+            }
+        }
+        Err(ClientError::Other(error))
     }
 
-    async fn open(config: &EngineConfig, options: SessionOptions) -> ClientResult<Engine> {
-        let session = Session::new_with_opts(config.state_dir.clone(), options)
-            .await
-            .map_err(|e| ClientError::Other(format!("{e:#}")))?;
-        Ok(Engine { session })
-    }
-
-    /// "Built-in (librqbit x.y.z)".
+    /// "librqbit x.y.z".
     pub fn version() -> String {
-        format!("Built-in (librqbit {})", librqbit::version())
+        format!("librqbit {}", librqbit::version())
     }
 
     /// The port peers can connect to.
@@ -60,10 +63,16 @@ impl Engine {
     }
 }
 
-fn session_options(config: &EngineConfig) -> SessionOptions {
+fn session_options(config: &EngineConfig, port: u16, ipv4_only: bool) -> SessionOptions {
+    let ip: IpAddr = if config.local_only {
+        Ipv4Addr::LOCALHOST.into()
+    } else {
+        Ipv6Addr::UNSPECIFIED.into()
+    };
+    let ipv4_only = ipv4_only || config.local_only;
     SessionOptions {
         // librqbit's default puts the DHT table in its own folder under the user's cache.
-        dht: Some(DhtSessionConfig {
+        dht: (!config.local_only).then(|| DhtSessionConfig {
             persistence: Some(DhtPersistenceConfig {
                 config_filename: Some(config.state_dir.join("dht.json")),
                 ..Default::default()
@@ -77,48 +86,42 @@ fn session_options(config: &EngineConfig) -> SessionOptions {
         listen: Some(ListenerOptions {
             // uTP is still experimental in librqbit 9.1.
             mode: ListenerMode::TcpOnly,
-            listen_addr: (Ipv6Addr::UNSPECIFIED, config.listen_port).into(),
-            enable_upnp_port_forwarding: config.upnp,
+            listen_addr: (ip, port).into(),
+            ipv4_only,
+            enable_upnp_port_forwarding: config.upnp && !config.local_only,
             ..Default::default()
         }),
         connect: Some(ConnectionOptions::default()),
         // Disk reads and hash checks at the same time. librqbit assumes 8; the app has 2 workers.
         runtime_worker_threads: Some(tokio::runtime::Handle::current().metrics().num_workers()),
         peer_limit: Some(config.max_peers),
+        disable_trackers: config.local_only,
+        disable_local_service_discovery: config.local_only,
+        ipv4_only,
         ..Default::default()
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use librqbit::{AddTorrent, AddTorrentOptions, CreateTorrentOptions, create_torrent};
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::SocketAddr;
     use std::path::Path;
     use std::time::Duration;
 
-    fn config(state_dir: &Path) -> EngineConfig {
+    fn config(state_dir: &Path, local_only: bool) -> EngineConfig {
         EngineConfig {
             state_dir: state_dir.to_path_buf(),
-            listen_port: 0,
+            listen_ports: vec![0],
             upnp: false,
             max_peers: 100,
+            local_only,
         }
     }
 
-    /// An engine that only talks to this computer: no DHT, trackers or LAN discovery.
-    async fn local_engine(state_dir: &Path) -> Engine {
-        let config = config(state_dir);
-        let mut options = session_options(&config);
-        options.dht = None;
-        options.disable_trackers = true;
-        options.disable_local_service_discovery = true;
-        options.ipv4_only = true;
-        if let Some(listen) = &mut options.listen {
-            listen.listen_addr = (Ipv4Addr::LOCALHOST, 0).into();
-            listen.ipv4_only = true;
-        }
-        Engine::open(&config, options).await.unwrap()
+    pub async fn local_engine(state_dir: &Path) -> Engine {
+        Engine::start(&config(state_dir, true)).await.unwrap()
     }
 
     fn add_options(folder: &Path, peers: Vec<SocketAddr>) -> AddTorrentOptions {
@@ -131,9 +134,14 @@ mod tests {
     }
 
     /// Seeds `content` (a file or a folder) from `files` and returns the `.torrent`.
-    async fn seed(engine: &Engine, content: &Path, files: &Path) -> Vec<u8> {
+    pub async fn seed(engine: &Engine, content: &Path, files: &Path) -> Vec<u8> {
         let spawner = librqbit::spawn_utils::BlockingSpawner::new(1);
-        let torrent = create_torrent(content, CreateTorrentOptions::default(), &spawner)
+        // By default a piece is 2 MiB, which would make these test files a single one.
+        let options = CreateTorrentOptions {
+            piece_length: Some(32 * 1024),
+            ..Default::default()
+        };
+        let torrent = create_torrent(content, options, &spawner)
             .await
             .unwrap()
             .as_bytes()
@@ -171,7 +179,7 @@ mod tests {
             .unwrap();
     }
 
-    fn bytes(len: usize, seed: u8) -> Vec<u8> {
+    pub fn bytes(len: usize, seed: u8) -> Vec<u8> {
         (0..len)
             .map(|i| (i as u8).wrapping_mul(31) ^ (i >> 8) as u8 ^ seed)
             .collect()
@@ -202,6 +210,20 @@ mod tests {
         handle.wait_until_initialized().await.unwrap();
         assert!(handle.stats().finished);
         engine.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_taken_port_falls_back_to_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = local_engine(&dir.path().join("a")).await;
+        let taken = first.listen_port().unwrap();
+        let mut config = config(&dir.path().join("b"), true);
+        config.listen_ports = vec![taken];
+        assert!(Engine::start(&config).await.is_err());
+        config.listen_ports = vec![taken, 0];
+        let second = Engine::start(&config).await.unwrap();
+        assert_ne!(second.listen_port(), Some(taken));
+        tokio::join!(first.stop(), second.stop());
     }
 
     /// librqbit leaves out the torrent's own folder when it is given an output folder, where
@@ -245,7 +267,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         println!("before the engine: {:.1} MiB", rss_mib());
         let started = std::time::Instant::now();
-        let engine = Engine::start(&config(&dir.path().join("engine")))
+        let engine = Engine::start(&config(&dir.path().join("engine"), false))
             .await
             .unwrap();
         println!(

@@ -48,6 +48,9 @@ use crate::state::AppState;
 /// Process start, for the cold-start budget (first frame logged by the shell).
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// Longest wait for the torrent client when quitting.
+const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Log how long startup took to reach `stage` (`--debug` shows it).
 pub fn startup_mark(stage: &str) {
     if let Some(start) = STARTED.get() {
@@ -175,6 +178,20 @@ fn main() {
                 return;
             }
         };
+        // gpui gives quit futures 200 ms; the built-in torrent client needs a little longer to
+        // write its resume data (#361). Returns at once when it is not running.
+        cx.on_app_quit({
+            let (torrents, runtime) = (services.torrents.clone(), runtime.clone());
+            move |_| {
+                // Made inside the runtime: tokio's timer needs it.
+                let closed = async { tokio::time::timeout(QUIT_TIMEOUT, torrents.close()).await };
+                if runtime.block_on(closed).is_err() {
+                    tracing::warn!("the torrent client did not stop in time");
+                }
+                async {}
+            }
+        })
+        .detach();
         services::spawn_sync(&services, &runtime);
         startup_mark("services started");
         seiton_ui::init(cx);

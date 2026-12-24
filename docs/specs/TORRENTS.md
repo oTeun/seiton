@@ -36,7 +36,7 @@ Conventions: "MUST/SHOULD/MAY" are normative. `T1:file:function` cites Taiga, `S
 
 ### 1.2 Non-goals
 
-Full list with reasons is in section 24. In short: no built-in BitTorrent engine (no libtorrent/anacrolix), no debrid, no torrent streaming, no provider-extension runtime or JS plugins, no hook/event plugin API, no Discord/HTTP/mIRC/Twitter sharing, no defunct feeds (nyaa.net, Pantsu, minglong, ShanaProject, acgnx, AnimeBytes title hack), no Windows-registry lookup of the default `.torrent` handler, no Taiga anime-relations redirection file, no MAL/Kitsu ids, no auto-select scoring for streaming.
+Full list with reasons is in section 24. In short: no debrid, no torrent streaming, no provider-extension runtime or JS plugins, no hook/event plugin API, no Discord/HTTP/mIRC/Twitter sharing, no defunct feeds (nyaa.net, Pantsu, minglong, ShanaProject, acgnx, AnimeBytes title hack), no Windows-registry lookup of the default `.torrent` handler, no Taiga anime-relations redirection file, no MAL/Kitsu ids, no auto-select scoring for streaming.
 
 ---
 
@@ -1849,6 +1849,18 @@ Optional page/popover "Transfers" showing `list()` (name, size, progress, down/u
 
 Passwords in the OS keyring; never logged. Non-loopback hosts over plain HTTP show a warning in the Clients tab ("credentials are sent unencrypted"). TLS certificates are verified by default; a per-client "Allow self-signed certificate" switch (P2) is the only bypass. Client commands are never built from feed text through a shell; `destination` must be an absolute path that exists or can be created; refuse destinations inside system directories (`C:\Windows`, `/etc`, `/usr`, `/bin`) to avoid feed-driven writes (Seiton addition).
 
+### 15.6 Built-in client (#361)
+
+librqbit inside Seiton, `crates/torrent/src/builtin/`, behind the Cargo feature `builtin-client` (on by default). `ClientKind::Builtin` (`"builtin"`) can be chosen; the default is still qBittorrent.
+
+- **State**: the `builtin_torrent` table (torrent migration 5) has every torrent with its `.torrent`, selection, paused/done and paths. Client calls only edit that row; one task (`Builtin::run`) makes the engine follow it. `<data>/engine/` holds resume data and the DHT table only; without it files are checked again.
+- **Lifecycle**: the engine starts 3 s after launch when a torrent is active, else with the first one, and stops after 60 s without any. Quitting waits at most 2 s for it.
+- **Files**: a batch gets its own folder in the destination. Files are created at full length, so the paths that are not complete are recorded and the library scan leaves them out. Files the user moved or deleted are never downloaded again by themselves; adding the torrent again does. Removing a torrent keeps complete files and deletes the incomplete ones Seiton made.
+- **Done**: the queue row becomes `done`, a notification is shown and the library is scanned (with folder watching on).
+- **Seeding** stops at `seed_ratio_percent` (default 100, `null` = no limit), and with `seed_until_watched` also once the episode is watched. The torrent stays listed as Stopped.
+- **Port**: `listen_port` 0 picks one and keeps it (`kv` `torrent.builtin_port`); a taken one is replaced. IPv4 only when IPv6 cannot be bound.
+- **Not offered**: a SOCKS proxy (librqbit does not send all traffic through it, so the real address would leak), binding to an interface (Linux only) and uTP (experimental in librqbit 9.1).
+
 ---
 
 ## 16. Archive and history (TOR-07)
@@ -2315,7 +2327,7 @@ TOR-01 -> 5, 6; TOR-02 -> 7; TOR-03 -> 8; TOR-04 -> 8.10, 10; TOR-05 -> 9; TOR-0
 | Seanime provider-extension runtime (goja JS), extension repository/marketplace, extension settings UI | `SEA:extension*`, `extension_repo` | Heavy, plugin surface; replaced by five native providers behind one trait (TOR-12). |
 | Hook manager and every `OnAutoDownloader*`/`OnTorrentSearch*` event | `SEA:hook`, `autodownloader/hook_events.go` | Plugin API not offered. |
 | Debrid services (Real-Debrid/TorBox), `UseDebrid`, instant-availability badges, debrid retry | `SEA:debrid/*`, `autodownloader.go` | Product decision (only local clients); the queue-retry idea is generalized (14.7). |
-| Seanime built-in BitTorrent client (anacrolix): ports, connection limits, queue/force-start, sequential, rename, move storage, trackers, recheck | `SEA:torrent_clients/builtin_client` | Needs an embedded engine; product decision limits clients to OS handler, qBittorrent, Transmission. |
+| Seanime built-in BitTorrent client (anacrolix): ports, connection limits, queue/force-start, sequential, rename, move storage, trackers, recheck | `SEA:torrent_clients/builtin_client` | The built-in client uses librqbit instead (15.6, #361), without queue/force-start, sequential, rename, move storage, tracker editing and recheck. |
 | Torrent streaming/mediastream, stream file selection, auto-play of selected torrent | `SEA:torrentstream`, `SEAWEB` streaming modals | Streaming is out of scope (Decision 2). |
 | Auto-select best release for streaming (profiles `AutoSelectProfile`, resolution/group/codec/source/language scoring, cached-torrent boost, multi-audio bonuses) | `SEA:torrents/autoselect/{autoselect,comparison,file_selection}.go` | Duplicates Taiga prefer filters and auto-downloader profiles; only its search-side helpers (`should_search_batch`, `validate_batch_results`, resolution fallback) are kept (12.5). |
 | Adult "special" providers, `IncludeSpecialProviders`, sukebei | `SEA:torrents/torrent/search.go`, provider types | Out of scope; `is_adult` media simply disables smart search in the drawer (Seanime does the same). |

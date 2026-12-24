@@ -267,10 +267,16 @@ impl TorrentService {
                 }
                 Ok(JobStep::Done(message)) => {
                     job.state = DownloadState::HandedOff;
+                    if job.client == ClientKind::Builtin {
+                        // Finds the row again when the download is complete (#361).
+                        job.info_hash = job_hash(&job);
+                    }
                     job.last_error = None;
                     job.next_attempt_at = None;
                     self.report(self.inner.db.update_download(&job, now));
                     self.on_handed_off(&job);
+                    #[cfg(feature = "builtin-client")]
+                    self.inner.builtin.finish_downloads();
                     self.emit(TorrentEvent::Status(message.clone()));
                     self.emit(TorrentEvent::DownloadFinished {
                         title: job.title.clone(),
@@ -563,7 +569,7 @@ impl TorrentService {
             match kind {
                 ClientKind::QBittorrent => executable_path(&st.settings.clients.qbittorrent.path),
                 ClientKind::Transmission => executable_path(&st.settings.clients.transmission.path),
-                ClientKind::External => return None,
+                ClientKind::Builtin | ClientKind::External => return None,
             }
         };
         if !configured.is_empty() {
@@ -576,7 +582,7 @@ impl TorrentService {
     /// The client's executable found on this computer, whatever is configured (#285): the
     /// Clients tab shows it when no path is typed.
     pub fn found_client(&self, kind: ClientKind) -> Option<PathBuf> {
-        if kind == ClientKind::External {
+        if matches!(kind, ClientKind::Builtin | ClientKind::External) {
             return None;
         }
         self.inner.launcher.find_client(kind)

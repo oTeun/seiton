@@ -54,13 +54,17 @@ pub enum ClientKind {
     #[default]
     QBittorrent,
     Transmission,
+    /// The engine inside Seiton (15.6, #361).
+    Builtin,
 }
 
 impl ClientKind {
     /// Order of the client picker: the recommended client first, the OS handler last.
-    pub const ALL: [ClientKind; 3] = [
+    pub const ALL: &'static [ClientKind] = &[
         ClientKind::QBittorrent,
         ClientKind::Transmission,
+        #[cfg(feature = "builtin-client")]
+        ClientKind::Builtin,
         ClientKind::External,
     ];
 
@@ -69,12 +73,14 @@ impl ClientKind {
             ClientKind::External => "external",
             ClientKind::QBittorrent => "qbittorrent",
             ClientKind::Transmission => "transmission",
+            ClientKind::Builtin => "builtin",
         }
     }
     pub fn parse(s: &str) -> Self {
         match s {
             "qbittorrent" => ClientKind::QBittorrent,
             "transmission" => ClientKind::Transmission,
+            "builtin" => ClientKind::Builtin,
             _ => ClientKind::External,
         }
     }
@@ -83,6 +89,7 @@ impl ClientKind {
             ClientKind::External => "External app",
             ClientKind::QBittorrent => "qBittorrent",
             ClientKind::Transmission => "Transmission",
+            ClientKind::Builtin => "Built-in",
         }
     }
 }
@@ -285,11 +292,44 @@ impl Default for TransmissionSettings {
     }
 }
 
+/// The built-in client (15.6, #361).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuiltinSettings {
+    /// 0 = a random port, picked once and remembered.
+    pub listen_port: u16,
+    pub upnp: bool,
+    /// KiB/s; 0 = unlimited.
+    pub down_limit_kib: u32,
+    pub up_limit_kib: u32,
+    /// Stop seeding at this share of the size, in percent. 0 = do not seed; `None` = no limit.
+    pub seed_ratio_percent: Option<u32>,
+    /// Also stop once the episode is watched.
+    pub seed_until_watched: bool,
+    /// Per torrent, 1..=1000.
+    pub max_peers: u32,
+}
+
+impl Default for BuiltinSettings {
+    fn default() -> Self {
+        BuiltinSettings {
+            listen_port: 0,
+            upnp: true,
+            down_limit_kib: 0,
+            up_limit_kib: 0,
+            seed_ratio_percent: Some(100),
+            seed_until_watched: false,
+            max_peers: 100,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientSettings {
     pub qbittorrent: QBittorrentSettings,
     pub transmission: TransmissionSettings,
+    pub builtin: BuiltinSettings,
 }
 
 /// The removed auto-downloader's settings (13), read once when its rules become Torrent
@@ -369,6 +409,8 @@ impl TorrentSettings {
         self.automatic.wait_minutes = self.automatic.wait_minutes.min(1440);
         self.discovery.check_interval_min = self.discovery.check_interval_min.clamp(10, 3600);
         self.filter.archive_limit = self.filter.archive_limit.min(100_000);
+        let builtin = &mut self.clients.builtin;
+        builtin.max_peers = builtin.max_peers.clamp(1, 1000);
         self
     }
 }
@@ -426,6 +468,27 @@ mod tests {
         let manual: TorrentSettings =
             serde_json::from_str(r#"{"download":{"queue_start":"manual"}}"#).unwrap();
         assert_eq!(manual.download.queue_start, QueueStart::Manual);
+    }
+
+    // #361: an opt-in client for now; settings saved before it existed get its defaults.
+    #[test]
+    fn the_built_in_client_is_stored_and_not_the_default() {
+        assert_eq!(ClientKind::parse("builtin"), ClientKind::Builtin);
+        let old: TorrentSettings =
+            serde_json::from_str(r#"{"clients":{"qbittorrent":{"port":9000}}}"#).unwrap();
+        assert_eq!(old.download.client, ClientKind::QBittorrent);
+        assert_eq!(old.clients.builtin, BuiltinSettings::default());
+        let mut s = old;
+        s.download.client = ClientKind::Builtin;
+        s.clients.builtin.seed_ratio_percent = None;
+        s.clients.builtin.max_peers = 0;
+        let back: TorrentSettings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.validated().clients.builtin.max_peers, 1);
+        for k in ClientKind::ALL {
+            assert_eq!(ClientKind::parse(k.as_str()), *k);
+        }
     }
 
     #[test]

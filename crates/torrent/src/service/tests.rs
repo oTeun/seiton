@@ -1728,3 +1728,50 @@ async fn two_starting_clients_keep_their_own_wait() {
             .contains_key(&ClientKind::Transmission)
     );
 }
+
+/// #361: the built-in client is always there, so a download goes to it without a wait, and its
+/// queue row ends as done, also when the torrent was complete before the row was handed off.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn built_in_client_takes_downloads_and_finishes_their_rows() {
+    use crate::download::DownloadRequest;
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, rx) = service(store(), http(), launcher.clone(), dir.path());
+    let mut s = svc.settings();
+    s.download.client = ClientKind::Builtin;
+    svc.set_settings(s);
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    let download = || {
+        let item = TorrentItem {
+            title: "Sousou no Frieren - 12".into(),
+            magnet: Some(format!("magnet:?xt=urn:btih:{}", hash.to_uppercase())),
+            ..Default::default()
+        };
+        let mut req = DownloadRequest::from_item(&item, None, None, DownloadOrigin::Manual);
+        req.client = ClientKind::Builtin;
+        req.destination = Some(dir.path().join("anime"));
+        svc.enqueue(req, svc.now()).unwrap()
+    };
+    let state = |id| svc.db().download(id).unwrap().unwrap().state;
+
+    let first = download();
+    svc.tick().await;
+    assert_eq!(state(first), DownloadState::HandedOff);
+    assert!(svc.client_wait().is_none());
+    let transfers = svc.transfers().await.unwrap().unwrap();
+    assert_eq!(transfers[0].hash, hash);
+
+    // The engine has it completely.
+    svc.db()
+        .edit_builtin_torrent(hash, |t| t.done_at = Some(1))
+        .unwrap();
+    drain(&rx);
+    let second = download();
+    svc.tick().await;
+    assert_eq!(state(first), DownloadState::Done);
+    assert_eq!(state(second), DownloadState::Done);
+    assert!(drain(&rx).contains(&TorrentEvent::DownloadsChanged));
+    // Nothing runs, so closing does not wait.
+    svc.close().await;
+}

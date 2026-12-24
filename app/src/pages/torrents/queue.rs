@@ -70,6 +70,7 @@ fn download_pill(
 ) -> (String, PillTone) {
     let (text, tone) = match state {
         DownloadState::HandedOff => ("Sent", PillTone::Success),
+        DownloadState::Done => ("Done", PillTone::Success),
         DownloadState::Failed => ("Failed", PillTone::Danger),
         DownloadState::Cancelled => ("Cancelled", PillTone::Plain),
         DownloadState::Held => ("On hold", PillTone::Plain),
@@ -802,7 +803,10 @@ impl TorrentsPage {
         if client == seiton_torrent::ClientKind::External {
             return None;
         }
-        self.poll_transfers(cx);
+        // The built-in client sends its transfers when they change.
+        if client != seiton_torrent::ClientKind::Builtin || transfers.is_none() {
+            self.poll_transfers(cx);
+        }
         let mut list = list_card(theme);
         match transfers {
             None => {
@@ -934,7 +938,10 @@ impl TorrentsPage {
                 .gap(px(10.0))
                 .child(section_head(
                     theme,
-                    &format!("In {}", client_short(client)),
+                    &match client {
+                        seiton_torrent::ClientKind::Builtin => "Transfers".to_string(),
+                        c => format!("In {}", client_short(c)),
+                    },
                     None,
                 ))
                 .child(list),

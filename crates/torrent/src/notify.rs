@@ -12,6 +12,8 @@ pub enum NotificationKind {
     NewTorrents,
     DownloadError,
     ClientOffline,
+    /// The built-in client has a download completely (#361).
+    DownloadDone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +93,15 @@ pub fn download_error(message: &str) -> Notification {
         kind: NotificationKind::DownloadError,
         title: "Seiton".into(),
         body: format!("Torrent download error: {message}"),
+    }
+}
+
+/// The built-in client finished a download (#361).
+pub fn download_done(what: &str) -> Notification {
+    Notification {
+        kind: NotificationKind::DownloadDone,
+        title: "Download finished".into(),
+        body: limit_text(what, 255),
     }
 }
 

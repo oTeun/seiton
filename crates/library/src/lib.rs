@@ -38,12 +38,15 @@ pub const DEFAULT_MIN_FILE_SIZE: u64 = 10 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
     pub min_file_size: u64,
+    /// Files still being downloaded (#361). One that is in the library already stays there.
+    pub unfinished: Vec<String>,
 }
 
 impl Default for ScanOptions {
     fn default() -> Self {
         ScanOptions {
             min_file_size: DEFAULT_MIN_FILE_SIZE,
+            unfinished: Vec::new(),
         }
     }
 }
@@ -572,6 +575,7 @@ mod tests {
             &[root.to_path_buf(), root.join("missing")],
             &ScanOptions {
                 min_file_size: 1024,
+                ..Default::default()
             },
         );
         let names: Vec<String> = found
@@ -604,7 +608,13 @@ mod tests {
             );
         }
         write(&root.join("Other/Completely Unknown Thing - 01.mkv"), 8);
-        let files = discover(&[root], &ScanOptions { min_file_size: 1 });
+        let files = discover(
+            &[root],
+            &ScanOptions {
+                min_file_size: 1,
+                ..Default::default()
+            },
+        );
         let container = MediaContainer::new([MatchMedia {
             id: AnimeId(154587),
             romaji: "Sousou no Frieren".into(),

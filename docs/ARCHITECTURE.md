@@ -13,7 +13,7 @@ Companion docs: `docs/FEATURES.md` (feature index, IDs referenced below), `docs/
    A missing connection is a normal state, not an error.
 2. **Lightweight.** Idle CPU ~0 (no polling timers in the UI; the only periodic work is the mpv
    pipe probe and queue retry). Targets: cold start < 400 ms to first paint, < 120 MB RSS with a
-   1000-entry list, release binary < 30 MB. Virtualized lists everywhere; posters decoded at
+   1000-entry list, release binary < 30 MB (35 on Linux). Virtualized lists everywhere; posters decoded at
    display size.
 3. **Pure core, thin shell.** Parsing, matching, episode mapping, the now-playing state machine,
    sync merging and torrent filters are pure Rust with no IO and no gpui, so they are unit-tested

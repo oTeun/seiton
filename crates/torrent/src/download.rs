@@ -54,6 +54,8 @@ pub enum DownloadState {
     /// Checked again on later passes of the service loop instead of blocking it (#256).
     AwaitingFiles,
     HandedOff,
+    /// Completely downloaded. Only the built-in client reports this (#361).
+    Done,
     Failed,
     Cancelled,
 }
@@ -67,6 +69,7 @@ impl DownloadState {
             DownloadState::Adding => "adding",
             DownloadState::AwaitingFiles => "awaiting_files",
             DownloadState::HandedOff => "handed_off",
+            DownloadState::Done => "done",
             DownloadState::Failed => "failed",
             DownloadState::Cancelled => "cancelled",
         }
@@ -78,6 +81,7 @@ impl DownloadState {
             "adding" => DownloadState::Adding,
             "awaiting_files" => DownloadState::AwaitingFiles,
             "handed_off" => DownloadState::HandedOff,
+            "done" => DownloadState::Done,
             "failed" => DownloadState::Failed,
             "cancelled" => DownloadState::Cancelled,
             _ => DownloadState::Queued,
@@ -475,6 +479,7 @@ mod tests {
             DownloadState::Adding,
             DownloadState::AwaitingFiles,
             DownloadState::HandedOff,
+            DownloadState::Done,
             DownloadState::Failed,
             DownloadState::Cancelled,
         ] {

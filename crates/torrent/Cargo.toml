@@ -8,6 +8,11 @@ description = "Torrent feeds, filters, auto-downloader and BitTorrent client int
 [lints]
 workspace = true
 
+[features]
+default = ["builtin-client"]
+# The built-in BitTorrent engine (#361).
+builtin-client = ["dep:librqbit"]
+
 [dependencies]
 seiton-core.workspace = true
 seiton-parse.workspace = true
@@ -30,6 +35,7 @@ base64 = "0.22"
 percent-encoding = "2"
 open = "5"
 shlex = "1.3"
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"], optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "time", "sync", "test-util"] }

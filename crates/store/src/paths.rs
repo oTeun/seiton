@@ -52,6 +52,16 @@ impl DataDirs {
         self.root.join("logs")
     }
 
+    /// The user's Downloads folder, where the built-in torrent client saves without a folder.
+    pub fn downloads_folder() -> Option<PathBuf> {
+        let dirs = directories::UserDirs::new()?;
+        // Linux without xdg-user-dirs has no configured one.
+        Some(
+            dirs.download_dir()
+                .map_or_else(|| dirs.home_dir().join("Downloads"), Path::to_path_buf),
+        )
+    }
+
     /// Create the root directory.
     pub fn ensure(&self) -> Result<()> {
         std::fs::create_dir_all(&self.root).map_err(|e| StoreError::io(&self.root, e))

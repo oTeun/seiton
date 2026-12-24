@@ -298,6 +298,7 @@ impl Default for TransmissionSettings {
 pub struct BuiltinSettings {
     /// 0 = a random port, picked once and remembered.
     pub listen_port: u16,
+    /// Off: with it the port can be reached from the internet, and downloads work without.
     pub upnp: bool,
     /// KiB/s; 0 = unlimited.
     pub down_limit_kib: u32,
@@ -314,7 +315,7 @@ impl Default for BuiltinSettings {
     fn default() -> Self {
         BuiltinSettings {
             listen_port: 0,
-            upnp: true,
+            upnp: false,
             down_limit_kib: 0,
             up_limit_kib: 0,
             seed_ratio_percent: Some(100),
@@ -478,6 +479,7 @@ mod tests {
             serde_json::from_str(r#"{"clients":{"qbittorrent":{"port":9000}}}"#).unwrap();
         assert_eq!(old.download.client, ClientKind::QBittorrent);
         assert_eq!(old.clients.builtin, BuiltinSettings::default());
+        assert!(!old.clients.builtin.upnp, "opens a port only when asked");
         let mut s = old;
         s.download.client = ClientKind::Builtin;
         s.clients.builtin.seed_ratio_percent = None;

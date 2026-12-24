@@ -1,5 +1,5 @@
-//! The setup helper (#291): one dialog that checks the two programs Seiton works with, mpv
-//! for playback and qBittorrent for downloads. It says what is missing or why Seiton does not
+//! The setup helper (#291): one dialog that checks the programs Seiton works with, mpv for
+//! playback and, when it is the chosen client, qBittorrent for downloads. It says what is missing or why Seiton does not
 //! see them, and fixes what it can: points Settings at an installed copy, adds or corrects
 //! `input-ipc-server` in `mpv.conf`, turns on qBittorrent's Web UI, starts qBittorrent.
 //!
@@ -173,7 +173,6 @@ pub enum Fix {
     TurnOnDetection,
     AddIpcToConf,
     RepointMpvConf,
-    UseQbittorrent,
     UseQbt(PathBuf),
     BrowseQbt,
     StartQbt(PathBuf),
@@ -394,17 +393,6 @@ pub fn is_local_host(host: &str) -> bool {
 
 /// Pure: the qBittorrent rows.
 pub fn qbt_checks(facts: Option<&QbtFacts>, live: &Live) -> Vec<Check> {
-    if live.client != ClientKind::QBittorrent {
-        return vec![
-            Check::new(
-                Status::Optional,
-                format!("Seiton uses {}", live.client.label()),
-                "qBittorrent is recommended: Seiton adds torrents straight into each anime's \
-                 folder.",
-            )
-            .fix("Use qBittorrent", Fix::UseQbittorrent),
-        ];
-    }
     let local = is_local_host(&live.qbt_host);
     let address = format!("{}:{}", live.qbt_host, live.qbt_port);
     let connected = matches!(live.qbt_test, Some(Ok(_)));
@@ -716,10 +704,13 @@ impl Shell {
         h.mpv = None;
         h.qbt = None;
         h.qbt_test = None;
-        let gather =
-            cx.background_spawn(
-                async move { (gather_mpv(mpv_path, &ipc_name), gather_qbt(&qbt_path)) },
-            );
+        let uses_qbt = client == ClientKind::QBittorrent;
+        let gather = cx.background_spawn(async move {
+            (
+                gather_mpv(mpv_path, &ipc_name),
+                uses_qbt.then(|| gather_qbt(&qbt_path)),
+            )
+        });
         cx.spawn(async move |this, cx| {
             let (mpv, mut qbt) = gather.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -727,7 +718,8 @@ impl Shell {
                     return;
                 }
                 // Found but not in Settings: remember it, so Seiton can start qBittorrent.
-                if qbt.configured.is_none()
+                if let Some(qbt) = &mut qbt
+                    && qbt.configured.is_none()
                     && let Some(exe) = qbt.found.first().cloned()
                 {
                     let path = exe.display().to_string();
@@ -739,12 +731,12 @@ impl Shell {
                     qbt.configured_exists = true;
                 }
                 this.setup.mpv = Some(mpv);
-                this.setup.qbt = Some(qbt);
+                this.setup.qbt = qbt;
                 cx.notify();
             });
         })
         .detach();
-        if client == ClientKind::QBittorrent {
+        if uses_qbt {
             let svc = self.state.read(cx).services.torrents.clone();
             let test = gpui_tokio::Tokio::spawn(cx, async move {
                 svc.check_client(ClientKind::QBittorrent).await
@@ -845,12 +837,6 @@ impl Shell {
                     },
                 };
                 self.setup_message(msg.0, msg.1, cx);
-                self.recheck_setup(cx);
-            }
-            Fix::UseQbittorrent => {
-                self.state.update(cx, |s, _| {
-                    s.update_torrent_settings(|t| t.download.client = ClientKind::QBittorrent)
-                });
                 self.recheck_setup(cx);
             }
             Fix::UseQbt(p) => {
@@ -1022,14 +1008,18 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         let live = self.setup_live(cx);
         let mpv = ("mpv", summary(&mpv_checks(self.setup.mpv.as_ref(), &live)));
-        let qbt = (
-            "qBittorrent",
-            summary(&qbt_checks(self.setup.qbt.as_ref(), &live)),
-        );
-        let lines = match self.setup.focus {
-            Tool::Mpv => [mpv, qbt],
-            Tool::QBittorrent => [qbt, mpv],
-        };
+        let mut lines = vec![mpv];
+        let mut title = "Set up mpv";
+        // Other clients need no setup here.
+        if live.client == ClientKind::QBittorrent {
+            title = "Set up mpv and qBittorrent";
+            let qbt = summary(&qbt_checks(self.setup.qbt.as_ref(), &live));
+            let at = match self.setup.focus {
+                Tool::Mpv => 1,
+                Tool::QBittorrent => 0,
+            };
+            lines.insert(at, ("qBittorrent", qbt));
+        }
         let mut list = div().flex().flex_col();
         for (i, (name, line)) in lines.into_iter().enumerate() {
             list = list.child(self.setup_line(&theme, i, name, line, cx));
@@ -1042,7 +1032,7 @@ impl Shell {
                 this.setup.open = false;
                 cx.notify();
             }))
-            .child(dialog_title(&theme, "Set up mpv and qBittorrent"))
+            .child(dialog_title(&theme, title))
             .child(list)
             .when_some(message, |el, (text, error)| {
                 el.child(
@@ -1327,13 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn qbt_other_client_and_remote_host() {
-        let l = Live {
-            client: ClientKind::Transmission,
-            ..live()
-        };
-        let checks = qbt_checks(Some(&qbt()), &l);
-        assert_eq!(fixes(&checks[0]), [&Fix::UseQbittorrent]);
+    fn qbt_remote_host() {
         // A remote qBittorrent: only the connection counts.
         let l = Live {
             qbt_host: "http://nas.local".into(),

@@ -64,6 +64,7 @@ pub fn service_config(
 ) -> ServiceConfig {
     ServiceConfig {
         data_dir: data_dir.to_path_buf(),
+        default_folder: seiton_store::DataDirs::downloads_folder(),
         title_language,
         username: username.to_string(),
         utc_offset_secs: chrono::Local::now().offset().local_minus_utc(),

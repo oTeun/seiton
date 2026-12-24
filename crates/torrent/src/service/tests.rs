@@ -1775,3 +1775,40 @@ async fn built_in_client_takes_downloads_and_finishes_their_rows() {
     // Nothing runs, so closing does not wait.
     svc.close().await;
 }
+
+/// #361: without a library or a download folder (a new install) the built-in client saves to
+/// its default folder.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn built_in_client_has_a_default_folder() {
+    use crate::download::DownloadRequest;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let folder = dir.path().join("Downloads");
+    svc.set_config(ServiceConfig {
+        data_dir: dir.path().to_path_buf(),
+        default_folder: Some(folder.clone()),
+        ..Default::default()
+    });
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    let item = TorrentItem {
+        title: "Sousou no Frieren - 12".into(),
+        magnet: Some(format!("magnet:?xt=urn:btih:{hash}")),
+        ..Default::default()
+    };
+    let mut req = DownloadRequest::from_item(&item, None, None, DownloadOrigin::Manual);
+    req.client = ClientKind::Builtin;
+    let id = svc.enqueue(req, svc.now()).unwrap();
+    svc.tick().await;
+    let job = svc.db().download(id).unwrap().unwrap();
+    assert_eq!(job.state, DownloadState::HandedOff, "{:?}", job.last_error);
+    let added = svc.db().builtin_torrents().unwrap();
+    assert_eq!(added[0].folder, folder);
+    assert!(folder.is_dir());
+    svc.close().await;
+}

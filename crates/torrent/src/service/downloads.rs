@@ -353,6 +353,10 @@ impl TorrentService {
 
     pub(super) async fn run_job(&self, job: &mut DownloadRequest) -> Result<JobStep, JobError> {
         let s = self.settings_snapshot();
+        // Other clients have a default folder of their own.
+        if job.client == ClientKind::Builtin && job.destination.is_none() {
+            job.destination = self.state().config.default_folder.clone();
+        }
         if let Some(d) = &job.destination {
             if is_forbidden_destination(d) || !d.is_absolute() {
                 return Err(JobError::Permanent(format!(

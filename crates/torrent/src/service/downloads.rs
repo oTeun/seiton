@@ -30,8 +30,13 @@ pub(super) const CLIENT_RESTART_SECS: i64 = 600;
 /// What one pass over a job came to (#256). The waiting steps hand the service loop back, so a
 /// check, a search or a re-examine never sits behind a client start or a metadata fetch.
 pub(super) enum JobStep {
-    /// Handed off, with the status text.
-    Done(String),
+    /// Handed off.
+    Done {
+        /// The status text.
+        message: String,
+        /// The client did not have the torrent before this job.
+        added: bool,
+    },
     /// In the client, which has no file list for the selection yet: look again next pass.
     AwaitFiles,
     /// The client executable was started and does not answer yet: try again next pass.
@@ -39,6 +44,8 @@ pub(super) enum JobStep {
     /// The client does not answer and is not being started (#285): wait for it. A normal
     /// state like being offline, not a failed attempt.
     ClientWaiting,
+    /// Cancelled, removed or retried before anything was handed off.
+    Dropped,
 }
 
 impl TorrentService {
@@ -60,19 +67,40 @@ impl TorrentService {
     }
 
     pub fn cancel_download(&self, id: i64) {
-        if let Some(mut d) = self.inner.db.download(id).ok().flatten()
-            && d.state.is_active()
-        {
-            d.state = DownloadState::Cancelled;
-            self.state().files_deadline.remove(&id);
-            self.report(self.inner.db.update_download(&d, self.now()));
+        if self.cancel(id) {
             self.emit(TorrentEvent::DownloadsChanged);
         }
     }
 
     pub fn remove_download(&self, id: i64) {
+        // The queue may be busy with it.
+        self.cancel(id);
         self.report(self.inner.db.delete_download(id));
         self.emit(TorrentEvent::DownloadsChanged);
+    }
+
+    /// `false`: there was nothing to cancel. What the queue adds for the job after this, it takes
+    /// back itself ([`Self::take_back`]).
+    fn cancel(&self, id: i64) -> bool {
+        while let Some(mut d) = self.inner.db.download(id).ok().flatten()
+            && d.state.is_active()
+        {
+            let from = std::mem::replace(&mut d.state, DownloadState::Cancelled);
+            // Again when the queue took the job a step further in between.
+            if self.update_from(&d, from) {
+                self.state().files_deadline.remove(&id);
+                self.remove_unchosen(&d);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Save a job that was read in state `from`. `false`: somebody else changed it since.
+    fn update_from(&self, d: &DownloadRequest, from: DownloadState) -> bool {
+        let saved = self.inner.db.update_download_from(d, from, self.now());
+        // A failed write is not a change: it was reported.
+        self.report(saved) != Some(false)
     }
 
     /// "Start" on a held download (#285): it joins the queue.
@@ -167,30 +195,22 @@ impl TorrentService {
             let Some(mut job) = self.inner.db.next_download(now).ok().flatten() else {
                 return;
             };
-            // Whether the list was told the job is on its way.
-            let mut fetching = false;
+            // Its state in the database while it is worked on. Whoever cancels, removes or retries
+            // it changes that, and then this run has nothing to say about it any more.
+            let mut from = job.state;
             let result = if job.state == DownloadState::AwaitingFiles {
                 self.poll_files(&job).await
             } else {
                 // The client first (#285): while it is closed nothing is fetched or counted.
-                let ready = self.client_ready(job.client).await;
-                // Held, cancelled or removed while the client was asked: leave it as it is.
-                if self
-                    .inner
-                    .db
-                    .download(job.id)
-                    .ok()
-                    .flatten()
-                    .is_none_or(|d| d.state != DownloadState::Queued)
-                {
-                    continue;
-                }
-                match ready {
+                match self.client_ready(job.client).await {
                     Ok(None) => {
                         job.state = DownloadState::Fetching;
-                        self.report(self.inner.db.update_download(&job, now));
+                        // Held, cancelled or removed while the client was asked: leave it.
+                        if !self.update_from(&job, from) {
+                            continue;
+                        }
+                        from = job.state;
                         self.emit(TorrentEvent::DownloadsChanged);
-                        fetching = true;
                         self.run_job(&mut job).await
                     }
                     Ok(Some(step)) => Ok(step),
@@ -201,22 +221,16 @@ impl TorrentService {
             if !matches!(result, Ok(JobStep::AwaitFiles)) {
                 self.state().files_deadline.remove(&job.id);
             }
+            // Another client's torrent waits for its files only when the job added it.
+            let added = match &result {
+                Ok(JobStep::Done { added, .. }) => *added,
+                Ok(JobStep::AwaitFiles) => job.client != ClientKind::Builtin,
+                _ => false,
+            };
             match result {
+                Ok(JobStep::Dropped) => continue,
                 Ok(JobStep::AwaitFiles) => {
-                    let first = job.state != DownloadState::AwaitingFiles;
-                    // Cancelled while the client was asked: leave it cancelled.
-                    if !first
-                        && self
-                            .inner
-                            .db
-                            .download(job.id)
-                            .ok()
-                            .flatten()
-                            .is_none_or(|d| d.state != DownloadState::AwaitingFiles)
-                    {
-                        self.state().files_deadline.remove(&job.id);
-                        continue;
-                    }
+                    let first = from != DownloadState::AwaitingFiles;
                     if first {
                         // A wait left from before a cancel and a retry does not count.
                         self.state().files_deadline.remove(&job.id);
@@ -225,24 +239,16 @@ impl TorrentService {
                     job.last_error = None;
                     // A `.torrent` has its files at once: look in this pass, then once a second.
                     job.next_attempt_at = Some(if first { now } else { now + 1 });
-                    self.report(self.inner.db.update_download(&job, now));
+                    if !self.update_from(&job, from) {
+                        self.take_back(&job, added).await;
+                        continue;
+                    }
                     if !first {
                         // Nothing the downloads list shows has changed.
                         continue;
                     }
                 }
                 Ok(step @ (JobStep::ClientStarting | JobStep::ClientWaiting)) => {
-                    // Cancelled or removed while the client was asked: leave it.
-                    if self
-                        .inner
-                        .db
-                        .download(job.id)
-                        .ok()
-                        .flatten()
-                        .is_none_or(|d| d.state == DownloadState::Cancelled)
-                    {
-                        continue;
-                    }
                     // Not a failed attempt (#285): the job keeps its count and its place, and
                     // every other job for this client waits with it, so the client is asked
                     // once per pass. A started client is asked each second, a closed one on
@@ -251,13 +257,16 @@ impl TorrentService {
                         JobStep::ClientStarting => 1,
                         _ => CLIENT_WAIT_SECS,
                     };
-                    let quiet = !fetching && job.last_error.is_none();
-                    if job.state != DownloadState::AwaitingFiles {
+                    let quiet = from != DownloadState::Fetching && job.last_error.is_none();
+                    if from != DownloadState::AwaitingFiles {
                         job.state = DownloadState::Queued;
                     }
                     job.last_error = None;
                     job.next_attempt_at = Some(now + delay);
-                    self.report(self.inner.db.update_download(&job, now));
+                    if !self.update_from(&job, from) {
+                        self.take_back(&job, added).await;
+                        continue;
+                    }
                     self.report(self.inner.db.defer_client_jobs(job.client, now + delay));
                     self.restart_file_waits(job.client);
                     if quiet {
@@ -265,7 +274,7 @@ impl TorrentService {
                         continue;
                     }
                 }
-                Ok(JobStep::Done(message)) => {
+                Ok(JobStep::Done { message, .. }) => {
                     job.state = DownloadState::HandedOff;
                     if job.client == ClientKind::Builtin {
                         // Finds the row again when the download is complete (#361).
@@ -273,7 +282,10 @@ impl TorrentService {
                     }
                     job.last_error = None;
                     job.next_attempt_at = None;
-                    self.report(self.inner.db.update_download(&job, now));
+                    if !self.update_from(&job, from) {
+                        self.take_back(&job, added).await;
+                        continue;
+                    }
                     self.on_handed_off(&job);
                     #[cfg(feature = "builtin-client")]
                     self.inner.builtin.finish_downloads();
@@ -299,7 +311,13 @@ impl TorrentService {
                         }
                         None => job.state = DownloadState::Failed,
                     }
-                    self.report(self.inner.db.update_download(&job, now));
+                    if !self.update_from(&job, from) {
+                        self.take_back(&job, added).await;
+                        continue;
+                    }
+                    if job.state == DownloadState::Failed {
+                        self.remove_unchosen(&job);
+                    }
                     let message = format!("Download failed: {}", e.message());
                     self.emit(TorrentEvent::Status(message.clone()));
                     self.emit(TorrentEvent::DownloadFinished {
@@ -371,7 +389,9 @@ impl TorrentService {
                 )));
             }
         }
+        // A saved `.torrent` of an earlier try is better.
         if job.magnet.is_none()
+            && !job.torrent_file.as_ref().is_some_and(|p| p.is_file())
             && let Some(h) = &job.info_hash
             && job.client != ClientKind::External
         {
@@ -397,7 +417,10 @@ impl TorrentService {
                         .to_string_lossy()
                         .into_owned()
                 };
-                job.state = DownloadState::Adding;
+                // Nothing can be taken back once it is opened.
+                if !self.update_from(job, job.state) {
+                    return Ok(JobStep::Dropped);
+                }
                 if s.download.external.open {
                     let dest = if s.download.use_anime_folder {
                         job.destination.as_deref()
@@ -419,14 +442,15 @@ impl TorrentService {
                     };
                     r.map_err(|e| JobError::Permanent(e.to_string()))?;
                 }
-                Ok(JobStep::Done(
-                    if magnet {
+                Ok(JobStep::Done {
+                    message: if magnet {
                         "Opened magnet link."
                     } else {
                         "Torrent file downloaded."
                     }
                     .into(),
-                ))
+                    added: false,
+                })
             }
             kind => {
                 // `client_ready` found it answering just before.
@@ -440,15 +464,26 @@ impl TorrentService {
                         .or_else(|| job.link.starts_with("magnet:").then(|| job.link.clone())),
                     filename: job.title.clone(),
                     destination: job.destination.clone(),
+                    media_id: job.media_id,
                     paused: false,
                     ..Default::default()
                 };
-                if add.magnet.is_none() {
+                if let Some(magnet) = &add.magnet {
+                    // The feed can say another one than the client will know the torrent by.
+                    if let Some(hash) = extract_info_hash(magnet) {
+                        job.info_hash = Some(hash);
+                    }
+                } else {
                     let (path, meta) = self.fetch_torrent_file(job).await?;
                     add.torrent_file = std::fs::read(&path).ok();
                     job.info_hash = Some(meta);
                 }
-                job.state = DownloadState::Adding;
+                let choose = job.file_selection.is_some() && job_hash(job).is_some();
+                add.choose_files = choose;
+                // Saved before the add: removing the job finds the torrent by its hash.
+                if !self.update_from(job, job.state) {
+                    return Ok(JobStep::Dropped);
+                }
                 let outcome = match client.add(add).await {
                     Ok(o) => o,
                     // Closed in the meantime: wait for it like any other job (#285).
@@ -457,14 +492,29 @@ impl TorrentService {
                     }
                     Err(e) => return Err(client_job_error(e)),
                 };
-                if job.file_selection.is_some()
-                    && outcome == AddOutcome::Added
-                    && job_hash(job).is_some()
-                {
+                // The built-in client can add files to a torrent it has (15.6). Another client's
+                // torrent is the user's own: its selection is left alone.
+                if choose && (outcome == AddOutcome::Added || kind == ClientKind::Builtin) {
                     return Ok(JobStep::AwaitFiles);
                 }
-                Ok(JobStep::Done(ADDED.into()))
+                Ok(JobStep::Done {
+                    message: ADDED.into(),
+                    added: outcome == AddOutcome::Added,
+                })
             }
+        }
+    }
+
+    /// The job was cancelled, removed or retried while the client got its torrent: that goes
+    /// again, unless the client had it before.
+    pub(super) async fn take_back(&self, job: &DownloadRequest, added: bool) {
+        self.state().files_deadline.remove(&job.id);
+        self.remove_unchosen(job);
+        if added
+            && let (Some(client), Some(hash)) = (self.client_for(job.client), job_hash(job))
+            && let Err(e) = client.remove(vec![hash], false).await
+        {
+            tracing::warn!("could not remove {} again: {e}", job.title);
         }
     }
 
@@ -684,14 +734,18 @@ impl TorrentService {
 
     /// One look at the file list of a job in `AwaitingFiles` (14.8, #256): apply the selection
     /// when the client has the files, give up after [`FILES_TIMEOUT_SECS`] of the client
-    /// answering without them. Failures remove the torrent (D-40: keep data).
+    /// answering without them. Failures remove the torrent (D-40: keep data), the built-in
+    /// client's only when it is new.
     pub(super) async fn poll_files(&self, job: &DownloadRequest) -> Result<JobStep, JobError> {
         let fail = |e: &str| JobError::Permanent(e.into());
         let client = self
             .client_for(job.client)
             .ok_or_else(|| fail("No torrent client is configured."))?;
         let (Some(hash), Some(sel)) = (job_hash(job), &job.file_selection) else {
-            return Ok(JobStep::Done(ADDED.into()));
+            return Ok(JobStep::Done {
+                message: ADDED.into(),
+                added: false,
+            });
         };
         // A closed client is waited for, not counted as "no files yet" (#285).
         let files = match client.files(hash.clone()).await {
@@ -714,12 +768,89 @@ impl TorrentService {
             if now < deadline {
                 return Ok(JobStep::AwaitFiles);
             }
-            let _ = client.remove(vec![hash], false).await;
+            // The built-in client's may be from an earlier job: see `remove_unchosen`.
+            if job.client != ClientKind::Builtin {
+                let _ = client.remove(vec![hash], false).await;
+            }
             return Err(fail("Timed out waiting for torrent files."));
+        }
+        #[cfg(feature = "builtin-client")]
+        if job.client == ClientKind::Builtin {
+            // Nothing of a new torrent is wanted yet, so there is nothing to pause or deselect.
+            let unwanted = self.unwanted_files(sel, job.media_id, &files);
+            let unwanted = unwanted.map_err(JobError::Permanent)?;
+            let mut wanted: Vec<u32> = files.iter().map(|f| f.index).collect();
+            wanted.retain(|i| !unwanted.contains(i));
+            let builtin = &self.inner.builtin;
+            let added = builtin.unchosen().contains(&hash.to_lowercase());
+            let chosen = builtin.choose(&hash.to_lowercase(), &wanted, job.media_id);
+            chosen.map_err(client_job_error)?;
+            return Ok(JobStep::Done {
+                message: ADDED.into(),
+                added,
+            });
         }
         self.select_files(client.as_ref(), &hash, sel, job.media_id, &files)
             .await?;
-        Ok(JobStep::Done(ADDED.into()))
+        Ok(JobStep::Done {
+            message: ADDED.into(),
+            added: true,
+        })
+    }
+
+    /// The files a selection leaves out.
+    fn unwanted_files(
+        &self,
+        sel: &FileSelection,
+        media: Option<MediaId>,
+        files: &[ClientFile],
+    ) -> Result<Vec<u32>, String> {
+        match sel {
+            FileSelection::Deselect(i) => Ok(i.clone()),
+            FileSelection::Episodes(eps) => {
+                let (media, data) = analyzer_media(self.inner.db.store(), media);
+                smart_select(files, eps, &media, &data)
+            }
+        }
+    }
+
+    /// The job's selection will not come any more. Of the built-in client's torrent nothing was
+    /// downloaded yet, unless an earlier job asked for some of it: then it stays. So does one
+    /// that another job waits for.
+    fn remove_unchosen(&self, job: &DownloadRequest) {
+        #[cfg(feature = "builtin-client")]
+        if job.client == ClientKind::Builtin
+            && job.file_selection.is_some()
+            && let Some(hash) = job_hash(job)
+            && !self.waits_for_files(&hash, Some(job.id))
+        {
+            self.inner.builtin.remove_unchosen(&hash);
+        }
+        #[cfg(not(feature = "builtin-client"))]
+        let _ = job;
+    }
+
+    /// Whether a job, other than `except`, still has to choose from this torrent of the built-in
+    /// client.
+    #[cfg(feature = "builtin-client")]
+    fn waits_for_files(&self, hash: &str, except: Option<i64>) -> bool {
+        self.downloads().iter().any(|d| {
+            d.client == ClientKind::Builtin
+                && d.state == DownloadState::AwaitingFiles
+                && Some(d.id) != except
+                && job_hash(d).is_some_and(|h| h.eq_ignore_ascii_case(hash))
+        })
+    }
+
+    /// Torrents that would wait for a choice forever: Seiton ended between the add and the
+    /// choice, and nothing is left to make it. A job that adds its torrent again needs no old one.
+    #[cfg(feature = "builtin-client")]
+    pub(super) fn remove_forgotten(&self) {
+        for hash in self.inner.builtin.unchosen() {
+            if !self.waits_for_files(&hash, None) {
+                self.inner.builtin.remove_unchosen(&hash);
+            }
+        }
     }
 
     /// Smart select / deselect (14.8). Failures remove the torrent (D-40: keep data).
@@ -737,14 +868,7 @@ impl TorrentService {
             let _ = remove().await;
             return Err(fail("Could not pause the torrent.".into()));
         }
-        let unwanted = match sel {
-            FileSelection::Deselect(i) => Ok(i.clone()),
-            FileSelection::Episodes(eps) => {
-                let (media, data) = analyzer_media(self.inner.db.store(), media);
-                smart_select(files, eps, &media, &data)
-            }
-        };
-        let unwanted = match unwanted {
+        let unwanted = match self.unwanted_files(sel, media, files) {
             Ok(u) => u,
             Err(e) => {
                 let _ = remove().await;

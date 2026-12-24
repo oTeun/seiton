@@ -357,6 +357,21 @@ pub fn format_rfc3339(unix: i64) -> String {
 
 // ---- file names -------------------------------------------------------------------------
 
+/// Whether Windows opens a device instead of a file with this name, in any folder and with any
+/// extension.
+pub(crate) fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || port.is_some_and(|n| {
+        let mut n = n.chars();
+        matches!(n.next(), Some('1'..='9' | '¹' | '²' | '³')) && n.next().is_none()
+    })
+}
+
 /// Taiga `ValidateFileName` + Windows reserved names (14.3.1).
 pub fn sanitize_file_name(s: &str) -> String {
     let removed: String = s
@@ -381,15 +396,9 @@ pub fn sanitize_file_name(s: &str) -> String {
             prev_space = false;
         }
     }
-    let upper = out.to_ascii_uppercase();
-    let stem = upper.split('.').next().unwrap_or("");
-    let reserved = matches!(stem, "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit()
-            && stem.as_bytes()[3] != b'0');
-    if reserved {
-        out.push('_');
+    if is_device_name(&out) {
+        // Before the extension: `con.x_` is still the device.
+        out.insert(out.find('.').unwrap_or(out.len()), '_');
     }
     out
 }
@@ -508,6 +517,9 @@ mod tests {
         assert_eq!(decode_entities("&记忆管理局;", true), "&记忆管理局;");
         assert_eq!(sanitize_file_name("  a:b??  c.. "), "ab c");
         assert_eq!(sanitize_file_name("con"), "con_");
+        assert_eq!(sanitize_file_name("Nul.Show 1. "), "Nul_.Show 1");
+        assert_eq!(sanitize_file_name("COM².x"), "COM²_.x");
+        assert_eq!(sanitize_file_name("COM0, Console"), "COM0, Console");
         assert_eq!(levenshtein_ci("Kitten", "SITTING"), 3);
     }
 }

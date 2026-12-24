@@ -11,6 +11,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// librqbit keeps every file of a loaded torrent open, unwanted ones too, and Linux desktops start
+/// programs with room for 1024. Not the most the system allows: programs Seiton starts inherit it,
+/// and some walk over every number up to the limit.
+const OPEN_FILES: u64 = 65536;
+
 /// How to run the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -34,6 +39,10 @@ pub struct Engine {
 impl Engine {
     /// Must run on the tokio runtime that will drive the transfers.
     pub async fn start(config: &EngineConfig) -> ClientResult<Engine> {
+        // Never lowers it, and does nothing on Windows, which has no such limit.
+        if let Err(e) = rlimit::increase_nofile_limit(OPEN_FILES) {
+            tracing::warn!("the limit on open files stays as it is: {e}");
+        }
         let mut error = String::new();
         // IPv4 alone last: `[::]` cannot be bound on a computer with IPv6 turned off.
         for ipv4_only in [false, true] {
@@ -246,6 +255,17 @@ pub(super) mod tests {
         let second = Engine::start(&config).await.unwrap();
         assert_ne!(second.listen_port(), Some(taken));
         tokio::join!(first.stop(), second.stop());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn there_is_room_for_the_files_of_large_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = local_engine(&dir.path().join("engine")).await;
+        let (soft, hard) = rlimit::Resource::NOFILE.get().unwrap();
+        // macOS has a lower limit of its own.
+        assert!(soft >= OPEN_FILES.min(hard) || cfg!(target_os = "macos"));
+        engine.stop().await;
     }
 
     #[test]

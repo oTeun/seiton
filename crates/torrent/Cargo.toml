@@ -11,7 +11,7 @@ workspace = true
 [features]
 default = ["builtin-client"]
 # The built-in BitTorrent engine (#361).
-builtin-client = ["dep:librqbit", "dep:librqbit-core", "dep:anyhow"]
+builtin-client = ["dep:librqbit", "dep:librqbit-core", "dep:anyhow", "dep:rlimit"]
 
 [dependencies]
 seiton-core.workspace = true
@@ -39,6 +39,8 @@ librqbit = { version = "9.1", default-features = false, features = ["rust-tls"],
 # Named in the signatures of librqbit's storage traits.
 librqbit-core = { version = "9.1", default-features = false, optional = true }
 anyhow = { version = "1", optional = true }
+# Already in the tree through librqbit.
+rlimit = { version = "0.11", optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "time", "sync", "test-util"] }

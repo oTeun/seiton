@@ -2,8 +2,10 @@
 
 use super::files::{self, TorrentFiles};
 use super::storage::VideoStorage;
-use super::{Builtin, Engine, EngineConfig, Removal, lock, stop_seeding};
-use crate::clients::{ClientResult, ClientTorrent};
+use super::{Builtin, Engine, EngineConfig, Removal, lock, none_chosen, stop_seeding};
+use crate::clients::{ClientError, ClientResult, ClientTorrent};
+use crate::lookup::{analyzer_media, watched_at};
+use crate::model::MediaId;
 use crate::notify;
 use crate::repo::BuiltinTorrent;
 use crate::service::TorrentEvent;
@@ -11,11 +13,12 @@ use crate::settings::BuiltinSettings;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::storage::StorageFactoryExt;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, TorrentStats,
-    TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, ManagedTorrentState,
+    Session, TorrentStats, TorrentStatsState,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -60,8 +63,36 @@ struct Loaded {
     files: TorrentFiles,
     /// See [`VideoStorage::fake`].
     fake: Arc<OnceLock<usize>>,
+    /// The selection it was loaded with. Another one means loading it again: a file nobody
+    /// wants is kept in another place.
+    unwanted: Vec<u32>,
     upload: UploadMeter,
     saved_at: Instant,
+    /// The anime, progress and unwanted files [`Builtin::watched`] last said no to: the file names
+    /// are only read again when one of them changes.
+    not_watched: Option<(MediaId, u32, Vec<u32>)>,
+}
+
+impl Loaded {
+    /// The engine's numbers for `t`, see [`TorrentFiles::settle`].
+    fn stats(&self, t: &BuiltinTorrent) -> TorrentStats {
+        let mut stats = self.handle.stats();
+        self.files.settle(t, &self.unwanted, &mut stats);
+        stats
+    }
+
+    fn save_numbers(&mut self, b: &Builtin, hash: &str) {
+        // See `Builtin::check_again`: they say nothing about the row any more.
+        if !b.resume_data(hash).exists() {
+            return;
+        }
+        let stats = self.handle.stats();
+        let uploaded = self.upload.update(stats.uploaded_bytes);
+        let _ = b.shared.db.edit_builtin_torrent(hash, |t| {
+            t.have = files::have(t, &stats.file_progress).unwrap_or(t.have);
+            t.uploaded = uploaded;
+        });
+    }
 }
 
 /// Uploaded bytes over all sessions: librqbit's counter starts at 0 again after every pause.
@@ -98,7 +129,9 @@ struct Driver {
 }
 
 fn active(t: &BuiltinTorrent) -> bool {
-    !t.paused && t.error.is_none()
+    // Its files are known, but not yet which of them to download.
+    let undecided = t.has_metadata && none_chosen(t);
+    !t.paused && t.error.is_none() && !undecided
 }
 
 impl Builtin {
@@ -160,24 +193,64 @@ impl Builtin {
         self.fail(t, error);
     }
 
+    pub(super) fn resume_data(&self, hash: &str) -> PathBuf {
+        self.shared.state_dir.join(format!("{hash}.bitv"))
+    }
+
+    /// Delete the resume data when a video does not go where it went the last time: the engine
+    /// believes it without reading the files. A video nobody wanted left a file in `parts`.
+    pub(super) fn check_again_if_moved(
+        &self,
+        hash: &str,
+        files: &TorrentFiles,
+        unwanted: &[u32],
+    ) -> std::io::Result<()> {
+        let parts = self.parts_dir(hash);
+        let moved: Vec<PathBuf> = files
+            .videos()
+            .into_keys()
+            .map(|i| (parts.join(i.to_string()), unwanted.contains(&(i as u32))))
+            .filter(|(part, unwanted)| part.exists() != *unwanted)
+            .map(|(part, _)| part)
+            .collect();
+        if moved.is_empty() {
+            return Ok(());
+        }
+        match std::fs::remove_file(self.resume_data(hash)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        for part in moved {
+            let _ = std::fs::remove_file(part);
+        }
+        Ok(())
+    }
+
     /// The engine's own files of a torrent it does not have loaded.
     fn delete_engine_files(&self, hash: &str) {
-        let resume_data = self.shared.state_dir.join(format!("{hash}.bitv"));
-        let _ = std::fs::remove_file(resume_data);
+        let _ = std::fs::remove_file(self.resume_data(hash));
         let _ = std::fs::remove_dir_all(self.parts_dir(hash));
     }
 
-    /// The episode the torrent was downloaded for is watched.
-    fn watched(&self, hash: &str) -> bool {
-        let db = &self.shared.db;
-        let Some(job) = db.download_by_hash(hash).ok().flatten() else {
+    /// Every wanted episode is watched. A rewatch starts at progress 0 again, so it counts anew.
+    fn watched(&self, l: &mut Loaded, t: &BuiltinTorrent) -> bool {
+        let store = self.shared.db.store();
+        let Some(id) = t.media_id else {
             return false;
         };
-        let (Some(id), Some((_, last))) = (job.media_id, job.episode) else {
+        let Some(entry) = store.get_entry(id).ok().flatten() else {
             return false;
         };
-        let entry = db.store().get_entry(id).ok().flatten();
-        entry.is_some_and(|e| e.progress >= last)
+        let now = (id, entry.progress, t.unwanted.clone());
+        if l.not_watched.as_ref() == Some(&now) {
+            return false;
+        }
+        let mut files = l.files.client_files();
+        files.retain(|f| !t.unwanted.contains(&f.index));
+        let (media, data) = analyzer_media(store, Some(id));
+        let watched = watched_at(&files, &media, &data).is_some_and(|at| entry.progress >= at);
+        l.not_watched = (!watched).then_some(now);
+        watched
     }
 
     /// Ask peers for a magnet's `.torrent` until they send it.
@@ -202,14 +275,28 @@ impl Builtin {
 
     fn resolved(&self, hash: &str, torrent: &[u8]) {
         let db = &self.shared.db;
-        match TorrentFiles::read_new(torrent) {
+        let files = TorrentFiles::read_new(torrent).and_then(|files| {
+            // The engine would load another torrent than the row's.
+            if files.hash == hash {
+                Ok(files)
+            } else {
+                Err(ClientError::Rejected("Invalid magnet link.".into()))
+            }
+        });
+        match files {
+            // As in `Builtin::change`.
             Ok(files) => {
-                // The bytes last: with them the torrent counts as known.
-                let saved = db
-                    .edit_builtin_torrent(hash, |t| files.describe(t))
-                    .and_then(|_| db.set_builtin_torrent_file(hash, torrent));
-                if let Err(e) = saved {
-                    self.emit(TorrentEvent::Error(e.to_string()));
+                while let Ok(Some(before)) = db.builtin_torrent(hash) {
+                    let mut after = before.clone();
+                    files.describe(&mut after);
+                    match db.set_builtin_torrent_file(torrent, &before, &after) {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(e) => {
+                            self.emit(TorrentEvent::Error(e.to_string()));
+                            break;
+                        }
+                    }
                 }
             }
             Err(e) => {
@@ -225,6 +312,8 @@ impl Builtin {
 impl Driver {
     /// One look at everything. Returns when to look again without being woken.
     async fn pass(&mut self, b: &Builtin) -> Option<Duration> {
+        // Before the rows are read: a torrent that is added again waits for this.
+        self.finish_removals(b).await;
         let rows = match b.shared.db.builtin_torrents() {
             Ok(rows) => rows,
             Err(e) => {
@@ -244,16 +333,6 @@ impl Driver {
             }
             keep
         });
-        self.finish_removals(b).await;
-        let gone: Vec<String> = self
-            .loaded
-            .keys()
-            .filter(|h| !by_hash.contains_key(h.as_str()))
-            .cloned()
-            .collect();
-        for hash in gone {
-            self.unload(b, &hash).await;
-        }
 
         let settings = lock(&b.shared.settings).clone();
         if rows.iter().any(active) {
@@ -269,8 +348,14 @@ impl Driver {
         if let Some((engine, _)) = &self.engine {
             let limit = |kib: u32| NonZeroU32::new(kib.saturating_mul(1024));
             let limits = &engine.session.ratelimits;
-            limits.set_download_bps(limit(settings.down_limit_kib));
-            limits.set_upload_bps(limit(settings.up_limit_kib));
+            // Only a new value: every set starts over with a full second's worth to spend.
+            let (down, up) = (limit(settings.down_limit_kib), limit(settings.up_limit_kib));
+            if limits.get_download_bps() != down {
+                limits.set_download_bps(down);
+            }
+            if limits.get_upload_bps() != up {
+                limits.set_upload_bps(up);
+            }
             let session = engine.session.clone();
             for t in &rows {
                 let look = self.follow(b, &session, &settings, t).await;
@@ -321,17 +406,27 @@ impl Driver {
             };
         }
         let l = self.loaded.get_mut(&t.hash)?;
+        let moved = l.unwanted != t.unwanted;
         let stats = l.handle.stats();
         match stats.state {
             TorrentStatsState::Error => {
-                let error = stats.error.unwrap_or_default();
+                let error = l.handle.with_state(|s| match s {
+                    ManagedTorrentState::Error(e) => Some(engine_error(e)),
+                    _ => None,
+                });
                 self.unload(b, &t.hash).await;
-                // Errors come with their causes, one per line.
-                b.fail(t, error.lines().next().unwrap_or("Unknown error."));
+                b.fail(t, error.as_deref().unwrap_or("Unknown error."));
                 return None;
             }
             TorrentStatsState::Initializing { paused } => {
-                if !active(t) && !paused {
+                if paused && check_stopped(&l.handle) {
+                    // It would start from the beginning anyway, so it is loaded again when it
+                    // is resumed, with the files that are selected by then.
+                    self.unload(b, &t.hash).await;
+                    return active(t).then_some(Duration::ZERO);
+                }
+                // The end of the check already gives the wanted files their length.
+                if (!active(t) || moved) && !paused {
                     log(session.pause(&l.handle).await);
                 }
                 return Some(FAST);
@@ -339,23 +434,18 @@ impl Driver {
             TorrentStatsState::Live | TorrentStatsState::Paused => {}
         }
 
-        let wanted: HashSet<usize> = l.files.wanted_indices(&t.unwanted).collect();
-        let current = l.handle.only_files();
-        if current.is_none_or(|c| c.into_iter().collect::<HashSet<_>>() != wanted) {
-            // A live torrent keeps the files it opened, so it is changed while paused.
-            if !l.handle.is_paused() {
-                log(session.pause(&l.handle).await);
-            }
-            log(session.update_only_files(&l.handle, &wanted).await);
+        if moved || !b.resume_data(&t.hash).exists() {
+            // Or a file that is gone is asked for again, see `Builtin::check_again`.
+            self.unload(b, &t.hash).await;
+            return active(t).then_some(Duration::ZERO);
         }
-        if active(t) == l.handle.is_paused() {
-            log(if active(t) {
-                session.unpause(&l.handle).await
-            } else {
-                session.pause(&l.handle).await
-            });
+        // Not `is_paused`: a torrent paused during the check of its resume data runs after it.
+        match stats.state {
+            TorrentStatsState::Paused if active(t) => log(session.unpause(&l.handle).await),
+            TorrentStatsState::Live if !active(t) => log(session.pause(&l.handle).await),
+            _ => {}
         }
-        let stats = l.handle.stats();
+        let stats = l.stats(t);
         let fake = match l.fake.get() {
             Some(index) => Ok(Some(*index)),
             None if t.done_at.is_none() => l.files.fake(t, &stats.file_progress),
@@ -380,14 +470,16 @@ impl Driver {
         if t.done_at.is_none() {
             return Some(FAST);
         }
-        if stop_seeding(settings, t.uploaded, t.size, b.watched(&t.hash)) {
+        let watched = settings.seed_until_watched
+            && (self.loaded.get_mut(&t.hash)).is_some_and(|l| b.watched(l, &t));
+        if stop_seeding(settings, t.uploaded, t.size, watched) {
             self.stop_seeding(b, &t).await;
             return None;
         }
         Some(SLOW)
     }
 
-    /// `false`: there is nothing left of it to download or seed.
+    /// `false`: not with this row.
     async fn load(
         &mut self,
         b: &Builtin,
@@ -409,30 +501,37 @@ impl Driver {
         }
         // Never download again what the user moved or deleted.
         let missing = files.missing(t);
-        let mut unwanted = t.unwanted.clone();
-        unwanted.extend(&missing);
         if !missing.is_empty() {
+            let mut unwanted = t.unwanted.clone();
+            unwanted.extend(&missing);
             let left = t.done_at.is_none() && files.wanted(&unwanted).next().is_some();
-            b.edit(&t.hash, |t| {
-                if left {
-                    files.select(t, unwanted.clone());
+            b.edit(&t.hash, |row| {
+                if (&row.unwanted, &row.unfinished, row.done_at)
+                    != (&t.unwanted, &t.unfinished, t.done_at)
+                {
+                    // Asked for again in the meantime.
+                } else if left {
+                    files.select(row, unwanted);
                 } else {
-                    t.paused = true;
-                    t.error = Some("The files were moved or deleted.".into());
+                    row.paused = true;
+                    row.error = Some("The files were moved or deleted.".into());
                 }
             })?;
-            if !left {
-                return Ok(false);
-            }
+            // The edit makes the next look come at once.
+            return Ok(false);
         }
+        b.check_again_if_moved(&t.hash, &files, &t.unwanted)
+            .map_err(|e| other(e.to_string()))?;
+        let mut videos = files.videos();
+        videos.retain(|i, _| !t.unwanted.contains(&(*i as u32)));
         let fake = Arc::<OnceLock<usize>>::default();
         let storage = VideoStorage {
             parts: b.parts_dir(&t.hash),
-            videos: Arc::new(files.videos()),
+            videos: Arc::new(videos),
             fake: fake.clone(),
         };
         let options = AddTorrentOptions {
-            only_files: Some(files.wanted_indices(&unwanted).collect()),
+            only_files: Some(files.wanted_indices(&t.unwanted).collect()),
             output_folder: Some(t.output.to_string_lossy().into_owned()),
             // Needed to go on with files that are already there.
             overwrite: true,
@@ -443,7 +542,7 @@ impl Driver {
         let handle = session
             .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
             .await
-            .map_err(|e| other(format!("{e:#}")))?
+            .map_err(|e| other(engine_error(&e)))?
             .into_handle()
             .ok_or_else(|| other("The engine did not take the torrent.".into()))?;
         lock(&b.shared.live).insert(t.hash.clone(), handle.clone());
@@ -453,8 +552,10 @@ impl Driver {
                 handle,
                 files,
                 fake,
+                unwanted: t.unwanted.clone(),
                 upload: UploadMeter::new(t.uploaded),
                 saved_at: Instant::now(),
+                not_watched: None,
             },
         );
         Ok(true)
@@ -467,18 +568,11 @@ impl Driver {
         t: &BuiltinTorrent,
         stats: &TorrentStats,
     ) -> BuiltinTorrent {
-        let mut now = t.clone();
         let Some(l) = self.loaded.get_mut(&t.hash) else {
-            return now;
+            return t.clone();
         };
+        let mut now = l.files.next_row(t, stats, b.shared.clock.now());
         now.uploaded = l.upload.update(stats.uploaded_bytes);
-        now.have = files::have(t, &stats.file_progress).unwrap_or(t.have);
-        if t.done_at.is_none() {
-            now.unfinished = l.files.unfinished(t, &stats.file_progress);
-            if stats.finished {
-                now.done_at = Some(b.shared.clock.now());
-            }
-        }
         let files_changed = now.unfinished != t.unfinished || now.done_at != t.done_at;
         let numbers_due =
             (now.have, now.uploaded) != (t.have, t.uploaded) && l.saved_at.elapsed() >= SAVE_EVERY;
@@ -488,8 +582,11 @@ impl Driver {
         l.saved_at = Instant::now();
         let saved = b.shared.db.edit_builtin_torrent(&t.hash, |row| {
             (row.have, row.uploaded) = (now.have, now.uploaded);
-            // Not when the selection changed in the meantime: the next look does it.
-            if row.unwanted == t.unwanted {
+            // Not when the selection changed in the meantime: the next look does it. Choosing a
+            // deleted file again changes only the other two.
+            if (&row.unwanted, &row.unfinished, row.done_at)
+                == (&t.unwanted, &t.unfinished, t.done_at)
+            {
                 row.unfinished = now.unfinished.clone();
                 row.done_at = now.done_at;
             }
@@ -523,13 +620,16 @@ impl Driver {
 
     /// Seeded enough: the torrent stays in the list, stopped.
     async fn stop_seeding(&mut self, b: &Builtin, t: &BuiltinTorrent) {
-        let files = self.loaded.get(&t.hash).map(|l| l.files.clone());
         self.unload(b, &t.hash).await;
-        if let Some(files) = files {
-            files.delete_leftovers(t);
-        }
-        let _ = std::fs::remove_dir_all(b.parts_dir(&t.hash));
         let _ = b.edit(&t.hash, |row| {
+            // More was chosen in the meantime: the next look loads it again. The parts are
+            // deleted in here, so nothing can be chosen between that and the check.
+            if (&row.unwanted, &row.unfinished, row.done_at)
+                != (&t.unwanted, &t.unfinished, t.done_at)
+            {
+                return;
+            }
+            let _ = std::fs::remove_dir_all(b.parts_dir(&t.hash));
             row.paused = true;
             // Resumed by the user, it seeds as much again.
             row.uploaded = 0;
@@ -539,7 +639,8 @@ impl Driver {
 
     async fn finish_removals(&mut self, b: &Builtin) {
         loop {
-            // Kept in the list until it is done, see `Builtin::removal_done`.
+            // Kept in the list until it is done, see `Builtin::removal_done`. Only this removes
+            // from it.
             let Some(removal) = lock(&b.shared.removals).first().cloned() else {
                 return;
             };
@@ -550,7 +651,7 @@ impl Driver {
             } = removal;
             if let Some(l) = self.loaded.get(&torrent.hash) {
                 // A file completed since the last look is kept.
-                let progress = l.handle.stats().file_progress;
+                let progress = l.stats(&torrent).file_progress;
                 if !progress.is_empty() {
                     torrent.unfinished = l.files.unfinished(&torrent, &progress);
                 }
@@ -566,9 +667,10 @@ impl Driver {
 
     /// Take a torrent out of the engine. The files stay.
     async fn unload(&mut self, b: &Builtin, hash: &str) {
-        let Some(l) = self.loaded.remove(hash) else {
+        let Some(mut l) = self.loaded.remove(hash) else {
             return;
         };
+        l.save_numbers(b, hash);
         lock(&b.shared.live).remove(hash);
         if let Some((engine, _)) = &self.engine {
             let id = TorrentIdOrHash::Id(l.handle.id());
@@ -635,12 +737,7 @@ impl Driver {
         self.resolving.drain().for_each(|(_, task)| task.abort());
         lock(&b.shared.live).clear();
         for (hash, mut l) in self.loaded.drain() {
-            let stats = l.handle.stats();
-            let uploaded = l.upload.update(stats.uploaded_bytes);
-            let _ = b.shared.db.edit_builtin_torrent(&hash, |t| {
-                t.have = files::have(t, &stats.file_progress).unwrap_or(t.have);
-                t.uploaded = uploaded;
-            });
+            l.save_numbers(b, &hash);
         }
         self.engine.take().map(|(engine, _)| engine)
     }
@@ -652,6 +749,8 @@ impl Driver {
     }
 
     async fn quit(&mut self, b: &Builtin) {
+        // Nothing would know about their broken files the next time.
+        self.finish_removals(b).await;
         if let Some(engine) = self.detach(b) {
             let _ = tokio::time::timeout(QUIT_STOP, engine.stop()).await;
             tokio::time::sleep(QUIT_FLUSH).await;
@@ -669,8 +768,118 @@ impl Driver {
     }
 }
 
+/// Whether the check of a torrent's files ended early because it was paused. Resuming it before
+/// that can make librqbit take the end for an error. Only the running check shares its state.
+fn check_stopped(handle: &ManagedTorrent) -> bool {
+    handle.with_state(|s| match s {
+        ManagedTorrentState::Initializing(check) => Arc::strong_count(check) == 1,
+        _ => false,
+    })
+}
+
+/// What to show for an error of the engine. What it was doing goes to the log.
+fn engine_error(e: &anyhow::Error) -> String {
+    tracing::warn!("built-in client: {e:#}");
+    cause(e)
+}
+
+fn cause(e: &anyhow::Error) -> String {
+    let mut io = e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>());
+    if io.any(|e| e.kind() == std::io::ErrorKind::StorageFull) {
+        return "The disk is full.".into();
+    }
+    e.root_cause().to_string()
+}
+
 fn log<E: std::fmt::Display>(r: Result<(), E>) {
     if let Err(e) = r {
         tracing::warn!("built-in client: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repo::TorrentDb;
+    use crate::service::SystemClock;
+    use anyhow::Context;
+    use seiton_store::Store;
+    use std::io::Error;
+
+    /// A client whose task does not run.
+    fn idle(dir: &std::path::Path) -> Builtin {
+        let db = TorrentDb::open(Store::open_in_memory().unwrap()).unwrap();
+        let (tx, _) = async_channel::unbounded();
+        let settings = BuiltinSettings::default();
+        Builtin::new(db, Arc::new(SystemClock), tx, dir.to_path_buf(), settings)
+    }
+
+    /// More of a batch is chosen just when it has seeded enough.
+    #[tokio::test]
+    async fn a_choice_made_while_seeding_stops_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = idle(dir.path());
+        let done = BuiltinTorrent {
+            hash: "a".repeat(40),
+            unwanted: vec![1],
+            uploaded: 5,
+            done_at: Some(1),
+            ..Default::default()
+        };
+        let db = &b.shared.db;
+        db.add_builtin_torrent(&done, None).unwrap();
+        let row = || db.builtin_torrent(&done.hash).unwrap().unwrap();
+        let looked_at = row();
+        b.edit(&done.hash, |t| {
+            t.unwanted.clear();
+            t.unfinished = vec!["2.mkv".into()];
+            t.done_at = None;
+        })
+        .unwrap();
+        let chosen = row();
+        let part = b.parts_dir(&done.hash).join("1");
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&part, "x").unwrap();
+        Driver::default().stop_seeding(&b, &looked_at).await;
+        assert_eq!(row(), chosen);
+        assert!(part.exists());
+
+        // Nothing changed since this look.
+        Driver::default().stop_seeding(&b, &chosen).await;
+        assert!(row().paused && row().uploaded == 0 && !part.exists());
+    }
+
+    #[test]
+    fn metadata_of_another_torrent_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = idle(dir.path());
+        let pieces = "x".repeat(20);
+        let torrent =
+            format!("d4:infod6:lengthi1e4:name5:a.mkv12:piece lengthi16384e6:pieces20:{pieces}ee");
+        let own = TorrentFiles::read(torrent.as_bytes()).unwrap().hash;
+        for (hash, error) in [("a".repeat(40), Some("Invalid magnet link.")), (own, None)] {
+            let t = BuiltinTorrent {
+                hash: hash.clone(),
+                ..Default::default()
+            };
+            b.shared.db.add_builtin_torrent(&t, None).unwrap();
+            b.resolved(&hash, torrent.as_bytes());
+            let t = b.row(&hash).unwrap().unwrap();
+            assert_eq!(t.error.as_deref(), error);
+            assert_eq!(t.paused, error.is_some());
+            assert_eq!(t.has_metadata, error.is_none());
+        }
+    }
+
+    #[test]
+    fn an_engine_error_is_shown_as_its_cause() {
+        let shown = |e: Error| cause(&Err::<(), _>(e).context("error writing").unwrap_err());
+        let full: &[i32] = if cfg!(windows) { &[39, 112] } else { &[28] };
+        for code in full {
+            assert_eq!(shown(Error::from_raw_os_error(*code)), "The disk is full.");
+        }
+        let denied = || Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
+        assert_eq!(shown(denied()), denied().to_string());
+        assert_eq!(cause(&anyhow::anyhow!("no metadata")), "no metadata");
     }
 }

@@ -46,6 +46,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "builtin_torrents",
         sql: include_str!("sql/005_builtin_torrents.sql"),
     },
+    Migration {
+        version: 6,
+        name: "builtin_media",
+        sql: include_str!("sql/006_builtin_media.sql"),
+    },
 ];
 
 pub const MIGRATION_SET: MigrationSet<'static> =
@@ -117,6 +122,8 @@ pub struct BuiltinTorrent {
     pub hash: String,
     pub name: String,
     pub magnet: Option<String>,
+    /// The anime it was downloaded for, when that is known.
+    pub media_id: Option<MediaId>,
     /// The `.torrent` is stored: the files are known.
     pub has_metadata: bool,
     /// The download's destination.
@@ -125,7 +132,7 @@ pub struct BuiltinTorrent {
     pub output: PathBuf,
     /// File indices.
     pub unwanted: Vec<u32>,
-    /// Files that were on disk before the torrent was added: never cleaned up.
+    /// Files that were on disk before they were wanted: not cleaned up with the broken ones.
     pub existing: Vec<u32>,
     /// Full paths of the files that are not complete.
     pub unfinished: Vec<String>,
@@ -761,26 +768,51 @@ impl TorrentDb {
     }
 
     pub fn update_download(&self, d: &DownloadRequest, now: i64) -> Result<()> {
+        self.store.write(|tx| Self::write_download(tx, d, now))
+    }
+
+    /// [`Self::update_download`], but only while the row is in state `from`. `false`: it is not
+    /// (any more), and was left alone.
+    pub fn update_download_from(
+        &self,
+        d: &DownloadRequest,
+        from: DownloadState,
+        now: i64,
+    ) -> Result<bool> {
         self.store.write(|tx| {
-            tx.execute(
-                "UPDATE torrent_download SET state=?2, attempts=?3, last_error=?4, next_attempt_at=?5,
+            let same = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM torrent_download WHERE id = ?1 AND state = ?2)",
+                params![d.id, from.as_str()],
+                |r| r.get(0),
+            )?;
+            if same {
+                Self::write_download(tx, d, now)?;
+            }
+            Ok(same)
+        })
+    }
+
+    fn write_download(c: &rusqlite::Connection, d: &DownloadRequest, now: i64) -> Result<()> {
+        c.execute(
+            "UPDATE torrent_download SET state=?2, attempts=?3, last_error=?4, next_attempt_at=?5,
                    torrent_file=?6, info_hash=?7, magnet=?8, updated_at=?9,
                    handed_off_at = CASE WHEN ?2 = 'handed_off' THEN ?9 ELSE handed_off_at END
                  WHERE id = ?1",
-                params![
-                    d.id,
-                    d.state.as_str(),
-                    d.attempts,
-                    d.last_error,
-                    d.next_attempt_at,
-                    d.torrent_file.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                    d.info_hash,
-                    d.magnet,
-                    now
-                ],
-            )?;
-            Ok(())
-        })
+            params![
+                d.id,
+                d.state.as_str(),
+                d.attempts,
+                d.last_error,
+                d.next_attempt_at,
+                d.torrent_file
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                d.info_hash,
+                d.magnet,
+                now
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn delete_download(&self, id: i64) -> Result<()> {
@@ -813,7 +845,7 @@ impl TorrentDb {
 
     const BT_COLS: &'static str =
         "hash, name, magnet, torrent IS NOT NULL, folder, output, unwanted,
-       existing, unfinished, paused, error, size, have, uploaded, added_at, done_at";
+       existing, unfinished, paused, error, size, have, uploaded, added_at, done_at, media_id";
 
     fn builtin_row(r: &Row<'_>) -> rusqlite::Result<BuiltinTorrent> {
         let list = |i: usize| r.get::<_, String>(i);
@@ -835,6 +867,7 @@ impl TorrentDb {
             uploaded: bytes(13)?,
             added_at: r.get(14)?,
             done_at: r.get(15)?,
+            media_id: r.get::<_, Option<u32>>(16)?.map(MediaId),
         })
     }
 
@@ -874,13 +907,24 @@ impl TorrentDb {
         })
     }
 
-    pub fn set_builtin_torrent_file(&self, hash: &str, bytes: &[u8]) -> Result<()> {
+    /// A magnet's metadata arrived: its `.torrent`, and in the same transaction what follows from
+    /// it. `false`: the row is not `before` any more and was left alone.
+    pub fn set_builtin_torrent_file(
+        &self,
+        bytes: &[u8],
+        before: &BuiltinTorrent,
+        after: &BuiltinTorrent,
+    ) -> Result<bool> {
         self.store.write(|tx| {
+            if Self::read_builtin(tx, &before.hash)?.as_ref() != Some(before) {
+                return Ok(false);
+            }
+            Self::write_builtin(tx, after)?;
             tx.execute(
                 "UPDATE builtin_torrent SET torrent = ?2 WHERE hash = ?1",
-                params![hash, bytes],
+                params![before.hash, bytes],
             )?;
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -923,7 +967,7 @@ impl TorrentDb {
         c.execute(
             "UPDATE builtin_torrent SET name=?2, magnet=?3, folder=?4, output=?5, unwanted=?6,
                existing=?7, unfinished=?8, paused=?9, error=?10, size=?11, have=?12, uploaded=?13,
-               done_at=?14
+               done_at=?14, media_id=?15
              WHERE hash = ?1",
             params![
                 t.hash,
@@ -940,6 +984,7 @@ impl TorrentDb {
                 t.have as i64,
                 t.uploaded as i64,
                 t.done_at,
+                t.media_id.map(|m| m.0),
             ],
         )?;
         Ok(())
@@ -971,22 +1016,6 @@ impl TorrentDb {
                    (SELECT hash FROM builtin_torrent WHERE done_at IS NOT NULL)",
                 [now],
             )?)
-        })
-    }
-
-    /// The newest queue row of a torrent: what it was downloaded for.
-    pub fn download_by_hash(&self, hash: &str) -> Result<Option<DownloadRequest>> {
-        self.store.read(|c| {
-            Ok(c.query_row(
-                &format!(
-                    "SELECT {} FROM torrent_download WHERE lower(info_hash) = ?1
-                     ORDER BY id DESC LIMIT 1",
-                    Self::DL_COLS
-                ),
-                [hash],
-                Self::download_row,
-            )
-            .optional()?)
         })
     }
 
@@ -1635,6 +1664,18 @@ mod tests {
             )
             .unwrap();
         }
+        if torrent_ver >= 5 {
+            conn.execute(
+                "INSERT INTO builtin_torrent(hash, name, folder, added_at)
+                 VALUES ('abcd', 'Show', '/anime', 10)",
+                [],
+            )
+            .unwrap();
+        }
+        if torrent_ver >= 6 {
+            conn.execute("UPDATE builtin_torrent SET media_id = 42", [])
+                .unwrap();
+        }
     }
 
     fn schema_rows(store: &Store, scope: &str) -> Vec<(u32, String)> {
@@ -1677,7 +1718,7 @@ mod tests {
             schema_rows(&store, MIGRATION_SCOPE),
             expected_torrent_rows()
         );
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("5"));
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
         // Fresh database creates no pre-migration backups.
         assert!(!seiton_store::backup_path(&path, 0).exists());
         assert!(!seiton_store::backup_path_for(&path, MIGRATION_SCOPE, 0).exists());
@@ -1707,12 +1748,12 @@ mod tests {
         assert!(seiton_store::backup_path(&path, 5).is_file());
 
         let db = TorrentDb::open(store.clone()).unwrap();
-        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 5);
+        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 6);
         assert_eq!(
             schema_rows(&store, MIGRATION_SCOPE),
             expected_torrent_rows()
         );
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("5"));
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
         // Store data survived untouched.
         assert_eq!(
             store
@@ -1729,7 +1770,7 @@ mod tests {
 
     #[test]
     fn upgrade_from_main_at_every_torrent_version() {
-        for v in 1..=5 {
+        for v in 1..=6 {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("seiton.sqlite");
             build_legacy_main_db(&path, 5, v);
@@ -1749,7 +1790,7 @@ mod tests {
             let db = TorrentDb::open(store.clone()).unwrap();
             assert_eq!(
                 store.schema_version_for(MIGRATION_SCOPE).unwrap(),
-                5,
+                6,
                 "torrent v{v}"
             );
             assert_eq!(
@@ -1759,13 +1800,13 @@ mod tests {
             );
             assert_eq!(
                 store.kv_get(VERSION_KEY).unwrap().as_deref(),
-                Some("5"),
+                Some("6"),
                 "torrent v{v}"
             );
 
-            // Backup created iff torrent actually had pending migrations (v < 5).
+            // Backup created iff torrent actually had pending migrations (v < 6).
             let tor_bak = seiton_store::backup_path_for(&path, MIGRATION_SCOPE, v as u32);
-            assert_eq!(tor_bak.is_file(), v < 5, "torrent v{v}");
+            assert_eq!(tor_bak.is_file(), v < 6, "torrent v{v}");
 
             // Pre-existing user data survived without loss.
             assert_eq!(
@@ -1807,6 +1848,12 @@ mod tests {
                 // auto_waiting table was created by migration 3.
                 assert!(db.waiting().unwrap().is_empty(), "torrent v{v}");
             }
+            let built_in = db.builtin_torrents().unwrap();
+            assert_eq!(built_in.len(), usize::from(v >= 5), "torrent v{v}");
+            if let Some(t) = built_in.first() {
+                let media = (v >= 6).then_some(MediaId(42));
+                assert_eq!((t.name.as_str(), t.media_id), ("Show", media));
+            }
 
             // One-time adoption runs once: even if kv is later cleared, reopening never re-runs.
             store.kv_delete(VERSION_KEY).unwrap();
@@ -1816,7 +1863,7 @@ mod tests {
                     .store()
                     .schema_version_for(MIGRATION_SCOPE)
                     .unwrap(),
-                5,
+                6,
                 "torrent v{v}"
             );
             assert_eq!(
@@ -1839,11 +1886,11 @@ mod tests {
             assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 0);
             assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("2"));
         }
-        // Restart: Store::open is a no-op, TorrentDb adopts v2 and applies v3 to v5.
+        // Restart: Store::open is a no-op, TorrentDb adopts v2 and applies v3 to v6.
         let store = Store::open(&path).unwrap();
         let db = TorrentDb::open(store.clone()).unwrap();
-        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 5);
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("5"));
+        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 6);
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
         assert_eq!(db.filters().unwrap()[0].action, FilterAction::Rank);
 
         // Case B: interrupted mid-migration on v3 (adoption of v2 committed, v3 fails partway).
@@ -1861,6 +1908,7 @@ mod tests {
             },
             MIGRATIONS[3],
             MIGRATIONS[4],
+            MIGRATIONS[5],
         ];
         let failing_set =
             MigrationSet::new(MIGRATION_SCOPE, &failing_ms).with_legacy_kv_key(VERSION_KEY);
@@ -1876,10 +1924,10 @@ mod tests {
                 .read(|c| Ok(c.prepare("SELECT * FROM partial_rollback_check").is_err()))
                 .unwrap()
         );
-        // Resuming with the real TorrentDb applies only v3 to v5 without re-running v1..=v2.
+        // Resuming with the real TorrentDb applies only v3 to v6 without re-running v1..=v2.
         let db2 = TorrentDb::open(store2.clone()).unwrap();
-        assert_eq!(store2.schema_version_for(MIGRATION_SCOPE).unwrap(), 5);
-        assert_eq!(store2.kv_get(VERSION_KEY).unwrap().as_deref(), Some("5"));
+        assert_eq!(store2.schema_version_for(MIGRATION_SCOPE).unwrap(), 6);
+        assert_eq!(store2.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
         assert_eq!(
             schema_rows(&store2, MIGRATION_SCOPE),
             expected_torrent_rows()
@@ -1891,7 +1939,7 @@ mod tests {
     fn downgrade_safety_for_old_store_and_old_torrent_runner() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("seiton.sqlite");
-        build_legacy_main_db(&path, 5, 5);
+        build_legacy_main_db(&path, 5, 6);
         let store = Store::open(&path).unwrap();
         let _db = TorrentDb::open(store.clone()).unwrap();
 
@@ -1902,27 +1950,27 @@ mod tests {
             .unwrap();
         assert!(old_store_max > 5);
 
-        // 2. An older torrent runner reading kv['torrent.schema_version'] sees "5" (matching its
-        //    5 migrations), so it runs 0 migrations instead of re-applying v1..v5.
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("5"));
+        // 2. An older torrent runner reading kv['torrent.schema_version'] sees "6" (matching its
+        //    6 migrations), so it runs 0 migrations instead of re-applying v1..v6.
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
 
-        // 3. When a future torrent migration 6 runs, both schema_version and kv advance to 6,
+        // 3. When a future torrent migration 7 runs, both schema_version and kv advance to 7,
         //    so both current TorrentDb::open and an older kv-reading build reject it as NewerSchema.
         let mut future_ms = MIGRATIONS.to_vec();
         future_ms.push(Migration {
-            version: 6,
-            name: "future_torrent_v6",
-            sql: "CREATE TABLE torrent_v6_marker(x INTEGER);",
+            version: 7,
+            name: "future_torrent_v7",
+            sql: "CREATE TABLE torrent_v7_marker(x INTEGER);",
         });
         let future_set =
             MigrationSet::new(MIGRATION_SCOPE, &future_ms).with_legacy_kv_key(VERSION_KEY);
-        assert_eq!(store.migrate(&future_set).unwrap(), 6);
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
+        assert_eq!(store.migrate(&future_set).unwrap(), 7);
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
         assert!(matches!(
             TorrentDb::open(store.clone()),
             Err(seiton_store::StoreError::NewerSchema {
-                found: 6,
-                supported: 5
+                found: 7,
+                supported: 6
             })
         ));
     }

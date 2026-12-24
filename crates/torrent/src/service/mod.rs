@@ -541,6 +541,8 @@ impl TorrentService {
             s = self.migrate_rules(s);
         }
         self.report(self.inner.db.prune_downloads(self.now()));
+        #[cfg(feature = "builtin-client")]
+        self.remove_forgotten();
         let now = self.now();
         let last = self
             .current_source()

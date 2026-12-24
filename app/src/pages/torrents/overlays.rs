@@ -551,7 +551,7 @@ impl TorrentsPage {
                 "All custom filters will be lost.",
                 "Reset",
             ),
-            TorConfirm::RemoveTransfer(_) => (
+            TorConfirm::RemoveTransfer(..) => (
                 "Remove this torrent from the client?",
                 "Downloaded files are kept.",
                 "Remove",
@@ -592,8 +592,9 @@ impl TorrentsPage {
                                             cx,
                                         );
                                     }
-                                    TorConfirm::RemoveTransfer(hash) => {
-                                        this.transfer_action(hash, TransferAction::Remove, cx);
+                                    TorConfirm::RemoveTransfer(client, hash) => {
+                                        let action = TransferAction::Remove;
+                                        this.transfer_action(client, hash, action, cx);
                                     }
                                 }
                                 cx.notify();

@@ -46,23 +46,32 @@ impl TorrentService {
         .map_err(|e| e.message().to_string())
     }
 
-    /// Torrents in the configured API client (15.4 "Transfers"); `Ok(None)` when the
-    /// client is an external application.
-    pub async fn transfers(&self) -> Result<Option<Vec<ClientTorrent>>, String> {
-        let kind = self.settings_snapshot().download.client;
+    /// Torrents in an API client (15.4 "Transfers"); `Ok(None)` for an external application.
+    /// The caller names the client, so a list never passes for that of another one.
+    pub async fn transfers(&self, kind: ClientKind) -> Result<Option<Vec<ClientTorrent>>, String> {
         let Some(client) = self.client_for(kind) else {
             return Ok(None);
         };
         client.list().await.map(Some).map_err(|e| e.to_string())
     }
 
-    /// Pause, resume or remove (keeping the files) a transfer of the API client.
+    /// Torrents of the built-in client, whichever client is selected: they go on after a switch.
+    /// Changes come as [`super::TorrentEvent::Transfers`].
+    pub fn builtin_transfers(&self) -> Result<Vec<ClientTorrent>, String> {
+        #[cfg(feature = "builtin-client")]
+        return self.inner.builtin.torrents().map_err(|e| e.to_string());
+        #[cfg(not(feature = "builtin-client"))]
+        Ok(Vec::new())
+    }
+
+    /// Pause, resume or remove (keeping the files) a transfer of an API client. Two clients can
+    /// have the same torrent, so the hash alone does not say which one is meant.
     pub async fn transfer_action(
         &self,
+        kind: ClientKind,
         hash: String,
         action: TransferAction,
     ) -> Result<(), String> {
-        let kind = self.settings_snapshot().download.client;
         let client = self
             .client_for(kind)
             .ok_or("Not supported by this torrent client.")?;

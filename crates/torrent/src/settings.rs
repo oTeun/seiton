@@ -305,7 +305,7 @@ pub struct BuiltinSettings {
     pub listen_port: u16,
     /// Off: with it the port can be reached from the internet, and downloads work without.
     pub upnp: bool,
-    /// KiB/s; 0 = unlimited.
+    /// KiB/s, at least [`MIN_LIMIT_KIB`](Self::MIN_LIMIT_KIB); 0 = unlimited.
     pub down_limit_kib: u32,
     pub up_limit_kib: u32,
     /// Stop seeding at this share of the size, in percent. 0 = do not seed; `None` = no limit.
@@ -314,6 +314,12 @@ pub struct BuiltinSettings {
     pub seed_until_watched: bool,
     /// Per torrent, 1..=1000.
     pub max_peers: u32,
+}
+
+impl BuiltinSettings {
+    /// Peers exchange blocks of 16 KiB, and librqbit refuses a block that is larger than one
+    /// second's worth: below this nothing is transferred.
+    pub const MIN_LIMIT_KIB: u32 = 16;
 }
 
 impl Default for BuiltinSettings {
@@ -417,6 +423,11 @@ impl TorrentSettings {
         self.filter.archive_limit = self.filter.archive_limit.min(100_000);
         let builtin = &mut self.clients.builtin;
         builtin.max_peers = builtin.max_peers.clamp(1, 1000);
+        for limit in [&mut builtin.down_limit_kib, &mut builtin.up_limit_kib] {
+            if *limit > 0 {
+                *limit = (*limit).max(BuiltinSettings::MIN_LIMIT_KIB);
+            }
+        }
         self
     }
 }
@@ -504,6 +515,13 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
         assert_eq!(back.validated().clients.builtin.max_peers, 1);
+        for (saved, used) in [(0, 0), (1, 16), (15, 16), (16, 16), (1024, 1024)] {
+            let mut s = TorrentSettings::default();
+            s.clients.builtin.down_limit_kib = saved;
+            s.clients.builtin.up_limit_kib = saved;
+            let v = s.validated().clients.builtin;
+            assert_eq!((v.down_limit_kib, v.up_limit_kib), (used, used));
+        }
         for k in ClientKind::ALL {
             assert_eq!(ClientKind::parse(k.as_str()), *k);
         }

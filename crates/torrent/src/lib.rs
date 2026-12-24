@@ -72,7 +72,7 @@
 //! [`filter`], [`format`] (Taiga's `%var%`/`$func()` engine), [`search`],
 //! [`automatic`], [`prefs`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
 //! own migration counter), [`net`] (HTTP transport, launcher), [`clients`] (qBittorrent,
-//! Transmission), [`lookup`] (store -> anime views/identifier), [`service`].
+//! Transmission), `builtin` (the embedded engine, feature `builtin-client`, #361), [`lookup`] (store -> anime views/identifier), [`service`].
 //!
 //! # Deviations beyond the spec's D-1..D-42
 //!
@@ -98,6 +98,8 @@
 //!   `session-get` reports `rpc-version-semver >= 6`; the classic protocol stays the default.
 
 pub mod automatic;
+#[cfg(feature = "builtin-client")]
+pub mod builtin;
 pub mod clients;
 pub mod download;
 pub mod examine;

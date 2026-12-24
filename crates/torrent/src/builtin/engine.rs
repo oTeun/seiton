@@ -6,7 +6,8 @@ use librqbit::{
     ConnectionOptions, DhtSessionConfig, ListenerMode, ListenerOptions, Session, SessionOptions,
     SessionPersistenceConfig,
 };
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -37,6 +38,10 @@ impl Engine {
         // IPv4 alone last: `[::]` cannot be bound on a computer with IPv6 turned off.
         for ipv4_only in [false, true] {
             for port in &config.listen_ports {
+                if port_in_use(*port, config.local_only) {
+                    error = format!("Port {port} is in use.");
+                    continue;
+                }
                 let options = session_options(config, *port, ipv4_only);
                 match Session::new_with_opts(config.state_dir.clone(), options).await {
                     Ok(session) => return Ok(Engine { session }),
@@ -60,6 +65,22 @@ impl Engine {
     /// Pauses every torrent and ends the engine's tasks. librqbit always waits one second here.
     pub async fn stop(self) {
         self.session.stop().await;
+    }
+}
+
+/// Whether another program listens on `port`. Asked first because librqbit listens with
+/// `SO_REUSEADDR`, with which Windows lets two programs share a port and hands each connection to
+/// either one. std leaves that option off on Windows.
+fn port_in_use(port: u16, local_only: bool) -> bool {
+    let taken =
+        |ip: IpAddr| TcpListener::bind((ip, port)).is_err_and(|e| e.kind() == ErrorKind::AddrInUse);
+    if port == 0 {
+        false
+    } else if local_only {
+        taken(Ipv4Addr::LOCALHOST.into())
+    } else {
+        // Both: on Windows a listener on `[::]` alone does not cover IPv4.
+        taken(Ipv4Addr::UNSPECIFIED.into()) || taken(Ipv6Addr::UNSPECIFIED.into())
     }
 }
 
@@ -224,6 +245,14 @@ pub(super) mod tests {
         let second = Engine::start(&config).await.unwrap();
         assert_ne!(second.listen_port(), Some(taken));
         tokio::join!(first.stop(), second.stop());
+    }
+
+    #[test]
+    fn a_port_taken_on_every_address_is_in_use() {
+        let other = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        assert!(port_in_use(port, false));
+        assert!(!port_in_use(0, false));
     }
 
     /// librqbit leaves out the torrent's own folder when it is given an output folder, where

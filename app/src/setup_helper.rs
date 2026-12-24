@@ -1,6 +1,6 @@
-//! The setup helper (#291): one dialog that checks the programs Seiton works with, mpv for
-//! playback and, when it is the chosen client, qBittorrent for downloads. It says what is missing or why Seiton does not
-//! see them, and fixes what it can: points Settings at an installed copy, adds or corrects
+//! The setup helper (#291): one dialog that checks the programs Seiton works with: mpv for
+//! playback and, when it is the chosen client, qBittorrent for downloads. It says what is
+//! missing or why Seiton does not see them, and fixes what it can: points Settings at an installed copy, adds or corrects
 //! `input-ipc-server` in `mpv.conf`, turns on qBittorrent's Web UI, starts qBittorrent.
 //!
 //! Opened from Settings > Playback, Settings > Torrents > Clients, the command palette, the
@@ -173,6 +173,7 @@ pub enum Fix {
     TurnOnDetection,
     AddIpcToConf,
     RepointMpvConf,
+    UseBuiltin,
     UseQbt(PathBuf),
     BrowseQbt,
     StartQbt(PathBuf),
@@ -469,6 +470,7 @@ pub fn qbt_checks(facts: Option<&QbtFacts>, live: &Live) -> Vec<Check> {
         };
         out.push(
             Check::new(Status::Problem, "Not installed", detail)
+                .fix("Use built-in", Fix::UseBuiltin)
                 .fix(
                     "Download qBittorrent",
                     Fix::OpenUrl(Program::QBittorrent.download_url()),
@@ -837,6 +839,12 @@ impl Shell {
                     },
                 };
                 self.setup_message(msg.0, msg.1, cx);
+                self.recheck_setup(cx);
+            }
+            Fix::UseBuiltin => {
+                self.state.update(cx, |s, _| {
+                    s.update_torrent_settings(|t| t.download.client = ClientKind::Builtin)
+                });
                 self.recheck_setup(cx);
             }
             Fix::UseQbt(p) => {
@@ -1314,6 +1322,7 @@ mod tests {
         let checks = qbt_checks(Some(&f), &l);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].title, "Not installed");
+        assert_eq!(summary(&checks).fixes[0].1, Fix::UseBuiltin);
     }
 
     #[test]

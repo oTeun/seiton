@@ -1,6 +1,6 @@
 # Seiton torrents subsystem specification (feeds, filters, automatic downloads, clients)
 
-Status: implementation-ready draft v1. Owner crate: `seiton-torrent` (LATER milestone). Feature IDs covered: TOR-01..TOR-15, SET-TOR-01..03, SET-ADV-02 (torrent part), MEDIA-13, DATA-07 (torrent part), STAT-03, SHELL-04 (torrent notifications). Master index: `docs/FEATURES.md`. Architecture: `docs/ARCHITECTURE.md`. Matching port: `seiton-matching` (Seanime scanner).
+Status: implementation-ready draft v1. Owner crate: `seiton-torrent` (LATER milestone). Feature IDs covered: TOR-01..TOR-16, SET-TOR-01..03, SET-ADV-02 (torrent part), MEDIA-13, DATA-07 (torrent part), STAT-03, SHELL-04 (torrent notifications). Master index: `docs/FEATURES.md`. Architecture: `docs/ARCHITECTURE.md`. Matching port: `seiton-matching` (Seanime scanner).
 
 Source path abbreviations used throughout (paths inside the upstream repositories; clone commands in CONTRIBUTING.md, "Reference sources"):
 
@@ -28,7 +28,7 @@ Conventions: "MUST/SHOULD/MAY" are normative. `T1:file:function` cites Taiga, `S
 1. Reproduce Taiga's feed/filter workflow completely: fetch an RSS feed, identify each release against the user's anime, classify (Anime/Batch/Other), pre-select what the user wants via ordered filters (discard/select/prefer, all/any, options, per-anime scope), let the user tick/untick, then download selected items. Every filter element, operator, action, option, preset, column, menu item, setting and default in `T1` is specified (sections 7-11).
 2. ~~Add Seanime's auto-downloader as a second, independent automation path~~ (removed in #165: automatic downloads on the filter path, 8.11, with per-anime Torrent preferences, 8.12, replace it; section 13). Originally: per-anime rules (title comparison contains/likely, season check, episode type recent/selected, resolutions, release groups, additional terms, excluded terms, constraints, destination, providers, profiles with scoring and delay) with Seanime's exact matching logic (section 13).
 3. Match torrent names to episodes with Seiton's port of Seanime matching (habari parser + matcher + hydrator + episode mapping provider), not with Taiga's Anitomy/trigram code (sections 7 and 12).
-4. Download through: OS default handler or a custom application (magnet or `.torrent`), qBittorrent Web API v2, Transmission RPC (sections 14, 15).
+4. Download through: OS default handler or a custom application (magnet or `.torrent`), the built-in client (15.6), qBittorrent Web API v2, Transmission RPC (sections 14, 15).
 5. Feeds supported: Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex, plus user-defined generic RSS URLs (section 5).
 6. Offline-first (DATA-09): last feed results, filters, archive, download queue and waiting releases are persisted in SQLite and render without network; nothing is lost across restarts; queued downloads resume when the network or the client returns (section 19).
 7. Pure-core testability: parsing, examine, filter engine, rule matching, query building and format variables are pure Rust with no IO or gpui (architecture principle 3). Ported fixtures from Taiga and Seanime tests run headless (section 22).
@@ -133,7 +133,7 @@ pub trait MappingProvider { /* seiton-mapping: offset(media) -> u32, episodes ma
                                  |
               selected items & automatic downloads on (8.11: plan, wait, group searches)
                                  v
- UI "Download marked" ---> DownloadService (persistent queue) --> ClientBackend {External|qBittorrent|Transmission}
+ UI "Download marked" ---> DownloadService (persistent queue) --> ClientBackend {Built-in|qBittorrent|Transmission|External}
 ```
 
 Rules:
@@ -458,7 +458,7 @@ Defaults are normative. Taiga key in parentheses. Passwords are never in this fi
     "new_action": "notify"          // (options/newaction) read once: "download" turns on automatic.enabled, then it is reset to "notify" (#165)
   },
   "download": {
-    "client": "external",           // "external" | "qbittorrent" | "transmission"   (P1 adds the last two)
+    "client": "builtin",            // "builtin" | "qbittorrent" | "transmission" | "external" (#361)
     "queue_start": "immediately",   // #285 "Start downloads": "immediately" (Right away) | "manual" (When I press Start: new downloads are held, 14.7)
     "start_client": true,           // #285 "Start {client} when a download needs it" (15.1)
     "sort_by": "episode_number",    // (downloadsortby) "episode_number" | "release_date"
@@ -1387,7 +1387,7 @@ Group **Download location**:
 - Static note: "Note: This feature is only supported by aria2, Deluge (deluge-console), PicoTorrent, qBittorrent, Transmission (transmission-remote) and uTorrent." (shown for External client mode; hidden for API clients, which always honour the destination.)
 
 Group **BitTorrent client** (Taiga only had the External mode; Seiton adds a client selector first). On the Clients tab since #361:
-- **Client**: select `Default application / custom application (external)` | `qBittorrent (Web API)` | `Transmission (RPC)`; default qBittorrent (#35: no "Add torrent" dialog, saves into the anime folder; installs that saved `external` keep it). Non-external modes show a link "Configure connection..." (Clients tab).
+- **Client**: select `Built-in` (15.6) | `qBittorrent (Web API)` | `Transmission (RPC)` | `Default application / custom application (external)`; default Built-in (#361; qBittorrent before, #35). Installs keep the client they saved. Non-external modes show a link "Configure connection..." (Clients tab).
 - External mode: checkbox "Open downloaded .torrent files" (default on); radio "Use the default application associated with .torrent files" (default) / "Use a custom application:"; path edit + browse button `...` ("Select Torrent Application", filter Executables); path edit enabled only when "custom" selected and "open" is on. Default path empty (D-3; Taiga's `C:\Program Files\qBittorrent\qbittorrent.exe` default is dropped, TOR-13).
 - Advanced (Advanced > Settings list, 11.5): `use_magnet`, `torrent_file_dir`, `archive_limit`.
 
@@ -1851,7 +1851,7 @@ Passwords in the OS keyring; never logged. Non-loopback hosts over plain HTTP sh
 
 ### 15.6 Built-in client (#361)
 
-librqbit inside Seiton, `crates/torrent/src/builtin/`, behind the Cargo feature `builtin-client` (on by default). `ClientKind::Builtin` (`"builtin"`) can be chosen; the default is still qBittorrent.
+librqbit inside Seiton, `crates/torrent/src/builtin/`, behind the Cargo feature `builtin-client` (on by default). `ClientKind::Builtin` (`"builtin"`) is the default of a new install (qBittorrent in a build without the feature).
 
 - **State**: the `builtin_torrent` table (torrent migration 5) has every torrent with its `.torrent`, selection, paused/done and paths. Client calls only edit that row; one task (`Builtin::run`) makes the engine follow it. `<data>/engine/` holds resume data and the DHT table only; without it files are checked again.
 - **Lifecycle**: the engine starts 3 s after launch when a torrent is active, else with the first one, and stops after 60 s without any. Quitting waits at most 2 s for it.

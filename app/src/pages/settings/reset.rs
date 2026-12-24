@@ -87,10 +87,20 @@ pub(crate) fn reset_torrents(tab: TorrentTab, t: &mut TorrentSettings) {
             t.discovery.search_url_override = d.discovery.search_url_override;
         }
         TorrentTab::Downloads => {
-            t.download = d.download;
+            // The client is on its own tab.
+            let mut download = d.download;
+            download.client = t.download.client;
+            download.start_client = t.download.start_client;
+            download.external = std::mem::take(&mut t.download.external);
+            t.download = download;
             t.filter.archive_limit = d.filter.archive_limit;
         }
-        TorrentTab::Clients => t.clients = d.clients,
+        TorrentTab::Clients => {
+            t.clients = d.clients;
+            t.download.client = d.download.client;
+            t.download.start_client = d.download.start_client;
+            t.download.external = d.download.external;
+        }
         TorrentTab::Filters => {}
     }
 }
@@ -158,8 +168,17 @@ mod tests {
         t.clients.qbittorrent.port = 1;
         t.filter.archive_limit = 7;
         t.filter.enabled = !t.filter.enabled;
-        reset_torrents(TorrentTab::Clients, &mut t);
+        t.download.client = seiton_torrent::ClientKind::Transmission;
+        t.download.fallback_folder = "/x".into();
         reset_torrents(TorrentTab::Downloads, &mut t);
+        assert_eq!(t.download.fallback_folder, "");
+        assert_eq!(
+            t.download.client,
+            seiton_torrent::ClientKind::Transmission,
+            "on the Clients tab"
+        );
+        reset_torrents(TorrentTab::Clients, &mut t);
+        assert_eq!(t.download, TorrentSettings::default().download);
         assert_eq!(t.clients, TorrentSettings::default().clients);
         assert_eq!(
             t.filter.archive_limit,

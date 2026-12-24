@@ -123,6 +123,8 @@ pub enum TorrentEvent {
 pub struct ServiceConfig {
     /// Data directory root (`.torrent` files go to `<root>/torrents/<source>/`).
     pub data_dir: PathBuf,
+    /// The built-in client's default folder, for downloads without one (#361).
+    pub default_folder: Option<PathBuf>,
     pub title_language: TitleLanguage,
     /// AniList user name (`%user%`).
     pub username: String,
@@ -134,6 +136,7 @@ impl Default for ServiceConfig {
     fn default() -> Self {
         ServiceConfig {
             data_dir: PathBuf::new(),
+            default_folder: None,
             title_language: TitleLanguage::Romaji,
             username: String::new(),
             utc_offset_secs: 0,

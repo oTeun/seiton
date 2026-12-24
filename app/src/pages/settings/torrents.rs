@@ -55,6 +55,11 @@ pub struct TorSettingsForm {
     tr_user: Entity<InputState>,
     tr_pass: Entity<InputState>,
     tr_path: Entity<InputState>,
+    /// The built-in client's numbers; empty is 0, "automatic" or "no limit".
+    bi_port: Entity<InputState>,
+    bi_down: Entity<InputState>,
+    bi_up: Entity<InputState>,
+    bi_peers: Entity<InputState>,
     feed_test: Option<String>,
     qbt_test: Option<String>,
     tr_test: Option<String>,
@@ -112,6 +117,10 @@ impl TorSettingsForm {
             tr_user: text_field(window, cx, "Username"),
             tr_pass: masked(window, cx, "Password"),
             tr_path: text_field(window, cx, "Auto-detected"),
+            bi_port: text_field(window, cx, "Automatic"),
+            bi_down: text_field(window, cx, "No limit"),
+            bi_up: text_field(window, cx, "No limit"),
+            bi_peers: text_field(window, cx, "100"),
             feed_test: None,
             qbt_test: None,
             tr_test: None,
@@ -293,6 +302,40 @@ impl TorSettingsForm {
             validate::raw,
             |this, v, window, cx| this.store_client_password(TRANSMISSION_SECRET, v, window, cx),
         );
+        bind(
+            window,
+            cx,
+            "Port",
+            &self.bi_port,
+            validate::optional_port,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.listen_port = v),
+        );
+        let limit =
+            |t: &str| validate::optional_number(t, 0, 1_000_000).map(Option::unwrap_or_default);
+        bind(
+            window,
+            cx,
+            "Download limit",
+            &self.bi_down,
+            limit,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.down_limit_kib = v),
+        );
+        bind(
+            window,
+            cx,
+            "Upload limit",
+            &self.bi_up,
+            limit,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.up_limit_kib = v),
+        );
+        bind(
+            window,
+            cx,
+            "Peers per torrent",
+            &self.bi_peers,
+            |t: &str| validate::number(t, 1, 1000),
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.max_peers = v),
+        );
     }
 }
 
@@ -337,6 +380,13 @@ impl SettingsView {
             (&f.tr_port, s.clients.transmission.port.to_string()),
             (&f.tr_user, s.clients.transmission.username.clone()),
             (&f.tr_path, s.clients.transmission.path.clone()),
+            (
+                &f.bi_port,
+                unless_zero(u32::from(s.clients.builtin.listen_port)),
+            ),
+            (&f.bi_down, unless_zero(s.clients.builtin.down_limit_kib)),
+            (&f.bi_up, unless_zero(s.clients.builtin.up_limit_kib)),
+            (&f.bi_peers, s.clients.builtin.max_peers.to_string()),
         ];
         let pairs: Vec<_> = pairs.into_iter().map(|(e, v)| (e.clone(), v)).collect();
         for (e, v) in pairs {
@@ -1046,11 +1096,10 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Section {
         let downloads = Section::new("Downloads")
-            .keywords("folder magnet client queue start hold")
+            .keywords("folder magnet queue start hold")
             .when_some(message, |s, m| s.notice(caption(theme, m)));
         let downloads = self.download_queue_rows(downloads, theme, s, cx);
         let downloads = self.download_folder_rows(downloads, theme, s, cx);
-        let downloads = self.download_client_rows(downloads, theme, s, cx);
         self.download_advanced_rows(downloads, theme, s, cx)
     }
 
@@ -1321,7 +1370,7 @@ impl SettingsView {
             .fold(advanced_open, "Advanced", None, advanced)
     }
 
-    /// Clients (11.4): client startup, qBittorrent and Transmission.
+    /// Clients (11.4): which client, and the settings of that one.
     fn tor_clients_sections(
         &mut self,
         theme: &Theme,
@@ -1330,16 +1379,15 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         let client = s.download.client;
-        let start_label = match client {
-            ClientKind::Builtin | ClientKind::External => "Start client automatically".to_string(),
-            c => format!("Start {} automatically", c.label()),
-        };
-        let startup = Section::new("Client")
-            .keywords("start launch executable")
-            .when_some(message, |s, m| s.notice(caption(theme, m)))
-            .row(
+        let section = Section::new("Client")
+            .keywords("built-in qbittorrent transmission external start launch executable")
+            .when_some(message, |s, m| s.notice(caption(theme, m)));
+        let mut section = self.download_client_rows(section, theme, s, cx);
+        // The other two have no program to start.
+        if matches!(client, ClientKind::QBittorrent | ClientKind::Transmission) {
+            section = section.row(
                 theme,
-                &start_label,
+                &format!("Start {} automatically", client.label()),
                 "When off, downloads wait until the client is running.",
                 self.tor_toggle(
                     theme,
@@ -1349,9 +1397,94 @@ impl SettingsView {
                     cx,
                 ),
             );
-        let qbt = self.qbt_section(theme, s, cx);
-        let tr = self.transmission_section(theme, s, cx);
-        vec![startup, qbt, tr]
+        }
+        let mut sections = vec![section];
+        match client {
+            ClientKind::Builtin => sections.push(self.builtin_section(theme, s, cx)),
+            ClientKind::QBittorrent => sections.push(self.qbt_section(theme, s, cx)),
+            ClientKind::Transmission => sections.push(self.transmission_section(theme, s, cx)),
+            ClientKind::External => {}
+        }
+        sections
+    }
+
+    /// The built-in client (15.6, #361): limits, seeding and how others reach it.
+    fn builtin_section(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let f = self.tor.clone();
+        let b = &s.clients.builtin;
+        let seed_sel = select_box(
+            theme,
+            f.open.as_deref(),
+            "st-bi-seed",
+            200.0,
+            &b.seed_ratio_percent,
+            seed_ratios(b.seed_ratio_percent),
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.seed_ratio_percent = v),
+            cx,
+        );
+        let (advanced_open, advanced) = self.fold_trigger("tor-bi-advanced", cx);
+        Section::new("Built-in")
+            .keywords("speed bandwidth seed ratio upload port upnp router peers")
+            .row(
+                theme,
+                "Download limit (KiB/s)",
+                "",
+                self.field(theme, &f.bi_down, Some(110.0))
+                    .into_any_element(),
+            )
+            .row(
+                theme,
+                "Upload limit (KiB/s)",
+                "",
+                self.field(theme, &f.bi_up, Some(110.0)).into_any_element(),
+            )
+            .row(theme, "Stop seeding at", "", seed_sel)
+            .row(
+                theme,
+                "Stop seeding when watched",
+                "",
+                self.tor_toggle(
+                    theme,
+                    "st-bi-watched",
+                    b.seed_until_watched,
+                    |s, v| s.clients.builtin.seed_until_watched = v,
+                    cx,
+                ),
+            )
+            .row(
+                theme,
+                "Open a port on the router (UPnP)",
+                "More peers, but others can connect to you from the internet.",
+                self.tor_toggle(
+                    theme,
+                    "st-bi-upnp",
+                    b.upnp,
+                    |s, v| s.clients.builtin.upnp = v,
+                    cx,
+                ),
+            )
+            .row(
+                theme,
+                "Port",
+                "",
+                self.field(theme, &f.bi_port, Some(110.0))
+                    .into_any_element(),
+            )
+            .advanced()
+            .row(
+                theme,
+                "Peers per torrent",
+                "",
+                self.field(theme, &f.bi_peers, Some(110.0))
+                    .into_any_element(),
+            )
+            .advanced()
+            .fold(advanced_open, "Advanced", None, advanced)
     }
 
     /// qBittorrent: setup helper, address, login, category, tags, executable, options and test.
@@ -1563,6 +1696,28 @@ impl SettingsView {
     }
 }
 
+/// The text of a number whose 0 is the field's placeholder.
+fn unless_zero(n: u32) -> String {
+    if n == 0 { String::new() } else { n.to_string() }
+}
+
+/// The choices for "Stop seeding at", with the saved one when it is none of them.
+fn seed_ratios(saved: Option<u32>) -> Vec<(Option<u32>, SharedString)> {
+    let mut percents = vec![0, 100, 200];
+    percents.extend(saved);
+    percents.sort_unstable();
+    percents.dedup();
+    let label = |p: u32| match p {
+        0 => "Don't seed".into(),
+        p => SharedString::from(format!("Ratio {}", f64::from(p) / 100.0)),
+    };
+    percents
+        .into_iter()
+        .map(|p| (Some(p), label(p)))
+        .chain([(None, "Never".into())])
+        .collect()
+}
+
 /// The hint below a client's executable. #285, TOR-13: an empty path uses the executable found
 /// on this computer.
 fn exe_hint(typed: &str, found: &Option<String>, unreachable: &str) -> String {
@@ -1578,5 +1733,29 @@ fn exe_hint(typed: &str, found: &Option<String>, unreachable: &str) -> String {
 impl crate::pages::torrents::SelectHost for SettingsView {
     fn select_open(&mut self) -> &mut Option<String> {
         &mut self.tor.open
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_ratio_choices_keep_a_saved_value() {
+        let labels = |saved| {
+            seed_ratios(saved)
+                .into_iter()
+                .map(|(_, l)| l.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(Some(100)),
+            ["Don't seed", "Ratio 1", "Ratio 2", "Never"]
+        );
+        assert_eq!(
+            labels(Some(150)),
+            ["Don't seed", "Ratio 1", "Ratio 1.5", "Ratio 2", "Never"]
+        );
+        assert_eq!(labels(None).len(), 4);
     }
 }

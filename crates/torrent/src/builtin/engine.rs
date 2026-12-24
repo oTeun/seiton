@@ -200,10 +200,11 @@ pub(super) mod tests {
             .unwrap();
     }
 
+    /// A "video": the start of a Matroska file, then noise.
     pub fn bytes(len: usize, seed: u8) -> Vec<u8> {
-        (0..len)
-            .map(|i| (i as u8).wrapping_mul(31) ^ (i >> 8) as u8 ^ seed)
-            .collect()
+        let start = b"\x1a\x45\xdf\xa3\x8b\x42\x82\x88matroska";
+        let noise = (start.len()..len).map(|i| (i as u8).wrapping_mul(31) ^ (i >> 8) as u8 ^ seed);
+        start.iter().copied().chain(noise).collect()
     }
 
     /// Two workers, like the app's runtime.

@@ -1,8 +1,11 @@
 //! What is inside a `.torrent` and where it goes on disk.
 
+use super::video::{HEAD, is_video, is_video_name};
 use crate::clients::{ClientError, ClientFile, ClientResult};
 use crate::repo::BuiltinTorrent;
 use crate::util::sanitize_file_name;
+use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -12,7 +15,10 @@ pub(super) struct TorrentFiles {
     pub name: String,
     /// One file without a folder of its own.
     single: bool,
+    /// The videos (#393).
     files: Vec<File>,
+    /// Indices of everything else: never wanted, see [`super::storage`].
+    others: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -24,10 +30,25 @@ struct File {
 }
 
 impl File {
+    fn name(&self) -> &str {
+        self.parts.last().map_or("", |n| n)
+    }
+
+    fn complete(&self, progress: &[u64]) -> bool {
+        progress.get(self.index as usize).copied().unwrap_or(0) >= self.size
+    }
+
     fn path(&self, output: &Path) -> PathBuf {
         let mut path = output.to_path_buf();
         path.extend(&self.parts);
         path
+    }
+
+    fn is_video(&self, output: &Path) -> std::io::Result<bool> {
+        let mut head = Vec::new();
+        let file = std::fs::File::open(self.path(output))?;
+        file.take(HEAD as u64).read_to_end(&mut head)?;
+        Ok(is_video(&head))
     }
 }
 
@@ -53,13 +74,17 @@ impl TorrentFiles {
             .data
             .validate()
             .map_err(|e| invalid(e.to_string()))?;
-        let mut files = Vec::new();
+        let (mut files, mut others) = (Vec::new(), Vec::new());
         for (index, f) in info.iter_file_details().enumerate() {
             // Never written to disk (BEP 47).
             if f.attrs().padding {
                 continue;
             }
             let parts = f.filename.to_vec();
+            if f.len == 0 || !parts.last().is_some_and(|name| is_video_name(name)) {
+                others.push(index as u32);
+                continue;
+            }
             if let Some(bad) = parts.iter().find(|p| !usable_name(p)) {
                 return Err(ClientError::Rejected(format!("Invalid file name: {bad}")));
             }
@@ -74,6 +99,7 @@ impl TorrentFiles {
             hash,
             single: info.info().files.is_none(),
             files,
+            others,
         })
     }
 
@@ -95,6 +121,19 @@ impl TorrentFiles {
             .collect()
     }
 
+    /// The `.torrent` of something to download: there must be a video in it.
+    pub fn read_new(bytes: &[u8]) -> ClientResult<Self> {
+        let files = Self::read(bytes)?;
+        if files.files.is_empty() {
+            return Err(ClientError::Rejected("No video files.".into()));
+        }
+        Ok(files)
+    }
+
+    pub fn videos(&self) -> HashSet<usize> {
+        self.files.iter().map(|f| f.index as usize).collect()
+    }
+
     /// Fill in a row whose files just became known, before the engine creates any of them.
     pub fn describe(&self, t: &mut BuiltinTorrent) {
         t.name = self.name.clone();
@@ -112,6 +151,7 @@ impl TorrentFiles {
         let on_disk = |f: &&File| f.path(&t.output).exists();
         t.existing = self.files.iter().filter(on_disk).map(|f| f.index).collect();
         t.unfinished = self.files.iter().map(|f| path_text(f, t)).collect();
+        t.unwanted = self.others.clone();
         t.size = self.wanted(&t.unwanted).sum();
     }
 
@@ -132,6 +172,7 @@ impl TorrentFiles {
 
     /// Change the selection. A file that is wanted again makes the torrent unfinished.
     pub fn select(&self, t: &mut BuiltinTorrent, mut unwanted: Vec<u32>) {
+        unwanted.extend(&self.others);
         unwanted.sort_unstable();
         unwanted.dedup();
         for f in &self.files {
@@ -159,14 +200,45 @@ impl TorrentFiles {
     }
 
     /// [`BuiltinTorrent::unfinished`] from the bytes the engine has per file. A file that was
-    /// there before and is not wanted is the user's, whatever is in it.
+    /// there before and is not wanted is the user's, whatever is in it. One that is complete but
+    /// is not a video stays in the list, so nothing takes it for an episode.
     pub fn unfinished(&self, t: &BuiltinTorrent, progress: &[u64]) -> Vec<String> {
         self.files
             .iter()
             .filter(|f| !(t.unwanted.contains(&f.index) && t.existing.contains(&f.index)))
-            .filter(|f| progress.get(f.index as usize).copied().unwrap_or(0) < f.size)
+            .filter(|f| {
+                !f.complete(progress)
+                    || (t.unfinished.contains(&path_text(f, t))
+                        && !f.is_video(&t.output).unwrap_or(false))
+            })
             .map(|f| path_text(f, t))
             .collect()
+    }
+
+    /// The first wanted file that became complete and is not a video.
+    pub fn fake(&self, t: &BuiltinTorrent, progress: &[u64]) -> ClientResult<Option<usize>> {
+        let new = self
+            .files
+            .iter()
+            .filter(|f| !t.unwanted.contains(&f.index) && f.complete(progress))
+            .filter(|f| t.unfinished.contains(&path_text(f, t)));
+        for f in new {
+            let video = f
+                .is_video(&t.output)
+                .map_err(|e| ClientError::Other(format!("{}: {e}", f.name())))?;
+            if !video {
+                return Ok(Some(f.index as usize));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Delete a file that is not a video and return its name.
+    pub fn delete_fake(&self, t: &BuiltinTorrent, index: usize) -> String {
+        let is = |f: &File| f.index as usize == index;
+        self.delete_where(t, |f| is(f) && !t.existing.contains(&f.index));
+        let fake = self.files.iter().find(|f| is(f));
+        fake.map(|f| f.name().to_string()).unwrap_or_default()
     }
 
     /// Delete a removed torrent's files: all of them, or only what nobody can use, the ones that

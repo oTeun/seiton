@@ -354,6 +354,164 @@ async fn removing_an_unfinished_download_leaves_no_broken_episode() {
     c.close().await;
 }
 
+/// Every file below `dir`.
+fn on_disk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(on_disk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// #393: files that are not videos never get near the episodes, although small ones arrive
+/// whole, in the same piece as a video.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_videos_reach_the_anime_folder() {
+    let rig = Rig::new().await;
+    let batch = rig.seed_dir().join("Show Batch");
+    std::fs::create_dir_all(&batch).unwrap();
+    for (name, content) in [
+        ("0 setup.exe", b"MZ small enough for one piece".to_vec()),
+        ("Show - 01.ass", b"[Script Info]".to_vec()),
+        ("Show - 03.mkv.exe", bytes(100_000, 9)),
+    ] {
+        std::fs::write(batch.join(name), content).unwrap();
+    }
+    let torrent = rig.batch(&[200_001, 200_001]).await;
+    let hash = TorrentFiles::read(&torrent).unwrap().hash;
+    let folder = rig.anime().join("Show Batch");
+    let episodes = [folder.join(episode(0)), folder.join(episode(1))];
+
+    let c = rig.client(seed_forever());
+    c.b.add(file(&torrent, &rig.anime())).await.unwrap();
+    let t = c
+        .until("seeding", |t| t.status == TorrentStatus::Seeding)
+        .await;
+    assert_eq!((t.size, t.progress), (400_002, 1.0));
+    assert_eq!(on_disk(&rig.anime()), episodes);
+    assert_eq!(std::fs::read(&episodes[0]).unwrap(), bytes(200_001, 1));
+    // What came along has no name, and cannot be asked for.
+    let parts = on_disk(&c.b.parts_dir(&hash));
+    assert_eq!(parts.len(), 3);
+    assert!(parts.iter().all(|p| p.extension().is_none()), "{parts:?}");
+    assert_eq!(c.b.files(hash.clone()).await.unwrap().len(), 2);
+    let all = (0..5).collect::<Vec<u32>>();
+    c.b.set_file_priority(hash.clone(), all, 1).await.unwrap();
+    assert_eq!(c.only().await.size, 400_002);
+    c.close().await;
+
+    // The resume data still counts with this storage: nothing is downloaded after a restart.
+    let c = rig.client_with_peers(seed_forever(), false);
+    c.until("loaded", |_| !lock(&c.b.shared.live).is_empty())
+        .await;
+    assert_eq!(c.only().await.status, TorrentStatus::Seeding);
+    c.b.remove(vec![hash.clone()], false).await.unwrap();
+    c.b.removal_done(&hash).await.unwrap();
+    assert_eq!(on_disk(&rig.anime()), episodes);
+    assert!(!c.b.parts_dir(&hash).exists());
+    c.close().await;
+}
+
+/// #393: a program under an episode's name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_is_no_video_is_stopped_and_deleted() {
+    let rig = Rig::new().await;
+    let fake = |len: usize| {
+        let mut b = bytes(len, 3);
+        b[..4].copy_from_slice(b"MZ\x90\0");
+        b
+    };
+    let seeded = rig.seed_dir().join(episode(0));
+    // At this speed it takes seconds, so it is stopped after its first piece.
+    std::fs::write(&seeded, fake(8_000_000)).unwrap();
+    let torrent = seed(&rig.seeder, &seeded, &rig.seed_dir()).await;
+    let hash = TorrentFiles::read(&torrent).unwrap().hash;
+    let slow = BuiltinSettings {
+        down_limit_kib: 1024,
+        ..seed_forever()
+    };
+    let c = rig.client(slow);
+    c.b.add(file(&torrent, &rig.anime())).await.unwrap();
+    let t = c
+        .until("refused", |t| t.status == TorrentStatus::Other)
+        .await;
+    assert!(t.progress < 0.9, "{t:?}");
+    assert!(on_disk(&rig.anime()).is_empty());
+    assert!(!c.events().contains(&TorrentEvent::FilesCompleted));
+    let row = c.b.row(&hash).unwrap().unwrap();
+    assert_eq!(
+        row.error.as_deref(),
+        Some("Not a video file: Show - 01.mkv")
+    );
+    c.close().await;
+
+    // It does not start again by itself.
+    let c = rig.client(seed_forever());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(lock(&c.b.shared.live).is_empty());
+    assert_eq!(c.only().await.status, TorrentStatus::Other);
+    // Nor does resuming it help.
+    c.b.resume(vec![hash.clone()]).await.unwrap();
+    c.until("refused again", |t| t.status == TorrentStatus::Other)
+        .await;
+    assert!(on_disk(&rig.anime()).is_empty());
+    c.close().await;
+}
+
+/// #393: its start lies in two pieces, so only the check of the complete file can tell. The
+/// other episode is done by then and stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_complete_file_is_checked_before_anything_sees_it() {
+    let rig = Rig::new().await;
+    let batch = rig.seed_dir().join("Show Batch");
+    std::fs::create_dir_all(&batch).unwrap();
+    let start = 32 * 1024 - 100;
+    std::fs::write(batch.join(episode(0)), bytes(start, 1)).unwrap();
+    std::fs::write(batch.join(episode(1)), vec![b'x'; start]).unwrap();
+    let torrent = seed(&rig.seeder, &batch, &batch).await;
+    let c = rig.client(seed_forever());
+    c.b.add(file(&torrent, &rig.anime())).await.unwrap();
+    c.until("refused", |t| t.status == TorrentStatus::Other)
+        .await;
+    let left = on_disk(&rig.anime());
+    assert!(!left.iter().any(|p| p.ends_with(episode(1))), "{left:?}");
+    assert!(
+        c.b.shared.db.builtin_torrents().unwrap()[0]
+            .done_at
+            .is_none()
+    );
+    c.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_without_videos_is_refused() {
+    let rig = Rig::new().await;
+    let program = rig.seed_dir().join("Show - 01.mkv.exe");
+    std::fs::write(&program, bytes(50_000, 1)).unwrap();
+    let torrent = seed(&rig.seeder, &program, &rig.seed_dir()).await;
+    let hash = TorrentFiles::read(&torrent).unwrap().hash;
+    let c = rig.client(seed_forever());
+    let no_video = Err(ClientError::Rejected("No video files.".into()));
+    assert_eq!(c.b.add(file(&torrent, &rig.anime())).await, no_video);
+    // A magnet only tells once its metadata is there.
+    let magnet = AddRequest {
+        magnet: Some(format!("magnet:?xt=urn:btih:{hash}&dn=Show")),
+        torrent_file: None,
+        ..file(&[], &rig.anime())
+    };
+    assert_eq!(c.b.add(magnet).await, Ok(AddOutcome::Added));
+    c.until("refused", |t| t.status == TorrentStatus::Other)
+        .await;
+    assert!(on_disk(&rig.anime()).is_empty());
+    c.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_cannot_be_added_or_loaded_is_reported() {
     let rig = Rig::new().await;

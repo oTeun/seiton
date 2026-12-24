@@ -92,10 +92,11 @@ source: no ads, no tracking.
 > **Windows SmartScreen:** releases are not code-signed yet, so Windows may show a SmartScreen warning on first run ("More info" > "Run anyway").
 
 For automatic progress updates, install [mpv](https://mpv.io/installation/) — Seiton includes a
-built-in setup helper (**Settings > Playback > Check setup…** and **Settings > Torrents > Clients >
-Check setup…**) that detects mpv and qBittorrent, checks their config, and fixes common setup
-issues for you. To sync, sign in with AniList in Settings > Account & Sync. Seiton works without an
-account too: your list is kept locally.
+built-in setup helper (**Settings > Playback > Check setup…**) that detects mpv, checks its config,
+and fixes common setup issues for you. Downloads need nothing else installed; to use qBittorrent
+instead, choose it in **Settings > Torrents > Clients**, and the helper checks it too. To sync, sign
+in with AniList in Settings > Account & Sync. Seiton works without an account too: your list is kept
+locally.
 
 Torrent features are off until you choose a feed in Settings > Torrents. See
 [Torrents and third-party sites](#torrents-and-third-party-sites).
@@ -133,8 +134,10 @@ works in both.
 
 ## Torrents and third-party sites
 
-Seiton contains no torrent engine and hosts no content. It reads RSS feeds you choose and hands
-what you pick to your own BitTorrent client. It contacts no torrent site until you choose a feed.
+Seiton hosts no content. It reads RSS feeds you choose and downloads what you pick with its
+built-in BitTorrent client, or hands it to qBittorrent, Transmission or another app. While the
+built-in client downloads and seeds, others in the swarm can see your IP address, as with any
+BitTorrent client. It contacts no torrent site until you choose a feed.
 The feeds it offers to set up are run by third parties that Seiton does not control or endorse.
 You are responsible for what you download and for following the law where you live.
 

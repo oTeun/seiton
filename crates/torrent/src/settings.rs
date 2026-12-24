@@ -44,27 +44,32 @@ impl Default for DiscoverySettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientKind {
     /// OS default handler or a custom application.
     External,
-    /// Default (#35): the Web API adds torrents straight into the anime folder without
-    /// qBittorrent's "Add torrent" dialog.
-    #[default]
+    /// The Web API adds torrents straight into the anime folder without qBittorrent's
+    /// "Add torrent" dialog (#35).
     QBittorrent,
     Transmission,
-    /// The engine inside Seiton (15.6, #361).
+    /// The engine inside Seiton (15.6, #361), the default.
     Builtin,
+}
+
+impl Default for ClientKind {
+    fn default() -> Self {
+        ClientKind::ALL[0]
+    }
 }
 
 impl ClientKind {
     /// Order of the client picker: the recommended client first, the OS handler last.
     pub const ALL: &'static [ClientKind] = &[
-        ClientKind::QBittorrent,
-        ClientKind::Transmission,
         #[cfg(feature = "builtin-client")]
         ClientKind::Builtin,
+        ClientKind::QBittorrent,
+        ClientKind::Transmission,
         ClientKind::External,
     ];
 
@@ -182,7 +187,7 @@ pub struct DownloadSettings {
 impl Default for DownloadSettings {
     fn default() -> Self {
         DownloadSettings {
-            client: ClientKind::QBittorrent,
+            client: ClientKind::default(),
             sort_by: SortBy::EpisodeNumber,
             sort_order: SortOrder::Ascending,
             use_anime_folder: true,
@@ -433,7 +438,7 @@ mod tests {
         assert_eq!(s.discovery.source_id, "");
         assert_eq!(s.discovery.search_source_id, "");
         assert_eq!(s.clone().validated().discovery.source_id, "");
-        assert_eq!(s.download.client, ClientKind::QBittorrent);
+        assert_eq!(s.download.client, ClientKind::default());
         assert_eq!(s.clients.qbittorrent.host, "127.0.0.1");
         assert_eq!(s.clients.qbittorrent.port, 8080);
         let parsed: TorrentSettings =
@@ -455,14 +460,21 @@ mod tests {
     }
 
     #[test]
-    fn saved_external_client_is_kept() {
+    fn saved_client_is_kept() {
         // Existing installs saved their full settings on first start, so they keep the client
-        // they had; only new installs get qBittorrent (#35).
-        let parsed: TorrentSettings =
-            serde_json::from_str(r#"{"download":{"client":"external"}}"#).unwrap();
-        assert_eq!(parsed.download.client, ClientKind::External);
+        // they had; only new installs get the built-in one (#361).
+        for (name, client) in [
+            ("external", ClientKind::External),
+            // As saved since #35, unlike `as_str`.
+            ("q_bittorrent", ClientKind::QBittorrent),
+            ("transmission", ClientKind::Transmission),
+        ] {
+            let json = format!(r#"{{"download":{{"client":"{name}"}}}}"#);
+            let parsed: TorrentSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed.validated().download.client, client);
+        }
         let parsed: TorrentSettings = serde_json::from_str(r#"{"download":{}}"#).unwrap();
-        assert_eq!(parsed.download.client, ClientKind::QBittorrent);
+        assert_eq!(parsed.download.client, ClientKind::default());
         // #285: settings saved before the switch existed start the client too.
         assert!(parsed.download.start_client);
         assert_eq!(parsed.download.queue_start, QueueStart::Immediately);
@@ -471,13 +483,17 @@ mod tests {
         assert_eq!(manual.download.queue_start, QueueStart::Manual);
     }
 
-    // #361: an opt-in client for now; settings saved before it existed get its defaults.
+    // #361: the default of a new install; settings saved before it existed get its defaults.
     #[test]
-    fn the_built_in_client_is_stored_and_not_the_default() {
+    fn the_built_in_client_is_stored_and_the_default() {
+        #[cfg(feature = "builtin-client")]
+        assert_eq!(
+            TorrentSettings::default().download.client,
+            ClientKind::Builtin
+        );
         assert_eq!(ClientKind::parse("builtin"), ClientKind::Builtin);
         let old: TorrentSettings =
             serde_json::from_str(r#"{"clients":{"qbittorrent":{"port":9000}}}"#).unwrap();
-        assert_eq!(old.download.client, ClientKind::QBittorrent);
         assert_eq!(old.clients.builtin, BuiltinSettings::default());
         assert!(!old.clients.builtin.upnp, "opens a port only when asked");
         let mut s = old;

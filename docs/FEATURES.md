@@ -302,6 +302,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - TOR-13 [LATER] [done] Find the qBittorrent/Transmission executable (Windows App Paths and Program Files, `PATH`) to start the client when a download needs it (was SKIP; revised in #285 at the user's request, spec 15.1). The Windows default `.torrent` handler lookup stays dropped (OS `open`).
 - TOR-14 [LATER] [done] Merged into filters (#165): the Seanime auto-downloader (rules, profiles, simulation, its queue and settings) is removed. Automatic downloads (TOR-06, spec 8.11) download what the filters select; per-anime **Torrent preferences** (group, resolution, words to leave out or require, Download new episodes: like my other anime / always / never) are one "[Show]" filter (spec 8.12), edited from the anime page, the Feed menu, the "Why?" dialog and the Find drawer. Existing rules and profiles become preferences once, with a notice (spec 13).
 - TOR-15 [LATER] [done] Format script language (`%vars%`, `$functions()`) reused for notification format (SET-ADV-02) and filter/save-path templates; only kept if TOR needs it (see SHARE-03).
+- TOR-16 [LATER] [done] Built-in BitTorrent client (librqbit, #361, spec 15.6), the default of a new install: downloads, resumes and seeds inside Seiton, video files only (#393). qBittorrent, Transmission and external apps stay as choices.
 
 ## SHARE: sharing / announce (v1 only)
 
@@ -344,7 +345,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.
 - SET-APP-08 [LATER] [done] Startup: autostart, check for updates, scan library at startup (SHELL-09/12).
 - SET-MPV-01 [CORE] [done] MPV group: mpv executable path, IPC pipe/socket name, extra args, "Add input-ipc-server to mpv.conf" action (DET-18).
-- SET-MPV-02 [LATER] [done] Setup helper for mpv and qBittorrent (#291): one dialog that finds both programs (PATH, the usual install places, an mpv zip unzipped in Downloads), says what is missing or why Seiton does not see them, and fixes what it can: points Settings at an installed copy, adds or corrects `input-ipc-server` in `mpv.conf` (backup first), turns on detection, turns on qBittorrent's Web UI for this computer only or skips its local login by editing `qBittorrent.ini` while qBittorrent is closed (backup first), matches the port, starts qBittorrent and tests the connection. Missing programs get the download page and, where Seiton knows one, the install command to copy (winget, apt/dnf/pacman/zypper, Flathub, brew). Opened from Settings > Playback > mpv and Settings > Torrents > Clients ("Check setup..."), the command palette, the toast when mpv does not start and the Torrents Downloads popover when qBittorrent does not answer. Nothing is installed by Seiton itself.
+- SET-MPV-02 [LATER] [done] Setup helper for mpv and, when it is the chosen client (#361), qBittorrent (#291): one dialog that finds both programs (PATH, the usual install places, an mpv zip unzipped in Downloads), says what is missing or why Seiton does not see them, and fixes what it can: points Settings at an installed copy, adds or corrects `input-ipc-server` in `mpv.conf` (backup first), turns on detection, turns on qBittorrent's Web UI for this computer only or skips its local login by editing `qBittorrent.ini` while qBittorrent is closed (backup first), matches the port, starts qBittorrent and tests the connection. Missing programs get the download page and, where Seiton knows one, the install command to copy (winget, apt/dnf/pacman/zypper, Flathub, brew). Opened from Settings > Playback > mpv and Settings > Torrents > Clients ("Check setup..."), the command palette, the toast when mpv does not start and the Torrents Downloads popover when qBittorrent does not answer. Nothing is installed by Seiton itself.
 - SET-CAC-01 [CORE] [done] Cache page: sizes per kind, clear buttons, TTL/refresh options, offline status (DATA-07/09/10). Settings > Network & Storage: Storage (sizes, Clear) and Cache lifetimes (one select per kind, 1 hour to 30 days, applied at once, #216).
 
 
@@ -384,6 +385,8 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 21. No torrent site by default: a new install has no feed chosen, so Seiton contacts no torrent site (no automatic checks, no Find torrents search) until the user picks a feed or adds their own. The presets stay selectable, and saved choices are kept. Replaces TORRENTS.md D-2.
 
+22. Built-in torrent client (#361): new installs download with the client inside Seiton (TOR-16); installs that saved another client keep it, without a notice. Replaces the earlier "no built-in BitTorrent engine". It downloads video files only, judged by extension and by content (#393), and opens no port on the router unless asked (UPnP is off). A proxy, binding to a network interface and uTP come later (#392). Torrent streaming stays out of scope (NP-15).
+
 
 
 ## Counts
@@ -408,7 +411,7 @@ Status columns count CORE and LATER items by their audit status (#15).
 | MATCH | 16 | 3 | 4 | 23 | 16 / 0 / 0 | 3 / 0 / 0 |
 | SYNC | 10 | 2 | 3 | 15 | 10 / 0 / 0 | 2 / 0 / 0 |
 | DATA | 9 | 1 | 1 | 11 | 9 / 0 / 0 | 1 / 0 / 0 |
-| TOR | 0 | 12 | 3 | 15 | 0 / 0 / 0 | 11 / 1 / 0 |
+| TOR | 0 | 13 | 3 | 16 | 0 / 0 / 0 | 12 / 1 / 0 |
 | SHARE | 0 | 0 | 7 | 7 | 0 / 0 / 0 | 0 / 0 / 0 |
 | SET | 12 | 10 | 8 | 30 | 11 / 1 / 0 | 10 / 0 / 0 |
-| **Total** | 131 | 75 | 65 | 271 | 123 / 8 / 0 | 71 / 2 / 2 |
+| **Total** | 131 | 76 | 65 | 272 | 123 / 8 / 0 | 72 / 2 / 2 |

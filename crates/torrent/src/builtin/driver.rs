@@ -1,6 +1,7 @@
 //! The task that owns the engine and makes it follow the `builtin_torrent` rows.
 
 use super::files::{self, TorrentFiles};
+use super::storage::VideoStorage;
 use super::{Builtin, Engine, EngineConfig, Removal, lock, stop_seeding};
 use crate::clients::{ClientResult, ClientTorrent};
 use crate::notify;
@@ -8,14 +9,15 @@ use crate::repo::BuiltinTorrent;
 use crate::service::TorrentEvent;
 use crate::settings::BuiltinSettings;
 use librqbit::api::TorrentIdOrHash;
+use librqbit::storage::StorageFactoryExt;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, TorrentStats,
     TorrentStatsState,
 };
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -56,6 +58,8 @@ impl StartedWith {
 struct Loaded {
     handle: Arc<ManagedTorrent>,
     files: TorrentFiles,
+    /// See [`VideoStorage::fake`].
+    fake: Arc<OnceLock<usize>>,
     upload: UploadMeter,
     saved_at: Instant,
 }
@@ -149,6 +153,20 @@ impl Builtin {
         self.emit(TorrentEvent::Notify(notify::download_error(&message)));
     }
 
+    /// The torrent is not something to download. Unlike after [`Self::fail`], the next start
+    /// does not try again.
+    fn refuse(&self, t: &BuiltinTorrent, error: &str) {
+        let _ = self.edit(&t.hash, |t| t.paused = true);
+        self.fail(t, error);
+    }
+
+    /// The engine's own files of a torrent it does not have loaded.
+    fn delete_engine_files(&self, hash: &str) {
+        let resume_data = self.shared.state_dir.join(format!("{hash}.bitv"));
+        let _ = std::fs::remove_file(resume_data);
+        let _ = std::fs::remove_dir_all(self.parts_dir(hash));
+    }
+
     /// The episode the torrent was downloaded for is watched.
     fn watched(&self, hash: &str) -> bool {
         let db = &self.shared.db;
@@ -184,7 +202,7 @@ impl Builtin {
 
     fn resolved(&self, hash: &str, torrent: &[u8]) {
         let db = &self.shared.db;
-        match TorrentFiles::read(torrent) {
+        match TorrentFiles::read_new(torrent) {
             Ok(files) => {
                 // The bytes last: with them the torrent counts as known.
                 let saved = db
@@ -196,7 +214,7 @@ impl Builtin {
             }
             Err(e) => {
                 if let Ok(Some(t)) = db.builtin_torrent(hash) {
-                    self.fail(&t, &e.to_string());
+                    self.refuse(&t, &e.to_string());
                 }
             }
         }
@@ -338,6 +356,23 @@ impl Driver {
             });
         }
         let stats = l.handle.stats();
+        let fake = match l.fake.get() {
+            Some(index) => Ok(Some(*index)),
+            None if t.done_at.is_none() => l.files.fake(t, &stats.file_progress),
+            None => Ok(None),
+        };
+        match fake {
+            Ok(None) => {}
+            Ok(Some(index)) => {
+                self.refuse_fake(b, t, index).await;
+                return None;
+            }
+            Err(e) => {
+                self.unload(b, &t.hash).await;
+                b.fail(t, &e.to_string());
+                return None;
+            }
+        }
         let t = self.progress(b, t, &stats);
         if !active(&t) {
             return None;
@@ -390,11 +425,18 @@ impl Driver {
                 return Ok(false);
             }
         }
+        let fake = Arc::<OnceLock<usize>>::default();
+        let storage = VideoStorage {
+            parts: b.parts_dir(&t.hash),
+            videos: Arc::new(files.videos()),
+            fake: fake.clone(),
+        };
         let options = AddTorrentOptions {
             only_files: Some(files.wanted_indices(&unwanted).collect()),
             output_folder: Some(t.output.to_string_lossy().into_owned()),
             // Needed to go on with files that are already there.
             overwrite: true,
+            storage_factory: Some(storage.boxed()),
             initial_peers: b.shared.local_peers.clone(),
             ..Default::default()
         };
@@ -410,6 +452,7 @@ impl Driver {
             Loaded {
                 handle,
                 files,
+                fake,
                 upload: UploadMeter::new(t.uploaded),
                 saved_at: Instant::now(),
             },
@@ -469,6 +512,15 @@ impl Driver {
         now
     }
 
+    /// Something else under a video's name: nothing in this torrent can be trusted.
+    async fn refuse_fake(&mut self, b: &Builtin, t: &BuiltinTorrent, index: usize) {
+        let files = self.loaded.get(&t.hash).map(|l| l.files.clone());
+        self.unload(b, &t.hash).await;
+        let name = files.map_or_else(String::new, |f| f.delete_fake(t, index));
+        b.delete_engine_files(&t.hash);
+        b.refuse(t, &format!("Not a video file: {name}"));
+    }
+
     /// Seeded enough: the torrent stays in the list, stopped.
     async fn stop_seeding(&mut self, b: &Builtin, t: &BuiltinTorrent) {
         let files = self.loaded.get(&t.hash).map(|l| l.files.clone());
@@ -476,6 +528,7 @@ impl Driver {
         if let Some(files) = files {
             files.delete_leftovers(t);
         }
+        let _ = std::fs::remove_dir_all(b.parts_dir(&t.hash));
         let _ = b.edit(&t.hash, |row| {
             row.paused = true;
             // Resumed by the user, it seeds as much again.
@@ -506,8 +559,7 @@ impl Driver {
             if let Some(files) = files {
                 files.delete(&torrent, delete_files);
             }
-            let resume_data = b.shared.state_dir.join(format!("{}.bitv", torrent.hash));
-            let _ = std::fs::remove_file(resume_data);
+            b.delete_engine_files(&torrent.hash);
             lock(&b.shared.removals).remove(0);
         }
     }

@@ -7179,11 +7179,13 @@ dependencies = [
 name = "seiton-torrent"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-channel",
  "base64 0.22.1",
  "chrono",
  "futures-util",
  "librqbit",
+ "librqbit-core",
  "open",
  "percent-encoding",
  "reqwest 0.12.28",

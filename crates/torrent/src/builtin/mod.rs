@@ -8,8 +8,10 @@
 mod driver;
 mod engine;
 mod files;
+mod storage;
 #[cfg(test)]
 mod tests;
+mod video;
 
 pub use engine::{Engine, EngineConfig};
 
@@ -177,7 +179,7 @@ impl Builtin {
         let files = req
             .torrent_file
             .as_deref()
-            .map(TorrentFiles::read)
+            .map(TorrentFiles::read_new)
             .transpose()?;
         let hash = match (&files, &req.magnet) {
             (Some(f), _) => f.hash.clone(),
@@ -229,6 +231,12 @@ impl Builtin {
         }
         let files = self.torrent_files(&t.hash)?;
         Ok(files.is_some_and(|f| !f.missing(t).is_empty()))
+    }
+
+    /// Where the engine keeps the parts of files that are not videos.
+    fn parts_dir(&self, hash: &str) -> PathBuf {
+        let dir = self.shared.state_dir.join("parts").join(hash);
+        std::path::absolute(&dir).unwrap_or(dir)
     }
 
     async fn removal_done(&self, hash: &str) -> ClientResult<()> {

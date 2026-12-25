@@ -1,8 +1,9 @@
 target/
 
-# Agent worktrees and locally installed skills; only the PR review skill is shared
-# (CONTRIBUTING.md, "PR reviews").
+# Agent worktrees and locally installed skills; only the PR review skill
+# (CONTRIBUTING.md, "PR reviews") and the design skill (AGENTS.md) are shared.
 /.claude/*
 !/.claude/skills/
 /.claude/skills/*
 !/.claude/skills/pr-review/
+!/.claude/skills/seiton-design/

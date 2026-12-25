@@ -211,10 +211,11 @@ pub fn plan_scan(
         let at = key(&path);
         match stored.remove(moved.get(&at).unwrap_or(&at)) {
             Some(row) => {
-                if row.shelved && key(&row.path) == at {
+                let unchanged = row.size == d.size && row.mtime == d.mtime;
+                // Not a new download of the same file.
+                if row.shelved && unchanged && key(&row.path) == at {
                     back.insert(key(&row.root));
                 }
-                let unchanged = row.size == d.size && row.mtime == d.mtime;
                 if row.path != path {
                     plan.remove.push(row.path.clone());
                     plan.moved += 1;
@@ -936,6 +937,13 @@ mod tests {
         let p = plan_away(&rows, &[], &["/lib/a.mkv"], &[]);
         assert_eq!(p.shelve[0].path, "/lib/a.mkv");
         assert_eq!(p.remove, ["/lib/b.mkv"]);
+        // Shelved files outlive an unrelated or downloaded file, until one of them is back.
+        let shelved = rows.clone().map(|r| LocalFileRow { shelved: true, ..r });
+        for (size, mtime, kept) in [(50, 9, 1), (50, 5, 0)] {
+            let p = plan(&shelved, &[file("/lib/a.mkv", size, mtime)]);
+            assert_eq!((p.keep.len(), p.shelve.len()), (1, kept), "mtime {mtime}");
+        }
+        assert_eq!(plan(&shelved, &[file("/lib/n.mkv", 1, 1)]).shelve.len(), 2);
         // The start of a name is not a folder.
         assert!(plan_away(a, &[], &["/lib/a"], &[]).shelve.is_empty());
     }

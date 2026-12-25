@@ -153,6 +153,11 @@ fn within(path: &str, folders: &HashSet<String>) -> bool {
                 .any(|(i, _)| folders.contains(&path[..i])))
 }
 
+/// Whether a stored file, by its key or its library folder, belongs to one of `folders`.
+fn stored_in(k: &str, r: &LocalFileRow, folders: &HashSet<String>) -> bool {
+    within(k, folders) || folders.contains(&key(&r.root))
+}
+
 /// Locked and ignored files that were renamed or moved outside Seiton (#241): stored key by
 /// the key of the new path. A rename keeps the size and the mtime, so nothing is read from the
 /// files. Only a pair that is unique on both sides counts; rows in an `unread` place stay
@@ -168,7 +173,11 @@ fn moved_files(
         .collect();
     let mut gone: HashMap<(u64, i64), Vec<&String>> = HashMap::new();
     for (k, r) in stored {
-        if (r.locked || r.ignored) && r.mtime != 0 && !on_disk.contains(k) && !within(k, unread) {
+        if (r.locked || r.ignored)
+            && r.mtime != 0
+            && !on_disk.contains(k)
+            && !stored_in(k, r, unread)
+        {
             gone.entry((r.size, r.mtime)).or_default().push(k);
         }
     }
@@ -247,8 +256,8 @@ pub fn plan_scan(
         // did by hand also outlives an empty folder that fills up, until one of its files is
         // back.
         let root = key(&row.root);
-        let away = within(&k, &unread)
-            || within(&k, &empty)
+        let away = stored_in(&k, &row, &unread)
+            || stored_in(&k, &row, &empty)
             || (row.shelved && (row.locked || row.ignored) && !back.contains(&root));
         if away && roots.contains(&root) {
             plan.shelve.push(LocalFileRow {
@@ -1000,6 +1009,8 @@ mod tests {
         // A download lands in the mount point: the match made by hand is still kept.
         let new = root.join("New").join("New - 01.mkv");
         write(&new);
+        // Not the size of the others, or it would pass for one of them that was moved.
+        std::fs::write(&new, b"123456789").unwrap();
         for _ in 0..2 {
             assert_eq!(scan().summary.shelved, 1);
             assert!(row(&kept).unwrap().shelved && !row(&new).unwrap().shelved);

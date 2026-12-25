@@ -246,7 +246,7 @@ fn main() {
                 );
             }
             if let Some(file) = unreadable {
-                state.flash_with_open("Settings could not be read", "Open settings file", file);
+                state.flash_with_open("Could not read settings", "Open backup", file);
             }
             state
         });

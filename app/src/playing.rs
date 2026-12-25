@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, SharedString};
-use seiton_core::{AnimeId, ListStatus};
+use seiton_core::AnimeId;
 use seiton_library::StoreEpisodeData;
 use seiton_matching::{
     FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify, identify_pinned,
@@ -18,10 +18,10 @@ use seiton_player::{
 };
 use seiton_store::settings::EpisodeAhead;
 
-use crate::state::{AppState, OrLog};
+use crate::state::{AppState, OrLog, Undo, UndoKind};
 
-/// A 1 Hz playback clock/countdown tick. Only the Shell (now playing bar) and NowPlayingPage
-/// show the live timer, so they subscribe to this instead of notifying every `AppState` observer.
+/// A playback clock tick. Only the Shell (now playing bar) and NowPlayingPage
+/// show live playback progress, so they subscribe to this instead of notifying every `AppState` observer.
 #[derive(Clone, Copy, Debug)]
 pub struct PlaybackTick;
 
@@ -46,8 +46,10 @@ pub struct NowPlaying {
     pub media: Option<(Option<String>, Option<String>)>,
     /// Playback position and duration in seconds, once mpv reports both.
     pub position: Option<(f64, f64)>,
+    pub paused: bool,
     pub connected: bool,
-    ticking: bool,
+    /// Snapshot for undoing the automatic/confirmed update of the current episode.
+    pub commit_undo: Option<Undo>,
     /// The single episode playing from a file, whose position is saved for resuming (#146).
     resume: Option<ResumeTrack>,
 }
@@ -69,8 +71,9 @@ impl Default for NowPlaying {
             unrecognized: None,
             media: None,
             position: None,
+            paused: false,
             connected: false,
-            ticking: false,
+            commit_undo: None,
             resume: None,
         }
     }
@@ -81,23 +84,46 @@ impl NowPlaying {
         self.session.phase()
     }
 
+    /// Whether Now Playing has anything to show (active playback, a due skip-ahead
+    /// question, an undoable commit, or unrecognized media).
+    pub fn is_active(&self) -> bool {
+        self.recognized.is_some() || self.unrecognized.is_some()
+    }
+
     /// The recognized episode while mpv still has it open. `recognized` outlives the file
-    /// when the session is kept after closing (list updated, confirmation due), so "playing"
+    /// when the session is kept after closing (undoable update, confirmation due), so "playing"
     /// labels must use this (#120).
     pub fn playing(&self) -> Option<&Recognized> {
         self.recognized.as_ref().filter(|_| self.media.is_some())
     }
 
-    /// The media closed: end the session and forget the file, keeping `recognized` while the
-    /// session still has something to show.
+    /// Clear a finished post-close session (undo clicked, confirmation cancelled, or undo
+    /// superseded by a newer edit).
+    pub(crate) fn clear_finished(&mut self) {
+        self.session.clear();
+        self.recognized = None;
+        self.unrecognized = None;
+        self.commit_undo = None;
+        self.position = None;
+        self.paused = false;
+        self.resume = None;
+    }
+
+    /// The media closed: end the session and forget the file, keeping `recognized` only while
+    /// a due skip-ahead confirmation or an undoable commit still needs attention.
     fn close(&mut self) -> Vec<Output> {
         let out = self.session.media_closed();
-        if matches!(self.session.phase(), Phase::Idle) {
+        let keep = matches!(self.session.phase(), Phase::Confirming)
+            || (matches!(self.session.phase(), Phase::Committed) && self.commit_undo.is_some());
+        if !keep {
+            self.session.clear();
             self.recognized = None;
+            self.commit_undo = None;
         }
         self.unrecognized = None;
         self.media = None;
         self.position = None;
+        self.paused = false;
         self.resume = None;
         out
     }
@@ -143,12 +169,8 @@ impl Recognition {
 
 impl AppState {
     fn session_config(&self) -> SessionConfig {
-        let r = &self.settings.recognition;
         SessionConfig {
-            delay_secs: r.delay(),
-            wait_for_close: r.wait_for_close,
-            percent: r.percent(),
-            pause_while_paused: r.pause_countdown_while_paused,
+            percent: self.settings.recognition.percent(),
         }
     }
 
@@ -206,6 +228,7 @@ impl AppState {
                 self.save_position(true);
                 self.now.resume = None;
                 self.now.position = None;
+                self.now.paused = false;
                 if self.settings.recognition.detection_enabled {
                     self.now.media = Some((path.clone(), title.clone()));
                     self.recognize(path, title, cx);
@@ -231,7 +254,7 @@ impl AppState {
                 if p {
                     self.save_position(true);
                 }
-                self.now.session.set_paused(p);
+                self.now.paused = p;
             }
             PlayerEvent::Stopped => {
                 self.save_position(true);
@@ -293,6 +316,7 @@ impl AppState {
     fn media_closed(&mut self, cx: &mut Context<Self>) {
         let out = self.now.close();
         self.handle_outputs(out, cx);
+        self.leave_empty_now_playing(cx);
     }
 
     /// DET-05/06, MATCH-12: identify the playing file and start the update session.
@@ -371,13 +395,7 @@ impl AppState {
                     // OP/ED/specials never update the list (DET-06).
                     Decision::Deny(seiton_player::DenyReason::InvalidEpisode)
                 } else {
-                    decide(
-                        &ep,
-                        entry.as_ref(),
-                        r.ignore_outside_library,
-                        ahead,
-                        r.ask_confirmation,
-                    )
+                    decide(&ep, entry.as_ref(), r.ignore_outside_library, ahead)
                 };
                 self.now.recognized = Some(Recognized {
                     anime_id: id.media_id,
@@ -430,13 +448,16 @@ impl AppState {
                 self.recognition_feedback(&key, true, body, cx);
                 let config = self.session_config();
                 self.now.session.set_config(config);
+                if self.now.session.episode() != Some(&ep) {
+                    self.now.commit_undo = None;
+                }
                 let out = self.now.session.start(ep, decision);
                 self.handle_outputs(out, cx);
-                self.ensure_ticker(cx);
             }
             Err(NotIdentified::NoMatch(_)) => {
                 self.now.session.clear();
                 self.now.recognized = None;
+                self.now.commit_undo = None;
                 let name = path
                     .as_deref()
                     .and_then(|p| std::path::Path::new(p).file_name())
@@ -452,50 +473,10 @@ impl AppState {
                 self.now.session.clear();
                 self.now.recognized = None;
                 self.now.unrecognized = None;
+                self.now.commit_undo = None;
+                self.leave_empty_now_playing(cx);
             }
         }
-    }
-
-    /// One tick per second while something is being tracked (no timer otherwise).
-    fn ensure_ticker(&mut self, cx: &mut Context<Self>) {
-        if self.now.ticking {
-            return;
-        }
-        self.now.ticking = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let keep = this
-                    .update(cx, |s, cx| {
-                        let active = matches!(
-                            s.now.session.phase(),
-                            Phase::Countdown { .. }
-                                | Phase::Watching { .. }
-                                | Phase::Confirming(_)
-                                | Phase::WaitingForClose
-                        );
-                        if !active {
-                            s.now.ticking = false;
-                            return false;
-                        }
-                        let phase_before = s.now.phase();
-                        let out = s.now.session.tick();
-                        let acted = !out.is_empty();
-                        s.handle_outputs(out, cx);
-                        if !acted && phase_before == s.now.phase() {
-                            cx.emit(PlaybackTick);
-                        } else {
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     fn handle_outputs(&mut self, outputs: Vec<Output>, cx: &mut Context<Self>) {
@@ -517,7 +498,8 @@ impl AppState {
         }
     }
 
-    /// NP-06: write the episode; anime not on the list are added first (Watching).
+    /// NP-06: write the episode; anime not on the list are added first (Watching). Does not
+    /// push a toast: the Now Playing bar and page show "Updated to episode N" with Undo.
     fn commit_episode(&mut self, anime_id: AnimeId, number: u32, cx: &mut Context<Self>) {
         // #146: a watched episode has nothing left to resume.
         if self.positions.remove(&(anime_id, number)).is_some() {
@@ -526,22 +508,57 @@ impl AppState {
                 .position_delete(anime_id, number)
                 .or_log("the resume position");
         }
-        if self.is_unlisted(anime_id) {
-            let anime = self.services.store.get_anime(anime_id).or_log("the anime");
-            if let Some(a) = anime {
-                self.add_to_list(&a, ListStatus::Current, cx);
+        let anime = self
+            .row(anime_id)
+            .map(|r| r.anime.clone())
+            .or_else(|| self.anime(anime_id).cloned())
+            .or_else(|| self.services.store.get_anime(anime_id).or_log("the anime"));
+        let Some(anime) = anime else {
+            return;
+        };
+        let before = self.entry_before(anime_id);
+        if before.is_none() {
+            let saved = self.services.store.upsert_anime(&anime, Self::now());
+            if self
+                .report(saved, "add the anime to the list", cx)
+                .is_none()
+            {
+                return;
             }
         }
-        if self.lib.keep_status {
-            // NP-10 "keep status": only the progress changes.
-            self.edit_entry(anime_id, |e| e.progress = number, cx);
-            let title = self
-                .row(anime_id)
-                .map_or_else(|| format!("#{anime_id}"), |r| r.title.to_string());
-            self.flash(format!("Updated {title} to episode {number}"), false);
-        } else {
-            self.set_episode(anime_id, number, cx);
+        let total = anime.total_episodes();
+        let number = total.map_or(number, |t| number.min(t));
+        let next = seiton_core::edit::entry_with_episode_watched(
+            &anime,
+            before.as_ref(),
+            number,
+            Self::today(),
+        );
+        if before.as_ref() == Some(&next) {
+            return;
         }
+        if self.save_entry(anime_id, next, cx) {
+            self.now.commit_undo = Some(Undo {
+                kind: UndoKind::Episode,
+                before: vec![(anime_id, before)],
+            });
+        }
+    }
+
+    /// Undo the automatic (or confirmed) Now Playing list update, reusing `AppState::restore_entries`.
+    pub fn undo_commit(&mut self, cx: &mut Context<Self>) {
+        let Some(undo) = self.now.commit_undo.take() else {
+            return;
+        };
+        self.restore_entries(undo.before, cx);
+        if self.now.media.is_none() {
+            self.now.clear_finished();
+        } else {
+            self.now.session.uncommit();
+        }
+        self.leave_empty_now_playing(cx);
+        self.update_tray();
+        cx.notify();
     }
 
     /// "Update now" / "Update to N".
@@ -554,6 +571,11 @@ impl AppState {
     /// "Cancel" / "Ignore".
     pub fn cancel_update(&mut self, cx: &mut Context<Self>) {
         self.now.session.cancel();
+        if self.now.media.is_none() {
+            self.now.clear_finished();
+            self.leave_empty_now_playing(cx);
+        }
+        self.update_tray();
         cx.notify();
     }
 
@@ -759,7 +781,6 @@ pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seiton_player::ConfirmReason;
 
     /// #251: a list edit that changes neither the cached metadata nor the candidates keeps
     /// the recognition data; only what changed is rebuilt.
@@ -861,17 +882,31 @@ mod tests {
     }
 
     #[test]
-    fn closing_after_the_update_is_no_longer_playing() {
+    fn closing_after_the_update_keeps_undo_only_while_available() {
         let mut now = NowPlaying::default();
         playing_episode_2(&mut now, Decision::Allow);
         assert!(now.playing().is_some());
         now.session.position(10.0, 1440.0);
         assert!(!now.session.position(1300.0, 1440.0).is_empty());
+        now.commit_undo = Some(Undo {
+            kind: UndoKind::Episode,
+            before: vec![(AnimeId(1), None)],
+        });
         assert!(now.close().is_empty());
-        // "List updated" stays on the Now Playing page, but nothing is playing.
+        // "Updated to episode 2" + Undo stays while undo is available, but nothing is playing.
         assert_eq!(now.phase(), Phase::Committed);
         assert!(now.recognized.is_some());
+        assert!(now.is_active());
         assert!(now.playing().is_none());
+
+        // Without an available Undo snapshot, closing clears everything.
+        let mut now = NowPlaying::default();
+        playing_episode_2(&mut now, Decision::Allow);
+        now.session.position(10.0, 1440.0);
+        assert!(!now.session.position(1300.0, 1440.0).is_empty());
+        assert!(now.close().is_empty());
+        assert_eq!(now.phase(), Phase::Idle);
+        assert!(!now.is_active());
     }
 
     #[test]
@@ -887,13 +922,61 @@ mod tests {
     #[test]
     fn a_due_confirmation_outlives_the_file() {
         let mut now = NowPlaying::default();
-        playing_episode_2(&mut now, Decision::Confirm(ConfirmReason::Asked));
+        playing_episode_2(&mut now, Decision::Confirm);
         now.session.position(10.0, 1440.0);
         assert!(!now.session.position(1300.0, 1440.0).is_empty());
         assert!(now.close().is_empty());
-        // The question stays on screen; nothing is playing.
-        assert_eq!(now.phase(), Phase::Confirming(ConfirmReason::Asked));
+        // The skip-ahead question stays on screen; nothing is playing.
+        assert_eq!(now.phase(), Phase::Confirming);
         assert!(now.recognized.is_some());
         assert!(now.playing().is_none());
+    }
+
+    #[test]
+    fn old_settings_with_removed_keys_update_automatically_at_percent_threshold() {
+        let json = r#"{
+            "version": 2,
+            "recognition": {
+                "percent_threshold": 85,
+                "ask_confirmation": true,
+                "update_delay_secs": 120,
+                "wait_for_close": true,
+                "pause_countdown_while_paused": true
+            }
+        }"#;
+        let path =
+            std::env::temp_dir().join(format!("seiton-old-settings-{}.json", std::process::id()));
+        std::fs::write(&path, json).unwrap();
+        let settings = seiton_store::Settings::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let r = &settings.recognition;
+        let ahead = match r.episode_ahead {
+            EpisodeAhead::Allow => AheadPolicy::Allow,
+            EpisodeAhead::Confirm => AheadPolicy::Confirm,
+            EpisodeAhead::Ignore => AheadPolicy::Ignore,
+        };
+        let ep = PlayingEpisode {
+            anime_id: AnimeId(1),
+            numbers: vec![1],
+            total: Some(12),
+            outside_library: false,
+        };
+        let decision = decide(&ep, None, r.ignore_outside_library, ahead);
+        assert_eq!(decision, Decision::Allow);
+
+        let mut session = NowPlayingSession::new(SessionConfig {
+            percent: r.percent(),
+        });
+        assert!(session.start(ep, decision).is_empty());
+        assert_eq!(session.phase(), Phase::Watching { percent: 85 });
+        assert!(session.position(10.0, 1440.0).is_empty());
+        assert_eq!(
+            session.position(1230.0, 1440.0),
+            vec![Output::Commit {
+                anime_id: AnimeId(1),
+                number: 1,
+            }]
+        );
+        assert_eq!(session.phase(), Phase::Committed);
     }
 }

@@ -121,12 +121,12 @@ impl<T: Copy + PartialEq> NavHistory<T> {
         self.current
     }
 
-    pub fn can_go_back(&self) -> bool {
-        !self.back.is_empty()
+    pub fn can_go_back_matching(&self, allow: impl Fn(T) -> bool) -> bool {
+        self.back.iter().any(|&p| allow(p))
     }
 
-    pub fn can_go_forward(&self) -> bool {
-        !self.forward.is_empty()
+    pub fn can_go_forward_matching(&self, allow: impl Fn(T) -> bool) -> bool {
+        self.forward.iter().any(|&p| allow(p))
     }
 
     /// Navigate to `page`. Returns false (and changes nothing) if it is already
@@ -142,22 +142,43 @@ impl<T: Copy + PartialEq> NavHistory<T> {
         true
     }
 
-    pub fn go_back(&mut self) -> bool {
-        let Some(prev) = self.back.pop() else {
-            return false;
-        };
-        self.forward.push(self.current);
-        self.current = prev;
-        true
+    /// Replace the current page without pushing the old one onto the back stack.
+    pub fn replace_current(&mut self, page: T) {
+        self.back.retain(|p| *p != page);
+        self.current = page;
+        self.forward.clear();
     }
 
-    pub fn go_forward(&mut self) -> bool {
-        let Some(next) = self.forward.pop() else {
-            return false;
-        };
-        self.back.push(self.current);
-        self.current = next;
-        true
+    /// Remove every occurrence of `page` from both stacks.
+    pub fn drop_from_stacks(&mut self, page: T) {
+        self.back.retain(|&p| p != page);
+        self.forward.retain(|&p| p != page);
+    }
+
+    pub fn go_back_matching(&mut self, allow: impl Fn(T) -> bool) -> bool {
+        while let Some(prev) = self.back.pop() {
+            if allow(prev) {
+                if allow(self.current) {
+                    self.forward.push(self.current);
+                }
+                self.current = prev;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn go_forward_matching(&mut self, allow: impl Fn(T) -> bool) -> bool {
+        while let Some(next) = self.forward.pop() {
+            if allow(next) {
+                if allow(self.current) {
+                    self.back.push(self.current);
+                }
+                self.current = next;
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -182,20 +203,20 @@ mod tests {
         let mut nav = NavHistory::new(1);
         nav.visit(2);
         nav.visit(3);
-        assert!(nav.go_back() && nav.current() == 2);
-        assert!(nav.go_back() && nav.current() == 1);
-        assert!(!nav.go_back());
-        assert!(nav.go_forward() && nav.current() == 2);
-        assert!(nav.can_go_forward());
+        assert!(nav.go_back_matching(|_| true) && nav.current() == 2);
+        assert!(nav.go_back_matching(|_| true) && nav.current() == 1);
+        assert!(!nav.go_back_matching(|_| true));
+        assert!(nav.go_forward_matching(|_| true) && nav.current() == 2);
+        assert!(nav.can_go_forward_matching(|_| true));
     }
 
     #[test]
     fn fresh_visit_clears_forward() {
         let mut nav = NavHistory::new(1);
         nav.visit(2);
-        nav.go_back();
+        nav.go_back_matching(|_| true);
         nav.visit(3);
-        assert!(!nav.can_go_forward());
+        assert!(!nav.can_go_forward_matching(|_| true));
     }
 
     #[test]
@@ -206,5 +227,28 @@ mod tests {
         assert!(!nav.visit(3));
         nav.visit(1); // 1 was in the back stack: moved, not duplicated
         assert_eq!(nav.back, vec![2, 3]);
+    }
+
+    #[test]
+    fn matching_back_and_forward_skip_empty_now_playing() {
+        let mut nav = NavHistory::new(Page::Home);
+        nav.visit(Page::NowPlaying);
+        nav.visit(Page::Search);
+        let allow = |p: Page| p != Page::NowPlaying;
+        assert!(nav.can_go_back_matching(allow));
+        assert!(nav.go_back_matching(allow));
+        assert_eq!(nav.current(), Page::Home);
+        assert!(nav.can_go_forward_matching(allow));
+        assert!(nav.go_forward_matching(allow));
+        assert_eq!(nav.current(), Page::Search);
+        assert!(!nav.can_go_forward_matching(allow));
+
+        // Replacing an empty NowPlaying lands on Home without leaving NowPlaying in back.
+        nav.visit(Page::NowPlaying);
+        nav.drop_from_stacks(Page::NowPlaying);
+        nav.replace_current(Page::Home);
+        assert_eq!(nav.current(), Page::Home);
+        assert_eq!(nav.back, vec![Page::Search]);
+        assert!(!nav.can_go_forward_matching(|_| true));
     }
 }

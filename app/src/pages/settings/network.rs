@@ -33,7 +33,6 @@ const HISTORY_LIMITS: [(u32, &str); 5] = [
 /// Text fields of the recognition, mpv and proxy settings.
 pub struct MoreForm {
     pub poll: Entity<InputState>,
-    pub delay: Entity<InputState>,
     pub percent: Entity<InputState>,
     pub mpv_path: Entity<InputState>,
     pub mpv_ipc: Entity<InputState>,
@@ -57,7 +56,6 @@ impl MoreForm {
         };
         let f = Self {
             poll: field("3", window, cx),
-            delay: field("Off", window, cx),
             percent: field("85", window, cx),
             mpv_path: field("Auto-detect", window, cx),
             mpv_ipc: field("seiton-mpv", window, cx),
@@ -85,15 +83,6 @@ impl MoreForm {
             |this, v, _, cx| {
                 this.update_settings(cx, |s| s.recognition.percent_threshold = v as u8)
             },
-        );
-        // #36: empty turns the countdown off, 0 updates at once.
-        bind(
-            window,
-            cx,
-            "Update after delay",
-            &f.delay,
-            |t: &str| validate::optional_number(t, 0, 3600),
-            |this, v, _, cx| this.update_settings(cx, |s| s.recognition.update_delay_secs = v),
         );
         bind(
             window,
@@ -175,14 +164,6 @@ impl MoreForm {
         set(
             &self.poll,
             s.recognition.poll_interval_secs.to_string(),
-            window,
-            cx,
-        );
-        set(
-            &self.delay,
-            s.recognition
-                .update_delay_secs
-                .map_or(String::new(), |d| d.to_string()),
             window,
             cx,
         );

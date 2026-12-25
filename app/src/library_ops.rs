@@ -40,8 +40,6 @@ pub struct LibraryRuntime {
     periodic: bool,
     /// Anime picked for unrecognized media that are not on the list (NP-12).
     pub extra_candidates: Vec<AnimeId>,
-    /// NP-10: the next commit keeps the list status.
-    pub keep_status: bool,
     /// Media a recognition notification was shown for (once per file, NP-13).
     pub notified: Option<String>,
 }
@@ -606,34 +604,6 @@ impl AppState {
             .or(title)?;
         let t = seiton_matching::ParsedData::parse(&name).title;
         Some(if t.is_empty() { name } else { t })
-    }
-
-    /// NP-10: would writing episode `n` change the list status (e.g. to Completed)?
-    pub fn update_changes_status(&self, id: AnimeId, n: u32) -> bool {
-        let Some(row) = self.row(id) else {
-            return false;
-        };
-        let e = seiton_core::edit::entry_with_episode_watched(
-            &row.anime,
-            Some(&row.entry),
-            n,
-            Self::today(),
-        );
-        e.status != row.entry.status
-    }
-
-    /// NP-10: update but keep the current status.
-    pub fn accept_update_keep_status(&mut self, cx: &mut Context<Self>) {
-        self.lib.keep_status = true;
-        self.accept_update(cx);
-        self.lib.keep_status = false;
-    }
-
-    /// NP-10: update and stop asking for confirmation.
-    pub fn accept_update_dont_ask(&mut self, cx: &mut Context<Self>) {
-        self.settings.recognition.ask_confirmation = false;
-        self.save_settings();
-        self.accept_update(cx);
     }
 
     /// NP-13 / SET-REC-04: notify (and bring Seiton forward) once per file.

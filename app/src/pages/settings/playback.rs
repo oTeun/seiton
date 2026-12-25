@@ -148,7 +148,7 @@ impl SettingsView {
 
     /// Updating your list (moved from Library): recognition and when the list updates.
     fn updating_section(&mut self, theme: &Theme, s: &Settings, cx: &mut Context<Self>) -> Section {
-        let (delay, percent) = (self.form.more.delay.clone(), self.form.more.percent.clone());
+        let percent = self.form.more.percent.clone();
         let on = s.recognition.detection_enabled;
         Section::new("Updating your list")
             .keywords("recognition mpv update list watched detect")
@@ -169,52 +169,6 @@ impl SettingsView {
                 "Update after watching (percent)",
                 "",
                 self.field(theme, &percent, Some(90.0)).into_any_element(),
-                on,
-            )
-            .sub(
-                theme,
-                "Update after delay (seconds)",
-                "Empty to disable; 0 updates immediately.",
-                self.field(theme, &delay, Some(90.0)).into_any_element(),
-                on,
-            )
-            .sub(
-                theme,
-                "Wait for mpv to close",
-                "",
-                self.setting_toggle(
-                    theme,
-                    "rec-wait-close",
-                    s.recognition.wait_for_close,
-                    |s, v| s.recognition.wait_for_close = v,
-                    cx,
-                ),
-                on,
-            )
-            .sub(
-                theme,
-                "Pause update timer while video is paused",
-                "",
-                self.setting_toggle(
-                    theme,
-                    "rec-pause",
-                    s.recognition.pause_countdown_while_paused,
-                    |s, v| s.recognition.pause_countdown_while_paused = v,
-                    cx,
-                ),
-                on,
-            )
-            .sub(
-                theme,
-                "Ask before updating",
-                "",
-                self.setting_toggle(
-                    theme,
-                    "rec-confirm",
-                    s.recognition.ask_confirmation,
-                    |s, v| s.recognition.ask_confirmation = v,
-                    cx,
-                ),
                 on,
             )
             .sub(

@@ -516,10 +516,10 @@ impl HomePage {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
-                        .pl(px(6.0))
-                        .pr(px(9.0))
-                        .py(px(2.0))
+                        .gap(px(layout::SPACE_XS_SM))
+                        .pl(px(layout::SPACE_XS_SM))
+                        .pr(px(layout::SPACE_SM_MD))
+                        .py(px(layout::SPACE_2XS))
                         .rounded_full()
                         .bg(theme.accent_strong)
                         .text_color(theme.on_accent)
@@ -527,7 +527,9 @@ impl HomePage {
                         .child(icon(Icon::Play).size(px(11.0)).text_color(theme.on_accent))
                         .child("Playing in mpv"),
                 )
-                .child(format!("Episode {playing_ep}"))
+                .when(playing_ep > 0, |el| {
+                    el.child(format!("Episode {playing_ep}"))
+                })
         } else if w.progress > 0 && last_watched > 0 {
             eyebrow.child(format!(
                 "Up next · Last watched {}",

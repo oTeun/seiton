@@ -1,10 +1,9 @@
 //! Now-playing update session (NP-02..09): whether and when the playing episode is written to
-//! the list. Pure: driven by player events and elapsed seconds, no timers or IO.
+//! the list. Pure: driven by player position events, no timers or IO.
 //!
-//! Port of Taiga v2 `track/update_decision.cpp` + `update_session.cpp`, with Seiton's additions:
-//! the percent-watched trigger (NP-09, strict `>`; the first position after a file change never
-//! fires, like Seanime), pausing the countdown while mpv is paused (NP-08), the episode-ahead
-//! policy (SET-REC-02) and the "ask before updating" confirmation (SET-REC-03).
+//! Port of Taiga v2 `track/update_decision.cpp` + `update_session.cpp`, simplified to
+//! Seiton's percent-watched trigger (NP-09, strict `>`; the first position after a file change
+//! never fires, like Seanime) and the episode-ahead policy (SET-REC-02).
 
 use seiton_core::{AnimeId, ListEntry, ListStatus};
 
@@ -21,19 +20,11 @@ pub enum DenyReason {
     SkipsAhead,
 }
 
-/// Why an update waits for the user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConfirmReason {
-    /// The episode is ahead of the next one (e.g. watching 5 after 2).
-    SkipsAhead,
-    /// "Ask before updating" is on.
-    Asked,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Allow,
-    Confirm(ConfirmReason),
+    /// The episode skips ahead of the next one and the policy is "confirm".
+    Confirm,
     Deny(DenyReason),
 }
 
@@ -69,13 +60,12 @@ impl PlayingEpisode {
     }
 }
 
-/// NP-03, MATCH-13: Taiga `decideUpdate` plus the ahead policy and confirmation option.
+/// NP-03, MATCH-13: Taiga `decideUpdate` plus the ahead policy.
 pub fn decide(
     ep: &PlayingEpisode,
     entry: Option<&ListEntry>,
     library_only: bool,
     ahead: AheadPolicy,
-    ask_confirmation: bool,
 ) -> Decision {
     if library_only && ep.outside_library {
         return Decision::Deny(DenyReason::OutsideLibrary);
@@ -104,58 +94,37 @@ pub fn decide(
     if lowest > watched + 1 {
         return match ahead {
             AheadPolicy::Allow => Decision::Allow,
-            AheadPolicy::Confirm => Decision::Confirm(ConfirmReason::SkipsAhead),
+            AheadPolicy::Confirm => Decision::Confirm,
             AheadPolicy::Ignore => Decision::Deny(DenyReason::SkipsAhead),
         };
     }
-    if ask_confirmation {
-        Decision::Confirm(ConfirmReason::Asked)
-    } else {
-        Decision::Allow
-    }
+    Decision::Allow
 }
 
-/// Session settings (SET-REC-03): the NP-04 triggers (delay, player close, percent).
+/// Session settings (SET-REC-03): the NP-09 percent trigger.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionConfig {
-    /// Countdown before updating; `None` = no countdown (only the percent triggers),
-    /// `Some(0)` = immediately.
-    pub delay_secs: Option<u32>,
-    /// Update only when the player closes (after the delay or percent trigger).
-    pub wait_for_close: bool,
     /// Percent of the episode that triggers the update (1-100).
     pub percent: u8,
-    /// Stop counting while mpv is paused.
-    pub pause_while_paused: bool,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
-        SessionConfig {
-            delay_secs: None,
-            wait_for_close: false,
-            percent: 85,
-            pause_while_paused: true,
-        }
+        SessionConfig { percent: 85 }
     }
 }
 
-/// Visible state of the session (drives the now-playing bar).
+/// Visible state of the session (drives the now-playing bar and page).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
     Denied(DenyReason),
-    /// Seconds left before the update, and whether counting is paused.
-    Countdown {
-        remaining: u32,
-        paused: bool,
-    },
-    /// No countdown: the update waits until this percent of the episode was watched.
+    /// Waiting until this percent of the episode is watched.
     Watching {
         percent: u8,
     },
-    WaitingForClose,
-    Confirming(ConfirmReason),
+    /// Skipping ahead: waiting for the user to confirm.
+    Confirming,
     Committed,
     Cancelled,
 }
@@ -165,7 +134,7 @@ pub enum Phase {
 pub enum Output {
     /// Write episode `number` of `anime_id` to the list now.
     Commit { anime_id: AnimeId, number: u32 },
-    /// A confirmation became due: notify if the window is inactive (NP-07).
+    /// A skip-ahead confirmation became due: notify if the window is inactive (NP-07).
     ConfirmationRequested,
 }
 
@@ -175,8 +144,6 @@ pub struct NowPlayingSession {
     config: SessionConfig,
     episode: Option<PlayingEpisode>,
     decision: Option<Decision>,
-    elapsed: u32,
-    player_paused: bool,
     percent_reached: bool,
     /// A position was seen for this file (the first one never triggers).
     seen_position: bool,
@@ -191,8 +158,6 @@ impl NowPlayingSession {
             config,
             episode: None,
             decision: None,
-            elapsed: 0,
-            player_paused: false,
             percent_reached: false,
             seen_position: false,
             dismissed: false,
@@ -235,19 +200,6 @@ impl NowPlayingSession {
         *self = NowPlayingSession::new(self.config.clone());
     }
 
-    /// One second of playback time passed (skipped while paused when configured).
-    pub fn tick(&mut self) -> Vec<Output> {
-        if self.episode.is_none() || (self.config.pause_while_paused && self.player_paused) {
-            return Vec::new();
-        }
-        self.elapsed = self.elapsed.saturating_add(1);
-        self.evaluate()
-    }
-
-    pub fn set_paused(&mut self, paused: bool) {
-        self.player_paused = paused;
-    }
-
     /// mpv `time-pos` / `duration`.
     pub fn position(&mut self, time_pos: f64, duration: f64) -> Vec<Output> {
         if self.episode.is_none() || duration <= 0.0 || !time_pos.is_finite() {
@@ -267,17 +219,15 @@ impl NowPlayingSession {
 
     /// The player closed (or stopped playing this file).
     pub fn media_closed(&mut self) -> Vec<Output> {
-        let out = match self.phase() {
-            Phase::WaitingForClose => self.commit(),
-            // A due confirmation stays on screen after the player closes.
-            Phase::Confirming(_) if self.triggered() => return Vec::new(),
-            _ => Vec::new(),
-        };
+        // A due confirmation stays on screen after the player closes.
+        if matches!(self.phase(), Phase::Confirming) && self.percent_reached {
+            return Vec::new();
+        }
         let keep = matches!(self.phase(), Phase::Committed);
         if !keep {
             self.clear();
         }
-        out
+        Vec::new()
     }
 
     /// "Update now" / "Update to N": commit unless denied.
@@ -296,8 +246,13 @@ impl NowPlayingSession {
         }
     }
 
-    fn triggered(&self) -> bool {
-        self.config.delay_secs.is_some_and(|d| self.elapsed >= d) || self.percent_reached
+    /// Undo a committed update while playback is still open: move to Cancelled so further
+    /// position reports do not commit it again.
+    pub fn uncommit(&mut self) {
+        if self.committed {
+            self.committed = false;
+            self.dismissed = true;
+        }
     }
 
     fn commit(&mut self) -> Vec<Output> {
@@ -316,12 +271,8 @@ impl NowPlayingSession {
 
     fn evaluate(&mut self) -> Vec<Output> {
         match (self.decision, self.committed, self.dismissed) {
-            (Some(Decision::Allow), false, false)
-                if self.triggered() && !self.config.wait_for_close =>
-            {
-                self.commit()
-            }
-            (Some(Decision::Confirm(_)), false, false) if self.triggered() && !self.notified => {
+            (Some(Decision::Allow), false, false) if self.percent_reached => self.commit(),
+            (Some(Decision::Confirm), false, false) if self.percent_reached && !self.notified => {
                 self.notified = true;
                 vec![Output::ConfirmationRequested]
             }
@@ -340,17 +291,10 @@ impl NowPlayingSession {
         match decision {
             Decision::Deny(r) => Phase::Denied(r),
             _ if self.dismissed => Phase::Cancelled,
-            Decision::Allow if self.triggered() => Phase::WaitingForClose,
-            Decision::Allow => match self.config.delay_secs {
-                Some(delay) => Phase::Countdown {
-                    remaining: delay.saturating_sub(self.elapsed),
-                    paused: self.config.pause_while_paused && self.player_paused,
-                },
-                None => Phase::Watching {
-                    percent: self.config.percent.clamp(1, 100),
-                },
+            Decision::Allow => Phase::Watching {
+                percent: self.config.percent.clamp(1, 100),
             },
-            Decision::Confirm(r) => Phase::Confirming(r),
+            Decision::Confirm => Phase::Confirming,
         }
     }
 }
@@ -376,17 +320,21 @@ mod tests {
     }
 
     fn dec(e: &PlayingEpisode, entry_: Option<&ListEntry>) -> Decision {
-        decide(e, entry_, false, AheadPolicy::Confirm, false)
+        decide(e, entry_, false, AheadPolicy::Confirm)
+    }
+
+    fn commit(n: u32) -> Vec<Output> {
+        vec![Output::Commit {
+            anime_id: AnimeId(1),
+            number: n,
+        }]
     }
 
     #[test]
     fn decisions() {
         let watching = entry(4, ListStatus::Current);
         assert_eq!(dec(&ep(&[5], Some(12)), Some(&watching)), Decision::Allow);
-        assert_eq!(
-            dec(&ep(&[5], None), None),
-            Decision::Confirm(ConfirmReason::SkipsAhead)
-        );
+        assert_eq!(dec(&ep(&[5], None), None), Decision::Confirm);
         assert_eq!(dec(&ep(&[1], None), None), Decision::Allow);
         assert_eq!(
             dec(&ep(&[4], Some(12)), Some(&watching)),
@@ -424,201 +372,106 @@ mod tests {
         );
         assert_eq!(
             dec(&ep(&[7, 8], Some(12)), Some(&watching)),
-            Decision::Confirm(ConfirmReason::SkipsAhead)
+            Decision::Confirm
         );
     }
 
     #[test]
     fn policies() {
         let e = ep(&[9], Some(12));
+        assert_eq!(decide(&e, None, false, AheadPolicy::Allow), Decision::Allow);
         assert_eq!(
-            decide(&e, None, false, AheadPolicy::Allow, false),
-            Decision::Allow
-        );
-        assert_eq!(
-            decide(&e, None, false, AheadPolicy::Ignore, false),
+            decide(&e, None, false, AheadPolicy::Ignore),
             Decision::Deny(DenyReason::SkipsAhead)
         );
         let mut outside = ep(&[1], Some(12));
         outside.outside_library = true;
         assert_eq!(
-            decide(&outside, None, true, AheadPolicy::Confirm, false),
+            decide(&outside, None, true, AheadPolicy::Confirm),
             Decision::Deny(DenyReason::OutsideLibrary)
         );
-        assert_eq!(
-            decide(&ep(&[1], Some(12)), None, false, AheadPolicy::Confirm, true),
-            Decision::Confirm(ConfirmReason::Asked)
-        );
-    }
-
-    fn session(delay: u32) -> NowPlayingSession {
-        NowPlayingSession::new(SessionConfig {
-            delay_secs: Some(delay),
-            ..Default::default()
-        })
-    }
-
-    fn commit(n: u32) -> Vec<Output> {
-        vec![Output::Commit {
-            anime_id: AnimeId(1),
-            number: n,
-        }]
-    }
-
-    #[test]
-    fn countdown_commits_after_delay() {
-        let mut s = session(3);
-        assert!(s.start(ep(&[2], Some(12)), Decision::Allow).is_empty());
-        assert_eq!(
-            s.phase(),
-            Phase::Countdown {
-                remaining: 3,
-                paused: false
-            }
-        );
-        assert!(s.tick().is_empty());
-        assert!(s.tick().is_empty());
-        assert_eq!(s.tick(), commit(2));
-        assert_eq!(s.phase(), Phase::Committed);
-        assert!(s.tick().is_empty(), "commits once");
-    }
-
-    #[test]
-    fn zero_delay_commits_immediately() {
-        let mut s = session(0);
-        assert_eq!(s.start(ep(&[2], Some(12)), Decision::Allow), commit(2));
-    }
-
-    #[test]
-    fn pause_stops_the_countdown() {
-        let mut s = session(2);
-        s.start(ep(&[2], Some(12)), Decision::Allow);
-        s.set_paused(true);
-        for _ in 0..10 {
-            assert!(s.tick().is_empty());
-        }
-        assert_eq!(
-            s.phase(),
-            Phase::Countdown {
-                remaining: 2,
-                paused: true
-            }
-        );
-        s.set_paused(false);
-        s.tick();
-        assert_eq!(s.tick(), commit(2));
-
-        // Without the option, time keeps counting while paused.
-        let mut s = NowPlayingSession::new(SessionConfig {
-            delay_secs: Some(1),
-            pause_while_paused: false,
-            ..Default::default()
-        });
-        s.start(ep(&[2], Some(12)), Decision::Allow);
-        s.set_paused(true);
-        assert_eq!(s.tick(), commit(2));
     }
 
     #[test]
     fn percent_trigger_is_strict_and_skips_the_first_position() {
-        let mut s = NowPlayingSession::new(SessionConfig {
-            delay_secs: Some(600),
-            percent: 80,
-            ..Default::default()
-        });
+        let mut s = NowPlayingSession::new(SessionConfig { percent: 80 });
         s.start(ep(&[2], Some(12)), Decision::Allow);
         // Resuming a file at 90 %: the first position never fires.
         assert!(s.position(1300.0, 1440.0).is_empty());
         // Exactly 80 % does not fire (strict >).
         assert!(s.position(1152.0, 1440.0).is_empty());
         assert_eq!(s.position(1160.0, 1440.0), commit(2));
+        assert_eq!(s.phase(), Phase::Committed);
+        // Commits once.
+        assert!(s.position(1300.0, 1440.0).is_empty());
     }
 
     #[test]
-    fn default_waits_for_85_percent_without_a_countdown() {
-        // #36: a 24 min episode must not update after two minutes of playback.
+    fn default_waits_for_85_percent() {
         let mut s = NowPlayingSession::new(SessionConfig::default());
         assert!(s.start(ep(&[2], Some(12)), Decision::Allow).is_empty());
         assert_eq!(s.phase(), Phase::Watching { percent: 85 });
-        for _ in 0..3600 {
-            assert!(s.tick().is_empty());
-        }
         assert!(s.position(10.0, 1440.0).is_empty());
-        // 80 % is not enough any more; past 85 % updates.
+        // 80 % is not enough; past 85 % updates automatically.
         assert!(s.position(1160.0, 1440.0).is_empty());
         assert_eq!(s.position(1230.0, 1440.0), commit(2));
+        assert_eq!(s.phase(), Phase::Committed);
     }
 
     #[test]
-    fn wait_for_close() {
-        let mut s = NowPlayingSession::new(SessionConfig {
-            delay_secs: Some(1),
-            wait_for_close: true,
-            ..Default::default()
-        });
-        s.start(ep(&[2], Some(12)), Decision::Allow);
-        assert!(s.tick().is_empty());
-        assert_eq!(s.phase(), Phase::WaitingForClose);
-        assert_eq!(s.media_closed(), commit(2));
-        // Closing before the trigger resets without updating.
-        s.start(ep(&[3], Some(12)), Decision::Allow);
-        assert!(s.media_closed().is_empty());
-        assert_eq!(s.phase(), Phase::Idle);
-    }
-
-    #[test]
-    fn confirmations() {
-        let mut s = session(1);
-        s.start(
-            ep(&[5], Some(12)),
-            Decision::Confirm(ConfirmReason::SkipsAhead),
+    fn confirmations_for_skip_ahead_only() {
+        let mut s = NowPlayingSession::new(SessionConfig::default());
+        s.start(ep(&[5], Some(12)), Decision::Confirm);
+        assert_eq!(s.phase(), Phase::Confirming);
+        assert!(s.position(10.0, 1440.0).is_empty());
+        assert_eq!(
+            s.position(1230.0, 1440.0),
+            vec![Output::ConfirmationRequested]
         );
-        assert_eq!(s.phase(), Phase::Confirming(ConfirmReason::SkipsAhead));
-        assert_eq!(s.tick(), vec![Output::ConfirmationRequested]);
-        assert!(s.tick().is_empty(), "asks once");
+        assert!(s.position(1300.0, 1440.0).is_empty(), "asks once");
         // Still asking after the player closes.
         assert!(s.media_closed().is_empty());
-        assert_eq!(s.phase(), Phase::Confirming(ConfirmReason::SkipsAhead));
+        assert_eq!(s.phase(), Phase::Confirming);
         assert_eq!(s.accept(), commit(5));
+        assert_eq!(s.phase(), Phase::Committed);
     }
 
     #[test]
-    fn cancel_and_accept() {
-        let mut s = session(100);
+    fn cancel_accept_and_uncommit() {
+        let mut s = NowPlayingSession::new(SessionConfig::default());
         s.start(ep(&[2], Some(12)), Decision::Allow);
-        assert_eq!(s.accept(), commit(2), "Update now skips the countdown");
-        let mut s = session(100);
+        assert_eq!(s.accept(), commit(2), "Update now commits immediately");
+        s.uncommit();
+        assert_eq!(s.phase(), Phase::Cancelled);
+        // Further playback does not re-commit after Undo.
+        assert!(s.position(10.0, 1440.0).is_empty());
+        assert!(s.position(1300.0, 1440.0).is_empty());
+
+        let mut s = NowPlayingSession::new(SessionConfig::default());
         s.start(ep(&[2], Some(12)), Decision::Allow);
         s.cancel();
         assert_eq!(s.phase(), Phase::Cancelled);
-        for _ in 0..200 {
-            assert!(s.tick().is_empty());
-        }
-        let mut s = session(1);
+        assert!(s.position(10.0, 1440.0).is_empty());
+        assert!(s.position(1300.0, 1440.0).is_empty());
+
+        let mut s = NowPlayingSession::new(SessionConfig::default());
         s.start(
             ep(&[2], Some(12)),
             Decision::Deny(DenyReason::AlreadyWatched),
         );
         assert!(s.accept().is_empty());
-        assert!(s.tick().is_empty());
     }
 
     #[test]
     fn same_episode_keeps_progress() {
-        let mut s = session(3);
+        let mut s = NowPlayingSession::new(SessionConfig::default());
         s.start(ep(&[2], Some(12)), Decision::Allow);
-        s.tick();
-        s.tick();
+        assert!(s.position(10.0, 1440.0).is_empty());
         assert!(s.start(ep(&[2], Some(12)), Decision::Allow).is_empty());
-        assert_eq!(s.tick(), commit(2));
+        // `seen_position` was kept, so the next position past 85 % commits.
+        assert_eq!(s.position(1230.0, 1440.0), commit(2));
         // A different episode starts over.
         s.start(ep(&[3], Some(12)), Decision::Allow);
-        assert_eq!(
-            s.phase(),
-            Phase::Countdown {
-                remaining: 3,
-                paused: false
-            }
-        );
+        assert_eq!(s.phase(), Phase::Watching { percent: 85 });
     }
 }

@@ -901,6 +901,9 @@ impl Render for Shell {
         });
 
         self.tick_toasts(window, cx);
+        if self.state.read(cx).page() == Page::NowPlaying && !self.state.read(cx).now.is_active() {
+            self.state.update(cx, |s, cx| s.leave_empty_now_playing(cx));
+        }
         let sidebar_w = self.tick_sidebar(window, cx);
         let sidebar_body = self.sidebar_body_view(cx);
         let page = self.state.read(cx).page();

@@ -82,7 +82,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NAV-09 [LATER] [open] Toolbar "Library folders" and "External links" dropdowns (whole-button menus) — duplicate of menus/settings. Audit: no toolbar dropdowns; folders open with Alt+1..9 and on the Library page, external links sit in the context menu.
 - NAV-10 [CORE] [done] Home page as dashboard (Qt stub "TODO"), see NP-11; promoted by decision.
 - NAV-11 [LATER] [done] "AniList profile" web link in Settings > Account (for logged-in or public username); no titlebar profile button or stats link.
-- NAV-12 [LATER] [done] Now Playing as a top-level sidebar page (v1 ViewContent 0) — collapsible into NP bar + Home.
+- NAV-12 [LATER] [done] Now Playing page opened from the bottom bar, Home hero, or launcher while playback (or a post-commit Undo / skip-ahead question) is active; no sidebar row and no idle page.
 - NAV-13 [SKIP] Drag anime onto status tabs / search box / sidebar Torrents (v1) — context menu covers; drag-drop bloat.
 - NAV-14 [SKIP] Tray menu submenus Folders / Services / External links — redundant clutter.
 - NAV-15 [SKIP] Services menu with MyAnimeList/Kitsu submenus; View radio menu duplicating sidebar; File menu duplicates.
@@ -187,16 +187,16 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## NP: now playing and list-update session
 
-- NP-01 [CORE] [done] Now Playing bar: 64 px poster, title (click = details, right-click = menu), "Watching · Episode N/M · title", status row with icon, tooltip (player, episode title, group); hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110). #202: nothing playing shows the next episode, player status and an Up next list with Play, instead of a second Home.
-- NP-02 [CORE] [done] Update session state machine: Idle, Denied, Countdown (mm:ss), WaitingForClose, Confirming, Committed, Cancelled; resets per new media; delay 10-3600 s default 120; immediate when delay 0.
+- NP-01 [CORE] [done] Now Playing bar: compact bar showing title and episode while playing, "Updated to episode N" with Undo after committing, or skip-ahead / unrecognized actions; clicking opens the Now Playing page; hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110). No idle Now Playing page or Details fold.
+- NP-02 [CORE] [done] Update session state machine: Idle, Denied, Watching (percent), Confirming (skip-ahead), Committed, Cancelled; resets per new media.
 - NP-03 [CORE] [done] Update decision: Deny (outside library, invalid episode, already watched), Confirm (skips ahead), else Allow; status texts per reason.
-- NP-04 [CORE] [done] Triggers: after delay, on player close (after delay), or percent watched (NP-09). Taiga has no percent logic; Seiton adds it.
-- NP-05 [CORE] [done] Buttons: Update now / Cancel; Update to N / Ignore; Update (after cancel); v1 status-bar countdown with Cancel.
+- NP-04 [CORE] [done] Trigger: percent watched (NP-09) only.
+- NP-05 [CORE] [done] Buttons: Update now / Cancel on the Now Playing page; Undo on both the bar and page after an automatic update; Update to N / Cancel for skip-ahead confirmation; Update to N after cancel on the page.
 - NP-06 [CORE] [done] Entry mutation on commit: watched=n, start date at ep 1, completion date at last ep, rewatch finish increments count, status Completed/Watching; StartWatching adds absent anime and fetches metadata.
-- NP-07 [CORE] [done] Confirm-required update raises notification when window inactive (Qt "Confirm list update").
-- NP-08 [CORE] [done] Pause countdown while mpv is paused (mpv `pause` property) — replaces Taiga `pauseWhenUnfocused`/focus detection.
-- NP-09 [CORE] [done] Percent-watched trigger from mpv `time-pos`/`duration`; configurable threshold, default 85% (Seanime uses 80%; strict `>`; first tick after a file change never fires), alongside the optional delay (off by default, #36) and on-close triggers.
-- NP-10 [LATER] [done] "Ask for confirmation" mode with keep-status / change-status choices and "don't ask again" (v1 dialog).
+- NP-07 [CORE] [done] Confirm-required update (skip-ahead) raises notification when window inactive (Qt "Confirm list update").
+- NP-08 [SKIP] Pause countdown while mpv is paused — removed with the delay countdown.
+- NP-09 [CORE] [done] Percent-watched trigger from mpv `time-pos`/`duration`; configurable threshold, default 85% (Seanime uses 80%; strict `>`; first tick after a file change never fires); commits automatically with Undo.
+- NP-10 [SKIP] "Ask for confirmation" mode with keep-status / change-status choices and "don't ask again" — removed in favour of automatic updates with Undo.
 - NP-11 [CORE] [done] Home dashboard: Continue Watching (up to 20), watched last week, Recently Started / Finished, Upcoming airing (from cached schedule, AIR-*); "new episodes in library" once LIBR-05 exists. Renders offline from cache. The shelf and Recently completed use the shared card and row (#109); the hero poster opens the anime page (#104). Airing soon (next episode per Watching/Planning anime in the coming week, from the cached schedule) and Recently started (start date in the last 30 days) are compact row sections (#97).
 - NP-12 [LATER] [done] Unrecognized-media candidate picker with scores and "Not in the list? Search for more" (v1 Now Playing page).
 - NP-13 [LATER] [done] Recognition notifications: notify on recognized/not recognized, go-to-Now-Playing options, format string with title/episode/group.
@@ -217,7 +217,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - DET-10 [SKIP] Add current streaming services (Crunchyroll, HIDIVE, Netflix) — streaming skipped by decision.
 - DET-11 [SKIP] Defunct providers AnimeLab, Funimation, VRV, Wakanim, Veoh, Yahoo View — streaming skipped.
 - DET-12 [SKIP] User override of players/providers data file — no player list exists.
-- DET-13 [CORE] [done] mpv playback state via `observe_property`: `path`, `media-title`, `time-pos`, `duration`, `pause`, `eof-reached`; feeds NP-08/NP-09.
+- DET-13 [CORE] [done] mpv playback state via `observe_property`: `path`, `media-title`, `time-pos`, `duration`, `pause`, `eof-reached`; feeds NP-09 and the Now Playing page.
 - DET-14 [SKIP] Player focus detection — replaced by mpv pause state (NP-08).
 - DET-15 [SKIP] Windows-only player entries (window classes, Windows Media Player, Winamp) — no player list.
 - DET-16 [SKIP] v1 Anitomy-specific ignored-strings and delimiter options — habari has no such options.
@@ -331,7 +331,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-LIB-02 [LATER] [done] Detect new files/folders under library (watch) — see LIBR-07.
 - SET-REC-01 [CORE] [done] Enable media detection (mpv); mpv IPC poll interval 1-60 s.
 - SET-REC-02 [CORE] [done] Validation: ignore files outside library; ignore/confirm episode ahead of next.
-- SET-REC-03 [CORE] [done] List update: percent-watched threshold (default 85%), optional delay (empty = off), wait-for-close trigger, pause countdown while mpv paused, ask for confirmation.
+- SET-REC-03 [CORE] [done] List update: percent-watched threshold (default 85%); automatic update with Undo (delay, wait-for-close, pause-while-paused and ask-confirmation removed).
 - SET-REC-04 [LATER] [done] Behavior on recognized / not recognized: notify me, go to Now Playing.
 - SET-REC-05 [SKIP] Media players checklist page — MPV only by decision.
 - SET-REC-06 [SKIP] Streaming page (browsers, providers) — streaming skipped by decision.
@@ -355,7 +355,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 1. Player detection: MPV only, via JSON IPC (DET-01, 05, 13, 17, 18); other players and MPRIS/window enumeration SKIP; MPV settings group (SET-MPV-01).
 2. Streaming-site detection: skipped entirely.
-3. Percent-watched trigger CORE (default 85%), pause countdown while mpv paused (NP-08/09).
+3. Percent-watched trigger CORE (default 85%), automatic list update with Undo (NP-09); delay countdown, wait-for-close, pause-while-paused and ask-before-updating removed (skip-ahead confirmation stays via `episode_ahead`).
 4. Offline-first is a core principle: caches, offline queue, offline banner, TTL policy (DATA-04/07/09/10/11, SYNC-03).
 5. Home dashboard and a dedicated airing schedule page (AIR-*) CORE; SYNC-10 CORE.
 6. Episode mapping (MATCH-14/19/23) CORE via external provider, cached offline; anime-relations.txt SKIP (outdated).

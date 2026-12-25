@@ -206,7 +206,7 @@ collapsibles jump.
 | **Anime table row** | Score shows "–" muted, and the score menu opens on hover or click (D2). Play gets its own fixed-width column (D6). |
 | **Home** | The hero gets two real buttons, Play and Details (R3). Shelves get arrow buttons and an edge fade when they overflow, plus horizontal wheel and touchpad scrolling. The welcome checklist steps become **buttons** that go to the right page and tick off when done; it disappears once all three are done. |
 | **Anime page** | A real banner scrim: a top-to-bottom gradient plus a blur of the banner behind the meta block, keeping contrast ≥ 4.5:1 for the meta line (R1). The narrow layout (W1) stacks the hero and puts *My list* next to the details at full width. Score "-" becomes "Not scored". |
-| **Now Playing (idle)** | "Nothing playing", then **Continue** with the next episode card from Home, then "or open mpv yourself" (N6). |
+| **Now Playing** | Shown only while media is active (or an automatic-update Undo / skip-ahead confirmation is pending). Reached from the bottom bar, Home hero, or launcher; no sidebar row and no idle view. |
 | **Schedule** | An error state with the cached week (C4). Freshness reads "Updated 2 h ago · Refresh" everywhere (C5). |
 | **Search** | No "0 results" when the request failed (C4). Recent searches appear in the empty state. |
 | **Seasons** | Standard header (C1), underline season tabs (C2), one error presentation (C4). |
@@ -340,3 +340,6 @@ Everything above landed in one PR (with MOTION.md), with these differences:
 - **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
   fixed), and the per-page default view setting (C3: each collection keeps its last view, and
   a new one starts in its default).
+- **Superseded later:** Idle Now Playing (N6) and the sidebar's Now Playing row were removed.
+  Now Playing is opened from the bottom bar, Home hero, or launcher only while playback (or an
+  Undo / skip-ahead question) is active, and leaves for Home once nothing remains to show.

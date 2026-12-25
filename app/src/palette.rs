@@ -68,14 +68,17 @@ pub struct Item {
     score: i32,
 }
 
-/// Pages the palette can jump to.
-pub fn pages() -> Vec<(Page, &'static str, Icon)> {
+/// Pages the palette can jump to. `now_playing` is true only while playback or a pending
+/// Now Playing action is active.
+pub fn pages(now_playing: bool) -> Vec<(Page, &'static str, Icon)> {
     let mut out = vec![(Page::Home, "Home", Icon::Home)];
     for tab in ListTab::ALL {
         out.push((Page::AnimeList(tab), tab.name(), Icon::List));
     }
+    if now_playing {
+        out.push((Page::NowPlaying, "Now Playing", Icon::Play));
+    }
     out.extend([
-        (Page::NowPlaying, "Now Playing", Icon::Play),
         (Page::Schedule, "Schedule", Icon::Calendar),
         (Page::Search, "Search", Icon::Search),
         (Page::Seasons, "Seasons", Icon::Grid),
@@ -347,7 +350,8 @@ impl Shell {
             tiered(q, names, kind)
         };
         let mut items = Vec::new();
-        for (page, name, glyph) in pages() {
+        let now_playing = self.state.read(cx).now.is_active();
+        for (page, name, glyph) in pages(now_playing) {
             let caption = if matches!(page, Page::AnimeList(_)) {
                 "Anime List"
             } else {
@@ -790,14 +794,17 @@ mod tests {
 
     #[test]
     fn every_page_is_reachable() {
-        let p = pages();
-        assert!(p.iter().any(|(pg, _, _)| *pg == Page::Settings));
+        let idle = pages(false);
+        assert!(idle.iter().any(|(pg, _, _)| *pg == Page::Settings));
+        assert!(!idle.iter().any(|(pg, _, _)| *pg == Page::NowPlaying));
         assert_eq!(
-            p.iter()
+            idle.iter()
                 .filter(|(pg, _, _)| matches!(pg, Page::AnimeList(_)))
                 .count(),
             ListTab::ALL.len()
         );
+        let active = pages(true);
+        assert!(active.iter().any(|(pg, _, _)| *pg == Page::NowPlaying));
     }
 
     #[test]

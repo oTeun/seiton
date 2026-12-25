@@ -140,14 +140,8 @@ pub struct RecognitionSettings {
     pub detection_enabled: bool,
     /// mpv IPC poll interval, 1-60 s (see [`RecognitionSettings::poll_interval`]).
     pub poll_interval_secs: u32,
-    /// Countdown before updating the list: `None` = no countdown (the percent decides),
-    /// `Some(0)` = update at once.
-    pub update_delay_secs: Option<u32>,
-    pub wait_for_close: bool,
-    /// Percent watched that triggers the update (the main trigger, #36).
+    /// Percent watched that triggers the automatic list update (#36).
     pub percent_threshold: u8,
-    pub pause_countdown_while_paused: bool,
-    pub ask_confirmation: bool,
     pub ignore_outside_library: bool,
     pub episode_ahead: EpisodeAhead,
     /// NP-13 / SET-REC-04: notify when media is recognized.
@@ -174,11 +168,7 @@ impl Default for RecognitionSettings {
         Self {
             detection_enabled: true,
             poll_interval_secs: 3,
-            update_delay_secs: None,
-            wait_for_close: false,
             percent_threshold: DEFAULT_PERCENT,
-            pause_countdown_while_paused: true,
-            ask_confirmation: true,
             ignore_outside_library: false,
             episode_ahead: EpisodeAhead::Confirm,
             notify_recognized: false,
@@ -198,10 +188,6 @@ impl RecognitionSettings {
     /// Threshold clamped to 1-100.
     pub fn percent(&self) -> u8 {
         self.percent_threshold.clamp(1, 100)
-    }
-    /// Countdown capped at an hour; `None` = off.
-    pub fn delay(&self) -> Option<u32> {
-        self.update_delay_secs.map(|d| d.min(3600))
     }
 }
 
@@ -867,12 +853,8 @@ impl Settings {
     /// an old default change; anything the user picked stays.
     pub fn upgrade(&mut self) {
         if self.version < 1 {
-            // #36: every file had the 120 s countdown, which beat the percent trigger on any
-            // full-length episode. Untouched defaults move to "85 %, no countdown".
+            // #36: untouched v0 percent default moves from 80% to 85%.
             let r = &mut self.recognition;
-            if r.update_delay_secs == Some(120) {
-                r.update_delay_secs = None;
-            }
             if r.percent_threshold == 80 {
                 r.percent_threshold = DEFAULT_PERCENT;
             }
@@ -1016,5 +998,26 @@ mod appearance_tests {
             ..Default::default()
         };
         assert_eq!(small.font_size(), 12);
+    }
+
+    #[test]
+    fn removed_recognition_keys_in_old_settings_load_cleanly() {
+        let json = r#"{
+            "version": 2,
+            "recognition": {
+                "percent_threshold": 85,
+                "ask_confirmation": true,
+                "update_delay_secs": 120,
+                "wait_for_close": true,
+                "pause_countdown_while_paused": true,
+                "ignore_outside_library": true,
+                "episode_ahead": "confirm"
+            }
+        }"#;
+        let mut s: Settings = serde_json::from_str(json).unwrap();
+        s.upgrade();
+        assert_eq!(s.recognition.percent(), 85);
+        assert!(s.recognition.ignore_outside_library);
+        assert_eq!(s.recognition.episode_ahead, EpisodeAhead::Confirm);
     }
 }

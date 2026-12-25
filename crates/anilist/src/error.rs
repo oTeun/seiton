@@ -19,7 +19,7 @@ pub enum Error {
     /// HTTP 404 (media removed, list entry gone).
     #[error("Not found on AniList")]
     NotFound,
-    /// 5xx or other unexpected status.
+    /// Any other status: nothing says AniList refused this request, so it is worth retrying.
     #[error("AniList returned HTTP {status}")]
     Server { status: u16, message: String },
     /// GraphQL `errors` array (validation messages rewritten to readable text).
@@ -142,22 +142,18 @@ pub fn classify_response(info: &ResponseInfo, body: &str, now_unix: i64) -> Resu
 
     let success = (200..300).contains(&info.status);
     if !success {
-        return if info.status >= 500 {
-            let msg = message.unwrap_or_else(|| snippet(body));
-            tracing::warn!(status = info.status, "AniList server error: {msg}");
-            Err(Error::Server {
-                status: info.status,
-                message: msg,
-            })
-        } else if let Some(m) = message {
-            Err(Error::GraphQL(m))
-        } else {
-            let msg = snippet(body);
-            tracing::warn!(status = info.status, "AniList error response: {msg}");
-            Err(Error::Server {
-                status: info.status,
-                message: msg,
-            })
+        // Only a bad request is AniList's verdict on the request itself. A suspended API says
+        // 403 with a GraphQL message too, and queued edits must outlive that (#370).
+        return match message {
+            Some(m) if matches!(info.status, 400 | 422) => Err(Error::GraphQL(m)),
+            m => {
+                let message = m.unwrap_or_else(|| snippet(body));
+                tracing::warn!(status = info.status, "AniList error response: {message}");
+                Err(Error::Server {
+                    status: info.status,
+                    message,
+                })
+            }
         };
     }
 
@@ -278,6 +274,22 @@ mod tests {
         let e = classify_response(&info(502), "<html>Bad gateway</html>", 0).unwrap_err();
         assert!(matches!(e, Error::Server { status: 502, .. }));
         assert!(e.is_transient());
+    }
+
+    /// #370: a suspended API answers 403 with a GraphQL message. That is not a verdict on the
+    /// request, so the queue must keep the edit.
+    #[test]
+    fn only_a_bad_request_is_a_rejection() {
+        let body = r#"{"data":null,"errors":[{"message":"The AniList API has been temporarily disabled","status":403}]}"#;
+        for status in [403, 408, 451] {
+            let e = classify_response(&info(status), body, 0).unwrap_err();
+            assert!(e.is_transient(), "{status}: {e:?}");
+            assert!(matches!(e, Error::Server { status: s, .. } if s == status));
+        }
+        for status in [400, 422] {
+            let e = classify_response(&info(status), body, 0).unwrap_err();
+            assert!(matches!(e, Error::GraphQL(_)), "{status}: {e:?}");
+        }
     }
 
     #[test]

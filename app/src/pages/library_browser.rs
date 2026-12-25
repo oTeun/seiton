@@ -100,6 +100,14 @@ pub struct LibraryBrowser {
 }
 
 impl LibraryBrowser {
+    /// Drop selection and inline edits when switching tabs or folder scope.
+    pub(super) fn clear_transient(&mut self) {
+        self.selected = None;
+        self.confirm_delete = None;
+        self.renaming = None;
+        self.file_menu = None;
+    }
+
     /// The files on disk changed: read the open folders again.
     fn invalidate(&mut self) {
         self.listings.invalidate();
@@ -628,22 +636,8 @@ impl Shell {
         if let Some(menu) = self.pages.browser.file_menu.clone() {
             out = out.child(self.file_menu(theme, menu, cx));
         }
-        if wide {
-            out = out.child(
-                div()
-                    .w(px(300.0))
-                    .flex_none()
-                    .child(inspector.unwrap_or_else(|| {
-                        div()
-                            .rounded(px(layout::CARD_RADIUS))
-                            .border_1()
-                            .border_color(theme.border)
-                            .p(px(20.0))
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .text_color(theme.text_muted)
-                            .child("Select a file or folder")
-                    })),
-            );
+        if wide && let Some(panel) = inspector {
+            out = out.child(div().w(px(300.0)).flex_none().child(panel));
         }
         out
     }

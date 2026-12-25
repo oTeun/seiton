@@ -299,6 +299,30 @@ impl CollectionPage {
         cx.notify();
     }
 
+    /// Open Search with a single genre or tag filter, clearing text and other filters.
+    pub(crate) fn search_with_filter(
+        &mut self,
+        genre: Option<String>,
+        tag: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_collection(Collection::Search, cx);
+        self.set_search_text(String::new(), cx);
+        let v = self.views.get_mut(Collection::Search);
+        v.query.clear_filters();
+        v.query.list = None;
+        v.query.text.clear();
+        if let Some(g) = genre {
+            v.query.genres = vec![g];
+        }
+        if let Some(t) = tag {
+            v.query.tags = vec![t];
+        }
+        self.items.selection_mut(Collection::Search).clear();
+        self.save_collection(Collection::Search, cx);
+        self.run_search(String::new(), cx);
+    }
+
     /// Browse one season's TV anime (the empty page's shortcuts).
     fn browse_season(&mut self, year: u16, season: SeasonName, cx: &mut Context<Self>) {
         self.update_query(Collection::Search, cx, |q| {

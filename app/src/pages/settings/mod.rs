@@ -25,13 +25,12 @@ pub(crate) use library::pick_library_folders;
 use std::collections::HashSet;
 
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, ParentElement as _,
-    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, point, prelude::FluentBuilder as _, px,
+    Context, Div, ElementId, Entity, InteractiveElement as _, ParentElement as _, Render,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, point, prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::{InputEvent, InputState, TextareaState};
+use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
-use seiton_core::links::{ExternalLink, parse_external_links};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
@@ -41,7 +40,7 @@ use seiton_ui::typography::ui_size;
 
 use appearance::FontPicker;
 use color_picker::ColorPicker;
-use fields::{bind, bind_text_area};
+use fields::bind;
 use kit::{Section, matches, search_words};
 pub(crate) use kit::{segmented, setting_row, settings_card};
 use library::LibraryForm;
@@ -189,8 +188,6 @@ pub struct SettingsForm {
     pub fields: fields::FieldState,
     /// Open Advanced folds, by key (see `SettingsView::fold_trigger`).
     pub folds: HashSet<&'static str>,
-    /// Settings > Anime List: the external links editor (SET-APP-06).
-    pub links: Entity<TextareaState>,
 }
 
 impl SettingsForm {
@@ -216,28 +213,6 @@ impl SettingsForm {
             }
         })
         .detach();
-        // `rows(n)` alone only sets a one-line minimum height; auto-grow reserves the rows and
-        // grows with the text up to the cap, then scrolls (#36).
-        let links = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(8, 24)
-                .placeholder("Name|https://example.com")
-        });
-        // Settings > Anime List: saved when the editor loses focus (#36).
-        bind_text_area(window, cx, &links, |this, text, _, cx| {
-            if this.state.read(cx).settings.list.external_links == text {
-                return;
-            }
-            let n = parse_external_links(&text)
-                .iter()
-                .filter(|l| matches!(l, ExternalLink::Link { .. }))
-                .count();
-            this.update_settings(cx, |s| s.list.external_links = text);
-            this.state.update(cx, |s, cx| {
-                s.flash(format!("External links saved ({n})."), false);
-                cx.notify();
-            });
-        });
         Self {
             page: SettingsPage::default(),
             torrent_tab: TorrentTab::default(),
@@ -250,7 +225,6 @@ impl SettingsForm {
             more: network::MoreForm::new(window, cx),
             fields: Default::default(),
             folds: HashSet::new(),
-            links,
         }
     }
 }
@@ -411,14 +385,6 @@ impl SettingsView {
         let s = self.state.read(cx).settings.clone();
         self.form.more.sync_from(&s, window, cx);
         self.sync_torrent_settings(window, cx);
-    }
-
-    /// Load the external links text into the editor (Settings opened).
-    fn sync_links(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = text.to_owned();
-        self.form
-            .links
-            .update(cx, |i, cx| i.set_value(text, window, cx));
     }
 
     /// Open `page` (Torrents' Settings button, the first-run "Set up account"); the Shell
@@ -632,7 +598,6 @@ impl SettingsView {
             .username
             .update(cx, |i, cx| i.set_value(user, window, cx));
         self.form.more.sync_from(&s, window, cx);
-        self.sync_links(&s.list.external_links, window, cx);
         self.library.sync_from(&s, window, cx);
         self.sync_torrent_settings(window, cx);
         self.mark_settings_fields_saved(cx);

@@ -34,6 +34,8 @@ use crate::torrent_service::FeedRow;
 /// The Feed's quick views (8.11.4), kept in the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FeedView {
+    /// Anime on the user's list (default view).
+    MyList,
     All,
     /// "Will download" (automatic downloads on) or "Selected" (off).
     Download,
@@ -44,15 +46,17 @@ enum FeedView {
 impl FeedView {
     fn parse(s: &str) -> Self {
         match s {
+            "all" => FeedView::All,
             "download" => FeedView::Download,
             "skipped" => FeedView::Skipped,
-            _ => FeedView::All,
+            _ => FeedView::MyList,
         }
     }
 
     fn as_str(self) -> &'static str {
         match self {
-            FeedView::All => "",
+            FeedView::MyList => "",
+            FeedView::All => "all",
             FeedView::Download => "download",
             FeedView::Skipped => "skipped",
         }
@@ -293,7 +297,7 @@ pub(super) struct PreparedFeed {
     show_hidden: bool,
     sort: Option<(Col, bool)>,
     marked: Rc<[String]>,
-    counts: (usize, usize),
+    counts: (usize, usize, usize),
     hidden: usize,
     total_rows: usize,
     groups: Vec<PreparedGroup>,
@@ -330,6 +334,7 @@ impl PreparedFeed {
         sort: Option<(Col, bool)>,
     ) -> Self {
         let mut marked = Vec::new();
+        let mut list_count = 0usize;
         let mut dl_count = 0usize;
         let mut skip_count = 0usize;
         let mut hidden = 0usize;
@@ -343,6 +348,9 @@ impl PreparedFeed {
             let is_hidden = r.state == ItemState::DiscardedHidden;
             let download = verdicts.get(&r.key).is_some_and(|v| v.is_download());
             if show_hidden || !is_hidden {
+                if r.in_list {
+                    list_count += 1;
+                }
                 if download {
                     dl_count += 1;
                 } else {
@@ -350,6 +358,7 @@ impl PreparedFeed {
                 }
             }
             let in_view = match view {
+                FeedView::MyList => r.in_list,
                 FeedView::All => true,
                 FeedView::Download => download,
                 FeedView::Skipped => !download,
@@ -399,7 +408,7 @@ impl PreparedFeed {
             show_hidden,
             sort,
             marked: marked.into(),
-            counts: (dl_count, skip_count),
+            counts: (list_count, dl_count, skip_count),
             hidden,
             total_rows,
             groups,
@@ -702,7 +711,12 @@ impl TorrentsPage {
         let views = div()
             .flex()
             .flex_row()
-            .gap(px(6.0))
+            .gap(px(layout::SPACE_XS_SM))
+            .child(view_chip(
+                FeedView::MyList,
+                format!("My list ({})", counts.0),
+                cx,
+            ))
             .child(view_chip(FeedView::All, "All".into(), cx))
             .child(view_chip(
                 FeedView::Download,
@@ -713,13 +727,13 @@ impl TorrentsPage {
                     } else {
                         "Selected"
                     },
-                    counts.0
+                    counts.1
                 ),
                 cx,
             ))
             .child(view_chip(
                 FeedView::Skipped,
-                format!("Skipped ({})", counts.1),
+                format!("Skipped ({})", counts.2),
                 cx,
             ));
         chips = chips.child(views);
@@ -771,7 +785,11 @@ impl TorrentsPage {
                 }
                 FeedView::Download => ("Nothing selected", "No torrents match your filters."),
                 FeedView::Skipped => ("Nothing skipped", ""),
-                FeedView::All => (
+                FeedView::MyList if !prepared.rows.is_empty() => (
+                    "Nothing from your list",
+                    "No torrents in this feed match anime on your list.",
+                ),
+                FeedView::MyList | FeedView::All => (
                     "No torrents",
                     if feed.query.is_some() {
                         "No matching torrents."
@@ -1599,53 +1617,82 @@ mod tests {
     }
 
     #[test]
-    fn feed_views_round_trip_and_default_to_all() {
-        for v in [FeedView::All, FeedView::Download, FeedView::Skipped] {
+    fn feed_views_round_trip_and_default_to_my_list() {
+        for v in [
+            FeedView::MyList,
+            FeedView::All,
+            FeedView::Download,
+            FeedView::Skipped,
+        ] {
             assert_eq!(FeedView::parse(v.as_str()), v);
         }
-        assert_eq!(FeedView::parse("something old"), FeedView::All);
+        assert_eq!(FeedView::parse(""), FeedView::MyList);
+        assert_eq!(FeedView::parse("something old"), FeedView::MyList);
     }
 
     #[test]
     fn prepared_feed_counts_groups_and_sorts_in_one_pass() {
-        let make = |key: &str, title: &str, group: TorrentCategory, state: ItemState| FeedRow {
-            key: key.into(),
-            group,
-            state,
-            title: title.to_string().into(),
-            raw_title: title.to_string().into(),
-            parsed_title: title.into(),
-            episode: "1".into(),
-            episode_range: (1, 1),
-            release_group: "Sub".into(),
-            resolution: "1080p".into(),
-            size: "1 GB".into(),
-            size_bytes: 1,
-            video: "1080p".into(),
-            seeders: Some(10),
-            leechers: Some(1),
-            downloads: Some(5),
-            date: "2026-11-04 12:00".into(),
-            pub_date: Some(100),
-            description: "".into(),
-            filename: "".into(),
-            new_episode: false,
-            media_id: None,
-            airing: SeriesStatus::Unknown,
-            info_link: None,
-            link: String::new(),
-            magnet: None,
-        };
+        let make =
+            |key: &str, title: &str, group: TorrentCategory, state: ItemState, in_list: bool| {
+                FeedRow {
+                    key: key.into(),
+                    group,
+                    state,
+                    title: title.to_string().into(),
+                    raw_title: title.to_string().into(),
+                    parsed_title: title.into(),
+                    episode: "1".into(),
+                    episode_range: (1, 1),
+                    release_group: "Sub".into(),
+                    resolution: "1080p".into(),
+                    size: "1 GB".into(),
+                    size_bytes: 1,
+                    video: "1080p".into(),
+                    seeders: Some(10),
+                    leechers: Some(1),
+                    downloads: Some(5),
+                    date: "2026-11-04 12:00".into(),
+                    pub_date: Some(100),
+                    description: "".into(),
+                    filename: "".into(),
+                    new_episode: false,
+                    media_id: None,
+                    in_list,
+                    airing: SeriesStatus::Unknown,
+                    info_link: None,
+                    link: String::new(),
+                    magnet: None,
+                }
+            };
         let rows = Arc::new(vec![
-            make("k1", "zeta", TorrentCategory::Anime, ItemState::Selected),
-            make("k2", "Alpha", TorrentCategory::Anime, ItemState::Blank),
+            make(
+                "k1",
+                "zeta",
+                TorrentCategory::Anime,
+                ItemState::Selected,
+                true,
+            ),
+            make(
+                "k2",
+                "Alpha",
+                TorrentCategory::Anime,
+                ItemState::Blank,
+                false,
+            ),
             make(
                 "k3",
                 "hidden",
                 TorrentCategory::Anime,
                 ItemState::DiscardedHidden,
+                true,
             ),
-            make("k4", "batch", TorrentCategory::Batch, ItemState::Selected),
+            make(
+                "k4",
+                "batch",
+                TorrentCategory::Batch,
+                ItemState::Selected,
+                true,
+            ),
         ]);
         let mut verdicts = HashMap::new();
         verdicts.insert("k1".to_string(), Verdict::Selected);
@@ -1668,7 +1715,7 @@ mod tests {
         ));
         assert!(!prepared.matches(&rows, &verdicts, FeedView::Download, false, None));
         assert_eq!(&*prepared.marked, ["k1", "k4"]);
-        assert_eq!(prepared.counts, (2, 1));
+        assert_eq!(prepared.counts, (2, 2, 1));
         assert_eq!(prepared.hidden, 1);
         assert_eq!(prepared.total_rows, 3);
         assert_eq!(prepared.groups.len(), 2);
@@ -1676,5 +1723,10 @@ mod tests {
         assert_eq!(&*prepared.groups[0].keys, ["k2", "k1"]);
         assert!(!prepared.groups[0].all_marked);
         assert!(prepared.groups[1].all_marked);
+
+        let my_list = PreparedFeed::build(rows, verdicts, FeedView::MyList, false, None);
+        assert_eq!(my_list.total_rows, 2);
+        assert_eq!(&*my_list.groups[0].keys, ["k1"]);
+        assert_eq!(&*my_list.groups[1].keys, ["k4"]);
     }
 }

@@ -19,7 +19,7 @@ use crate::state::{AppState, Row};
 const SHELF_LIMIT: usize = 20;
 
 /// One Continue watching show, read from the store before any element is built.
-pub(super) struct Watch {
+pub(crate) struct Watch {
     pub id: AnimeId,
     pub title: SharedString,
     pub progress: u32,
@@ -54,7 +54,7 @@ impl Watch {
 }
 
 /// The Watching rows, newest first, with what the shelves show for each.
-pub(super) fn watch_rows(state: &AppState) -> (Vec<Arc<Row>>, Vec<Watch>) {
+pub(crate) fn watch_rows(state: &AppState) -> (Vec<Arc<Row>>, Vec<Watch>) {
     let mut rows: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
     rows.sort_by_key(|r| Reverse(r.entry.updated_at));
     let watching = rows

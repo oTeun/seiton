@@ -12,7 +12,7 @@ use gpui::{
     ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
     Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::{InputEvent, InputState, TextareaState};
+use gpui_base::input::{InputEvent, InputState};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::input::text_input;
 use seiton_ui::theme::{Theme, layout};
@@ -112,46 +112,6 @@ pub(crate) fn bind<T: 'static>(
                     this.set_field_error(id, parse(&value).err(), cx);
                 }
                 _ => {}
-            }
-        },
-    )
-    .detach();
-}
-
-/// Bind a multi-line field: it commits when it loses focus (Enter adds a line).
-pub(crate) fn bind_text_area(
-    window: &mut Window,
-    cx: &mut Context<SettingsView>,
-    input: &Entity<TextareaState>,
-    apply: fn(&mut SettingsView, String, &mut Window, &mut Context<SettingsView>),
-) {
-    let id = input.entity_id();
-    let weak: WeakEntity<TextareaState> = input.downgrade();
-    let text: ReadText =
-        Rc::new(move |cx: &App| weak.upgrade().map(|i| i.read(cx).value().to_string()));
-    let commit: Commit = {
-        let text = text.clone();
-        Rc::new(
-            move |this: &mut SettingsView, window: &mut Window, cx: &mut Context<SettingsView>| {
-                let Some(value) = text(cx) else {
-                    return Ok(());
-                };
-                let saved = this.form.fields.saved.get(&id);
-                if saved.is_some_and(|s| *s != value) {
-                    this.form.fields.saved.insert(id, value.clone());
-                    apply(this, value, window, cx);
-                }
-                Ok(())
-            },
-        )
-    };
-    register(cx, id, "External links", text, commit.clone());
-    cx.subscribe_in(
-        input,
-        window,
-        move |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::Blur = ev {
-                let _ = commit(this, window, cx);
             }
         },
     )

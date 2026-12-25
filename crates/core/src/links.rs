@@ -1,5 +1,4 @@
-//! Web links: per-anime search links (MEDIA-05), the user-editable external links menu
-//! (SET-APP-06) and URL helpers.
+//! Web links: per-anime search links (MEDIA-05) and URL helpers.
 
 use crate::anime::Anime;
 
@@ -67,58 +66,6 @@ pub fn search_links(title: &str, anime: &Anime) -> Vec<SearchLink> {
     ]
 }
 
-/// An item of the external links menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExternalLink {
-    Link { name: String, url: String },
-    Separator,
-}
-
-/// Curated defaults (Taiga's list without MALgraph, Senpai and Monthly.moe, SET-APP-07).
-pub const DEFAULT_EXTERNAL_LINKS: &str = "\
-AniChart|https://anichart.net/
-AniList Airing|https://anilist.co/airing
--
-trace.moe (Scene search)|https://trace.moe/
-because.moe (Streaming)|https://because.moe/
--
-AniDB|https://anidb.net/
-Anime News Network|https://www.animenewsnetwork.com/";
-
-/// Parse `Name|URL` lines; `-` is a separator. Blank lines and lines without a URL are
-/// skipped, a line with only a URL uses it as the name, and separators are collapsed and
-/// trimmed from both ends so the menu never shows two in a row.
-pub fn parse_external_links(text: &str) -> Vec<ExternalLink> {
-    let mut out: Vec<ExternalLink> = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() {
-            continue;
-        }
-        if line.chars().all(|c| c == '-') {
-            if matches!(out.last(), Some(ExternalLink::Link { .. })) {
-                out.push(ExternalLink::Separator);
-            }
-            continue;
-        }
-        let (name, url) = match line.split_once('|') {
-            Some((n, u)) => (n.trim(), u.trim()),
-            None => (line, line),
-        };
-        if !is_web_url(url) {
-            continue;
-        }
-        let name = if name.is_empty() { url } else { name };
-        out.push(ExternalLink::Link {
-            name: name.to_owned(),
-            url: url.to_owned(),
-        });
-    }
-    if out.last() == Some(&ExternalLink::Separator) {
-        out.pop();
-    }
-    out
-}
-
 /// Only http(s) links are opened (a pasted `file:` or `javascript:` URL is ignored).
 pub fn is_web_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
@@ -175,44 +122,5 @@ mod tests {
         let links = search_links("K-On!", &a);
         assert_eq!(links[4].url, "https://www.youtube.com/watch?v=abc123");
         assert_eq!(links[4].name, "YouTube (trailer)");
-    }
-
-    #[test]
-    fn external_links_parse() {
-        let links = parse_external_links(DEFAULT_EXTERNAL_LINKS);
-        assert_eq!(links.len(), 8);
-        assert_eq!(
-            links[0],
-            ExternalLink::Link {
-                name: "AniChart".into(),
-                url: "https://anichart.net/".into()
-            }
-        );
-        assert_eq!(links[2], ExternalLink::Separator);
-
-        let text = "-\n\n  Foo | https://foo.test/ \n-\n---\nhttps://bar.test\nBad|ftp://x\nJs|javascript:alert(1)\n-\n";
-        assert_eq!(
-            parse_external_links(text),
-            vec![
-                ExternalLink::Link {
-                    name: "Foo".into(),
-                    url: "https://foo.test/".into()
-                },
-                ExternalLink::Separator,
-                ExternalLink::Link {
-                    name: "https://bar.test".into(),
-                    url: "https://bar.test".into()
-                },
-            ]
-        );
-        assert!(parse_external_links("").is_empty());
-        assert!(parse_external_links("-\n-").is_empty());
-        assert_eq!(
-            parse_external_links("|https://x.test")[0],
-            ExternalLink::Link {
-                name: "https://x.test".into(),
-                url: "https://x.test".into()
-            }
-        );
     }
 }

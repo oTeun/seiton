@@ -21,6 +21,7 @@ use seiton_ui::typography::ui_size;
 
 use crate::keymap::{self, Keymap};
 use crate::nav::{ListTab, Page};
+use crate::pages::up_next::{Watch, watch_rows};
 use crate::shell::Shell;
 use crate::state::OrLog;
 
@@ -201,10 +202,32 @@ fn destructive(name: &str) -> bool {
     )
 }
 
-/// Rank everything against `query`. Empty query: pages and actions only, in order.
+/// Next episodes to watch when the launcher field is empty: clicking opens the anime page.
+pub(crate) fn watch_items(watching: &[Watch]) -> Vec<Item> {
+    watching
+        .iter()
+        .filter(|w| !w.finished())
+        .take(LIMIT)
+        .map(|w| Item {
+            target: Target::Anime(w.id),
+            label: w.title.clone(),
+            caption: if w.playing {
+                "Playing".into()
+            } else {
+                w.caption().into()
+            },
+            keys: None,
+            glyph: Icon::Play,
+            score: 0,
+        })
+        .collect()
+}
+
+/// Rank everything against `query`. Empty query (e.g. `>`): kept items only, in order.
 pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<Item> {
     let query = query.trim();
     if query.is_empty() {
+        items.retain(|it| it.score > i32::MIN);
         items.truncate(LIMIT);
         return items;
     }
@@ -335,17 +358,22 @@ impl Shell {
             return Vec::new();
         };
         let query = p.input.read(cx).value().to_string();
+        // Empty field: next episodes to watch instead of listing every sidebar page.
+        if query.trim().is_empty() {
+            let (_, watching) = watch_rows(self.state.read(cx));
+            return watch_items(&watching);
+        }
         // ">" lists commands only (the VS Code convention).
         let (q, commands_only) = match query.trim().strip_prefix('>') {
             Some(rest) => (rest.trim(), true),
             None => (query.trim(), false),
         };
         let score = |names: &[&str], kind: Kind| -> i32 {
-            if q.is_empty() {
-                return 0;
-            }
             if commands_only && kind == Kind::Content {
                 return i32::MIN;
+            }
+            if q.is_empty() {
+                return 0;
             }
             tiered(q, names, kind)
         };
@@ -724,10 +752,54 @@ mod tests {
     }
 
     #[test]
-    fn empty_query_lists_commands_in_order_without_anime() {
-        let got = rank_items("", vec![item("a", 0), item("b", 0)], vec![item("x", 0)]);
+    fn empty_query_lists_commands_in_order_without_filtered_out_items() {
+        let got = rank_items(
+            "",
+            vec![item("a", 0), item("skip", i32::MIN), item("b", 0)],
+            vec![item("x", 0)],
+        );
         let labels: Vec<_> = got.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(labels, ["a", "b"]);
+    }
+
+    #[test]
+    fn empty_launcher_shows_next_episodes_to_watch() {
+        let watching = vec![
+            Watch {
+                id: AnimeId(1),
+                title: "Frieren".into(),
+                progress: 4,
+                total: Some(28),
+                next: 5,
+                next_on_disk: true,
+                playing: false,
+            },
+            Watch {
+                id: AnimeId(2),
+                title: "Finished Show".into(),
+                progress: 12,
+                total: Some(12),
+                next: 1,
+                next_on_disk: false,
+                playing: false,
+            },
+            Watch {
+                id: AnimeId(3),
+                title: "Dandadan".into(),
+                progress: 2,
+                total: Some(12),
+                next: 3,
+                next_on_disk: false,
+                playing: true,
+            },
+        ];
+        let got = watch_items(&watching);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].target, Target::Anime(AnimeId(1)));
+        assert_eq!(got[0].label.as_ref(), "Frieren");
+        assert_eq!(got[0].caption.as_ref(), "Ep 5 \u{b7} on disk");
+        assert_eq!(got[1].target, Target::Anime(AnimeId(3)));
+        assert_eq!(got[1].caption.as_ref(), "Playing");
     }
 
     #[test]

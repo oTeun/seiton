@@ -11,7 +11,7 @@ use gpui::{Context, SharedString};
 use seiton_core::{AnimeId, ListStatus};
 use seiton_library::pick::{self, RandomCandidate, Rng};
 use seiton_library::rules::CompiledRules;
-use seiton_library::scan::{self, ScanStage, ScanSummary};
+use seiton_library::scan::{self, ScanStage};
 use seiton_library::watch::FolderWatcher;
 use seiton_library::{LibraryIndex, ScanOptions, StoreEpisodeData};
 use seiton_store::FileAction;
@@ -27,7 +27,6 @@ const WATCH_MAX_WAIT: Duration = Duration::from_secs(60);
 pub struct LibraryRuntime {
     /// Stage of the running scan (status line and Library page).
     pub progress: Option<ScanStage>,
-    pub summary: Option<ScanSummary>,
     /// Which library folders are connected, as last checked (#258).
     pub folders: crate::library_folders::FolderChecks,
     /// Invalid matching/episode rules of the last scan (MATCH-17).
@@ -226,7 +225,6 @@ impl AppState {
                             s.flash(summary.message(), false);
                         }
                         s.report(saved, "save library folders", cx);
-                        s.lib.summary = Some(summary);
                         s.set_library(Some(Arc::new(index)));
                         // Files may have moved or changed: look their thumbnails up again.
                         s.thumbs.clear();

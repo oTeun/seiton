@@ -81,14 +81,8 @@ impl TorrentService {
         let mut feed = (*st.feed).clone();
         apply_marks(&mut feed.items, &st.marks);
         st.feed = Arc::new(feed);
-        let n = st.feed.marked().count();
         drop(st);
         self.emit(TorrentEvent::FeedChanged);
-        self.emit(TorrentEvent::Status(if n == 1 {
-            "Marked 1 torrent.".into()
-        } else {
-            format!("Marked {n} torrents.")
-        }));
     }
 
     /// "Discard" (context menu) / "Discard marked" (toolbar): archive and uncheck.

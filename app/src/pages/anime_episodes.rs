@@ -32,7 +32,7 @@ use seiton_ui::frost::frosted;
 use seiton_ui::hover::{hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{menu_heading, menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::theme::{Theme, grey, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -871,7 +871,28 @@ impl AnimePage {
                     .into_any_element(),
             );
         }
-        let rows = join_sections(vec![actions, folder], || {
+        let mut danger: Vec<AnyElement> = Vec::new();
+        if has_file
+            && let Some(path) = self
+                .state
+                .read(cx)
+                .library()
+                .and_then(|l| l.find_episode(id, n))
+                .map(std::path::Path::to_path_buf)
+        {
+            danger.push(
+                menu_row_danger(theme)
+                    .id("ep-menu-delete-file")
+                    .child(icon(Icon::Trash).size(px(14.0)))
+                    .child("Delete file\u{2026}")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        cx.emit(AnimePageEvent::DeleteFile(path.clone()));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let rows = join_sections(vec![actions, folder, danger], || {
             menu_separator().into_any_element()
         });
         if rows.is_empty() {

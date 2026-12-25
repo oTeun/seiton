@@ -722,17 +722,19 @@ fn settings_fill_missing_fields() {
 }
 
 #[test]
-fn list_settings_defaults_and_serde() {
-    let s = ListSettings::default();
-    assert!(s.external_links.contains("trace.moe"));
-    // The removed click actions (#104) are ignored in old files.
-    let parsed: Settings =
-        serde_json::from_str(r#"{"list":{"double_click":"open_folder","middle_click":"nothing"}}"#)
-            .unwrap();
-    assert_eq!(parsed.list, ListSettings::default());
-    // An emptied links list stays empty.
-    let parsed: Settings = serde_json::from_str(r#"{"list":{"external_links":""}}"#).unwrap();
-    assert!(parsed.list.external_links.is_empty());
+fn removed_list_settings_are_ignored_in_old_files() {
+    // The removed click actions (#104) and external links are ignored in old files.
+    let parsed: Settings = serde_json::from_str(
+        r#"{"list":{"double_click":"open_folder","middle_click":"nothing","external_links":"Foo|https://foo.test"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        Settings {
+            version: 0,
+            ..Default::default()
+        }
+    );
 }
 
 #[test]

@@ -113,6 +113,8 @@ pub struct FeedRow {
     pub filename: SharedString,
     pub new_episode: bool,
     pub media_id: Option<AnimeId>,
+    /// The matched anime is on the user's list (Feed's default "My list" view).
+    pub in_list: bool,
     pub airing: seiton_torrent::model::SeriesStatus,
     pub info_link: Option<String>,
     pub link: String,
@@ -568,6 +570,7 @@ impl AppState {
                     },
                     new_episode: it.new_episode,
                     media_id: it.media_id,
+                    in_list: anime.is_some_and(|a| a.in_list()),
                     airing: anime.map(|a| a.airing_status).unwrap_or_default(),
                     info_link: it.item.info_link.clone(),
                     link: it.item.link.clone(),

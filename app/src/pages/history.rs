@@ -25,13 +25,14 @@ use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::{float, menu_row, menu_row_danger, menu_separator, popover_card};
+use seiton_ui::page::page_header;
 use seiton_ui::poster::poster;
 use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 use seiton_ui::windowed::windowed_rows;
 
-use super::{empty_state, scrolled_page, section_title};
+use super::empty_state;
 use crate::nav::Page;
 use crate::shell::{Confirm, Shell};
 use crate::state::AppState;
@@ -684,30 +685,26 @@ impl HistoryPage {
         }
     }
 
-    /// Everything under the page title: the sync card, then the log.
-    fn body(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// Everything under the page title: the sync card, then the log, plus whether there is
+    /// history to clear.
+    fn body(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> (Div, bool) {
         let s = self.snapshot(cx);
         let today = Local::now().date_naive();
         let log = self.prepare_log(&s.history, s.fmt, today);
+        let has_history = !log.groups.is_empty();
         let queue_row_h = scaled_row_height(QUEUE_ROW_H, window);
         let log_row_h = scaled_row_height(LOG_ROW_H, window);
         // Signed out with nothing queued: the status strip already says so.
         let sync = (s.signed_in || !s.queue.is_empty())
             .then(|| self.sync_card(theme, &s, queue_row_h, cx));
-        div()
+        let body = div()
             .flex()
             .flex_col()
-            .gap(px(32.0))
-            .pt(px(4.0))
+            .gap(px(layout::SPACE_2XL))
+            .pt(px(layout::SPACE_XS))
             .children(sync)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(self.log_head(theme, !log.groups.is_empty(), cx))
-                    .child(self.log(theme, log, log_row_h, cx)),
-            )
+            .child(self.log(theme, log, log_row_h, cx));
+        (body, has_history)
     }
 
     // ---- sync card ---------------------------------------------------------------------------
@@ -1220,25 +1217,6 @@ impl HistoryPage {
             )
     }
 
-    /// "Activity" and, when there is history, the clear action.
-    fn log_head(&self, theme: &Theme, has_history: bool, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(section_title(theme, "Activity"))
-            .child(div().flex_1())
-            .when(has_history, |el| {
-                el.child(
-                    btn_ghost(theme, "Clear history\u{2026}")
-                        .id("clear-history")
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.ask(Confirm::ClearHistory, cx)),
-                        ),
-                )
-            })
-    }
-
     /// The groups of the log, windowed per period so only rows in view are built.
     fn log(
         &self,
@@ -1289,8 +1267,28 @@ impl HistoryPage {
 impl Render for HistoryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
-        let body = self.body(&theme, window, cx);
-        scrolled_page(&theme, Page::History.title(), &self.scroll, body)
+        let (body, has_history) = self.body(&theme, window, cx);
+        let mut header = page_header(Page::History.title());
+        if has_history {
+            header = header.action(
+                btn_ghost(&theme, "Clear history\u{2026}")
+                    .id("clear-history")
+                    .on_click(cx.listener(|this, _, _, cx| this.ask(Confirm::ClearHistory, cx))),
+            );
+        }
+        div().size_full().flex().flex_col().child(header).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(seiton_ui::scroll::scroll_column(
+                    "page-scroll",
+                    &self.scroll,
+                    div()
+                        .px(px(layout::PAGE_GUTTER))
+                        .pb(px(layout::SPACE_XL))
+                        .child(body),
+                )),
+        )
     }
 }
 

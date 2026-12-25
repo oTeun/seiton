@@ -28,14 +28,13 @@ use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup, ListStatus, Rela
 use seiton_mapping::AnimeMapping;
 use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_ghost_danger, btn_primary, icon_button};
-use seiton_ui::dialog::text_tooltip;
 use seiton_ui::frost::faded_out;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
 use seiton_ui::poster::poster;
 use seiton_ui::score::score_text;
-use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::theme::{Theme, ink, layout, wash, wash_level};
 use seiton_ui::typography::ui_size;
 
 use super::{section_title, text_field};
@@ -93,6 +92,12 @@ pub enum AnimePageEvent {
     FindTorrents { id: AnimeId, episode: Option<u32> },
     /// Open the anime's Torrent preferences.
     TorrentPrefs(AnimeId),
+    /// Open Search filtered to a genre.
+    SearchGenre(String),
+    /// Open Search filtered to a tag.
+    SearchTag(String),
+    /// Ask to move an episode file to Trash / Recycle Bin.
+    DeleteFile(std::path::PathBuf),
 }
 
 /// The anime page as its own view (#301). One entity serves every anime: opening another
@@ -153,6 +158,10 @@ pub struct AnimePage {
     notes_dirty: Option<AnimeId>,
     /// Bumped on every notes keystroke; only the last pending save runs.
     notes_generation: u64,
+    /// Anime whose Title & files fields were typed in but not saved yet.
+    recognition_dirty: Option<AnimeId>,
+    /// Bumped on every Title & files keystroke; only the last pending save runs.
+    recognition_generation: u64,
 }
 
 impl EventEmitter<AnimePageEvent> for AnimePage {}
@@ -179,9 +188,42 @@ impl AnimePage {
             dates: Default::default(),
             shown: None,
             form: AnimeForm {
-                display_title: text_field(window, cx, "Default"),
-                synonyms: text_field(window, cx, "Separate with ;"),
-                folder: text_field(window, cx, "Folder path"),
+                display_title: {
+                    let field = text_field(window, cx, "Default");
+                    cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                        InputEvent::Change => this.recognition_changed(cx),
+                        InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                            this.flush_recognition(cx)
+                        }
+                        _ => {}
+                    })
+                    .detach();
+                    field
+                },
+                synonyms: {
+                    let field = text_field(window, cx, "Separate with ;");
+                    cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                        InputEvent::Change => this.recognition_changed(cx),
+                        InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                            this.flush_recognition(cx)
+                        }
+                        _ => {}
+                    })
+                    .detach();
+                    field
+                },
+                folder: {
+                    let field = text_field(window, cx, "Folder path");
+                    cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                        InputEvent::Change => this.recognition_changed(cx),
+                        InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                            this.flush_recognition(cx)
+                        }
+                        _ => {}
+                    })
+                    .detach();
+                    field
+                },
                 notes: {
                     let field = text_field(window, cx, "");
                     cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
@@ -223,6 +265,8 @@ impl AnimePage {
             relations_open: false,
             notes_dirty: None,
             notes_generation: 0,
+            recognition_dirty: None,
+            recognition_generation: 0,
         }
     }
 
@@ -295,6 +339,7 @@ impl AnimePage {
     pub(crate) fn opened(&mut self, id: AnimeId, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown != Some(id) {
             self.flush_notes(cx);
+            self.flush_recognition(cx);
             self.shown = Some(id);
             self.episode_page = None;
             self.episode_page_shown.set((usize::MAX, 0.0, 0));
@@ -407,8 +452,27 @@ impl AnimePage {
         .detach();
     }
 
-    /// MEDIA-11: display title, recognition synonyms and folder.
-    fn save_recognition(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+    /// MEDIA-11: Title & files fields save once typing pauses, or right away on blur/Enter.
+    fn recognition_changed(&mut self, cx: &mut Context<Self>) {
+        self.recognition_dirty = self.shown;
+        self.recognition_generation += 1;
+        let generation = self.recognition_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTES_SAVE_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.recognition_generation == generation {
+                    this.flush_recognition(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Save display title, recognition synonyms and folder if changed since the last save.
+    pub(crate) fn flush_recognition(&mut self, cx: &mut App) {
+        let Some(id) = self.recognition_dirty.take() else {
+            return;
+        };
         let f = &self.form;
         let display_title = f.display_title.read(cx).value().trim().to_string();
         let synonyms: Vec<String> = f
@@ -421,17 +485,18 @@ impl AnimePage {
             .map(str::to_owned)
             .collect();
         let folder = f.folder.read(cx).value().trim().to_string();
+        let settings = AnimeUserSettings {
+            display_title,
+            synonyms,
+            folder,
+        };
         self.state.update(cx, |s, cx| {
-            let settings = AnimeUserSettings {
-                display_title,
-                synonyms,
-                folder,
-            };
+            let current = s.user.get(&id).cloned().unwrap_or_default();
+            if current == settings {
+                return;
+            }
             match s.services.store.set_anime_user(id, &settings) {
-                Ok(()) => {
-                    s.reload_rows(&[id]);
-                    s.flash("Saved", false);
-                }
+                Ok(()) => s.reload_rows(&[id]),
                 Err(e) => s.flash(format!("Could not save: {e}"), true),
             }
             cx.notify();
@@ -508,13 +573,13 @@ impl AnimePage {
             .flex()
             .flex_col()
             .gap(px(36.0))
+            .child(self.anime_downloads(&theme, &anime, cx))
             .child(card(&theme).child(self.anime_details(&theme, &anime, cx)))
-            .children(anime_tags(&theme, &anime).map(|tags| card(&theme).child(tags)))
+            .children(anime_tags(&theme, &anime, cx).map(|tags| card(&theme).child(tags)))
             .children(
                 self.anime_relations(&theme, &anime, cx)
                     .map(|rel| card(&theme).child(rel)),
             )
-            .child(self.anime_downloads(&theme, &anime, cx))
             .child(self.anime_recognition(&theme, id, cx));
         let content = if measured <= 0.0 || measured >= SIDE_COLUMN_MIN_W {
             wide_layout(measured, title, stack, panel, details)
@@ -569,7 +634,8 @@ impl AnimePage {
         let title = state.title_of(anime);
         let next = state
             .row(id)
-            .map(|r| seiton_library::next_episode_number(Some(&r.entry), anime.total_episodes()));
+            .map(|r| seiton_library::next_episode_number(Some(&r.entry), anime.total_episodes()))
+            .filter(|n| state.available_episodes(id).contains(n));
         let mut alt: Vec<String> = alt_titles(&anime.titles, &title);
         alt.dedup();
         let eyebrow = eyebrow(anime);
@@ -612,7 +678,13 @@ impl AnimePage {
                 )
             })
             .when(!anime.genres.is_empty(), |el| {
-                el.child(chips(theme, anime.genres.iter().cloned()))
+                el.child(chips(
+                    theme,
+                    "anime-genre",
+                    anime.genres.iter().cloned(),
+                    false,
+                    cx,
+                ))
             })
             .child(div().pt(px(4.0)).child(actions));
 
@@ -744,13 +816,6 @@ impl AnimePage {
                             cx.stop_propagation();
                         }),
                     ),
-            )
-            .child(
-                icon_button(theme, Icon::Sync, self.refreshing != Some(id))
-                    .id("anime-refresh")
-                    .size(ui_size(layout::CONTROL_H))
-                    .tooltip(text_tooltip("Refresh (F5)"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.refresh(id, cx))),
             )
     }
 
@@ -1028,13 +1093,39 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match *ev {
-            AnimePageEvent::OpenDetails(id) => self.open_details(id, cx),
-            AnimePageEvent::OpenMenu(ref menu) => self.open_menu(menu.clone(), cx),
+        match ev {
+            AnimePageEvent::OpenDetails(id) => self.open_details(*id, cx),
+            AnimePageEvent::OpenMenu(menu) => self.open_menu(menu.clone(), cx),
             AnimePageEvent::FindTorrents { id, episode } => {
-                self.open_find_torrents(id, episode, window, cx)
+                self.open_find_torrents(*id, *episode, window, cx)
             }
-            AnimePageEvent::TorrentPrefs(id) => self.open_torrent_prefs(id, window, cx),
+            AnimePageEvent::TorrentPrefs(id) => self.open_torrent_prefs(*id, window, cx),
+            AnimePageEvent::SearchGenre(genre) => {
+                self.page_texts.set(Page::Search, String::new());
+                let genre = genre.clone();
+                self.collections
+                    .update(cx, |p, cx| p.search_with_filter(Some(genre), None, cx));
+                self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+            }
+            AnimePageEvent::SearchTag(tag) => {
+                self.page_texts.set(Page::Search, String::new());
+                let tag = tag.clone();
+                self.collections
+                    .update(cx, |p, cx| p.search_with_filter(None, Some(tag), cx));
+                self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+            }
+            AnimePageEvent::DeleteFile(path) => {
+                let label = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.confirm = Some(crate::shell::Confirm::DeleteFile {
+                    path: path.clone(),
+                    label,
+                });
+                cx.notify();
+            }
         }
     }
 }
@@ -1530,24 +1621,18 @@ impl AnimePage {
         }))
     }
 
-    /// MEDIA-09: format, episodes, dates, studios, scores, producers, synonyms and AniList's own
-    /// links (streaming sites, official site, from a refresh), as one list.
+    /// MEDIA-09: airing status, duration, dates, studios, popularity, producers, synonyms and
+    /// AniList's official/streaming links (without repeating Format, Season, Episodes or Score
+    /// from the eyebrow line above the title).
     fn anime_details(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Div {
         let now = AppState::now();
-        let episodes = match (anime.total_episodes(), anime.duration.filter(|d| *d > 0)) {
-            (Some(n), Some(d)) => format!("{n} × {}", format_duration_minutes(d, "")),
-            (Some(n), None) => n.to_string(),
-            (None, Some(d)) => format!("? × {}", format_duration_minutes(d, "")),
-            (None, None) => "?".to_string(),
-        };
-        let mut lines: Vec<(&str, String)> = vec![
-            ("Format", format_name(anime.format).to_string()),
-            ("Episodes", episodes),
-            (
-                "Airing status",
-                airing_status_name(anime.status).to_string(),
-            ),
-        ];
+        let mut lines: Vec<(&str, String)> = vec![(
+            "Airing status",
+            airing_status_name(anime.status).to_string(),
+        )];
+        if let Some(d) = anime.duration.filter(|d| *d > 0) {
+            lines.push(("Duration", format_duration_minutes(d, "")));
+        }
         if let Some(next) = anime.next_airing {
             lines.push((
                 "Next",
@@ -1564,17 +1649,9 @@ impl AnimePage {
                 format_date_range(&anime.start_date, &anime.end_date, "?"),
             ));
         }
-        let season = format_season(&anime.season_info(), "");
-        if !season.is_empty() {
-            lines.push(("Season", season));
-        }
         let join = |v: &[String], sep: &str| (!v.is_empty()).then(|| v.join(sep));
         if let Some(s) = join(&anime.studios, ", ") {
             lines.push(("Studios", s));
-        }
-        let score = seiton_core::preview::score_of(anime);
-        if score > 0 {
-            lines.push(("Score", format!("{score}%")));
         }
         if let Some(p) = anime.popularity.filter(|p| *p > 0) {
             lines.push((
@@ -1599,13 +1676,7 @@ impl AnimePage {
                 },
             ));
         }
-        let links = self.links.get(&anime.id).cloned().unwrap_or_default();
-        // AniList lists regional accounts separately; one "Twitter" is enough to read.
-        let mut seen = std::collections::HashSet::new();
-        let links: Vec<_> = links
-            .into_iter()
-            .filter(|l| seen.insert(l.site.clone()))
-            .collect();
+        let links = detail_links(self.links.get(&anime.id).map(Vec::as_slice).unwrap_or(&[]));
         let link_row = (!links.is_empty()).then(|| {
             let text = theme.text;
             div()
@@ -1630,17 +1701,16 @@ impl AnimePage {
                         .gap_x(px(12.0))
                         .gap_y(px(2.0))
                         .children(links.into_iter().enumerate().map(|(i, l)| {
-                            let url = l.url;
+                            let url = l.url.clone();
+                            let site = l.site.clone();
                             div()
                                 .id(("anime-link", i))
                                 .text_color(theme.accent)
                                 .cursor_pointer()
                                 .hover(move |s| s.text_color(text))
-                                .child(l.site)
+                                .child(site)
                                 .on_click(cx.listener(move |_, _, _, cx| {
-                                    if seiton_core::links::is_web_url(&url) {
-                                        cx.open_url(&url);
-                                    }
+                                    cx.open_url(&url);
                                 }))
                         })),
                 )
@@ -1946,22 +2016,34 @@ impl AnimePage {
                 this.recognition_open = !this.recognition_open;
                 cx.notify();
             }));
-        let save = btn_ghost(theme, "Save")
-            .id("anime-save-recognition")
-            .on_click(cx.listener(move |this, _, _, cx| this.save_recognition(id, cx)));
         card(theme).child(header).when(open, |el| {
             el.child(field("Display title", &form.display_title))
                 .child(field("Synonyms", &form.synonyms))
                 .child(field("Folder", &form.folder))
-                .child(div().flex().flex_row().justify_end().child(save))
         })
     }
 }
 
+/// Official site and streaming links only (drops social accounts and third-party databases),
+/// deduplicated by site name.
+fn detail_links(links: &[seiton_anilist::ExternalLink]) -> Vec<&seiton_anilist::ExternalLink> {
+    let mut seen = std::collections::HashSet::new();
+    links
+        .iter()
+        .filter(|l| {
+            seiton_core::links::is_web_url(&l.url)
+                && (l.kind.eq_ignore_ascii_case("STREAMING")
+                    || l.site.eq_ignore_ascii_case("Official Site"))
+        })
+        .filter(|l| seen.insert(l.site.to_ascii_lowercase()))
+        .collect()
+}
+
 /// The tags AniList lists for the anime (spoilers as the settings allow).
-fn anime_tags(theme: &Theme, anime: &Anime) -> Option<Div> {
+fn anime_tags(theme: &Theme, anime: &Anime, cx: &mut Context<AnimePage>) -> Option<Div> {
     let tags: Vec<String> = anime.visible_tags().map(|t| t.name.clone()).collect();
-    (!tags.is_empty()).then(|| section(theme, "Tags").child(chips(theme, tags)))
+    (!tags.is_empty())
+        .then(|| section(theme, "Tags").child(chips(theme, "anime-tag", tags, true, cx)))
 }
 
 /// A ghost button with a leading icon (#348): matches the primary and icon buttons' height.
@@ -1977,21 +2059,39 @@ fn action_button(theme: &Theme, glyph: Icon, label: impl Into<SharedString>) -> 
     )
 }
 
-fn chips(theme: &Theme, items: impl IntoIterator<Item = String>) -> Div {
+fn chips(
+    theme: &Theme,
+    id_prefix: &'static str,
+    items: impl IntoIterator<Item = String>,
+    is_tag: bool,
+    cx: &mut Context<AnimePage>,
+) -> Div {
+    let text = theme.text;
     div()
         .flex()
         .flex_row()
         .flex_wrap()
-        .gap(px(6.0))
-        .children(items.into_iter().map(|label| {
+        .gap(px(layout::SPACE_XS_SM))
+        .children(items.into_iter().enumerate().map(|(i, label)| {
+            let value = label.clone();
             div()
-                .px(px(10.0))
-                .py(px(3.0))
+                .id((id_prefix, i))
+                .px(px(layout::SPACE_SM_MD))
+                .py(px(layout::SPACE_2XS))
                 .rounded_full()
-                .bg(ink(0.06))
+                .bg(wash(wash_level::HOVER))
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
+                .cursor_pointer()
+                .hover(move |s| s.bg(wash(wash_level::PRESSED)).text_color(text))
                 .child(label)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(if is_tag {
+                        AnimePageEvent::SearchTag(value.clone())
+                    } else {
+                        AnimePageEvent::SearchGenre(value.clone())
+                    });
+                }))
         }))
 }
 
@@ -2144,5 +2244,37 @@ mod tests {
             user_preferred: String::new(),
         };
         assert_eq!(alt_titles(&t, "Frieren"), vec!["Sousou no Frieren"]);
+    }
+
+    #[test]
+    fn detail_links_keep_only_official_site_and_streaming() {
+        let link = |site: &str, url: &str, kind: &str| seiton_anilist::ExternalLink {
+            site: site.into(),
+            url: url.into(),
+            kind: kind.into(),
+        };
+        let input = vec![
+            link("Official Site", "https://frieren-anime.jp/", "INFO"),
+            link("Twitter", "https://twitter.com/anime_frieren", "SOCIAL"),
+            link("Instagram", "https://instagram.com/frieren", "SOCIAL"),
+            link(
+                "Crunchyroll",
+                "https://crunchyroll.com/frieren",
+                "STREAMING",
+            ),
+            link(
+                "Crunchyroll",
+                "https://crunchyroll.com/frieren-dup",
+                "STREAMING",
+            ),
+            link("Netflix", "https://netflix.com/title/123", "STREAMING"),
+            link("Wikipedia", "https://en.wikipedia.org/wiki/Frieren", "INFO"),
+            link("Bad", "javascript:alert(1)", "STREAMING"),
+        ];
+        let kept: Vec<&str> = detail_links(&input)
+            .into_iter()
+            .map(|l| l.site.as_str())
+            .collect();
+        assert_eq!(kept, ["Official Site", "Crunchyroll", "Netflix"]);
     }
 }

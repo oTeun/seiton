@@ -33,8 +33,7 @@ with a `remote_id`).
 - Offline-first messaging in the status strip, and the History "Everything is on AniList / Sync
   now" card.
 - The welcome checklist on first run, and empty states on most pages.
-- The Library page: the per-episode strip (watched, up next, file here, no file) with its legend
-  is the best information design in the app.
+- The Library page: the per-episode strip (watched, up next, file here, no file) is clear and dense.
 - Episode cards (#144–#149), the hover preview (#110), the frosted context menu and the palette.
 - The selection and keyboard model of Decisions 14, and the virtualized collections.
 - The light paper theme and the dark theme both look calm and consistent at the colour level.
@@ -343,3 +342,14 @@ Everything above landed in one PR (with MOTION.md), with these differences:
 - **Superseded later:** Idle Now Playing (N6) and the sidebar's Now Playing row were removed.
   Now Playing is opened from the bottom bar, Home hero, or launcher only while playback (or an
   Undo / skip-ahead question) is active, and leaves for Home once nothing remains to show.
+- **Superseded later (menus & pages simplification):** Single-anime context menu slimmed to
+  Play episode N, +1 episode, Status/Score submenus, Find torrents, Open folder, Open on AniList
+  and Remove (Watch trailer and Search on live in the anime page's More menu only; External links
+  and single-item Copy removed). Empty launcher shows next episodes to watch instead of all pages.
+  Anime page drops the refresh button (F5 stays), deduplicates Details against the eyebrow, keeps
+  official site and streaming links only, moves Automatic downloads beside Episodes, auto-saves
+  Title & files, makes genre/tag chips open Search, and offers Delete file… on downloaded episode
+  cards. Library drops scan summary, duplicate counts, legend, and rules banner; Not recognized
+  keeps Match…/Ignore always visible; Files hides the inspector until an item is selected.
+  Statistics drops the Storage card. Torrents Feed opens on My list with All one click away and
+  emits no toast per checked box. History drops the "Activity" heading.

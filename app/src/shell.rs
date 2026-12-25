@@ -119,6 +119,11 @@ pub enum Confirm {
     /// HIST-03 "Keep locally": apply the queue to the local list without sending it.
     MergeQueue,
     ClearHistory,
+    /// Deleting an episode file from the anime page's episode menu.
+    DeleteFile {
+        path: std::path::PathBuf,
+        label: String,
+    },
     /// #243: logging in as `next` while edits made as `previous` are still queued. The token
     /// waits in `SettingsForm::switch_token`.
     SwitchAccount {
@@ -196,9 +201,14 @@ impl Shell {
             },
         )
         .detach();
-        // Notes typed just before the window closes still save (MEDIA-10).
-        cx.on_release(|this, cx| this.anime.update(cx, |a, cx| a.flush_notes(cx)))
-            .detach();
+        // Notes and recognition fields typed just before the window closes still save (MEDIA-10/11).
+        cx.on_release(|this, cx| {
+            this.anime.update(cx, |a, cx| {
+                a.flush_notes(cx);
+                a.flush_recognition(cx);
+            })
+        })
+        .detach();
         // The focused control left the frame (its menu or dialog closed, its page changed):
         // hand focus back to the menu's opener, else to the shell, so the shortcuts and
         // Tab keep working (#14).

@@ -23,12 +23,11 @@ pub(crate) struct AnimeMenuFacts<'a> {
 /// The items of the shared anime context menu that apply.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AnimeMenuItems {
-    pub details: bool,
-    /// "Play": the next episode, shown only when it is in the library.
+    /// "Play episode N": the next episode, shown only when it is in the library.
     pub play: Option<u32>,
     pub watched_next: bool,
-    pub undo_last: bool,
-    pub groups: bool,
+    pub status: bool,
+    pub score: bool,
     pub open_folder: bool,
     pub find_torrents: bool,
     pub remove: bool,
@@ -51,14 +50,13 @@ impl AnimeMenuFacts<'_> {
         let total = self.total.filter(|&t| t > 0);
         let all_downloaded = total.is_some_and(|t| (1..=t).all(|ep| self.available.contains(&ep)));
         AnimeMenuItems {
-            details: !on_page,
             play: (!on_page && self.available.contains(&next)).then_some(next),
             watched_next: !on_page
                 && self.in_list
                 && total.is_none_or(|t| self.progress < t)
                 && !not_released,
-            undo_last: !on_page && self.in_list && self.progress > 0,
-            groups: !on_page,
+            status: !on_page,
+            score: !on_page && self.in_list,
             open_folder: self.has_folder,
             find_torrents: !on_page && !all_downloaded && !not_released,
             remove: !on_page && self.in_list,
@@ -98,8 +96,7 @@ mod tests {
         assert_eq!(
             items,
             AnimeMenuItems {
-                details: true,
-                groups: true,
+                status: true,
                 find_torrents: true,
                 ..Default::default()
             }
@@ -115,7 +112,8 @@ mod tests {
         let items = f.items();
         assert_eq!(items.play, None);
         assert!(items.watched_next);
-        assert!(!items.undo_last);
+        assert!(items.status);
+        assert!(items.score);
         assert!(!items.open_folder);
         assert!(items.find_torrents);
     }
@@ -130,8 +128,8 @@ mod tests {
         };
         let items = watching(&[3, 4, 5]).items();
         assert_eq!(items.play, Some(4));
-        assert!(items.undo_last);
-        assert!(items.groups);
+        assert!(items.status);
+        assert!(items.score);
         assert!(items.open_folder);
         assert!(items.remove);
         assert_eq!(watching(&[1, 2, 3, 5]).items().play, None);
@@ -159,7 +157,7 @@ mod tests {
         };
         let items = f.items();
         assert!(!items.watched_next);
-        assert!(items.undo_last);
+        assert!(items.score);
         // Play wraps to episode 1 for a rewatch.
         assert_eq!(items.play, Some(1));
     }

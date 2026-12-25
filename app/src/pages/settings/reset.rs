@@ -33,7 +33,6 @@ pub(crate) fn reset_settings(page: SettingsPage, s: &mut Settings) {
         }
         SettingsPage::Appearance => s.appearance = d.appearance,
         SettingsPage::List => {
-            s.list = d.list;
             let (l, dl) = (&mut s.library, LibrarySettings::default());
             l.highlight_available = dl.highlight_available;
             l.float_available = dl.float_available;

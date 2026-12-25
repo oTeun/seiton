@@ -287,7 +287,6 @@ pub struct Settings {
     pub cache: CacheTtls,
     pub proxy: ProxySettings,
     pub mapping: MappingSettings,
-    pub list: ListSettings,
     pub startup: StartupSettings,
     pub notifications: NotificationSettings,
     pub content: ContentSettings,
@@ -312,31 +311,12 @@ impl Default for Settings {
             cache: Default::default(),
             proxy: Default::default(),
             mapping: Default::default(),
-            list: Default::default(),
             startup: Default::default(),
             notifications: Default::default(),
             content: Default::default(),
             history: Default::default(),
             appearance: Default::default(),
             shortcuts: Default::default(),
-        }
-    }
-}
-
-/// The external links menu of the anime list (SET-APP-06). The old click actions
-/// (`double_click`, `middle_click`, SET-APP-03) are gone: clicks follow one rule everywhere
-/// (FEATURES.md Decisions 14), and their keys in old files are ignored.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ListSettings {
-    /// `Name|URL` lines, `-` for a separator.
-    pub external_links: String,
-}
-
-impl Default for ListSettings {
-    fn default() -> Self {
-        Self {
-            external_links: seiton_core::links::DEFAULT_EXTERNAL_LINKS.to_owned(),
         }
     }
 }
@@ -802,7 +782,7 @@ pub struct TorrentsViewState {
     pub columns: Vec<ColumnState>,
     /// "Show hidden (N)": list items discarded by a "hide" filter.
     pub show_hidden: bool,
-    /// Feed quick view (8.11.4): `download`, `skipped`, else all items.
+    /// Feed quick view (8.11.4): `all`, `download`, `skipped`, else anime on the user's list.
     pub feed_view: String,
     /// The Feed's "Download new episodes automatically" card was closed with "Not now".
     pub automatic_intro_dismissed: bool,
@@ -1001,9 +981,14 @@ mod appearance_tests {
     }
 
     #[test]
-    fn removed_recognition_keys_in_old_settings_load_cleanly() {
+    fn removed_keys_in_old_settings_load_cleanly() {
         let json = r#"{
             "version": 2,
+            "list": {
+                "external_links": "AniChart|https://anichart.net/",
+                "double_click": "open_folder",
+                "middle_click": "nothing"
+            },
             "recognition": {
                 "percent_threshold": 85,
                 "ask_confirmation": true,
@@ -1019,5 +1004,7 @@ mod appearance_tests {
         assert_eq!(s.recognition.percent(), 85);
         assert!(s.recognition.ignore_outside_library);
         assert_eq!(s.recognition.episode_ahead, EpisodeAhead::Confirm);
+        let serialized = serde_json::to_string(&s).unwrap();
+        assert!(!serialized.contains("external_links"));
     }
 }

@@ -1,13 +1,10 @@
-//! Statistics page (STAT-01..03, STAT-05): a dashboard of the list. Headline figures, the list
-//! by status, scores against AniList, and what the list is made of (genres, release years,
-//! formats, studios), then local data sizes. Status, genre, year and format marks open the
-//! Anime List filtered to them.
+//! Statistics page (STAT-01/02/05): a dashboard of the list. Headline figures, the list by
+//! status, scores against AniList, and what the list is made of (genres, release years,
+//! formats, studios). Status, genre, year and format marks open the Anime List filtered to
+//! them.
 //!
-//! List numbers are computed from the in-memory rows when the list changes; the image cache
-//! is measured on a background thread when the page opens or on F5. The page is its own view
-//! (#299): it asks the [`Shell`] to open the list or settings through [`StatisticsEvent`]s.
-
-use std::path::Path;
+//! List numbers are computed from the in-memory rows when the list changes. The page is its
+//! own view (#299): it asks the [`Shell`] to open the list through [`StatisticsEvent`]s.
 
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
@@ -16,14 +13,12 @@ use gpui::{
 };
 use seiton_core::format::format_name;
 use seiton_core::stats::{
-    ListStats, SCORE_BUCKETS, Tally, YearSpan, distribution_labels, format_bytes, format_deviation,
+    ListStats, SCORE_BUCKETS, Tally, YearSpan, distribution_labels, format_deviation,
     format_long_duration, format_mean_score, format_score, format_score_delta, format_score_value,
     format_short_duration, year_columns,
 };
 use seiton_core::{ListGroup, MediaFormat, ScoreFormat};
-use seiton_store::CacheKind;
 use seiton_ui::anime::{group_color, status_dot};
-use seiton_ui::button::btn_ghost;
 use seiton_ui::clip;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -31,12 +26,11 @@ use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, layout, wash, wash_level};
 use seiton_ui::typography::{tabular, ui_size};
 
-use super::settings::SettingsPage;
 use super::{empty_state, scrolled_page};
 use crate::nav::{ListTab, Page};
 use crate::pages::anime_item::Collection;
 use crate::shell::Shell;
-use crate::state::{AppState, OrLog};
+use crate::state::AppState;
 
 /// The dashboard stops growing here, so bars and rows stay readable on wide windows.
 const MAX_W: f32 = 1120.0;
@@ -60,8 +54,6 @@ const CHART_COLUMN: &str = "stat-chart-column";
 pub enum StatisticsEvent {
     /// Open the Anime List at a tab with only this filter on.
     OpenList(ListTab, ListFilter),
-    /// Open the settings page that clears the caches.
-    ManageStorage,
 }
 
 /// The one filter a statistic opens the list with.
@@ -73,27 +65,12 @@ pub enum ListFilter {
     Year(u16),
 }
 
-/// Measured local data (STAT-03).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LocalData {
-    pub image_files: u64,
-    pub image_bytes: u64,
-    pub metadata_rows: u64,
-    pub metadata_bytes: u64,
-    pub torrent_files: u64,
-    pub torrent_bytes: u64,
-}
-
 /// The Statistics page as its own view (#299, like Torrents in #126).
 pub struct StatisticsPage {
     state: Entity<AppState>,
     /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
     /// this page.
     scroll: ScrollHandle,
-    /// The last measurement (STAT-03).
-    local: Option<LocalData>,
-    /// A measurement is running.
-    busy: bool,
     /// Last observed `(list_version, score_format)` so unrelated `AppState` notifies skip redraws.
     seen_state: (u64, ScoreFormat),
     /// Cached list statistics for `list_version`.
@@ -101,29 +78,6 @@ pub struct StatisticsPage {
 }
 
 impl EventEmitter<StatisticsEvent> for StatisticsPage {}
-
-/// Count regular files and their total size directly inside `dir` (recursing into
-/// subdirectories). A missing directory counts as empty.
-pub fn dir_usage(dir: &Path) -> (u64, u64) {
-    let mut files = 0;
-    let mut bytes = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let Ok(meta) = e.metadata() else { continue };
-            if meta.is_dir() {
-                stack.push(e.path());
-            } else if meta.is_file() {
-                files += 1;
-                bytes += meta.len();
-            }
-        }
-    }
-    (files, bytes)
-}
 
 /// `6 d 16 h` as `6d 16h`, so the figure reads as one.
 fn tight(duration: String) -> String {
@@ -139,10 +93,6 @@ fn percent(n: usize, total: usize) -> String {
         return "0%".into();
     }
     format!("{}%", (n as f64 * 100.0 / total as f64).round())
-}
-
-fn plural(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// A dashboard card: title row (with optional `meta` on the right), then the body.
@@ -805,61 +755,6 @@ fn years_card(theme: &Theme, s: &ListStats, cx: &Context<StatisticsPage>) -> Div
     card.child(column_chart(theme, "stat-year", columns, None, false, cx))
 }
 
-/// STAT-03: local data, three figures and the way to clear them.
-fn storage_card(theme: &Theme, local: Option<LocalData>, cx: &Context<StatisticsPage>) -> Div {
-    let manage = btn_ghost(theme, "Manage")
-        .id("stat-storage-manage")
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatisticsEvent::ManageStorage)))
-        .into_any_element();
-    let cell = |label: &str, size: Option<u64>, count: Option<String>| {
-        mini_figure(
-            theme,
-            label,
-            None,
-            div()
-                .flex()
-                .flex_row()
-                .items_baseline()
-                .gap(px(layout::SPACE_XS_SM))
-                .child(figure_value(
-                    theme,
-                    size.map_or_else(|| "\u{2026}".to_string(), format_bytes),
-                ))
-                .when_some(count, |el, c| {
-                    el.child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .font_features(tabular())
-                            .text_color(theme.text_faint)
-                            .child(c),
-                    )
-                })
-                .into_any_element(),
-        )
-    };
-    card(theme, "Storage", Some(manage)).child(
-        div()
-            .grid()
-            .grid_cols(3)
-            .gap(px(layout::SPACE_LG))
-            .child(cell(
-                "Anime metadata",
-                local.map(|l| l.metadata_bytes),
-                local.map(|l| plural(l.metadata_rows, "anime", "anime")),
-            ))
-            .child(cell(
-                "Images",
-                local.map(|l| l.image_bytes),
-                local.map(|l| plural(l.image_files, "file", "files")),
-            ))
-            .child(cell(
-                "Torrents",
-                local.map(|l| l.torrent_bytes),
-                local.map(|l| plural(l.torrent_files, "file", "files")),
-            )),
-    )
-}
-
 impl StatisticsPage {
     pub fn new(state: Entity<AppState>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         let initial = {
@@ -879,46 +774,9 @@ impl StatisticsPage {
         Self {
             state,
             scroll,
-            local: None,
-            busy: false,
             seen_state: initial,
             cached_stats: None,
         }
-    }
-
-    /// Measure the image cache and metadata off the UI thread.
-    pub(crate) fn measure(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        let services = self.state.read(cx).services.clone();
-        let task = cx.background_executor().spawn(async move {
-            let (image_files, image_bytes) = dir_usage(&services.dirs.images_dir());
-            let meta = services
-                .store
-                .cache_size(CacheKind::Metadata)
-                .or_log("the cache size");
-            let (torrent_files, torrent_bytes) = services.torrents.cache_stats().torrent_files;
-            LocalData {
-                image_files,
-                image_bytes,
-                metadata_rows: meta.rows,
-                metadata_bytes: meta.bytes,
-                torrent_files: torrent_files as u64,
-                torrent_bytes,
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let local = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                this.local = Some(local);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     /// Everything under the page title.
@@ -936,11 +794,7 @@ impl StatisticsPage {
         }
         let s = &self.cached_stats.as_ref().expect("cached stats").1;
         if s.anime_count == 0 {
-            return div()
-                .flex()
-                .flex_col()
-                .child(empty_state(theme, Icon::Star, "No anime yet", ""))
-                .child(storage_card(theme, self.local, cx));
+            return empty_state(theme, Icon::Star, "No anime yet", "");
         }
         let genres = ranked_card(
             theme,
@@ -987,7 +841,6 @@ impl StatisticsPage {
                 (vec![genres, studios], 1),
             ]))
             .child(years_card(theme, s, cx))
-            .child(storage_card(theme, self.local, cx))
     }
 }
 
@@ -1019,25 +872,13 @@ impl Shell {
                 self.state
                     .update(cx, |s, cx| s.navigate(Page::AnimeList(tab), cx));
             }
-            StatisticsEvent::ManageStorage => self.open_settings_at(SettingsPage::Network, cx),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{dir_usage, percent};
-
-    #[test]
-    fn dir_usage_counts_nested_files() {
-        let dir = std::env::temp_dir().join(format!("seiton-stats-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("a.jpg"), [0u8; 10]).unwrap();
-        std::fs::write(dir.join("sub").join("b.jpg"), [0u8; 5]).unwrap();
-        assert_eq!(dir_usage(&dir), (2, 15));
-        assert_eq!(dir_usage(&dir.join("missing")), (0, 0));
-        std::fs::remove_dir_all(dir).ok();
-    }
+    use super::percent;
 
     #[test]
     fn percent_rounds_and_survives_empty() {

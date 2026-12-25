@@ -708,11 +708,8 @@ impl AppState {
                 self.torrent.checking = true;
                 self.torrent_status(format!("Checking {host}\u{2026}"), manual);
             }
-            TorrentEvent::CheckFinished { ok, message } => {
+            TorrentEvent::CheckFinished { ok: _, message } => {
                 self.torrent.checking = false;
-                if !ok && !message.is_empty() && self.page() == Page::Torrents {
-                    self.flash(message.clone(), true);
-                }
                 self.torrent.status = (!message.is_empty()).then(|| message.into());
                 if self.torrent.feed.query.is_none() {
                     self.torrent.new_results = false;

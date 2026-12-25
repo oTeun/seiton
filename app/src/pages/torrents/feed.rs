@@ -1446,6 +1446,7 @@ impl TorrentsPage {
         let mut row = div()
             .id(ElementId::from(SharedString::from(format!("tor-r-{key}"))))
             .group("tor-row")
+            .w_full()
             .h(px(row_h))
             .flex()
             .flex_row()

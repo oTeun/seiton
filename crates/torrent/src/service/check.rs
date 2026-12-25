@@ -313,8 +313,14 @@ impl TorrentService {
                         let feed = self.examine_data(&d);
                         self.show(feed);
                     }
+                } else if !showing_search {
+                    let feed = self.examine_data(&FeedData {
+                        source_id: source.id.clone(),
+                        error: Some(message.clone()),
+                        ..Default::default()
+                    });
+                    self.show(feed);
                 }
-                self.emit(TorrentEvent::Status(message.clone()));
                 self.emit(TorrentEvent::CheckFinished { ok: false, message });
             }
         }

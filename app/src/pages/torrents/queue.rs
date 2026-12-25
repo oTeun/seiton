@@ -160,7 +160,8 @@ impl TorrentsPage {
         .detach();
     }
 
-    /// Header client status pill (14.7): opens the Downloads tab.
+    /// Header client status pill (14.7): opens Settings > Torrents > Clients when unreachable,
+    /// otherwise the Downloads tab.
     pub(super) fn client_status_button(
         &mut self,
         theme: &Theme,
@@ -174,6 +175,7 @@ impl TorrentsPage {
                 t.held_downloads(),
             )
         };
+        let unreachable = matches!(status, Some((false, _, _)));
         // The dot gets words too (UX.md 4.4): "qBittorrent · unreachable".
         let (dot, tip, word) = match (client, &status) {
             (seiton_torrent::ClientKind::External, _) => (
@@ -219,10 +221,16 @@ impl TorrentsPage {
                     .child(div().size(px(7.0)).rounded_full().bg(dot))
                     .child(label),
             )
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.ui.open = None;
-                this.ui.tab = TorTab::Downloads;
                 this.release_feed_focus(window, cx);
+                if unreachable {
+                    cx.emit(PageEvent::OpenTorrentSettings(
+                        crate::pages::settings::TorrentTab::Clients,
+                    ));
+                } else {
+                    this.ui.tab = TorTab::Downloads;
+                }
                 cx.notify();
             }))
             .into_any_element()

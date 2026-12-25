@@ -952,7 +952,7 @@ impl AppState {
     }
 
     /// The stored entry of `id` before an edit, for Undo (`None`: not on the list).
-    fn entry_before(&self, id: AnimeId) -> Option<ListEntry> {
+    pub(crate) fn entry_before(&self, id: AnimeId) -> Option<ListEntry> {
         self.services
             .store
             .get_entry(id)

@@ -19,7 +19,7 @@ use gpui::{
     relative,
 };
 use seiton_core::format::format_relative_time;
-use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, ListStatus};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup};
 use seiton_store::AiringRow;
 use seiton_sync::AuthState;
 use seiton_ui::button::icon_button;
@@ -343,9 +343,10 @@ impl HomePage {
                 .unwrap_or(0)
         });
 
+        let month_ago = now - STARTED_WITHIN_DAYS * 86_400;
         let mut finished: Vec<Arc<Row>> = state
             .rows_in(ListGroup::Completed)
-            .filter(|r| r.entry.updated_at >= week_ago || r.entry.status == ListStatus::Completed)
+            .filter(|r| r.entry.updated_at >= month_ago)
             .cloned()
             .collect();
         finished.sort_by_key(|r| Reverse(r.entry.updated_at));
@@ -499,6 +500,15 @@ impl HomePage {
             .gap(px(10.0))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(white.opacity(0.78));
+        let playing_ep = self
+            .state
+            .read(cx)
+            .now
+            .recognized
+            .as_ref()
+            .filter(|r| r.anime_id == id)
+            .map(|r| r.number)
+            .unwrap_or(w.next);
         let eyebrow = if w.playing {
             eyebrow
                 .child(
@@ -517,7 +527,7 @@ impl HomePage {
                         .child(icon(Icon::Play).size(px(11.0)).text_color(theme.on_accent))
                         .child("Playing in mpv"),
                 )
-                .child(format!("Episode {}", w.next))
+                .child(format!("Episode {playing_ep}"))
         } else if w.progress > 0 && last_watched > 0 {
             eyebrow.child(format!(
                 "Up next · Last watched {}",

@@ -1194,19 +1194,20 @@ fn rewatch_button(
     .id("anime-rewatch")
     .on_click(cx.listener(move |this, _, _, cx| {
         this.state.update(cx, |s, cx| {
-            s.edit_entry(
-                id,
-                |e| {
-                    if rewatching {
-                        e.status = ListStatus::Completed;
-                    } else {
-                        // Rewatch resets progress (MEDIA-10).
-                        e.status = ListStatus::Repeating;
-                        e.progress = 0;
-                    }
-                },
-                cx,
-            )
+            let Some(mut e) = s.entry_before(id) else {
+                return;
+            };
+            let title = s.display_title(id);
+            let text = if rewatching {
+                e.status = ListStatus::Completed;
+                format!("Stopped rewatching {title}")
+            } else {
+                // Rewatch resets progress (MEDIA-10).
+                e.status = ListStatus::Repeating;
+                e.progress = 0;
+                format!("Rewatching {title}")
+            };
+            s.save_undoable(id, e, crate::state::UndoKind::Status, text, cx);
         })
     }))
 }
@@ -1799,19 +1800,23 @@ impl AnimePage {
         let id = anime.id;
         let s = self.state.read(cx);
         let row = s.row(id);
-        // The episode after the progress; none once every known episode is watched.
-        let next = row.and_then(|r| {
-            let n = r.entry.progress + 1;
-            anime
-                .total_episodes()
-                .is_none_or(|t| t == 0 || n <= t)
-                .then_some(n)
-        });
-        let line = s
-            .torrent
-            .next_episode(id, next, row.is_some())
-            .line(AppState::now());
         let p = seiton_torrent::prefs::find(&s.torrent.filters, id).prefs;
+        let on_disk = s.library().map_or(&[][..], |l| l.episodes(id));
+        let next = row.and_then(|r| {
+            next_episode_to_download(r.entry.progress, anime.total_episodes(), on_disk)
+        });
+        let line = if row.is_some()
+            && next.is_none()
+            && p.new_episodes != seiton_torrent::prefs::NewEpisodes::Never
+        {
+            None
+        } else {
+            Some(
+                s.torrent
+                    .next_episode(id, next, row.is_some())
+                    .line(AppState::now()),
+            )
+        };
         let mut summary: Vec<String> = Vec::new();
         if p.new_episodes != seiton_torrent::prefs::NewEpisodes::Never {
             if !p.group.is_empty() {
@@ -1846,11 +1851,13 @@ impl AnimePage {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child("Automatic downloads"),
             )
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .child(SharedString::from(line)),
-            )
+            .when_some(line, |el, line| {
+                el.child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .child(SharedString::from(line)),
+                )
+            })
             .when_some(summary, |el, s| {
                 el.child(
                     div()
@@ -2068,6 +2075,21 @@ fn relation_rank(t: RelationType) -> u8 {
     }
 }
 
+/// First unwatched episode not already on disk; `None` once every known episode is watched
+/// or in the library.
+fn next_episode_to_download(progress: u32, total: Option<u32>, on_disk: &[u32]) -> Option<u32> {
+    let mut n = progress + 1;
+    loop {
+        if total.is_some_and(|t| t > 0 && n > t) {
+            return None;
+        }
+        if !on_disk.contains(&n) {
+            return Some(n);
+        }
+        n += 1;
+    }
+}
+
 /// The main column's width beside the side column: the page less its gutters, the gap and
 /// the side column.
 fn main_column_w(page_w: f32) -> f32 {
@@ -2077,6 +2099,18 @@ fn main_column_w(page_w: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_episode_to_download_skips_files_on_disk() {
+        assert_eq!(
+            next_episode_to_download(3, Some(12), &[1, 2, 3, 4, 5]),
+            Some(6)
+        );
+        assert_eq!(next_episode_to_download(0, Some(3), &[1, 2, 3]), None);
+        assert_eq!(next_episode_to_download(12, Some(12), &[]), None);
+        assert_eq!(next_episode_to_download(3, None, &[4, 5]), Some(6));
+        assert_eq!(next_episode_to_download(0, Some(0), &[1]), Some(2));
+    }
 
     #[test]
     fn related_entries_put_the_story_line_first() {

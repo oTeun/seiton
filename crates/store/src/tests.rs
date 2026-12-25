@@ -1338,6 +1338,32 @@ fn settings_upgrade_moves_old_update_defaults_only() {
     assert_eq!(s.recognition.percent_threshold, 80);
 }
 
+/// #372: a file this build cannot read is kept before the defaults replace it.
+#[test]
+fn unreadable_settings_are_backed_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let newer = r#"{"app":{"title_language":"from_a_newer_version"}}"#;
+    std::fs::write(&path, newer).unwrap();
+    assert!(Settings::load(&path).is_err());
+
+    let first = crate::settings::back_up(&path).unwrap();
+    assert_eq!(first, dir.path().join("settings.backup.json"));
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), newer);
+    assert!(path.is_file());
+    // The next start finds the same file, unless something was saved meanwhile.
+    assert_eq!(crate::settings::back_up(&path).unwrap(), first);
+
+    // Another broken file does not replace the first backup.
+    std::fs::write(&path, "{").unwrap();
+    let second = crate::settings::back_up(&path).unwrap();
+    assert_eq!(second, dir.path().join("settings.backup-2.json"));
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), newer);
+
+    std::fs::remove_file(&path).unwrap();
+    assert!(crate::settings::back_up(&path).is_err(), "nothing to keep");
+}
+
 #[test]
 fn settings_onboarding_shows_on_new_installs_only() {
     let dir = tempfile::tempdir().unwrap();

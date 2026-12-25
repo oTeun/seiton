@@ -825,13 +825,44 @@ pub struct TorrentsViewState {
 // ---- file io ----------------------------------------------------------------------------
 
 /// Read JSON from `path`; a missing file yields `T::default()`. A corrupt file is an error
-/// (callers may back it up and fall back to defaults).
+/// (callers may [`back_up`] it and fall back to defaults).
 pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(StoreError::io(path, e)),
     }
+}
+
+/// Keep a file that could not be loaded, before defaults are saved over it (#372). Returns the
+/// backup: `settings.backup.json` for `settings.json`, numbered when that is another one. A
+/// start that finds the same file again uses the same backup.
+pub fn back_up(path: &Path) -> Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    let original = std::fs::read(path).ok();
+    for n in 1..100 {
+        let number = if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let backup = path.with_file_name(format!("{stem}.backup{number}.{ext}"));
+        match std::fs::read(&backup) {
+            Ok(b) if original.as_ref() == Some(&b) => return Ok(backup),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // What cannot be copied (no read permission, a full disk) may still be renamed.
+                return std::fs::copy(path, &backup)
+                    .map(|_| ())
+                    .or_else(|_| std::fs::rename(path, &backup))
+                    .map(|()| backup)
+                    .map_err(|e| StoreError::io(path, e));
+            }
+            _ => {}
+        }
+    }
+    let full = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+    Err(StoreError::io(path, full))
 }
 
 /// Atomic write: temp file in the same directory, fsync, rename over the target.

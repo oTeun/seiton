@@ -634,10 +634,7 @@ impl AppState {
         self.settings.library.folders.retain(|f| f != folder);
         self.save_settings();
         if self.settings.library.folders.is_empty() {
-            self.set_library(None);
-            self.recognition_cache = None;
-            let cleared = self.services.store.local_files_retain_roots(&[]);
-            self.report(cleared, "clear the library index", cx);
+            self.clear_library(cx);
         } else {
             self.rebuild_library(cx);
         }

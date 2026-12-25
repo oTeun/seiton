@@ -120,8 +120,15 @@ fn main() {
     startup_mark("instance claimed");
     // #362: clean up a leftover `seiton.exe.old` from a previous portable self-update.
     seiton_platform::update::cleanup_old_binary();
+    // #372: the first save replaces a file that cannot be read, so keep a copy and say so.
+    let mut unreadable = None;
     let mut settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
         tracing::warn!("settings.json unreadable, using defaults: {e}");
+        let backup = seiton_store::settings::back_up(&dirs.settings_path());
+        unreadable = Some(backup.unwrap_or_else(|e| {
+            tracing::warn!("could not back up settings.json: {e}");
+            dirs.settings_path()
+        }));
         seiton_store::Settings::default()
     });
     // #249: the proxy password lives in the keyring; one left in settings.json moves there.
@@ -218,6 +225,9 @@ fn main() {
                     "Open crash log",
                     crash_log,
                 );
+            }
+            if let Some(file) = unreadable {
+                state.flash_with_open("Settings could not be read", "Open settings file", file);
             }
             state
         });

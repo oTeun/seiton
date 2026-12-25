@@ -101,10 +101,10 @@ impl AppState {
     pub fn scan_library(&mut self, full: bool, manual: bool, cx: &mut Context<Self>) {
         let folders: Vec<PathBuf> = self.settings.library.folders.clone();
         if folders.is_empty() {
+            // The stored files stay. Removing the last folder cleared them; otherwise the
+            // settings were lost and may be put back (#372).
             self.set_library(None);
             self.lib.progress = None;
-            let cleared = self.services.store.local_files_retain_roots(&[]);
-            self.report(cleared, "clear the library", cx);
             return;
         }
         // Folders may have been added, and a new scan may shelve or bring back files.
@@ -241,6 +241,10 @@ impl AppState {
                         s.flash("Library scan failed", true);
                     }
                 }
+                // The last folder was removed meanwhile, and the scan stored its files again.
+                if s.settings.library.folders.is_empty() {
+                    s.clear_library(cx);
+                }
                 if std::mem::take(&mut s.library_rescan) {
                     let full = std::mem::take(&mut s.lib.full_pending);
                     let manual = std::mem::take(&mut s.lib.manual_pending);
@@ -250,6 +254,14 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// Forget every file: the user removed the last library folder.
+    pub fn clear_library(&mut self, cx: &mut Context<Self>) {
+        self.set_library(None);
+        self.recognition_cache = None;
+        let cleared = self.services.store.local_files_retain_roots(&[]);
+        self.report(cleared, "clear the library index", cx);
     }
 
     /// LIBR-07 / SET-LIB-02: (re)start watching the library folders.

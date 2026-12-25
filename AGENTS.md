@@ -43,6 +43,7 @@ GitHub flow; see CONTRIBUTING.md for the full version.
   `schema_version` under its own `scope`. Never edit an existing migration.
 - Secrets: the AniList token lives in the OS keyring, never on disk or in logs. Never commit the
   AniList client secret (CI injects it as `SEITON_ANILIST_CLIENT_SECRET`).
+- Before changing anything visible, read `.claude/skills/seiton-design/SKILL.md` and its images.
 - UI: use the theme tokens from `seiton_ui::theme`. Text sizes via
   `.text_size(ui_size(layout::TEXT_*))`, never `px()` for text.
 - Rounded corners: gpui clips to rectangles, so `.rounded(r).overflow_hidden()` does not round

@@ -204,15 +204,17 @@ fn destructive(name: &str) -> bool {
     )
 }
 
-/// Next episodes to watch when the launcher field is empty: plays the ones on disk, opens the
-/// anime page for the rest.
+/// Next episodes to watch when the launcher field is empty: opens Now Playing for the one
+/// playing, plays the ones on disk and opens the anime page for the rest.
 pub(crate) fn watch_items(watching: &[Watch]) -> Vec<Item> {
     watching
         .iter()
         .filter(|w| !w.finished())
         .take(LIMIT)
         .map(|w| Item {
-            target: if w.next_on_disk {
+            target: if w.playing {
+                Target::Page(Page::NowPlaying)
+            } else if w.next_on_disk {
                 Target::Play(w.id)
             } else {
                 Target::Anime(w.id)
@@ -224,7 +226,7 @@ pub(crate) fn watch_items(watching: &[Watch]) -> Vec<Item> {
                 w.caption().into()
             },
             keys: None,
-            glyph: if w.next_on_disk {
+            glyph: if w.playing || w.next_on_disk {
                 Icon::Play
             } else {
                 Icon::Info
@@ -486,7 +488,7 @@ impl Shell {
                         label: row.title.clone(),
                         caption: row.entry.status.group().name().into(),
                         keys: None,
-                        glyph: Icon::Play,
+                        glyph: Icon::Info,
                         // List entries edge out cached anime on ties.
                         score: s + 2,
                     });
@@ -801,19 +803,30 @@ mod tests {
                 progress: 2,
                 total: Some(12),
                 next: 3,
-                next_on_disk: false,
+                next_on_disk: true,
                 playing: true,
+            },
+            Watch {
+                id: AnimeId(4),
+                title: "Mushishi".into(),
+                progress: 0,
+                total: Some(26),
+                next: 1,
+                next_on_disk: false,
+                playing: false,
             },
         ];
         let got = watch_items(&watching);
-        assert_eq!(got.len(), 2);
+        assert_eq!(got.len(), 3);
         assert_eq!(got[0].target, Target::Play(AnimeId(1)));
         assert_eq!(got[0].glyph, Icon::Play);
         assert_eq!(got[0].label.as_ref(), "Frieren");
         assert_eq!(got[0].caption.as_ref(), "Ep 5 \u{b7} on disk");
-        assert_eq!(got[1].target, Target::Anime(AnimeId(3)));
-        assert_eq!(got[1].glyph, Icon::Info);
+        assert_eq!(got[1].target, Target::Page(Page::NowPlaying));
+        assert_eq!(got[1].glyph, Icon::Play);
         assert_eq!(got[1].caption.as_ref(), "Playing");
+        assert_eq!(got[2].target, Target::Anime(AnimeId(4)));
+        assert_eq!(got[2].glyph, Icon::Info);
     }
 
     #[test]

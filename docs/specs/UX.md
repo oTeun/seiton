@@ -346,7 +346,7 @@ Everything above landed in one PR (with MOTION.md), with these differences:
   episode N, +1 episode, Status/Score submenus, Find torrents, Open folder, Open on AniList and
   Remove (Watch trailer, Torrent preferences and Search on live in the anime page's More menu
   only; External links and single-item Copy removed). Empty launcher shows next episodes to
-  watch instead of all pages; one on disk plays, the others open the anime page. Anime page
+  watch instead of all pages; the one playing opens Now Playing, one on disk plays, the others open the anime page. Anime page
   drops the refresh button (F5 stays), deduplicates Details against the eyebrow, keeps official
   site and streaming links only, drops the Automatic downloads card, auto-saves Title & files,
   makes genre/tag chips open Search, and offers Delete file… on downloaded episode cards.

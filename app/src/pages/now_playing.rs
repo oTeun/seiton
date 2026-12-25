@@ -31,7 +31,7 @@ use seiton_ui::typography::{MONO_FONT, ui_size};
 use super::anime_item::{Collections, ItemHost};
 use super::cards::CardHost as _;
 use super::play_menu::Confidence;
-use super::up_next::idle_queue;
+use super::up_next::{Watch, idle_queue, split_idle_watching, watch_rows};
 use super::{empty_state, section_title};
 use crate::playing::Recognized;
 use crate::shell::{ContextMenu, Shell};
@@ -308,9 +308,17 @@ impl NowPlayingPage {
         let detection = state.settings.recognition.detection_enabled;
 
         if p.recognized.is_none() && !p.unrecognized {
-            let next = self.continue_card(&theme, cx);
-            let open = |this: &mut Self, id, cx: &mut Context<Self>| this.open_details(id, cx);
-            let shelf = idle_queue(&self.state, &theme, open, cx);
+            let (_, watching) = watch_rows(self.state.read(cx));
+            let (next, shelf) = match split_idle_watching(&watching) {
+                Some((lead, rest)) => {
+                    let card = self.continue_card(&theme, lead, cx);
+                    let open =
+                        |this: &mut Self, id, cx: &mut Context<Self>| this.open_details(id, cx);
+                    let shelf = idle_queue(&self.state, &theme, &rest, open, cx);
+                    (Some(card), shelf)
+                }
+                None => (None, None),
+            };
             return seiton_ui::scroll::scroll_column(
                 "np-idle-scroll",
                 &self.scroll,
@@ -1007,37 +1015,18 @@ impl NowPlayingPage {
         .detach();
     }
 
-    /// Idle Now Playing is not a dead end (UX.md N6): the episode Home would offer next,
-    /// preferring one already on disk.
-    fn continue_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (anime, next, on_disk) = {
-            let state = self.state.read(cx);
-            let mut rows: Vec<_> = state
-                .rows_in(seiton_core::ListGroup::Watching)
-                .cloned()
-                .collect();
-            rows.sort_by_key(|r| std::cmp::Reverse(r.entry.updated_at));
-            let pick = |r: &Arc<crate::state::Row>| {
-                let total = r.anime.total_episodes();
-                let next = seiton_library::next_episode_number(Some(&r.entry), total);
-                let unfinished = total.is_none_or(|t| r.entry.progress < t);
-                let on_disk = state.available_episodes(r.anime.id).contains(&next);
-                unfinished.then_some((r.anime.clone(), next, on_disk))
-            };
-            let mut candidates = rows.iter().filter_map(pick);
-            let all: Vec<_> = candidates.by_ref().take(20).collect();
-            all.iter()
-                .find(|(_, _, on_disk)| *on_disk)
-                .or(all.first())
-                .cloned()?
-        };
-        let id = anime.id;
-        let title = self.state.read(cx).title_of(&anime);
-        let cover = crate::posters::poster_for(&self.state, &anime, cx);
-        let ratio = anime
-            .total_episodes()
-            .filter(|t| *t > 0)
-            .map(|t| next.saturating_sub(1) as f32 / t as f32);
+    /// Idle Now Playing is not a dead end (UX.md N6): the lead episode from the shared
+    /// watching selection, preferring one already on disk.
+    fn continue_card(&mut self, theme: &Theme, lead: &Watch, cx: &mut Context<Self>) -> AnyElement {
+        let id = lead.id;
+        let next = lead.next;
+        let on_disk = lead.next_on_disk;
+        let title = lead.title.clone();
+        let anime = self.state.read(cx).row(id).map(|r| r.anime.clone());
+        let cover = anime
+            .as_ref()
+            .and_then(|a| crate::posters::poster_for(&self.state, a, cx));
+        let ratio = lead.ratio();
         let button = if on_disk {
             btn_primary(theme, format!("Play episode {next}"))
                 .id("np-continue-play")
@@ -1049,7 +1038,7 @@ impl NowPlayingPage {
                 .id("np-continue-open")
                 .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
         };
-        let card = div()
+        div()
             .flex_1()
             .min_w_0()
             .flex()
@@ -1080,11 +1069,7 @@ impl NowPlayingPage {
                         div()
                             .text_size(ui_size(layout::TEXT_SMALL))
                             .text_color(theme.text_muted)
-                            .child(if on_disk {
-                                format!("Ep {next} \u{b7} on disk")
-                            } else {
-                                format!("Ep {next}")
-                            }),
+                            .child(lead.caption()),
                     )
                     .when_some(ratio, |el, ratio| {
                         el.child(
@@ -1099,8 +1084,7 @@ impl NowPlayingPage {
                     })
                     .child(div().pt(px(layout::SPACE_XS)).flex().child(button)),
             )
-            .into_any_element();
-        Some(card)
+            .into_any_element()
     }
 }
 

@@ -1,11 +1,10 @@
-//! Download queue (14.7) and active API client transfers, plus the header's Downloads popover.
+//! Download queue (14.7) and active API client transfers.
 
 use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use seiton_torrent::download::DownloadState;
 use seiton_torrent::service::TransferAction;
@@ -13,13 +12,11 @@ use seiton_ui::badge::notice_chip;
 use seiton_ui::button::btn_ghost;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::popover_card;
 use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
 
 use super::widgets::{
-    POPOVER_OFFSET, caption, client_short, clock_time, countdown, float_top, list_card,
-    section_head, state_pill,
+    caption, client_short, clock_time, countdown, list_card, section_head, state_pill,
 };
 use super::{PageEvent, TorConfirm, TorTab, TorrentsPage};
 use crate::nav::Page;
@@ -163,28 +160,21 @@ impl TorrentsPage {
         .detach();
     }
 
-    /// Toolbar "Downloads" button with the client status dot and the queue popover (14.7).
-    pub(super) fn downloads_popover_button(
+    /// Header client status pill (14.7): opens the Downloads tab.
+    pub(super) fn client_status_button(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        const KEY: &str = "tor-dl-pop";
-        let open = self.ui.open.as_deref() == Some(KEY);
-        // The queue is only copied for the open popover, and only the rows it shows (#253);
-        // the client wait only for it too, the on-hold count for the label (#285).
-        let (client, status, downloads, client_wait, held) = {
+        let (client, status, held) = {
             let t = &self.state.read(cx).torrent;
-            let shown = if open { 8 } else { 0 };
             (
                 t.settings.download.client,
                 t.client_status.clone(),
-                t.downloads.iter().take(shown).cloned().collect::<Vec<_>>(),
-                t.client_wait.clone().filter(|_| open),
                 t.held_downloads(),
             )
         };
-        // The dot gets words too (UX.md 4.4): "qBittorrent · not running".
+        // The dot gets words too (UX.md 4.4): "qBittorrent · unreachable".
         let (dot, tip, word) = match (client, &status) {
             (seiton_torrent::ClientKind::External, _) => (
                 ink(0.25),
@@ -207,9 +197,6 @@ impl TorrentsPage {
                 Some("checking"),
             ),
         };
-        // A qBittorrent that does not answer gets the setup helper in the popover.
-        let offer_setup = client == seiton_torrent::ClientKind::QBittorrent
-            && matches!(status, Some((false, _, _)));
         // #285: downloads on hold matter more than the dot's word; the dot keeps the status.
         let label = if held > 0 {
             SharedString::from(format!("{} \u{b7} {held} on hold", client_short(client)))
@@ -219,102 +206,26 @@ impl TorrentsPage {
                 None => SharedString::new_static(client_short(client)),
             }
         };
-        let button = btn_ghost(theme, "")
+        btn_ghost(theme, "")
             .id("tor-dl-btn")
-            .when(!open, |el| el.tooltip(text_tooltip(tip)))
+            .flex_none()
+            .tooltip(text_tooltip(tip))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(layout::SPACE_XS_SM))
                     .child(div().size(px(7.0)).rounded_full().bg(dot))
                     .child(label),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                let t = &mut this.ui;
-                t.open = if t.open.as_deref() == Some(KEY) {
-                    None
-                } else {
-                    Some(KEY.to_string())
-                };
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.ui.open = None;
+                this.ui.tab = TorTab::Downloads;
+                this.release_feed_focus(window, cx);
                 cx.notify();
-            }));
-        let mut el = div().relative().flex_none().child(button);
-        if open {
-            let now = AppState::now();
-            let mut list = div().flex().flex_col();
-            if downloads.is_empty() {
-                list = list.child(
-                    div()
-                        .p(px(10.0))
-                        .child(caption(theme, SharedString::new_static("No downloads"))),
-                );
-            }
-            for d in downloads {
-                list = list.child(self.download_row(theme, d, now, "pop", true, cx));
-            }
-            // #285: the closed client and "Start all" where the queue is looked at.
-            let banner = client_wait.map(|w| {
-                div().p(px(layout::SPACE_XS)).child(self.client_wait_banner(
-                    theme,
-                    &w,
-                    "tor-dl-pop-start-client",
-                    cx,
-                ))
-            });
-            let start_all = (held > 0).then(|| {
-                btn_ghost(theme, "Start all")
-                    .id("tor-dl-pop-start-all")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tor_svc(cx).start_held_downloads();
-                    }))
-            });
-            let card = popover_card(theme)
-                .id("tor-dl-pop-card")
-                .w(px(460.0))
-                .max_h(px(420.0))
-                .overflow_y_scroll()
-                .children(banner)
-                .child(list)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(layout::SPACE_XS))
-                        .p(px(6.0))
-                        .when(offer_setup, |el| {
-                            el.child(
-                                btn_ghost(theme, SharedString::new_static("Fix qBittorrent…"))
-                                    .id("tor-dl-pop-setup")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ui.open = None;
-                                        cx.emit(PageEvent::OpenSetupHelper(
-                                            crate::setup_helper::Tool::QBittorrent,
-                                        ));
-                                    })),
-                            )
-                        })
-                        .children(start_all)
-                        .child(
-                            btn_ghost(theme, SharedString::new_static("All downloads"))
-                                .id("tor-dl-pop-all")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ui.open = None;
-                                    this.ui.tab = TorTab::Downloads;
-                                    cx.notify();
-                                })),
-                        ),
-                );
-            el = el.child(float_top(
-                "tor-dl-pop-float",
-                div().child(card),
-                POPOVER_OFFSET,
-                cx,
-            ));
-        }
-        el.into_any_element()
+            }))
+            .into_any_element()
     }
 
     /// Download feed rows (Enter, the row button, double-click, the row menu).
@@ -334,7 +245,7 @@ impl TorrentsPage {
 
     /// "Start qBittorrent" (#285), or the way to Settings > Torrents > Clients when Seiton does
     /// not know where the client is.
-    pub(super) fn start_client_button(
+    fn start_client_button(
         &mut self,
         theme: &Theme,
         id: impl Into<ElementId>,
@@ -370,7 +281,7 @@ impl TorrentsPage {
     }
 
     /// "qBittorrent is not running · 3 downloads wait" with its Start button (#285), on top
-    /// of Torrents > Downloads and in the Downloads popover.
+    /// of Torrents > Downloads.
     fn client_wait_banner(
         &mut self,
         theme: &Theme,
@@ -430,26 +341,20 @@ impl TorrentsPage {
             .children(start)
     }
 
-    /// One queue row (Downloads tab and toolbar popover).
+    /// One queue row on the Downloads tab.
     fn download_row(
         &mut self,
         theme: &Theme,
         d: seiton_torrent::download::DownloadRequest,
         now: i64,
-        prefix: &str,
-        compact: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = d.id;
-        let (offline, wait, can_start) = {
+        let (offline, wait) = {
             let s = self.state.read(cx);
             let offline = s.connectivity == seiton_sync::Connectivity::Offline;
             let w = s.torrent.client_wait.as_ref();
-            (
-                offline,
-                queue_wait(&d, offline, w),
-                w.is_some_and(|w| w.can_start),
-            )
+            (offline, queue_wait(&d, offline, w))
         };
         // Offline or a closed client is a normal state: queued downloads wait, no retry
         // countdown and no "Retry now" (redesign, #285).
@@ -477,7 +382,7 @@ impl TorrentsPage {
         if let Some(at) = d.next_attempt_at.filter(|at| *at > now && retrying) {
             details.push(format!("retry in {}", countdown(at - now)));
         }
-        if let Some(dest) = d.destination.as_ref().filter(|_| !compact) {
+        if let Some(dest) = d.destination.as_ref() {
             details.push(dest.display().to_string());
         }
         let folder = d.destination.clone().or_else(|| {
@@ -485,12 +390,12 @@ impl TorrentsPage {
                 .as_ref()
                 .and_then(|p| p.parent().map(Into::into))
         });
-        let eid = |what: &str| ElementId::from(SharedString::from(format!("{prefix}-{what}-{id}")));
+        let eid = |what: &str| ElementId::from(SharedString::from(format!("dl-{what}-{id}")));
         let mut actions = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(layout::SPACE_XS))
             .flex_none();
         let client_wait = matches!(wait, Some(QueueWait::Client { .. }));
         if matches!(d.state, DownloadState::Failed | DownloadState::Cancelled)
@@ -503,18 +408,12 @@ impl TorrentsPage {
             ));
         }
         // #285: held downloads wait for Start; queued ones can be put on hold.
-        // In the compact popover, the banner above already has Start client, and "Open folder"
-        // would squeeze out the title and clip the state pill (#348).
         if d.state == DownloadState::Held {
             actions = actions.child(btn_ghost(theme, "Start").id(eid("start")).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.tor_svc(cx).start_download(id);
                 }),
             ));
-        } else if !compact && wait == Some(QueueWait::Client { starting: false }) {
-            let start =
-                self.start_client_button(theme, eid("start-client"), d.client, can_start, cx);
-            actions = actions.child(start);
         } else if d.state == DownloadState::Queued && !client_wait {
             actions = actions.child(btn_ghost(theme, "Hold").id(eid("hold")).on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -535,7 +434,7 @@ impl TorrentsPage {
                 }),
             ));
         }
-        if !compact && let Some(f) = folder.filter(|f| f.is_dir()) {
+        if let Some(f) = folder.filter(|f| f.is_dir()) {
             actions = actions.child(btn_ghost(theme, "Open folder").id(eid("open")).on_click(
                 cx.listener(move |_, _, _, _| {
                     let _ = seiton_platform::shell::open_path(&f);
@@ -546,9 +445,9 @@ impl TorrentsPage {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.0))
-            .px(px(if compact { 10.0 } else { 16.0 }))
-            .py(px(if compact { 8.0 } else { 12.0 }))
+            .gap(px(layout::SPACE_MD))
+            .px(px(layout::SPACE_LG))
+            .py(px(layout::SPACE_MD))
             .border_b_1()
             .border_color(hairline(0.05))
             .child(
@@ -615,7 +514,7 @@ impl TorrentsPage {
             let count = held.len();
             let mut list = list_card(theme);
             for d in held {
-                list = list.child(self.download_row(theme, d, now, "dl", false, cx));
+                list = list.child(self.download_row(theme, d, now, cx));
             }
             let start_all = btn_ghost(theme, "Start all")
                 .id("dl-start-all")
@@ -638,7 +537,7 @@ impl TorrentsPage {
         if !active.is_empty() {
             let mut list = list_card(theme);
             for d in active {
-                list = list.child(self.download_row(theme, d, now, "dl", false, cx));
+                list = list.child(self.download_row(theme, d, now, cx));
             }
             out = out.child(
                 div()
@@ -657,7 +556,7 @@ impl TorrentsPage {
         if !done.is_empty() {
             let mut list = list_card(theme);
             for d in done {
-                list = list.child(self.download_row(theme, d, now, "dl", false, cx));
+                list = list.child(self.download_row(theme, d, now, cx));
             }
             let remove = btn_ghost(theme, "Clear")
                 .id("dl-remove-finished")

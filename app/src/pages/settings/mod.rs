@@ -32,10 +32,9 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use seiton_core::AnimeId;
 use seiton_core::links::{ExternalLink, parse_external_links};
-use seiton_ui::button::icon_button;
+use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
-use seiton_ui::menu::{float, menu_heading, menu_row, popover_card};
 use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -56,8 +55,6 @@ use crate::state::AppState;
 
 /// Width of the settings page list.
 const NAV_WIDTH: f32 = 232.0;
-/// `select_open` key of the page's ⋯ menu.
-const PAGE_MENU: &str = "settings-page-menu";
 /// The groups of the page list, in order.
 const GROUPS: [&str; 4] = ["App", "Your list", "Watching", "System"];
 
@@ -427,7 +424,7 @@ impl SettingsView {
     /// Open `page` (Torrents' Settings button, the first-run "Set up account"); the Shell
     /// navigates (`Shell::open_settings_at`).
     fn open_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
-        // About dialog > More... gets here while already on Settings, where neither the page
+        // Main menu > About Seiton can get here while already on Settings, where neither the page
         // change nor `show_settings_page` runs: stop a shortcut recording here too (#240).
         self.close_settings_overlays(cx);
         // Not on the settings yet (or about to reload them): no text is pending.
@@ -834,10 +831,9 @@ impl SettingsView {
             .child(groups)
     }
 
-    /// Title and the ⋯ menu with "Reset to defaults…" of the open page.
+    /// Title and "Reset to defaults…" of the open page.
     fn settings_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (page, tab) = (self.form.page, self.form.torrent_tab);
-        let open = self.select_open == Some(PAGE_MENU);
         div()
             .flex()
             .flex_row()
@@ -858,48 +854,14 @@ impl SettingsView {
                     ),
             )
             .when(reset::resettable(page, tab), |el| {
-                let menu = popover_card(theme)
-                    .w(px(240.0))
-                    .child(menu_heading(theme, &reset_title(page, tab)))
-                    .child(
-                        menu_row(theme, false)
-                            .id("settings-reset-page")
-                            .child("Reset to defaults…")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_open = None;
-                                cx.emit(SettingsEvent::Confirm(Confirm::ResetSettings {
-                                    page,
-                                    tab,
-                                }));
-                                cx.notify();
-                            })),
-                    );
                 el.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .child(
-                            icon_button(theme, Icon::More, true)
-                                .size(ui_size(layout::CONTROL_H))
-                                .id("settings-page-menu-button")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_open = if this.select_open == Some(PAGE_MENU) {
-                                        None
-                                    } else {
-                                        Some(PAGE_MENU)
-                                    };
-                                    cx.notify();
-                                })),
-                        )
-                        .when(open, |el| {
-                            // Right-aligned under the button.
-                            el.child(div().absolute().top_0().right_0().w(px(240.0)).child(float(
-                                PAGE_MENU,
-                                menu,
-                                layout::CONTROL_H + 4.0,
-                                SettingsView::dismiss_select(cx),
-                            )))
-                        }),
+                    btn_ghost(theme, "Reset to defaults\u{2026}")
+                        .id("settings-reset-page")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_open = None;
+                            cx.emit(SettingsEvent::Confirm(Confirm::ResetSettings { page, tab }));
+                            cx.notify();
+                        })),
                 )
             })
     }
@@ -964,7 +926,7 @@ impl Render for SettingsView {
 /// confirmation dialog, the keystroke interceptor and Home's first-run steps.
 impl Shell {
     /// Open Settings at `page` (Torrents' Settings button, the first-run "Set up account",
-    /// About > More..., the Library page).
+    /// main menu > About Seiton, the Library page).
     pub(crate) fn open_settings_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.settings.update(cx, |v, cx| v.open_at(page, cx));
         self.state

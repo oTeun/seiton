@@ -4,7 +4,7 @@ use gpui::{
     Context, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use seiton_ui::button::{btn_ghost, btn_ghost_danger, icon_button};
+use seiton_ui::button::{btn_ghost_danger, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::Icon;
 use seiton_ui::input::search_field;
@@ -157,18 +157,6 @@ impl TorrentsPage {
                     )
                     .child(seg)
                     .child(div().flex_1())
-                    .child(
-                        btn_ghost(theme, "Refresh")
-                            .id("arch-refresh")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, _| {
-                                    s.torrent.archive = crate::torrent_service::archive_rows(
-                                        s.services.torrents.archive(),
-                                    )
-                                });
-                                cx.notify();
-                            })),
-                    )
                     .when(total > 0, |el| {
                         el.child(
                             btn_ghost_danger(theme, "Clear all\u{2026}")

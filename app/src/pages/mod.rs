@@ -689,48 +689,51 @@ impl Shell {
             );
         }
 
-        let mut groups_section: Vec<AnyElement> = vec![
-            menu_heading(&theme, if in_list { "Move to" } else { "Add to list" })
-                .into_any_element(),
-        ];
-        let current = row.as_ref().map(|r| r.entry.status.group());
-        // Adding offers only the common two; the status can be changed right after.
-        let groups: &[ListGroup] = if in_list {
-            &ListGroup::ALL
-        } else {
-            &[ListGroup::Watching, ListGroup::Planning]
-        };
-        for &group in groups {
-            let anime = anime.clone();
-            // The current status carries a check, not a hover-like wash (N7).
-            let is_current = current == Some(group);
+        let mut groups_section: Vec<AnyElement> = Vec::new();
+        if shows.groups {
             groups_section.push(
-                menu_row(&theme, false)
-                    .id(ElementId::from(SharedString::from(format!(
-                        "menu-group-{}",
-                        group.name()
-                    ))))
-                    .child(if is_current {
-                        icon(Icon::Check)
-                            .size(px(14.0))
-                            .text_color(theme.accent)
-                            .into_any_element()
-                    } else {
-                        div().w(px(14.0)).flex_none().into_any_element()
-                    })
-                    .child(group.name())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        let status = group.status();
-                        this.state
-                            .update(cx, |s, cx| match (&anime, s.row(id).is_some()) {
-                                (_, true) => s.set_status(id, status, cx),
-                                (Some(a), false) => s.add_to_list(a, status, cx),
-                                (None, false) => {}
-                            });
-                    }))
+                menu_heading(&theme, if in_list { "Move to" } else { "Add to list" })
                     .into_any_element(),
             );
+            let current = row.as_ref().map(|r| r.entry.status.group());
+            // Adding offers only the common two; the status can be changed right after.
+            let groups: &[ListGroup] = if in_list {
+                &ListGroup::ALL
+            } else {
+                &[ListGroup::Watching, ListGroup::Planning]
+            };
+            for &group in groups {
+                let anime = anime.clone();
+                // The current status carries a check, not a hover-like wash (N7).
+                let is_current = current == Some(group);
+                groups_section.push(
+                    menu_row(&theme, false)
+                        .id(ElementId::from(SharedString::from(format!(
+                            "menu-group-{}",
+                            group.name()
+                        ))))
+                        .child(if is_current {
+                            icon(Icon::Check)
+                                .size(px(14.0))
+                                .text_color(theme.accent)
+                                .into_any_element()
+                        } else {
+                            div().w(px(14.0)).flex_none().into_any_element()
+                        })
+                        .child(group.name())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            let status = group.status();
+                            this.state
+                                .update(cx, |s, cx| match (&anime, s.row(id).is_some()) {
+                                    (_, true) => s.set_status(id, status, cx),
+                                    (Some(a), false) => s.add_to_list(a, status, cx),
+                                    (None, false) => {}
+                                });
+                        }))
+                        .into_any_element(),
+                );
+            }
         }
 
         // LIBR-04 / MEDIA-04: files and playback, then torrents.
@@ -788,7 +791,7 @@ impl Shell {
 
         let links = self.menu_extra_rows(&theme, id, anime.is_some(), cx);
         let mut remove: Vec<AnyElement> = Vec::new();
-        if in_list {
+        if shows.remove {
             remove.push(
                 item("remove", Some(Icon::Trash), "Remove from list".into())
                     .text_color(theme.danger)

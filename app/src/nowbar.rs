@@ -13,6 +13,7 @@ use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
+use crate::nav::Page;
 use crate::shell::Shell;
 
 fn clock(secs: u32) -> String {
@@ -21,6 +22,9 @@ fn clock(secs: u32) -> String {
 
 impl Shell {
     pub(crate) fn render_now_playing(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.state.read(cx).page() == Page::NowPlaying {
+            return None;
+        }
         let theme = Theme::of(cx).clone();
         // NP-12: candidate picker for unrecognized media.
         let candidates =

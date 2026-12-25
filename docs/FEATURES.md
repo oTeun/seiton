@@ -74,14 +74,14 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NAV-01 [CORE] [done] Sidebar: Search; Anime List with 5 status children and live counts (Watching, Completed, Paused, Dropped, Planning); History with pending-queue badge; Library; separators; sidebar toggle.
 - NAV-02 [CORE] [done] Startup page: Anime List > Watching if non-empty, else Anime List; pages lazily constructed on first visit.
 - NAV-03 [CORE] [done] Back/Forward history (Alt+Left/Right, mouse buttons XBUTTON1/2); duplicates moved to end; switching clears selection message.
-- NAV-04 [CORE] [done] Titlebar/toolbar actions: main menu button (toggle detection/sync, Help, Exit), Synchronize (Ctrl+S, disables window while syncing), Settings; ZER titlebar cluster hosts them.
+- NAV-04 [CORE] [done] Titlebar/toolbar actions: main menu button (toggle detection/sync, Settings, Help, About via Settings > About, Exit), Synchronize (Ctrl+S, disables window while syncing); ZER titlebar cluster hosts them.
 - NAV-05 [CORE] [done] Search: the titlebar's "Search or jump" box opens the command palette, which also searches AniList or this computer; the List, Seasons, Schedule and Search pages filter in their own toolbar field with per-page remembered text, a clear button, Ctrl+F / F3 focus, Esc clears and Enter searching AniList (Decisions 19).
 - NAV-06 [CORE] [done] Status bar messages by priority (Sync, Export, Playback, Selection) + spinner: "Logged in as", "Synchronizing... (45%)", "Authenticating...", "Updating list entry...", queued-for-update, "Anime removed from database", export result, "Could not find episode #N", selection summary "N selected · N episodes · avg" (in the Anime List's batch bar, #95).
 - NAV-07 [CORE] [done] Core global shortcuts: Ctrl+S sync, Ctrl+N play next, Ctrl+R play random, Ctrl+Shift+R play next of last watched, F5 refresh per page (list=scan episodes, history, search, seasons, torrents, info), F1 help/support.
 - NAV-08 [LATER] [done] Alt+1..9 opens library folder N; Ctrl+Tab / Ctrl+Shift+Tab cycles status tabs — power-user shortcuts.
 - NAV-09 [LATER] [open] Toolbar "Library folders" and "External links" dropdowns (whole-button menus) — duplicate of menus/settings. Audit: no toolbar dropdowns; folders open with Alt+1..9 and on the Library page, external links sit in the context menu.
 - NAV-10 [CORE] [done] Home page as dashboard (Qt stub "TODO"), see NP-11; promoted by decision.
-- NAV-11 [LATER] [done] Profile page/toolbar button (Qt stub) plus "Go to my profile / stats" AniList links — AniList web links suffice initially.
+- NAV-11 [LATER] [done] "AniList profile" web link in Settings > Account (for logged-in or public username); no titlebar profile button or stats link.
 - NAV-12 [LATER] [done] Now Playing as a top-level sidebar page (v1 ViewContent 0) — collapsible into NP bar + Home.
 - NAV-13 [SKIP] Drag anime onto status tabs / search box / sidebar Torrents (v1) — context menu covers; drag-drop bloat.
 - NAV-14 [SKIP] Tray menu submenus Folders / Services / External links — redundant clutter.

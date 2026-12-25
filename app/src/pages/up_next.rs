@@ -88,27 +88,38 @@ pub(super) fn watch_rows(state: &AppState) -> (Vec<Arc<Row>>, Vec<Watch>) {
     (rows, watching)
 }
 
-/// Now Playing's idle queue: what's next after the first, as a list to pick from. `open` opens
-/// an anime page. Home has the poster shelf; this page is about what to start, so episode and
-/// file come first.
+/// Pick the lead unfinished show (preferring the newest one whose next episode is on disk)
+/// and the remaining unfinished shows in order, up to [`IDLE_QUEUE_LEN`] (UX.md N6).
+pub(super) fn split_idle_watching(watching: &[Watch]) -> Option<(&Watch, Vec<&Watch>)> {
+    let unfinished: Vec<&Watch> = watching.iter().filter(|w| !w.finished()).collect();
+    let lead = unfinished
+        .iter()
+        .copied()
+        .find(|w| w.next_on_disk)
+        .or_else(|| unfinished.first().copied())?;
+    let rest = unfinished
+        .into_iter()
+        .filter(|w| w.id != lead.id)
+        .take(IDLE_QUEUE_LEN)
+        .collect();
+    Some((lead, rest))
+}
+
+/// Now Playing's idle queue: the remaining unfinished shows after the lead card, as a list to
+/// pick from. `open` opens an anime page. Home has the poster shelf; this page is about what to
+/// start, so episode and file come first.
 pub(super) fn idle_queue<V: 'static>(
     state: &Entity<AppState>,
     theme: &Theme,
+    rest: &[&Watch],
     open: impl Fn(&mut V, AnimeId, &mut Context<V>) + Copy + 'static,
     cx: &mut Context<V>,
 ) -> Option<Div> {
-    let (_, watching) = watch_rows(state.read(cx));
-    let rest: Vec<&Watch> = watching
-        .iter()
-        .skip(1)
-        .filter(|w| !w.finished())
-        .take(IDLE_QUEUE_LEN)
-        .collect();
     if rest.is_empty() {
         return None;
     }
     let rows: Vec<AnyElement> = rest
-        .into_iter()
+        .iter()
         .enumerate()
         .map(|(i, w)| queue_row(state, theme, w, i == 0, open, cx))
         .collect();
@@ -267,4 +278,51 @@ pub(super) fn text_link(theme: &Theme, id: &'static str, label: String) -> gpui:
         .cursor_pointer()
         .hover(|s| s.opacity(0.8))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn watch(id: u32, progress: u32, total: Option<u32>, next_on_disk: bool) -> Watch {
+        Watch {
+            id: AnimeId(id),
+            title: format!("Show {id}").into(),
+            progress,
+            total,
+            next: progress + 1,
+            next_on_disk,
+            playing: false,
+        }
+    }
+
+    #[test]
+    fn split_idle_picks_on_disk_lead_without_repeating_or_dropping() {
+        let list = vec![
+            watch(1, 2, Some(12), false),
+            watch(2, 4, Some(12), true),
+            watch(3, 12, Some(12), false),
+            watch(4, 1, None, true),
+        ];
+        let (lead, rest) = split_idle_watching(&list).unwrap();
+        assert_eq!(lead.id, AnimeId(2));
+        let rest_ids: Vec<AnimeId> = rest.into_iter().map(|w| w.id).collect();
+        assert_eq!(rest_ids, vec![AnimeId(1), AnimeId(4)]);
+    }
+
+    #[test]
+    fn split_idle_falls_back_to_first_unfinished_and_skips_finished() {
+        let list = vec![
+            watch(1, 12, Some(12), false),
+            watch(2, 3, Some(12), false),
+            watch(3, 5, Some(12), false),
+        ];
+        let (lead, rest) = split_idle_watching(&list).unwrap();
+        assert_eq!(lead.id, AnimeId(2));
+        let rest_ids: Vec<AnimeId> = rest.into_iter().map(|w| w.id).collect();
+        assert_eq!(rest_ids, vec![AnimeId(3)]);
+
+        assert!(split_idle_watching(&[]).is_none());
+        assert!(split_idle_watching(&[watch(1, 12, Some(12), false)]).is_none());
+    }
 }

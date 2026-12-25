@@ -1,7 +1,6 @@
 //! The page filter field (NAV-05: remembered text per page, placeholder, clear; UX.md N4 moved
-//! it from the titlebar into the page toolbars), power-user
-//! shortcuts (NAV-08: Alt+1..9 library folders, Ctrl+Tab status tabs) and the AniList
-//! profile links (NAV-11).
+//! it from the titlebar into the page toolbars) and power-user shortcuts (NAV-08: Alt+1..9
+//! library folders, Ctrl+Tab status tabs).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,6 @@ use gpui_base::input::InputState;
 use seiton_core::ListGroup;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::{float, menu_heading, menu_row, popover_card};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
@@ -105,41 +103,6 @@ pub fn library_folder(folders: &[PathBuf], n: usize) -> Option<&Path> {
     n.checked_sub(1)
         .and_then(|i| folders.get(i))
         .map(PathBuf::as_path)
-}
-
-/// Whose AniList profile the links open: the logged-in viewer, else the public username.
-pub fn profile_name(viewer: Option<&str>, username: &str) -> Option<String> {
-    viewer
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .or_else(|| Some(username.trim()).filter(|n| !n.is_empty()))
-        .map(str::to_owned)
-}
-
-/// AniList profile page (NAV-11).
-pub fn profile_url(name: &str) -> String {
-    format!("https://anilist.co/user/{}/", encode(name))
-}
-
-/// AniList anime statistics page (NAV-11).
-pub fn stats_url(name: &str) -> String {
-    format!(
-        "https://anilist.co/user/{}/stats/anime/overview",
-        encode(name)
-    )
-}
-
-/// Percent-encode everything but unreserved URL characters.
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 impl Shell {
@@ -255,101 +218,6 @@ impl Shell {
         )
         .on_action(cx.listener(|this, _: &NextListTab, _, cx| this.cycle_list_tab(true, cx)))
         .on_action(cx.listener(|this, _: &PrevListTab, _, cx| this.cycle_list_tab(false, cx)))
-    }
-
-    /// Titlebar profile button with the "Go to my profile / stats" AniList links (NAV-11).
-    pub(crate) fn render_profile_button(
-        &mut self,
-        theme: &Theme,
-        window: &gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        const KEY: &str = "profile";
-        let open = self.select_open == Some(KEY);
-        let name = {
-            let s = self.state.read(cx);
-            profile_name(
-                s.viewer.as_ref().map(|v| v.name.as_str()),
-                &s.settings.account.username,
-            )
-        };
-        let menu: Option<AnyElement> = open.then(|| {
-            let row = |id: &'static str, glyph: Icon, label: SharedString| {
-                menu_row(theme, false)
-                    .id(id)
-                    .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
-                    .child(label)
-            };
-            let mut card = popover_card(theme).w(px(220.0));
-            match name.clone() {
-                Some(name) => {
-                    let (profile, stats) = (profile_url(&name), stats_url(&name));
-                    card = card
-                        .child(menu_heading(theme, &name))
-                        .child(
-                            row("profile-open", Icon::ArrowRight, "AniList profile".into())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_open = None;
-                                    cx.open_url(&profile);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            row("profile-stats", Icon::Star, "AniList stats".into()).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_open = None;
-                                    cx.open_url(&stats);
-                                    cx.notify();
-                                }),
-                            ),
-                        );
-                }
-                None => {
-                    card = card.child(
-                        row(
-                            "profile-settings",
-                            Icon::Settings,
-                            "Log in or set a username".into(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.select_open = None;
-                            this.state
-                                .update(cx, |s, cx| s.navigate(Page::Settings, cx));
-                        })),
-                    );
-                }
-            }
-            float("profile-menu-in", card, 36.0, Shell::dismiss_select(cx))
-        });
-        div()
-            .relative()
-            .h(px(layout::TITLEBAR_HEIGHT))
-            .pt(px(layout::TITLEBAR_TOP_PAD))
-            .pr(px(6.0))
-            .flex()
-            .items_center()
-            .child(
-                crate::chrome::titlebar_button(
-                    theme,
-                    Icon::User,
-                    true,
-                    "titlebar-profile",
-                    window,
-                    cx,
-                )
-                // Like the Menu button: lit while its menu is open, no tooltip over the menu.
-                .when(open, |el| el.bg(theme.selected_bg()))
-                .when(!open, |el| el.tooltip(text_tooltip("AniList profile")))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.select_open = if this.select_open == Some(KEY) {
-                        None
-                    } else {
-                        Some(KEY)
-                    };
-                    cx.notify();
-                })),
-            )
-            .children(menu)
     }
 }
 
@@ -527,18 +395,5 @@ mod tests {
         assert_eq!(library_folder(&f, 2), Some(Path::new("b")));
         assert_eq!(library_folder(&f, 3), None);
         assert_eq!(library_folder(&f, 0), None);
-    }
-
-    #[test]
-    fn profile_links() {
-        assert_eq!(profile_name(Some("Teun"), "other").as_deref(), Some("Teun"));
-        assert_eq!(profile_name(None, " pub ").as_deref(), Some("pub"));
-        assert_eq!(profile_name(Some(""), ""), None);
-        assert_eq!(profile_url("Teun"), "https://anilist.co/user/Teun/");
-        assert_eq!(
-            stats_url("Teun"),
-            "https://anilist.co/user/Teun/stats/anime/overview"
-        );
-        assert_eq!(profile_url("a b/c"), "https://anilist.co/user/a%20b%2Fc/");
     }
 }

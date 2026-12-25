@@ -642,6 +642,10 @@ impl SettingsView {
             let select = self.ttl_select(theme, key, current, field, cx);
             lifetimes = lifetimes.row(theme, label, help, select);
         }
+        let (ttl_open, ttl_trigger) = self.fold_trigger("network-cache-lifetimes", cx);
+        let lifetimes = lifetimes
+            .all_advanced()
+            .fold(ttl_open, "Advanced", None, ttl_trigger);
 
         // ---- history ----
         let history = Section::new("History").row(

@@ -46,10 +46,9 @@ pub struct Shell {
     pub(crate) selected: Option<AnimeId>,
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) confirm: Option<Confirm>,
-    /// Exit animations of the context menu, confirmations and About (MOTION.md 3.2).
+    /// Exit animations of the context menu and confirmations (MOTION.md 3.2).
     pub(crate) menu_fx: seiton_ui::motion::Presence<ContextMenu>,
     pub(crate) confirm_fx: seiton_ui::motion::Presence<Confirm>,
-    pub(crate) about_fx: seiton_ui::motion::Presence<()>,
     /// The setup helper for mpv and qBittorrent (#291) and its exit animation.
     pub(crate) setup: crate::setup_helper::SetupHelper,
     pub(crate) setup_fx: seiton_ui::motion::Presence<()>,
@@ -95,8 +94,6 @@ pub struct Shell {
     first_frame: bool,
     /// The command palette, when open (UI-20).
     pub(crate) palette: Option<crate::palette::Palette>,
-    /// The About dialog from the main menu is open (NAV-04).
-    pub(crate) about_open: bool,
     /// The background glow texture (UI-27).
     pub(crate) glow: crate::glow::GlowCache,
 }
@@ -297,7 +294,6 @@ impl Shell {
             confirm: None,
             menu_fx: Default::default(),
             confirm_fx: Default::default(),
-            about_fx: Default::default(),
             setup: Default::default(),
             setup_fx: Default::default(),
             pages: crate::pages::PageState::new(window, cx),
@@ -322,7 +318,6 @@ impl Shell {
             geometry_generation: 0,
             first_frame: true,
             palette: None,
-            about_open: false,
             glow: Default::default(),
         }
     }
@@ -358,7 +353,6 @@ impl Shell {
                 self.run_search(title, cx);
             }
             PageEvent::OpenDetails(id) => self.open_details(id, cx),
-            PageEvent::OpenSetupHelper(tool) => self.open_setup_helper(tool, cx),
         }
         cx.notify();
     }
@@ -778,7 +772,6 @@ impl Shell {
         if self.menu.take().is_some()
             || self.anime.update(cx, |a, cx| a.close_on_escape(cx))
             || self.pages.browser.file_menu.take().is_some()
-            || std::mem::take(&mut self.about_open)
             || self.close_setup_helper()
             || self.dates.close()
             || self.schedule.update(cx, |p, cx| p.close_dates(cx))
@@ -975,7 +968,6 @@ impl Render for Shell {
                     .update(cx, |t, cx| t.render_torrent_overlays(window, cx)),
             )
             .children(self.render_palette(window, cx))
-            .children(self.render_about(window, cx))
             .children(self.render_setup_helper(window, cx))
             .children(self.render_toasts(window, cx))
             .children(self.render_swipe(&theme, cx))

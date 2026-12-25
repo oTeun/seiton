@@ -28,8 +28,10 @@ pub(crate) struct AnimeMenuItems {
     pub play: Option<u32>,
     pub watched_next: bool,
     pub undo_last: bool,
+    pub groups: bool,
     pub open_folder: bool,
     pub find_torrents: bool,
+    pub remove: bool,
 }
 
 /// LIBR-04: watched + 1, wrapping to 1 once past the episode count (Taiga
@@ -43,17 +45,23 @@ fn next_episode(progress: u32, total: Option<u32>) -> u32 {
 
 impl AnimeMenuFacts<'_> {
     pub(crate) fn items(&self) -> AnimeMenuItems {
+        let on_page = self.on_anime_page;
         let next = next_episode(self.progress, self.total);
         let not_released = self.status == Some(AiringStatus::NotYetReleased);
         let total = self.total.filter(|&t| t > 0);
         let all_downloaded = total.is_some_and(|t| (1..=t).all(|ep| self.available.contains(&ep)));
         AnimeMenuItems {
-            details: !self.on_anime_page,
-            play: self.available.contains(&next).then_some(next),
-            watched_next: self.in_list && total.is_none_or(|t| self.progress < t) && !not_released,
-            undo_last: self.in_list && self.progress > 0,
+            details: !on_page,
+            play: (!on_page && self.available.contains(&next)).then_some(next),
+            watched_next: !on_page
+                && self.in_list
+                && total.is_none_or(|t| self.progress < t)
+                && !not_released,
+            undo_last: !on_page && self.in_list && self.progress > 0,
+            groups: !on_page,
             open_folder: self.has_folder,
-            find_torrents: !all_downloaded && !not_released,
+            find_torrents: !on_page && !all_downloaded && !not_released,
+            remove: !on_page && self.in_list,
         }
     }
 }
@@ -91,6 +99,7 @@ mod tests {
             items,
             AnimeMenuItems {
                 details: true,
+                groups: true,
                 find_torrents: true,
                 ..Default::default()
             }
@@ -122,7 +131,9 @@ mod tests {
         let items = watching(&[3, 4, 5]).items();
         assert_eq!(items.play, Some(4));
         assert!(items.undo_last);
+        assert!(items.groups);
         assert!(items.open_folder);
+        assert!(items.remove);
         assert_eq!(watching(&[1, 2, 3, 5]).items().play, None);
     }
 
@@ -167,12 +178,21 @@ mod tests {
     }
 
     #[test]
-    fn details_hidden_on_its_own_anime_page() {
+    fn anime_page_hides_actions_already_on_the_page() {
         let f = AnimeMenuFacts {
+            in_list: true,
+            progress: 3,
+            has_folder: true,
             on_anime_page: true,
-            ..facts(&[])
+            ..facts(&[3, 4, 5])
         };
-        assert!(!f.items().details);
+        assert_eq!(
+            f.items(),
+            AnimeMenuItems {
+                open_folder: true,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]

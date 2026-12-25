@@ -907,11 +907,6 @@ impl HomePage {
 
     /// Empty list: what Home will hold, and how to get there.
     fn home_empty(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let go = |page: Page| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                this.state.update(cx, |s, cx| s.navigate(page, cx));
-            })
-        };
         let actions = div()
             .flex()
             .flex_row()
@@ -919,14 +914,11 @@ impl HomePage {
             .gap(px(6.0))
             .mt(px(16.0))
             .child(
-                action_button(theme, Icon::Search, "Search anime", true)
-                    .id("empty-search")
-                    .on_click(go(Page::Search)),
-            )
-            .child(
-                action_button(theme, Icon::Calendar, "Browse this season", false)
-                    .id("empty-seasons")
-                    .on_click(go(Page::Seasons)),
+                action_button(theme, Icon::Grid, "Browse anime", true)
+                    .id("empty-browse")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.state.update(cx, |s, cx| s.navigate(Page::Browse, cx));
+                    })),
             );
         let text = div()
             .flex_1()

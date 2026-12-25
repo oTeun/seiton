@@ -28,12 +28,11 @@ fn sel_row(page: Page) -> Option<f32> {
         Page::Home => 0.0,
         Page::AnimeList(tab) => 1.0 + tab.index() as f32,
         Page::Schedule => 1.0 + n,
-        Page::Search => 2.0 + n,
-        Page::Seasons => 3.0 + n,
-        Page::History => 4.0 + n,
-        Page::Statistics => 5.0 + n,
-        Page::Library => 6.0 + n,
-        Page::Torrents => 7.0 + n,
+        Page::Browse => 2.0 + n,
+        Page::History => 3.0 + n,
+        Page::Statistics => 4.0 + n,
+        Page::Library => 5.0 + n,
+        Page::Torrents => 6.0 + n,
         _ => return None,
     })
 }
@@ -341,20 +340,7 @@ impl Shell {
                 Page::Schedule,
                 cx,
             ))
-            .child(simple(
-                "nav-search",
-                Icon::Search,
-                "Search",
-                Page::Search,
-                cx,
-            ))
-            .child(simple(
-                "nav-seasons",
-                Icon::Grid,
-                "Seasons",
-                Page::Seasons,
-                cx,
-            ))
+            .child(simple("nav-browse", Icon::Grid, "Browse", Page::Browse, cx))
             .child(
                 simple("nav-history", Icon::History, "History", Page::History, cx)
                     .when(queue_len > 0, |el| {
@@ -482,20 +468,11 @@ impl Shell {
                 cx,
             ))
             .child(rail_row(
-                "rail-search",
-                Icon::Search,
-                "Search",
-                Page::Search,
-                page == Page::Search,
-                false,
-                cx,
-            ))
-            .child(rail_row(
-                "rail-seasons",
+                "rail-browse",
                 Icon::Grid,
-                "Seasons",
-                Page::Seasons,
-                page == Page::Seasons,
+                "Browse",
+                Page::Browse,
+                page == Page::Browse,
                 false,
                 cx,
             ))

@@ -122,23 +122,29 @@ pub fn sort_local(anime: &mut [Anime], p: &SearchParams, needle: &str) {
 }
 
 impl SyncService {
-    /// Remote search with offline fallback (SRCH-01, SRCH-06).
-    pub async fn search(&self, params: &SearchParams) -> Result<SearchOutcome> {
+    /// Remote search with offline fallback (SRCH-01, SRCH-06). A fresh cached answer (search
+    /// TTL) spares AniList the request, unless `force`d.
+    pub async fn search(&self, params: &SearchParams, force: bool) -> Result<SearchOutcome> {
         // SYNC-12: the adult filter follows the setting, whatever the caller asked.
         let show_adult = self.state().config.show_adult;
         let mut params = params.clone();
         params.adult = (!show_adult).then_some(false);
-        let mut out = self.search_inner(&params).await?;
+        let mut out = self.search_inner(&params, force).await?;
         if !show_adult {
             out.anime.retain(|a| !a.is_nsfw());
         }
         Ok(out)
     }
 
-    async fn search_inner(&self, params: &SearchParams) -> Result<SearchOutcome> {
+    async fn search_inner(&self, params: &SearchParams, force: bool) -> Result<SearchOutcome> {
         let store = self.store();
         let key = search_key(params);
-        if self.is_online() {
+        let ttl = self.state().config.ttls.search_secs;
+        let fresh = !force
+            && store
+                .search_cache_get(&key)?
+                .is_some_and(|c| !is_stale(c.fetched_at, ttl, self.now()));
+        if self.is_online() && !fresh {
             match self.inner.api.search(params.clone()).await {
                 Ok(page) => {
                     self.note_success();
@@ -167,6 +173,14 @@ impl SyncService {
                 .iter()
                 .filter_map(|id| found.iter().find(|a| a.id == *id).cloned())
                 .collect();
+            if self.is_online() {
+                return Ok(SearchOutcome {
+                    anime,
+                    source: SearchSource::Remote,
+                    // The cache does not say; a full page has a next one.
+                    has_next_page: c.ids.len() >= params.per_page as usize,
+                });
+            }
             // "Load more" keeps working offline through the pages fetched before.
             let next = SearchParams {
                 page: params.page.max(1) + 1,

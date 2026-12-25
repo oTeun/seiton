@@ -1277,7 +1277,7 @@ Shown on right-click or the context-menu key for the selected row (first selecte
 | &nbsp;&nbsp;Select this fansub group for this anime | `SelectFansub` | with submenu | requires identified anime and non-empty group: for rows of that anime whose group differs (case-insensitive) or (when the clicked row has a resolution) whose raw resolution differs: `DiscardedNormal` + uncheck; then `set_fansub_filter(media_id, group, resolution)` (creates/updates the strong Prefer filter, 8.10). |
 | --- | | | |
 | Search for more torrents with this title | `MoreTorrents` | always | `Search(search_url, parsed.title)` (parsed title string, not the anime title), 9.6 |
-| Search for anime with this title | `SearchService` | always | go to the Search page with `parsed.title` (AniList search) |
+| Search for anime with this title | `SearchService` | always | go to Browse with `parsed.title` (AniList search) |
 
 Seiton additions (P1/P2, listed so nothing is ambiguous): **Copy magnet link** / **Copy torrent link** (P1), **Why is this item selected?** (opens the trace, 8.9, P1), **Torrent preferences...** (#165, identified rows; opens the dialog of 8.12 filled in with the row's release group and resolution; was "Create auto-download rule..."), "Select this fansub group for this anime" reads **Prefer this group for this anime** and sets the Torrent preferences' group and resolution (8.12), **Open download page** = `info_link` alias (no). Context menu also opens on Shift+F10 and the Menu key.
 

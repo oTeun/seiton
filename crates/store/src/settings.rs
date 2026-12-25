@@ -2,8 +2,8 @@
 //! or partial files load fine. Written atomically (temp file + rename).
 
 use crate::error::{Result, StoreError};
-use seiton_core::query::{AnimeQuery, GroupBy};
-use seiton_core::{AiringStatus, MediaFormat, SeasonName, TitleLanguage};
+use seiton_core::TitleLanguage;
+use seiton_core::query::{AnimeQuery, GroupBy, Sort, SortKey};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -558,8 +558,10 @@ pub struct MappingSettings {
 pub enum ViewMode {
     #[default]
     Table,
+    /// "images" in files from before Browse.
+    #[serde(alias = "images")]
     Cards,
-    /// The wide tile with the synopsis (Seasons only, FEATURES.md Decisions 15).
+    /// The wide tile with the synopsis (Browse only, FEATURES.md Decisions 15).
     Details,
 }
 
@@ -611,57 +613,6 @@ impl Default for ListViewState {
     }
 }
 
-/// SRCH-01/02/04: search page filters, sort and view. The session holds `None` until the
-/// user changes one, so the app can apply its seasonal defaults (this year and season, TV,
-/// Average descending, Cards).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SearchViewState {
-    pub view_mode: ViewMode,
-    /// Sort key id used while browsing without text (the app's search sort ids).
-    pub sort: String,
-    pub sort_ascending: bool,
-    pub year: Option<u16>,
-    pub season: Option<SeasonName>,
-    pub format: Option<MediaFormat>,
-    pub status: Option<AiringStatus>,
-    /// Local list-status filter id; empty = any.
-    pub list_filter: String,
-    pub genre: Option<String>,
-    pub tags: Vec<String>,
-    pub min_score: Option<u8>,
-    /// Include adult titles.
-    pub adult: bool,
-    /// The collection query (#112). `None` in files written before it; the app then builds it
-    /// from the fields above.
-    pub query: Option<AnimeQuery>,
-    pub group_by: Option<GroupBy>,
-    /// Table columns (order, width, visibility), like the list's.
-    pub columns: Vec<ColumnState>,
-}
-
-impl Default for SearchViewState {
-    fn default() -> Self {
-        Self {
-            view_mode: ViewMode::Cards,
-            sort: "average".into(),
-            sort_ascending: false,
-            year: None,
-            season: None,
-            format: None,
-            status: None,
-            list_filter: String::new(),
-            genre: None,
-            tags: Vec::new(),
-            min_score: None,
-            adult: false,
-            query: None,
-            group_by: None,
-            columns: Vec::new(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowState {
@@ -672,34 +623,24 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
-/// SEAS-02/03: Seasons page state. Ids are owned by the app; unknown values fall back to
-/// its defaults.
+/// SEAS-03: how Browse is shown. Its season, text and filters are not kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SeasonsViewState {
-    /// Last shown season as `"FALL 2024"`; empty = the current season.
-    pub season: String,
-    /// `airing_status`, `list_status` or `type`.
+pub struct BrowseViewState {
+    pub view: ViewMode,
+    /// A [`GroupBy`] id; empty is no grouping.
     pub group_by: String,
-    /// `airing_date`, `episodes`, `popularity`, `score` or `title`.
-    pub sort_by: String,
-    /// `images` or `details` (Cards or Details on the collection view).
-    pub view: String,
-    /// Filters and sort of the season collection (#113). `None` in files written before it;
-    /// the app then builds it from `sort_by`.
-    pub query: Option<AnimeQuery>,
+    pub sort: Sort,
     /// Table columns (order, width, visibility).
     pub columns: Vec<ColumnState>,
 }
 
-impl Default for SeasonsViewState {
+impl Default for BrowseViewState {
     fn default() -> Self {
         Self {
-            season: String::new(),
+            view: ViewMode::Cards,
             group_by: "type".into(),
-            sort_by: "popularity".into(),
-            view: "images".into(),
-            query: None,
+            sort: Sort::by(SortKey::Popularity),
             columns: Vec::new(),
         }
     }
@@ -715,15 +656,11 @@ pub struct Session {
     /// Sidebar width dragged by the user (G4); 0 is the default width.
     #[serde(default)]
     pub sidebar_width: f32,
-    #[serde(default)]
-    pub seasons: SeasonsViewState,
-    /// `None` until the search page is first changed (see [`SearchViewState`]).
-    pub search: Option<SearchViewState>,
+    /// The Seasons page's in files from before Browse.
+    #[serde(default, alias = "seasons")]
+    pub browse: BrowseViewState,
     #[serde(default)]
     pub torrents: TorrentsViewState,
-    /// The last AniList searches, newest first (UX.md 4.4: Search's empty state).
-    #[serde(default)]
-    pub recent_searches: Vec<String>,
     /// Card size per collection (MOTION.md G2): 0 small, 1 medium (missing), 2 large.
     #[serde(default)]
     pub card_sizes: std::collections::BTreeMap<String, u8>,
@@ -812,7 +749,13 @@ impl Settings {
 
 impl Session {
     pub fn load(path: &Path) -> Result<Session> {
-        load_json(path)
+        let mut s: Session = load_json(path)?;
+        // Browse took over from the Search and Seasons pages.
+        s.card_sizes.remove("search");
+        if let Some(size) = s.card_sizes.remove("seasons") {
+            s.card_sizes.insert("browse".into(), size);
+        }
+        Ok(s)
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         save_json(path, self)

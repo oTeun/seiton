@@ -235,7 +235,7 @@ impl Shell {
     fn batch(&mut self, ids: Vec<AnimeId>, edit: BatchEdit, cx: &mut Context<Self>) {
         self.menu = None;
         self.pages.list.menu_sub = None;
-        // A status for anime outside the list adds them (Search, Seasons).
+        // A status for anime outside the list adds them (Browse).
         if let BatchEdit::Status(status) = &edit {
             let status = *status;
             let new: Vec<_> = ids
@@ -487,12 +487,6 @@ impl Shell {
                 .into_any_element(),
         ];
         let selection = vec![
-            Self::row(theme, "batch-invert".into(), "Invert selection")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    this.invert_selection(cx);
-                }))
-                .into_any_element(),
             Self::row(theme, "batch-clear".into(), "Clear selection")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;

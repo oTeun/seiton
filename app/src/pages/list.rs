@@ -111,12 +111,6 @@ impl CollectionPage {
         })
         .summary(plural(n, "entry", "entries"))
         .action(sync)
-        .action(
-            div()
-                .rounded(px(layout::CONTROL_RADIUS))
-                .bg(theme.bg.opacity(0.78))
-                .child(self.page_filter_field(theme, 220.0, cx)),
-        )
         .bottom(layout::SPACE_MD);
         if self.sidebar_shows_statuses(window, cx) {
             return header.into_any_element();

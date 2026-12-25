@@ -67,8 +67,8 @@ pub enum Page {
     NowPlaying,
     AnimeList(ListTab),
     Schedule,
-    Search,
-    Seasons,
+    /// A season, or an AniList search over all of them (SRCH, SEAS).
+    Browse,
     History,
     Statistics,
     Library,
@@ -86,8 +86,7 @@ impl Page {
             Page::NowPlaying => "Now Playing",
             Page::AnimeList(tab) => tab.name(),
             Page::Schedule => "Schedule",
-            Page::Search => "Search",
-            Page::Seasons => "Seasons",
+            Page::Browse => "Browse",
             Page::History => "History",
             Page::Statistics => "Statistics",
             Page::Library => "Library",
@@ -233,14 +232,14 @@ mod tests {
     fn matching_back_and_forward_skip_empty_now_playing() {
         let mut nav = NavHistory::new(Page::Home);
         nav.visit(Page::NowPlaying);
-        nav.visit(Page::Search);
+        nav.visit(Page::Browse);
         let allow = |p: Page| p != Page::NowPlaying;
         assert!(nav.can_go_back_matching(allow));
         assert!(nav.go_back_matching(allow));
         assert_eq!(nav.current(), Page::Home);
         assert!(nav.can_go_forward_matching(allow));
         assert!(nav.go_forward_matching(allow));
-        assert_eq!(nav.current(), Page::Search);
+        assert_eq!(nav.current(), Page::Browse);
         assert!(!nav.can_go_forward_matching(allow));
 
         // Replacing an empty NowPlaying lands on Home without leaving NowPlaying in back.
@@ -248,7 +247,7 @@ mod tests {
         nav.drop_from_stacks(Page::NowPlaying);
         nav.replace_current(Page::Home);
         assert_eq!(nav.current(), Page::Home);
-        assert_eq!(nav.back, vec![Page::Search]);
+        assert_eq!(nav.back, vec![Page::Browse]);
         assert!(!nav.can_go_forward_matching(|_| true));
     }
 }

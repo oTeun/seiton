@@ -83,8 +83,7 @@ pub fn pages(now_playing: bool) -> Vec<(Page, &'static str, Icon)> {
     }
     out.extend([
         (Page::Schedule, "Schedule", Icon::Calendar),
-        (Page::Search, "Search", Icon::Search),
-        (Page::Seasons, "Seasons", Icon::Grid),
+        (Page::Browse, "Browse", Icon::Grid),
         (Page::History, "History", Icon::History),
         (Page::Statistics, "Statistics", Icon::Star),
         (Page::Library, "Library", Icon::Folder),
@@ -399,13 +398,19 @@ impl Shell {
                 "Page"
             };
             let keys_page = format!("{caption} {name}");
+            // The pages Browse took over from still find it.
+            let old_names = if page == Page::Browse {
+                "Search Seasons"
+            } else {
+                ""
+            };
             items.push(Item {
                 target: Target::Page(page),
                 label: name.into(),
                 caption: caption.into(),
                 keys: None,
                 glyph,
-                score: score(&[name, &keys_page], Kind::Content),
+                score: score(&[name, &keys_page, old_names], Kind::Content),
             });
         }
         if cx.has_global::<Keymap>() {

@@ -1097,19 +1097,9 @@ impl Shell {
                 self.open_find_torrents(*id, *episode, window, cx)
             }
             AnimePageEvent::SearchGenre(genre) => {
-                self.page_texts.set(Page::Search, String::new());
-                let genre = genre.clone();
-                self.collections
-                    .update(cx, |p, cx| p.search_with_filter(Some(genre), None, cx));
-                self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+                self.browse_all(|q| q.genres.push(genre.clone()), cx)
             }
-            AnimePageEvent::SearchTag(tag) => {
-                self.page_texts.set(Page::Search, String::new());
-                let tag = tag.clone();
-                self.collections
-                    .update(cx, |p, cx| p.search_with_filter(None, Some(tag), cx));
-                self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
-            }
+            AnimePageEvent::SearchTag(tag) => self.browse_all(|q| q.tags.push(tag.clone()), cx),
             AnimePageEvent::DeleteFile(path) => {
                 let label = path
                     .file_name()

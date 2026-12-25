@@ -1,7 +1,7 @@
 //! Multi-selection in a collection (MEDIA-06/07, #104): a plain click opens unless something
 //! is selected (then it toggles), Ctrl+click toggles, Shift+click selects a range from the
-//! anchor in the displayed order, Ctrl+A selects everything shown, and the selection can be
-//! inverted. Pure, so the rules are unit-tested.
+//! anchor in the displayed order, and Ctrl+A selects everything shown. Pure, so the
+//! rules are unit-tested.
 
 use std::collections::HashSet;
 
@@ -131,17 +131,6 @@ impl Selection {
         self.anchor = order.first().copied();
     }
 
-    /// Everything shown that is not selected (selected rows that are filtered out drop out).
-    pub fn invert(&mut self, order: &[AnimeId]) {
-        let prev = std::mem::take(&mut self.ids);
-        self.ids = order
-            .iter()
-            .copied()
-            .filter(|id| !prev.contains(id))
-            .collect();
-        self.anchor = order.iter().copied().find(|id| self.ids.contains(id));
-    }
-
     /// The selected ids among `order`, in displayed order.
     pub fn in_order(&self, order: &[AnimeId]) -> Vec<AnimeId> {
         if self.ids.is_empty() {
@@ -158,7 +147,7 @@ impl Selection {
 /// The anime the shell's keyboard actions (Ctrl+0..9, Ctrl+=/-, Ctrl+N, Enter, Delete, Ctrl+C)
 /// act on: `selected`, but only while the page shown has it (#98), so an entry selected on the
 /// list does not follow to e.g. Torrents. `listed` tells whether the page's anime (the list rows
-/// shown, the search results, the season) include an id. The anime page acts on its own anime,
+/// shown, Browse's anime) include an id. The anime page acts on its own anime,
 /// whichever page it was opened from.
 pub fn page_selection(
     page: Page,
@@ -167,7 +156,7 @@ pub fn page_selection(
 ) -> Option<AnimeId> {
     let lists_anime = match page {
         Page::Anime(own) => return Some(own),
-        Page::AnimeList(_) | Page::Search | Page::Seasons => true,
+        Page::AnimeList(_) | Page::Browse => true,
         Page::Home
         | Page::NowPlaying
         | Page::Schedule
@@ -261,18 +250,10 @@ mod tests {
     }
 
     #[test]
-    fn all_invert_clear() {
+    fn all_and_clear() {
         let mut s = Selection::default();
         s.select_all(&ORDER);
         assert_eq!(s.len(), 5);
-        s.toggle(AnimeId(3));
-        s.invert(&ORDER);
-        assert_eq!(s.in_order(&ORDER), ids(&[3]));
-        // Invert against a filtered view drops hidden selections.
-        s.set_single(AnimeId(1));
-        s.invert(&ids(&[2, 3]));
-        assert_eq!(s.in_order(&ORDER), ids(&[2, 3]));
-        assert!(s.contains(AnimeId(2)));
         s.clear();
         assert!(s.is_empty());
     }
@@ -283,11 +264,7 @@ mod tests {
         let listed = |id: AnimeId| id == AnimeId(7);
         let unlisted = |_: AnimeId| false;
         // Pages that show the entry act on it; the same pages without it do not.
-        for page in [
-            Page::AnimeList(ListGroup::Watching.into()),
-            Page::Search,
-            Page::Seasons,
-        ] {
+        for page in [Page::AnimeList(ListGroup::Watching.into()), Page::Browse] {
             assert_eq!(page_selection(page, sel, listed), sel, "{page:?}");
             assert_eq!(page_selection(page, sel, unlisted), None, "{page:?}");
         }
@@ -314,7 +291,7 @@ mod tests {
         ] {
             assert_eq!(page_selection(page, sel, listed), None, "{page:?}");
         }
-        assert_eq!(page_selection(Page::Search, None, listed), None);
+        assert_eq!(page_selection(Page::Browse, None, listed), None);
     }
 
     #[test]
@@ -326,8 +303,5 @@ mod tests {
         s.select_all(&order);
         assert_eq!(s.len(), 500);
         assert_eq!(s.in_order(&order), order);
-        s.invert(&order);
-        assert!(s.is_empty());
-        assert!(s.in_order(&order).is_empty());
     }
 }

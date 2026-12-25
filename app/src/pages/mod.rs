@@ -3,6 +3,7 @@
 pub(crate) mod anime;
 mod anime_episodes;
 mod anime_item;
+mod browse;
 mod cards;
 mod collection;
 pub(crate) mod history;
@@ -17,8 +18,6 @@ mod menu_items;
 pub(crate) mod now_playing;
 mod play_menu;
 pub(crate) mod schedule;
-mod search;
-mod seasons;
 mod selection;
 pub(crate) mod settings;
 pub(crate) mod statistics;
@@ -61,8 +60,8 @@ pub struct PageState {
     pub browser: library_browser::LibraryBrowser,
     /// Play submenu of the context menu and the now-playing candidate picker (LIBR-06, NP-12).
     pub play: play_menu::PlayMenuState,
-    /// Selection, displayed order and keyboard focus of the Library (#104). The Anime List,
-    /// Search and Seasons keep theirs in their own view, [`CollectionPage`] (#302).
+    /// Selection, displayed order and keyboard focus of the Library (#104). The Anime List and
+    /// Browse keep theirs in their own view, [`CollectionPage`] (#302).
     pub items: anime_item::Collections,
     /// Off-list anime being read for `AppState::off_list` (#125).
     pub anime_loading: HashSet<AnimeId>,
@@ -252,7 +251,7 @@ pub(crate) fn scrolled_page(
 }
 
 /// Data fetched less than a day ago: the freshness pill shrinks to a refresh button (Schedule,
-/// Seasons), its text in the tooltip.
+/// Browse), its text in the tooltip.
 pub(crate) fn is_fresh(fetched_at: Option<i64>, now: i64) -> bool {
     fetched_at.is_some_and(|f| now - f < 24 * 60 * 60)
 }
@@ -310,7 +309,7 @@ impl Shell {
         if page == Page::Home {
             return self.home_view(cx);
         }
-        // The collection pages (#111): the Anime List, Search and Seasons are their own view
+        // The collection pages (#111): the Anime List and Browse are their own view
         // (#302), cached like Torrents.
         if self.shown_collection(cx).is_some() {
             return self.collection_view(cx);
@@ -348,8 +347,7 @@ impl Shell {
             | Page::Library
             | Page::NowPlaying
             | Page::Schedule
-            | Page::Search
-            | Page::Seasons
+            | Page::Browse
             | Page::Settings
             | Page::AnimeList(_) => {
                 unreachable!("drawn above")
@@ -397,9 +395,8 @@ impl Shell {
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
             Page::Home => self.load_home(cx),
             Page::Schedule => self.schedule.update(cx, |p, cx| p.opened(cx)),
-            Page::Seasons => self.load_season(false, cx),
             Page::Statistics | Page::History => {}
-            Page::Search => self.search_page_opened(window, cx),
+            Page::Browse => self.collections.update(cx, |p, cx| p.browse_opened(cx)),
             Page::Library | Page::NowPlaying => {}
             Page::Torrents => self.torrents.update(cx, |t, cx| t.torrents_page_opened(cx)),
             Page::Anime(id) => self.anime_page_opened(id, window, cx),
@@ -453,24 +450,17 @@ impl Shell {
         .detach();
     }
 
-    /// Enter in the global search box: on the Search page run the query (an empty box browses
-    /// the filters), elsewhere switch to Search with it (NAV-05). `local` is Ctrl+Enter's
-    /// local-only search (SRCH-05).
-    pub(crate) fn on_search_enter(&mut self, local: bool, cx: &mut Context<Self>) {
+    /// Enter in the global search box: Browse searches for its text (NAV-05). `local` is
+    /// Ctrl+Enter's local-only search (SRCH-05).
+    pub(crate) fn on_search_enter(
+        &mut self,
+        local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = self.search.read(cx).value().trim().to_string();
-        let on_search = matches!(self.state.read(cx).page(), Page::Search);
-        if text.is_empty() && !on_search {
-            return;
-        }
-        if !on_search {
-            // The Search page's remembered text becomes this query (NAV-05).
-            self.page_texts.set(Page::Search, text.clone());
-            self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
-        }
-        if local {
-            self.run_local_search(text, cx);
-        } else {
-            self.run_search(text, cx);
+        if !text.is_empty() || self.state.read(cx).page() == Page::Browse {
+            self.search_for(text, local, window, cx);
         }
     }
 
@@ -485,8 +475,7 @@ impl Shell {
                     cx.notify();
                 });
             }
-            Page::Search => self.search_filters_changed(cx),
-            Page::Seasons => self.load_season(true, cx),
+            Page::Browse => self.collections.update(cx, |p, cx| p.ask(true, cx)),
             // NAV-07: F5 on the list and the library scans for episodes (LIBR-05).
             Page::AnimeList(_) | Page::Library => {
                 self.state

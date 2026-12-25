@@ -1,9 +1,8 @@
-//! The collection view (#111): one page frame for every collection of anime (the Anime List,
-//! Search and Seasons). A filter bar limited by what the source supports, the sort with its
-//! direction, columns in table mode and the view switch; virtualised cards, table rows or
-//! details tiles with an optional group-by (SEAS-03); the selection with its batch bar and
-//! keyboard focus (#104); empty and offline states. Each collection keeps its query, view,
-//! group-by and columns in session.json.
+//! The collection view (#111): one page frame for every collection of anime (the Anime List
+//! and Browse). One toolbar with the filters the source supports; virtualised cards, table
+//! rows or details tiles with an optional group-by (SEAS-03); the selection with its batch bar
+//! and keyboard focus (#104); empty and offline states. Each collection keeps its sort, view,
+//! group-by and columns in session.json, the list its filters too.
 //!
 //! Pages supply what differs ([`CollectionPage::collection_items`], the header above the toolbar, their
 //! own empty states and the footer); everything else is shared.
@@ -29,22 +28,21 @@ use gpui::{
 use seiton_core::format::format_name;
 use seiton_core::preview::episodes_label;
 use seiton_core::query::{
-    AnimeQuery, Capabilities, GroupBy, ListScope, QueryField, QueryItem, Sort, SortKey, group_items,
+    AnimeQuery, Capabilities, GroupBy, QueryField, QueryItem, Sort, SortKey, group_items,
 };
-use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, MediaFormat, ScoreFormat, TitleLanguage};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ScoreFormat, Season, TitleLanguage};
 use seiton_store::settings::{ColumnState, Session, ViewMode};
 use seiton_ui::anime::{CARD_W, DETAILS_W, anime_details, card_height};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::score::score_text;
-use seiton_ui::tabs::{segment_icon, segment_track};
 use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use columns::Column;
 use columns::{ColumnLayout, ColumnSet};
-pub(crate) use filters::{tag_field, tool_button};
+pub(crate) use filters::{bar_button, tag_field, tool_button};
 pub(crate) use page::{CollectionEvent, CollectionPage};
 
 use super::anime_item::{Collection, ItemHost as _, ItemScope};
@@ -71,7 +69,7 @@ fn card_base(c: Collection, size: u8) -> f32 {
         .unwrap_or(CARD_SIZES[1]);
     match c {
         Collection::List | Collection::Library => own,
-        Collection::Search | Collection::Seasons => browsing,
+        Collection::Browse => browsing,
     }
 }
 
@@ -121,9 +119,9 @@ const LIST_CAPS: Capabilities = Capabilities {
     sorts: &SortKey::ALL,
 };
 
-/// A season chart, evaluated locally (#113): the stepper picks the season and AniList's
-/// season lists hold no adult titles, so neither has a pill.
-const SEASONS_CAPS: Capabilities = Capabilities {
+/// A season on Browse, evaluated locally (#113): like AniList's search, but its season lists
+/// hold no adult titles.
+const SEASON_CAPS: Capabilities = Capabilities {
     fields: &[
         QueryField::Text,
         QueryField::List,
@@ -134,16 +132,7 @@ const SEASONS_CAPS: Capabilities = Capabilities {
         QueryField::MinScore,
         QueryField::OnDisk,
     ],
-    sorts: &[
-        SortKey::Relevance,
-        SortKey::Title,
-        SortKey::Popularity,
-        SortKey::Average,
-        SortKey::Season,
-        SortKey::Episodes,
-        SortKey::Type,
-        SortKey::Duration,
-    ],
+    sorts: Capabilities::ANILIST.sorts,
 };
 
 /// One anime in a collection: a list row, or an anime the list may not hold.
@@ -179,11 +168,13 @@ struct Shape {
     view: ViewMode,
     per_line: usize,
     group_by: Option<GroupBy>,
+    /// Browse's season.
+    season: Option<Season>,
     query: AnimeQuery,
 }
 
-/// What [`ShownItems`] were built from. Search's results and the season's anime are not in
-/// it: loading them drops every cache instead ([`Views::invalidate`]).
+/// What [`ShownItems`] were built from. Browse's anime are not in it: loading them drops
+/// every cache instead ([`Views::invalidate`]).
 #[derive(Clone, PartialEq)]
 struct ItemsKey {
     query: AnimeQuery,
@@ -241,7 +232,7 @@ struct BuiltLines {
 /// only runs when the header could actually have changed height.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TopHeightKey {
-    list_filters_open: bool,
+    filters_open: bool,
     sidebar_shows_statuses: bool,
     width_bucket: u32,
     rem_bits: u32,
@@ -268,8 +259,9 @@ pub(crate) struct CollectionView {
     pub query: AnimeQuery,
     pub view: ViewMode,
     pub group_by: Option<GroupBy>,
-    /// The sort picked before text was typed into Search, restored when the text goes.
-    browse_sort: Option<Sort>,
+    /// The sort and grouping from before text was searched for on Browse, restored when the
+    /// text goes.
+    pub before_text: Option<(Sort, Option<GroupBy>)>,
     loaded: bool,
     list: Option<ListState>,
     shape: Option<Shape>,
@@ -289,7 +281,7 @@ pub(crate) struct CollectionView {
 
 /// Every collection's view, indexed like [`Collection`].
 #[derive(Default)]
-pub(crate) struct Views([CollectionView; 4]);
+pub(crate) struct Views([CollectionView; 3]);
 
 impl Views {
     pub fn get(&self, c: Collection) -> &CollectionView {
@@ -300,7 +292,7 @@ impl Views {
         &mut self.0[c.index()]
     }
 
-    /// Search's results or the season's anime changed: build every collection's items again.
+    /// Browse's anime changed: build every collection's items again.
     /// Changes in `AppState` need no call: [`ItemsKey`] carries what the items read there.
     pub fn invalidate(&mut self) {
         for v in &mut self.0 {
@@ -315,7 +307,7 @@ impl Views {
 struct Layout {
     view: ViewMode,
     per_line: usize,
-    /// The page header and toolbar scroll with the items (Search, Seasons).
+    /// The page header and toolbar scroll with the items.
     top_scrolls: bool,
     /// Card width in whole pixels: cards share the line's width (UX.md D5).
     card_w: u32,
@@ -335,22 +327,12 @@ enum Line {
     Foot,
 }
 
-/// The source's capabilities.
-pub(crate) fn caps(c: Collection) -> Capabilities {
-    match c {
-        Collection::List => LIST_CAPS,
-        Collection::Search => Capabilities::ANILIST,
-        Collection::Seasons | Collection::Library => SEASONS_CAPS,
-    }
-}
-
-/// The views a collection offers: Details only on Seasons (FEATURES.md Decisions 15).
-/// The views in toolbar order, shared by the full and compact headers.
+/// The views a collection offers, in toolbar order: Details not on the list (FEATURES.md
+/// Decisions 15).
 pub(crate) fn modes(c: Collection) -> &'static [ViewMode] {
     match c {
-        Collection::List => &[ViewMode::Table, ViewMode::Cards],
-        Collection::Search => &[ViewMode::Cards, ViewMode::Table],
-        Collection::Seasons | Collection::Library => {
+        Collection::List => &[ViewMode::Cards, ViewMode::Table],
+        Collection::Browse | Collection::Library => {
             &[ViewMode::Cards, ViewMode::Table, ViewMode::Details]
         }
     }
@@ -375,67 +357,14 @@ fn column_set(c: Collection) -> ColumnSet {
 pub(crate) fn fallback_sort(c: Collection) -> Sort {
     match c {
         Collection::List => Sort::by(SortKey::Title),
-        Collection::Search => Sort::new(SortKey::Average, false),
-        Collection::Seasons | Collection::Library => Sort::new(SortKey::Popularity, false),
+        Collection::Browse | Collection::Library => Sort::by(SortKey::Popularity),
     }
 }
 
 // ---- session ------------------------------------------------------------------------------
 
-/// Search sort ids from before the query model (#112).
-fn legacy_search_sort(id: &str) -> SortKey {
-    match id {
-        "relevance" => SortKey::Relevance,
-        "title" => SortKey::Title,
-        "duration" => SortKey::Duration,
-        "type" => SortKey::Type,
-        "started" => SortKey::Season,
-        "popularity" => SortKey::Popularity,
-        _ => SortKey::Average,
-    }
-}
-
-/// Seasons sort ids from before the query model (#113).
-fn legacy_season_sort(id: &str) -> Sort {
-    match id {
-        "airing_date" => Sort::new(SortKey::Season, true),
-        "episodes" => Sort::new(SortKey::Episodes, false),
-        "score" => Sort::new(SortKey::Average, false),
-        "title" => Sort::new(SortKey::Title, true),
-        _ => Sort::new(SortKey::Popularity, false),
-    }
-}
-
-/// Search's list-status filter ids from before the query model.
-fn legacy_list_scope(id: &str) -> Option<ListScope> {
-    match id {
-        "in_list" => Some(ListScope::InList),
-        "not_in_list" => Some(ListScope::NotInList),
-        _ => ListGroup::ALL
-            .into_iter()
-            .find(|g| g.name().to_lowercase() == id)
-            .map(ListScope::Status),
-    }
-}
-
-/// SRCH-02 defaults: this season's TV anime by average score.
-pub(crate) fn default_search_query(year: i32, month: u32) -> AnimeQuery {
-    let (year, season) = super::search::current_season(year, month);
-    AnimeQuery {
-        year: Some(year),
-        season: Some(season),
-        format: Some(MediaFormat::Tv),
-        sort: Sort::new(SortKey::Average, false),
-        ..Default::default()
-    }
-}
-
-/// The saved view of `c`, with the pre-#111 fields as fallback.
-fn saved_view(
-    c: Collection,
-    s: &Session,
-    today: (i32, u32),
-) -> (AnimeQuery, ViewMode, Option<GroupBy>) {
+/// The saved view of `c`; the list's with the pre-#111 fields as fallback.
+fn saved_view(c: Collection, s: &Session) -> (AnimeQuery, ViewMode, Option<GroupBy>) {
     match c {
         Collection::List => {
             let l = &s.list;
@@ -446,62 +375,16 @@ fn saved_view(
                 ),
                 ..Default::default()
             });
-            let view = if l.view_mode == ViewMode::Details {
-                ViewMode::Table
-            } else {
-                l.view_mode
-            };
-            (query, view, l.group_by)
+            (query, l.view_mode, l.group_by)
         }
-        Collection::Search => match &s.search {
-            Some(v) => {
-                let query = v.query.clone().unwrap_or_else(|| AnimeQuery {
-                    list: legacy_list_scope(&v.list_filter),
-                    format: v.format,
-                    status: v.status,
-                    year: v.year,
-                    season: v.season,
-                    genres: v.genre.clone().into_iter().collect(),
-                    tags: v.tags.clone(),
-                    min_score: v.min_score,
-                    adult: v.adult,
-                    sort: Sort::new(legacy_search_sort(&v.sort), v.sort_ascending),
-                    ..Default::default()
-                });
-                let view = if v.view_mode == ViewMode::Details {
-                    ViewMode::Cards
-                } else {
-                    v.view_mode
-                };
-                (query, view, v.group_by)
-            }
-            None => (
-                default_search_query(today.0, today.1),
-                ViewMode::Cards,
-                None,
-            ),
-        },
-        Collection::Seasons | Collection::Library => {
-            let v = &s.seasons;
-            let query = v.query.clone().unwrap_or_else(|| AnimeQuery {
-                sort: legacy_season_sort(&v.sort_by),
+        Collection::Browse | Collection::Library => {
+            let v = &s.browse;
+            let query = AnimeQuery {
+                sort: v.sort,
                 ..Default::default()
-            });
-            let view = match v.view.as_str() {
-                "details" => ViewMode::Details,
-                "table" => ViewMode::Table,
-                _ => ViewMode::Cards,
             };
-            (query, view, GroupBy::from_id(&v.group_by))
+            (query, v.view, GroupBy::from_id(&v.group_by))
         }
-    }
-}
-
-fn view_id(view: ViewMode) -> &'static str {
-    match view {
-        ViewMode::Cards => "images",
-        ViewMode::Table => "table",
-        ViewMode::Details => "details",
     }
 }
 
@@ -509,20 +392,14 @@ fn view_id(view: ViewMode) -> &'static str {
 fn saved_columns(state: &AppState, c: Collection) -> &[ColumnState] {
     match c {
         Collection::List => &state.session.list.columns,
-        Collection::Search => state
-            .session
-            .search
-            .as_ref()
-            .map_or(&[][..], |s| &s.columns[..]),
-        Collection::Seasons | Collection::Library => &state.session.seasons.columns,
+        Collection::Browse | Collection::Library => &state.session.browse.columns,
     }
 }
 
 fn saved_columns_mut(state: &mut AppState, c: Collection) -> &mut Vec<ColumnState> {
     match c {
         Collection::List => &mut state.session.list.columns,
-        Collection::Search => &mut state.session.search.get_or_insert_default().columns,
-        Collection::Seasons | Collection::Library => &mut state.session.seasons.columns,
+        Collection::Browse | Collection::Library => &mut state.session.browse.columns,
     }
 }
 
@@ -546,18 +423,7 @@ fn caption(c: Collection, anime: &Anime, row: Option<&Row>, state: &AppState, no
             };
             vec![format, score]
         }
-        Collection::Search => vec![
-            format,
-            anime
-                .total_episodes()
-                .map(|_| episodes_label(anime))
-                .unwrap_or_default(),
-            anime
-                .average_score
-                .map(|s| format!("{s}%"))
-                .unwrap_or_default(),
-        ],
-        Collection::Seasons | Collection::Library => vec![
+        Collection::Browse | Collection::Library => vec![
             format,
             next_episode_day(anime, now).unwrap_or_else(|| episodes_label(anime)),
         ],
@@ -655,9 +521,7 @@ impl CollectionPage {
         if self.views.get(c).loaded {
             return;
         }
-        let now = chrono::Local::now();
-        let today = (chrono::Datelike::year(&now), chrono::Datelike::month(&now));
-        let (query, view, group_by) = saved_view(c, &self.state.read(cx).session, today);
+        let (query, view, group_by) = saved_view(c, &self.state.read(cx).session);
         let v = self.views.get_mut(c);
         v.query = query;
         v.view = view;
@@ -665,51 +529,38 @@ impl CollectionPage {
         v.loaded = true;
     }
 
-    /// Write the query, view, group-by and columns of `c` to session.json.
+    /// Write the view, group-by, sort and, on the list, the filters of `c` to session.json.
     pub(crate) fn save_collection(&mut self, c: Collection, cx: &mut Context<Self>) {
         let v = self.views.get(c);
+        let view = v.view;
+        let (sort, group_by) = v.before_text.unwrap_or((v.query.sort, v.group_by));
         let mut query = v.query.clone();
-        // The text belongs to the search box (NAV-05); the list's tab is the page.
-        query.text.clear();
-        if c == Collection::List {
-            query.list = None;
-        }
-        let (view, group_by) = (v.view, v.group_by);
-        if c == Collection::Search
-            && let Some(browse) = v.browse_sort
-        {
-            query.sort = browse;
-        }
         self.state.update(cx, |s, _| {
             match c {
                 Collection::List => {
+                    // The text belongs to the search box (NAV-05); the list's tab is the page.
+                    query.text.clear();
+                    query.list = None;
                     let l = &mut s.session.list;
-                    l.sort_column = query.sort.key.id().into();
-                    l.sort_ascending = query.sort.ascending;
+                    l.sort_column = sort.key.id().into();
+                    l.sort_ascending = sort.ascending;
                     l.view_mode = view;
                     l.group_by = group_by;
                     l.query = Some(query);
                 }
-                Collection::Search => {
-                    let v = s.session.search.get_or_insert_default();
-                    v.view_mode = view;
-                    v.group_by = group_by;
-                    v.query = Some(query);
-                }
-                Collection::Seasons | Collection::Library => {
-                    let v = &mut s.session.seasons;
-                    v.view = view_id(view).into();
+                Collection::Browse | Collection::Library => {
+                    let v = &mut s.session.browse;
+                    v.view = view;
                     v.group_by = group_by.map_or("", GroupBy::id).into();
-                    v.sort_by = query.sort.key.id().into();
-                    v.query = Some(query);
+                    v.sort = sort;
                 }
             }
             s.save_session();
         });
     }
 
-    /// Change the query of `c`: the selection goes, the session is saved and the source
-    /// fetches again when it filters remotely (#104, #112).
+    /// Change the query of `c`: the selection goes, the session is saved and Browse asks
+    /// AniList again when it is searching (#104, #112).
     pub(crate) fn update_query(
         &mut self,
         c: Collection,
@@ -717,6 +568,7 @@ impl CollectionPage {
         f: impl FnOnce(&mut AnimeQuery),
     ) {
         self.load_collection(c, cx);
+        let caps = self.caps(c);
         let v = self.views.get_mut(c);
         let before = v.query.clone();
         f(&mut v.query);
@@ -724,26 +576,12 @@ impl CollectionPage {
             cx.notify();
             return;
         }
-        let after = v.query.clone();
-        if c == Collection::Search && after.sort != before.sort {
-            // A sort picked by hand is the browse sort again.
-            v.browse_sort = None;
-        }
+        let last_filter_gone =
+            !before.removable(&caps).is_empty() && v.query.removable(&caps).is_empty();
         self.items.selection_mut(c).clear();
         self.save_collection(c, cx);
-        match c {
-            // The list scope filters the shown results only (SRCH-01), no new search.
-            Collection::Search => {
-                let mut a = before;
-                a.list = after.list;
-                if a != after {
-                    self.search_filters_changed(cx);
-                }
-            }
-            Collection::Seasons if (before.year, before.season) != (after.year, after.season) => {
-                self.load_season(false, cx);
-            }
-            _ => {}
+        if c == Collection::Browse {
+            self.browse_query_changed(last_filter_gone, cx);
         }
         cx.notify();
     }
@@ -787,11 +625,20 @@ impl CollectionPage {
         q.sort_in_force(fallback_sort(c))
     }
 
-    /// The text of the global search box as `c` uses it: live on the list and Seasons, the
-    /// submitted query on Search.
+    /// What `c` supports.
+    pub(crate) fn caps(&self, c: Collection) -> Capabilities {
+        match c {
+            Collection::List => LIST_CAPS,
+            Collection::Browse if self.browse_season().is_none() => Capabilities::ANILIST,
+            Collection::Browse | Collection::Library => SEASON_CAPS,
+        }
+    }
+
+    /// The text of the global search box as `c` uses it: live on the list, once it is
+    /// searched for on Browse.
     pub(crate) fn collection_text(&self, c: Collection) -> String {
         match c {
-            Collection::Search => self.search.query.clone(),
+            Collection::Browse => self.browse.text.clone(),
             _ => self.filter.to_string(),
         }
     }
@@ -802,21 +649,6 @@ impl CollectionPage {
         let mut q = self.views.get(c).query.clone();
         q.text = self.collection_text(c);
         q
-    }
-
-    /// Search's text changed: relevance while there is text, the browse sort again without
-    /// (SRCH-02).
-    pub(crate) fn search_text_changed(&mut self, had_text: bool, has_text: bool) {
-        let v = self.views.get_mut(Collection::Search);
-        if !had_text && has_text {
-            v.browse_sort = Some(v.query.sort);
-            v.query.sort = Sort::by(SortKey::Relevance);
-        } else if had_text
-            && !has_text
-            && let Some(sort) = v.browse_sort.take()
-        {
-            v.query.sort = sort;
-        }
     }
 
     /// Cards (or details tiles) per line in the content width.
@@ -920,10 +752,31 @@ impl CollectionPage {
             today: seiton_core::jst_today(AppState::now()),
             state: StateInputs::of(self.state.read(cx)),
         };
-        if let Some(cached) = &self.views.get(c).items
-            && cached.key == key
-        {
-            return cached.clone();
+        // Until AniList answers, Browse keeps the anime it showed, with their list state.
+        let waiting = c == Collection::Browse && !self.browse.answered;
+        if let Some(cached) = self.views.get(c).items.clone() {
+            if cached.key == key || (waiting && cached.key.state == key.state) {
+                return cached;
+            }
+            if waiting {
+                let state = self.state.read(cx);
+                let items = cached.items.iter().map(|it| match state.row(it.id()) {
+                    Some(r) => Item::Listed(r.clone()),
+                    None => Item::Remote(Arc::new(it.anime().clone())),
+                });
+                let shown = Rc::new(ShownItems {
+                    key: ItemsKey {
+                        state: key.state,
+                        ..cached.key.clone()
+                    },
+                    items: Rc::new(items.collect()),
+                    ids: cached.ids.clone(),
+                    groups: cached.groups.clone(),
+                    total: cached.total,
+                });
+                self.views.get_mut(c).items = Some(shown.clone());
+                return shown;
+            }
         }
         let Shown { items, total } = self.collection_items(c, cx);
         let (items, groups) = match group_by {
@@ -1013,6 +866,7 @@ impl CollectionPage {
                 view,
                 per_line: layout.per_line,
                 group_by,
+                season: self.browse_season().filter(|_| c == Collection::Browse),
                 query: self.collection_query(c, cx),
             };
             self.items_body(c, &shown, shape, layout, window, cx)
@@ -1049,7 +903,7 @@ impl CollectionPage {
     ) -> AnyElement {
         let empty_el = self
             .collection_empty(c, total, cx)
-            .unwrap_or_else(|| self.no_match(c, theme, cx));
+            .unwrap_or_else(|| self.no_match(c, total, theme, cx));
         let mut col = div().flex().flex_col();
         if layout.top_scrolls {
             col = col.child(self.collection_top(c, layout, window, cx));
@@ -1166,21 +1020,17 @@ impl CollectionPage {
     fn top_height_key(&self, c: Collection, window: &Window, cx: &Context<Self>) -> TopHeightKey {
         let s = self.state.read(cx);
         let width_bucket = (self.content_width(window, cx) / 16.0).round().max(0.0) as u32;
-        let (has_error, local_only) = match c {
-            Collection::Search => (self.search.error.is_some(), self.search.local_only),
-            Collection::Seasons => (self.seasons.error.is_some(), false),
-            Collection::List | Collection::Library => (false, false),
-        };
+        let browse = c == Collection::Browse;
         TopHeightKey {
-            list_filters_open: c == Collection::List && self.list_filters_open,
+            filters_open: self.filters_open,
             sidebar_shows_statuses: c == Collection::List
                 && self.sidebar_shows_statuses(window, cx),
             width_bucket,
             rem_bits: f32::from(window.rem_size()).to_bits(),
             offline: s.connectivity == seiton_sync::Connectivity::Offline,
-            busy: self.collection_busy(c),
-            has_error,
-            local_only,
+            busy: browse && self.browse.busy,
+            has_error: browse && self.browse.error.is_some(),
+            local_only: browse && self.browse.local_only,
             list_version: if c == Collection::List {
                 s.list_version()
             } else {
@@ -1263,34 +1113,12 @@ impl CollectionPage {
         let title: SharedString = match page {
             Page::AnimeList(ListTab::All) => "All anime".into(),
             Page::AnimeList(tab) => tab.name().into(),
-            p => p.title().into(),
+            _ => self.season_label().into(),
         };
         let (shown, _) = self.collection_counts(c);
         let q = self.collection_query(c, cx);
-        let filters = if c == Collection::List {
-            q.removable(&caps(c))
-                .iter()
-                .filter(|(field, _)| *field != QueryField::OnDisk)
-                .count()
-        } else {
-            q.removable(&caps(c)).len()
-                + usize::from(caps(c).supports(QueryField::List) && q.list.is_some())
-        };
-        let bar = SharedString::from(format!("view-{c:?}-compact"));
-        let mut switch = segment_track(theme, bar.clone());
-        for (ix, &mode) in modes(c).iter().enumerate() {
-            let (glyph, label) = match mode {
-                ViewMode::Cards => (Icon::Grid, "Cards"),
-                ViewMode::Table => (Icon::List, "Table"),
-                ViewMode::Details => (Icon::Info, "Details"),
-            };
-            switch = switch.child(
-                segment_icon(theme, bar.clone(), ix, glyph, mode == view)
-                    .id(("compact-view", ix))
-                    .tooltip(text_tooltip(label))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_view(c, mode, cx))),
-            );
-        }
+        let filters = q.removable(&self.caps(c)).len();
+        let switch = self.view_switch(c, theme, view, "compact-view", cx);
         let to_top = move |this: &mut Self, cx: &mut Context<Self>| {
             if let Some(list) = &this.views.get(c).list {
                 seiton_ui::scroll::glide_to(LIST_SCROLL, list, 0.0, cx);
@@ -1326,9 +1154,7 @@ impl CollectionPage {
                         .id("compact-filters")
                         .tooltip(text_tooltip("Show filters"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if c == Collection::List {
-                                this.list_filters_open = true;
-                            }
+                            this.filters_open = true;
                             to_top(this, cx);
                         })),
                 )
@@ -1362,7 +1188,7 @@ impl CollectionPage {
         )
     }
 
-    /// The page header, filter bar, toolbar and notice of `c`.
+    /// The page header, toolbar and notice of `c`.
     fn collection_top(
         &mut self,
         c: Collection,
@@ -1371,18 +1197,11 @@ impl CollectionPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let controls = self.collection_controls(c, &theme, layout.view, cx);
-        let (header, toolbar) = if c == Collection::List {
-            let header = self.list_header(&theme, window, cx);
-            (header, self.list_toolbar(&theme, controls, cx))
-        } else {
-            let header = if c == Collection::Search {
-                self.search_header(&theme, controls, cx)
-            } else {
-                self.seasons_header(&theme, controls, cx)
-            };
-            (header, self.collection_toolbar(c, &theme, cx))
+        let header = match c {
+            Collection::List => self.list_header(&theme, window, cx),
+            _ => self.browse_header(&theme, cx),
         };
+        let toolbar = self.collection_toolbar(c, &theme, layout.view, cx);
         let notice = self.collection_notice(c, &theme, cx);
         // Full width: as a list item it is otherwise measured at its widest, and the filter
         // pills would never wrap.
@@ -1539,20 +1358,21 @@ impl CollectionPage {
     }
 
     /// "No anime match": the filters a click drops, and the text (#111).
-    fn no_match(&mut self, c: Collection, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn no_match(
+        &mut self,
+        c: Collection,
+        total: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = self.collection_query(c, cx);
-        let caps_c = caps(c);
-        let mut removable = query.removable(&caps_c);
-        if caps_c.supports(QueryField::List)
-            && let Some(scope) = query.list
-        {
-            let label = match scope {
-                ListScope::InList => "In list".to_string(),
-                ListScope::NotInList => "Not in list".to_string(),
-                ListScope::Status(g) => format!("My list: {}", g.name()),
-            };
-            removable.insert(0, (QueryField::List, label));
-        }
+        let removable = query.removable(&self.caps(c));
+        // AniList has more: only the list scope or On disk hides what it found.
+        let title = if total > 0 && c == Collection::Browse && self.browse_season().is_none() {
+            format!("All {total} hidden by filters")
+        } else {
+            "No anime match".into()
+        };
         let has_text = query.has_text();
         let hint = if !removable.is_empty() || !has_text {
             ""
@@ -1600,7 +1420,7 @@ impl CollectionPage {
                 .on_click(cx.listener(|this, _, _, cx| this.clear_search_box(cx))),
             );
         }
-        empty_state(theme, Icon::Search, "No anime match", hint)
+        empty_state(theme, Icon::Search, &title, hint)
             .child(fixes)
             .into_any_element()
     }
@@ -1828,7 +1648,7 @@ fn query_item<'a>(state: &'a AppState, p: &'a Prepared) -> QueryItem<'a> {
     }
 }
 
-/// Filter and sort `items` by `query` locally (#107): the Anime List and Seasons.
+/// Filter and sort `items` by `query` locally (#107): the Anime List and Browse's season.
 pub(crate) fn evaluate(
     state: &AppState,
     query: &AnimeQuery,
@@ -1886,12 +1706,11 @@ impl CollectionPage {
     fn collection_items(&mut self, c: Collection, cx: &mut Context<Self>) -> Shown {
         match c {
             Collection::List => self.list_items(cx),
-            Collection::Search => self.search_items(cx),
-            Collection::Seasons | Collection::Library => self.season_items(cx),
+            Collection::Browse | Collection::Library => self.browse_items(cx),
         }
     }
 
-    /// Between the toolbar and the items: Search's error with Try again.
+    /// Between the toolbar and the items: Browse's error with Try again.
     fn collection_notice(
         &mut self,
         c: Collection,
@@ -1899,7 +1718,7 @@ impl CollectionPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match c {
-            Collection::Search => self.search_notice(theme, cx),
+            Collection::Browse => self.browse_notice(theme, cx),
             _ => None,
         }
     }
@@ -1914,13 +1733,12 @@ impl CollectionPage {
         let theme = Theme::of(cx).clone();
         match c {
             Collection::List => self.list_empty(&theme, total, cx),
-            Collection::Search => self.search_empty(&theme, total, cx),
-            Collection::Seasons | Collection::Library => self.seasons_empty(&theme, total, cx),
+            Collection::Browse | Collection::Library => self.browse_empty(&theme, total, cx),
         }
     }
 
     fn collection_has_footer(&self, c: Collection) -> bool {
-        c == Collection::Search && !self.search.results.is_empty()
+        c == Collection::Browse && self.browse.has_footer()
     }
 
     fn collection_footer(
@@ -1929,27 +1747,13 @@ impl CollectionPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        (c == Collection::Search).then(|| self.search_footer(theme, cx))
+        (c == Collection::Browse).then(|| self.browse_footer(theme, cx))
     }
 
-    /// Searching again keeps the old results, dimmed, so nothing jumps.
+    /// Asking for something else keeps the old results, dimmed, so nothing jumps.
     fn collection_busy(&self, c: Collection) -> bool {
-        c == Collection::Search && self.search.busy
+        c == Collection::Browse && self.browse.busy && !self.browse.answered
     }
-}
-
-/// The season `query` names, when it names one.
-pub(crate) fn query_season(query: &AnimeQuery) -> Option<seiton_core::Season> {
-    match (query.season, query.year) {
-        (Some(name), Some(year)) => Some(seiton_core::Season::new(name, year)),
-        _ => None,
-    }
-}
-
-/// Seasons' query names `season` (SEAS-02).
-pub(crate) fn set_query_season(query: &mut AnimeQuery, season: seiton_core::Season) {
-    query.year = Some(season.year);
-    query.season = season.name;
 }
 
 /// The grouping a collection page shows (LIST-01): the Anime List's All tab groups by list
@@ -1990,11 +1794,10 @@ mod tests {
             Some(GroupBy::Type)
         );
         assert_eq!(
-            effective_group_by(Collection::Search, Page::Search, None),
+            effective_group_by(Collection::Browse, Page::Browse, None),
             None
         );
     }
-    use seiton_core::SeasonName;
 
     /// #246: the items are kept across `AppState` notifies (toasts, navigation, playback)
     /// and built again for each change that reaches what they read.
@@ -2055,10 +1858,10 @@ mod tests {
             grid_card_width(2000.0, 1, CARD_W),
             (CARD_W * 1.33).floor() as u32
         );
-        assert_eq!(card_base(Collection::Seasons, 2), 180.0);
-        assert_eq!(card_base(Collection::Seasons, 1), CARD_W);
+        assert_eq!(card_base(Collection::Browse, 2), 180.0);
+        assert_eq!(card_base(Collection::Browse, 1), CARD_W);
         // Your own list keeps bigger art at the same size setting.
-        assert!(card_base(Collection::List, 1) > card_base(Collection::Seasons, 1));
+        assert!(card_base(Collection::List, 1) > card_base(Collection::Browse, 1));
     }
 
     #[test]
@@ -2068,7 +1871,7 @@ mod tests {
         assert_eq!(zoom_step(1, -1.2), (0, 0.0));
         assert_eq!(zoom_step(2, 3.0), (2, 0.0));
         assert_eq!(zoom_step(0, -1.0), (0, 0.0));
-        assert_eq!(card_base(Collection::Search, 9), CARD_W);
+        assert_eq!(card_base(Collection::Browse, 9), CARD_W);
     }
 
     #[test]
@@ -2107,63 +1910,28 @@ mod tests {
     }
 
     #[test]
-    fn legacy_sessions_become_queries() {
+    fn saved_views() {
         let mut s = Session::default();
         s.list.sort_column = "score".into();
         s.list.sort_ascending = false;
-        let (q, view, _) = saved_view(Collection::List, &s, (2026, 10));
+        let (q, view, _) = saved_view(Collection::List, &s);
         assert_eq!(q.sort, Sort::new(SortKey::Score, false));
         assert_eq!(view, ViewMode::Table);
 
-        // No saved search: this season's TV anime by average, as cards (SRCH-02).
-        let (q, view, _) = saved_view(Collection::Search, &s, (2026, 10));
-        assert_eq!((q.year, q.season), (Some(2026), Some(SeasonName::Fall)));
-        assert_eq!(q.format, Some(MediaFormat::Tv));
-        assert_eq!(q.sort, Sort::new(SortKey::Average, false));
-        assert_eq!(view, ViewMode::Cards);
-
-        s.search = Some(seiton_store::settings::SearchViewState {
-            sort: "started".into(),
-            sort_ascending: true,
-            list_filter: "paused".into(),
-            genre: Some("Drama".into()),
-            ..Default::default()
-        });
-        let (q, _, _) = saved_view(Collection::Search, &s, (2026, 10));
-        assert_eq!(q.sort, Sort::new(SortKey::Season, true));
-        assert_eq!(q.list, Some(ListScope::Status(ListGroup::Paused)));
-        assert_eq!(q.genres, vec!["Drama".to_string()]);
-
-        // Seasons: popularity, grouped by type, posters (SEAS-03 defaults).
-        let (q, view, group) = saved_view(Collection::Seasons, &s, (2026, 10));
-        assert_eq!(q.sort, Sort::new(SortKey::Popularity, false));
+        // Browse: popularity, grouped by type, posters (SEAS-03 defaults).
+        let (q, view, group) = saved_view(Collection::Browse, &s);
+        assert_eq!(q.sort, fallback_sort(Collection::Browse));
+        assert!(!q.has_filters());
         assert_eq!(view, ViewMode::Cards);
         assert_eq!(group, Some(GroupBy::Type));
-        s.seasons.view = "details".into();
-        s.seasons.sort_by = "airing_date".into();
-        s.seasons.group_by = String::new();
-        let (q, view, group) = saved_view(Collection::Seasons, &s, (2026, 10));
-        assert_eq!(q.sort, Sort::new(SortKey::Season, true));
-        assert_eq!(view, ViewMode::Details);
-        assert_eq!(group, None);
     }
 
     #[test]
-    fn details_is_only_offered_on_seasons() {
-        assert!(modes(Collection::Seasons).contains(&ViewMode::Details));
+    fn details_is_only_offered_on_browse() {
+        assert!(modes(Collection::Browse).contains(&ViewMode::Details));
         assert!(!modes(Collection::List).contains(&ViewMode::Details));
-        assert!(!modes(Collection::Search).contains(&ViewMode::Details));
         assert!(!LIST_CAPS.supports(QueryField::List));
-        assert!(!SEASONS_CAPS.supports(QueryField::Season));
-        assert!(!SEASONS_CAPS.supports(QueryField::Adult));
-    }
-
-    #[test]
-    fn query_seasons() {
-        let mut q = AnimeQuery::default();
-        assert_eq!(query_season(&q), None);
-        let fall = seiton_core::Season::new(SeasonName::Fall, 2024);
-        set_query_season(&mut q, fall);
-        assert_eq!(query_season(&q), Some(fall));
+        assert!(!SEASON_CAPS.supports(QueryField::Season));
+        assert!(!SEASON_CAPS.supports(QueryField::Adult));
     }
 }

@@ -336,6 +336,11 @@ Everything above landed in one PR (with MOTION.md), with these differences:
   gentle curve with more travel near 0) and a hex field. The slider positions are saved, so
   black or grey keeps its hue. Old
   settings migrate to the same look (`AppearanceSettings::migrate_colours`).
+- **Superseded later (Browse):** Search and Seasons are one page, Browse, and the Anime List and
+  Browse share one toolbar row: field, season (Browse only), a "Filters (n)" button that folds out
+  the pills ("On disk" among them), Sort, Group, view. Columns only shows with a table, Sort only
+  without one. Recent searches, the genre buttons, the key hints in the field, Browse's `⋯` menu
+  and Invert selection are gone (FEATURES.md Decisions 15).
 - **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
   fixed), and the per-page default view setting (C3: each collection keeps its last view, and
   a new one starts in its default).
@@ -349,7 +354,7 @@ Everything above landed in one PR (with MOTION.md), with these differences:
   watch instead of all pages; the one playing opens Now Playing, one on disk plays, the others open the anime page. Anime page
   drops the refresh button (F5 stays), deduplicates Details against the eyebrow, keeps official
   site and streaming links only, drops the Automatic downloads card, auto-saves Title & files,
-  makes genre/tag chips open Search, and offers Delete file… on downloaded episode cards.
+  makes genre/tag chips open Browse, and offers Delete file… on downloaded episode cards.
   Library drops scan summary, duplicate counts, legend, and rules banner; Not recognized keeps
   Match…/Ignore always visible; Files hides the inspector until an item is selected. Statistics
   drops the Storage card. Torrents Feed opens on My list with All one click away and emits no

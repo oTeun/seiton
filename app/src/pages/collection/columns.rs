@@ -1,7 +1,7 @@
 //! Table columns of the collection view (LIST-02, #111): order, visibility and widths as
-//! persisted in `session.json` (`list.columns`, `search.columns`, `seasons.columns`, in display
-//! order), plus the pure layout math behind header drag-reorder, "Move left/right", edge
-//! resize and "Reset to defaults".
+//! persisted in `session.json` (`list.columns`, `browse.columns`, in display order), plus the
+//! pure layout math behind header drag-reorder, "Move left/right", edge resize and "Reset to
+//! defaults".
 
 use seiton_core::query::SortKey;
 use seiton_store::settings::ColumnState;
@@ -31,7 +31,7 @@ pub enum Column {
 pub enum ColumnSet {
     /// The Anime List: the entry's own columns.
     List,
-    /// Search and Seasons: what AniList knows, plus the list status.
+    /// Browse: what AniList knows, plus the list status.
     Remote,
 }
 
@@ -53,6 +53,8 @@ impl ColumnSet {
                 Column::Completed,
                 Column::Updated,
                 Column::Notes,
+                Column::Episodes,
+                Column::Popularity,
             ],
             ColumnSet::Remote => &[
                 Column::Type,
@@ -69,7 +71,7 @@ impl ColumnSet {
     pub fn default_visible(self, column: Column) -> bool {
         match self {
             ColumnSet::List => matches!(column, Column::Progress | Column::Score | Column::Updated),
-            ColumnSet::Remote => !matches!(column, Column::Popularity | Column::Duration),
+            ColumnSet::Remote => column != Column::Duration,
         }
     }
 }
@@ -346,6 +348,9 @@ mod tests {
             [Column::Progress, Column::Score, Column::Updated]
         );
         assert_eq!(l[0].width, 220.0);
+        // A table has no Sort button: every sort but relevance has a header, title its own.
+        let sorts = |set: ColumnSet| set.columns().iter().filter_map(|c| c.sort_key()).count();
+        assert_eq!(sorts(ColumnSet::List), SortKey::ALL.len() - 2);
         // Round trip stores zeros for default widths.
         let s = to_state(&l);
         assert!(s.iter().all(|c| c.width == 0));
@@ -447,7 +452,8 @@ mod tests {
                 Column::Type,
                 Column::Episodes,
                 Column::Season,
-                Column::Average
+                Column::Average,
+                Column::Popularity
             ]
         );
         assert_eq!(Column::MyList.sort_key(), None);

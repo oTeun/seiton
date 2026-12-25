@@ -144,7 +144,7 @@ pub struct RowSlots {
     pub title_tip: Option<SharedString>,
 }
 
-/// The wide Seasons tile (SEAS-04): cover, title, facts, synopsis, genres and studio.
+/// The wide details tile (SEAS-04): cover, title, facts, synopsis, genres and studio.
 #[derive(Clone)]
 pub struct AnimeDetailsModel {
     pub id: AnimeId,
@@ -700,7 +700,7 @@ pub fn anime_row(theme: &Theme, m: &AnimeRowModel, slots: RowSlots) -> Stateful<
         .children(slots.cells)
 }
 
-/// The wide details tile (SEAS-04, Seasons' Details view).
+/// The wide details tile (SEAS-04, Browse's Details view).
 pub fn anime_details(
     theme: &Theme,
     m: &AnimeDetailsModel,

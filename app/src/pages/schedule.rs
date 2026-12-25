@@ -1287,7 +1287,6 @@ impl SchedulePage {
             .child(crate::searchbox::filter_field(
                 theme,
                 &self.search_box,
-                false,
                 200.0,
                 |_: &mut Self, _, cx| cx.emit(ScheduleEvent::ClearSearchBox),
                 cx,
@@ -1333,7 +1332,7 @@ impl SchedulePage {
                 seiton_core::format::freshness(fetched, now)
             )
         };
-        // The same freshness pill as Seasons' header, so both pages say "how fresh" alike.
+        // The same freshness pill as Browse's header, so both pages say "how fresh" alike.
         div()
             .id("schedule-refresh")
             .flex_none()

@@ -271,17 +271,18 @@ impl Capabilities {
         sorts: &SortKey::ALL,
     };
 
-    /// AniList search (SRCH-01/02/04). The list scope is applied to the results locally.
+    /// AniList search (SRCH-01/02/04). The list scope and On disk are applied to the results
+    /// locally.
     pub const ANILIST: Capabilities = Capabilities {
         fields: &[
             QueryField::Text,
             QueryField::List,
             QueryField::Format,
             QueryField::Status,
-            QueryField::Season,
             QueryField::Genre,
             QueryField::Tag,
             QueryField::MinScore,
+            QueryField::OnDisk,
             QueryField::Adult,
         ],
         sorts: &[
@@ -403,9 +404,10 @@ impl AnimeQuery {
             + self.tags.len()
     }
 
-    /// Any filter besides text, list and sort (what "Clear all" resets).
+    /// Any filter besides text and sort (what "Clear all" resets).
     pub fn has_filters(&self) -> bool {
-        self.format.is_some()
+        self.list.is_some()
+            || self.format.is_some()
             || self.status.is_some()
             || self.year.is_some()
             || self.season.is_some()
@@ -416,12 +418,10 @@ impl AnimeQuery {
             || self.adult
     }
 
-    /// Clears format, status, year, season, genres, tags, min_score, on_disk and adult. Keeps
-    /// text, list and sort.
+    /// Clears every filter. Keeps text and sort.
     pub fn clear_filters(&mut self) {
         *self = AnimeQuery {
             text: std::mem::take(&mut self.text),
-            list: self.list,
             sort: self.sort,
             ..AnimeQuery::default()
         };
@@ -457,11 +457,20 @@ impl AnimeQuery {
     }
 
     /// Filters a click can drop, with labels ("Season: Fall 2023", "Type: TV", "Genre: Action",
-    /// ...), only for fields `caps` supports. Text and List are not included. Genres and tags
+    /// ...), only for fields `caps` supports. Text is not included. Genres and tags
     /// get one entry each; drop them with [`clear_genre`](Self::clear_genre) /
     /// [`clear_tag`](Self::clear_tag).
     pub fn removable(&self, caps: &Capabilities) -> Vec<(QueryField, String)> {
         let mut out = Vec::new();
+        if caps.supports(QueryField::List)
+            && let Some(scope) = self.list
+        {
+            let label = match scope {
+                ListScope::Status(g) => format!("My list: {}", g.name()),
+                scope => scope.label().to_string(),
+            };
+            out.push((QueryField::List, label));
+        }
         if caps.supports(QueryField::Season) {
             match (self.season, self.year) {
                 (Some(s), Some(y)) => out.push((
@@ -508,7 +517,7 @@ impl AnimeQuery {
             out.push((QueryField::MinScore, format!("Score: {m}%+")));
         }
         if caps.supports(QueryField::OnDisk) && self.on_disk {
-            out.push((QueryField::OnDisk, "Next on disk".into()));
+            out.push((QueryField::OnDisk, "On disk".into()));
         }
         out
     }
@@ -1178,7 +1187,7 @@ mod tests {
         assert!(local.supports(QueryField::OnDisk));
         assert!(!local.supports(QueryField::Adult));
         assert!(anilist.supports(QueryField::Adult));
-        assert!(!anilist.supports(QueryField::OnDisk));
+        assert!(!anilist.supports(QueryField::Season));
         assert!(anilist.supports(QueryField::List));
         for k in SortKey::ALL {
             assert!(local.supports_sort(k), "{k:?}");
@@ -1199,13 +1208,13 @@ mod tests {
     fn filters_clear_and_removable() {
         let mut query = AnimeQuery {
             text: "x".into(),
-            list: Some(ListScope::InList),
             sort: Sort::by(SortKey::Popularity),
             ..Default::default()
         };
         assert!(query.has_text());
         assert!(!query.has_filters());
         assert!(!q("   ").has_text());
+        query.list = Some(ListScope::InList);
         query.year = Some(2023);
         query.season = Some(SeasonName::Fall);
         query.format = Some(MediaFormat::Tv);
@@ -1223,6 +1232,7 @@ mod tests {
         assert_eq!(
             labels(&query, &Capabilities::LOCAL),
             [
+                "In list",
                 "Season: Fall 2023",
                 "Format: TV",
                 "Status: Airing",
@@ -1230,22 +1240,18 @@ mod tests {
                 "Genre: Drama",
                 "Tag: Elf",
                 "Score: 80%+",
-                "Next on disk"
+                "On disk"
             ]
         );
-        // AniList has no on-disk filter.
-        assert!(!labels(&query, &Capabilities::ANILIST).contains(&"Next on disk".into()));
-        assert_eq!(
-            query.removable(&Capabilities::LOCAL)[0].0,
-            QueryField::Season
-        );
+        // On Browse the season is not a filter.
+        assert!(!labels(&query, &Capabilities::ANILIST).contains(&"Season: Fall 2023".into()));
 
         let mut q2 = query.clone();
         q2.year = None;
-        assert_eq!(labels(&q2, &Capabilities::LOCAL)[0], "Season: Fall");
+        assert_eq!(labels(&q2, &Capabilities::LOCAL)[1], "Season: Fall");
         q2.year = Some(2023);
         q2.season = None;
-        assert_eq!(labels(&q2, &Capabilities::LOCAL)[0], "Year: 2023");
+        assert_eq!(labels(&q2, &Capabilities::LOCAL)[1], "Year: 2023");
 
         q2.clear_genre("action");
         assert_eq!(q2.genres, ["Drama"]);
@@ -1276,7 +1282,7 @@ mod tests {
         query.clear_filters();
         assert!(!query.has_filters());
         assert_eq!(query.text, "x");
-        assert_eq!(query.list, Some(ListScope::InList));
+        assert_eq!(query.list, None);
         assert_eq!(query.sort, Sort::by(SortKey::Popularity));
     }
 

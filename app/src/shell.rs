@@ -67,7 +67,7 @@ pub struct Shell {
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The Now Playing page, its own view (#299).
     pub(crate) now_playing: Entity<crate::pages::now_playing::NowPlayingPage>,
-    /// The Anime List, Search and Seasons pages, their own view (#302).
+    /// The Anime List and Browse pages, their own view (#302).
     pub(crate) collections: Entity<crate::pages::CollectionPage>,
     /// Home, its own view (#299).
     pub(crate) home: Entity<crate::pages::home::HomePage>,
@@ -189,14 +189,11 @@ impl Shell {
         cx.subscribe_in(
             &search,
             window,
-            |this, input, ev: &InputEvent, _, cx| match ev {
-                InputEvent::Change => {
-                    this.filter = input.read(cx).value().to_lowercase().into();
-                    // The text filters the list and Seasons live: their selection goes (#104).
-                    this.search_text_typed(cx);
-                    cx.notify();
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.search_text_typed(cx),
+                InputEvent::PressEnter { secondary, .. } => {
+                    this.on_search_enter(*secondary, window, cx)
                 }
-                InputEvent::PressEnter { secondary, .. } => this.on_search_enter(*secondary, cx),
                 _ => {}
             },
         )
@@ -223,8 +220,8 @@ impl Shell {
             let (state, focus) = (state.clone(), focus.clone());
             cx.new(|cx| crate::pages::torrents::TorrentsPage::new(state, focus, window, cx))
         };
-        cx.subscribe(&torrents, |this, _, ev, cx| {
-            this.on_page_event(ev.clone(), cx)
+        cx.subscribe_in(&torrents, window, |this, _, ev, window, cx| {
+            this.on_page_event(ev.clone(), window, cx)
         })
         .detach();
         let scroll = ScrollHandle::new();
@@ -352,16 +349,17 @@ impl Shell {
     }
 
     /// Requests from a page entity (#126).
-    fn on_page_event(&mut self, ev: crate::pages::torrents::PageEvent, cx: &mut Context<Self>) {
+    fn on_page_event(
+        &mut self,
+        ev: crate::pages::torrents::PageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::pages::torrents::PageEvent;
         match ev {
             PageEvent::OpenSettings(page) => self.open_settings_at(page, cx),
             PageEvent::OpenTorrentSettings(tab) => self.open_torrent_settings_at(tab, cx),
-            PageEvent::SearchAniList(title) => {
-                self.page_texts.set(Page::Search, title.clone());
-                self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
-                self.run_search(title, cx);
-            }
+            PageEvent::SearchAniList(title) => self.search_for(title, false, window, cx),
             PageEvent::OpenDetails(id) => self.open_details(id, cx),
         }
         cx.notify();

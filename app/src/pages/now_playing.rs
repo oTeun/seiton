@@ -217,8 +217,7 @@ impl Shell {
     /// NP-12: search AniList for the media that was not recognized (the bar and the page).
     pub(crate) fn search_for_unrecognized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(q) = self.state.read(cx).unrecognized_query() {
-            self.search.update(cx, |i, cx| i.set_value(q, window, cx));
-            self.on_search_enter(false, cx);
+            self.search_for(q, false, window, cx);
         }
     }
 }

@@ -802,6 +802,49 @@ fn removed_settings_are_ignored_in_old_files() {
     }
 }
 
+/// Browse took over from the Search and Seasons pages: an old file keeps loading, Browse shows
+/// what Seasons did without its season and filters, and the old keys go at the next save.
+#[test]
+fn search_and_seasons_become_browse_in_old_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "last_page": "seasons",
+            "seasons": {
+                "season": "FALL 2024", "group_by": "", "sort_by": "score", "view": "images",
+                "query": {"year": 2024, "season": "FALL", "genres": ["Drama"]},
+                "columns": [{"id": "score", "width": 80, "visible": true}]
+            },
+            "search": {"view_mode": "table", "year": 2024, "season": "FALL", "tags": ["Isekai"]},
+            "recent_searches": ["frieren"],
+            "card_sizes": {"list": 0, "search": 1, "seasons": 2}
+        }"#,
+    )
+    .unwrap();
+    let s = Session::load(&path).unwrap();
+    assert_eq!(s.browse.view, ViewMode::Cards);
+    assert_eq!(s.browse.group_by, "");
+    assert_eq!(s.browse.columns[0].id, "score");
+    assert_eq!(
+        s.card_sizes,
+        [("browse".into(), 2), ("list".into(), 0)].into()
+    );
+    s.save(&path).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    for key in [
+        "\"search\":",
+        "\"seasons\":",
+        "recent_searches",
+        "2024",
+        "Drama",
+        "Isekai",
+    ] {
+        assert!(!saved.contains(key), "{key}");
+    }
+}
+
 #[test]
 fn session_roundtrip_and_dirs() {
     let dir = tempfile::tempdir().unwrap();
@@ -810,23 +853,11 @@ fn session_roundtrip_and_dirs() {
     let mut s = Session::load(&dirs.session_path()).unwrap();
     s.list.sort_column = "score".into();
     s.list.view_mode = ViewMode::Cards;
-    assert!(s.search.is_none(), "search state starts unset");
-    s.search = Some(crate::settings::SearchViewState {
-        year: Some(2024),
-        season: Some(seiton_core::SeasonName::Fall),
-        tags: vec!["Isekai".into()],
-        ..Default::default()
-    });
+    s.browse.group_by.clear();
     s.save(&dirs.session_path()).unwrap();
     let loaded = Session::load(&dirs.session_path()).unwrap();
     assert_eq!(loaded.list.view_mode, ViewMode::Cards);
-    assert_eq!(loaded.search, s.search);
-    // SRCH-02 defaults: Cards, Average descending.
-    let d = crate::settings::SearchViewState::default();
-    assert_eq!(
-        (d.view_mode, d.sort.as_str(), d.sort_ascending),
-        (ViewMode::Cards, "average", false)
-    );
+    assert_eq!(loaded, s);
     assert_eq!(dirs.db_path().parent().unwrap(), dir.path());
     assert!(DataDirs::portable_override(dir.path()).is_none());
     std::fs::write(dir.path().join("portable"), "").unwrap();

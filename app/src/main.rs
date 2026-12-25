@@ -227,6 +227,13 @@ fn main() {
                 Ok(roots) => settings.library.folders = roots.into_iter().map(Into::into).collect(),
                 Err(e) => tracing::warn!("could not restore the library folders: {e}"),
             }
+            // The backup was a rename: without a file the next start would be a new install.
+            let path = dirs.settings_path();
+            if !path.exists()
+                && let Err(e) = settings.save(&path)
+            {
+                tracing::warn!("could not save settings: {e}");
+            }
         }
         let crash_log = crash::path(dirs.root());
         let state = cx.new(|_| {

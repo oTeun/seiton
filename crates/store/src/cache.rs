@@ -60,10 +60,12 @@ impl CacheKind {
     ];
 }
 
-/// Cached anime nothing but the cache needs. The list, the history and queued edits take their
-/// titles from the others, and offline they could not be fetched again.
+/// Cached anime nothing but the cache needs. The list, the history, queued edits and the files
+/// on disk take their titles from the others, and offline they could not be fetched again.
+/// Unrecognized files have no `media_id`: one NULL would make `NOT IN` match nothing.
 const UNUSED_ANIME: &str = "id NOT IN (SELECT anime_id FROM list_entry
-     UNION SELECT anime_id FROM history UNION SELECT anime_id FROM update_queue)";
+     UNION SELECT anime_id FROM history UNION SELECT anime_id FROM update_queue
+     UNION SELECT media_id FROM local_file WHERE media_id IS NOT NULL)";
 
 impl Store {
     /// Approximate bytes [`Store::clear_caches`] frees: JSON size for the DB kinds, file size
@@ -94,7 +96,8 @@ impl Store {
     }
 
     /// Clear one cache kind. Returns the image files the caller should delete for `Images`
-    /// (empty otherwise). Metadata the list, the history or a queued edit needs is kept.
+    /// (empty otherwise). Metadata the list, the history, a queued edit or a file on disk
+    /// needs is kept.
     pub fn clear_cache(&self, kind: CacheKind) -> Result<Vec<PathBuf>> {
         let out = self.write(|tx| {
             let mut files = Vec::new();

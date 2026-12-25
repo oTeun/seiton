@@ -453,10 +453,7 @@ impl AnimePage {
             .id(("anime-ep-card", n as usize))
             .min_w_0()
             .on_hover(hover_listener(key, window))
-            // No tooltip over the open menu.
-            .when(self.episode_menu.is_none(), |el| {
-                el.tooltip(text_tooltip(tip))
-            })
+            .tooltip(text_tooltip(tip))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.episode_menu = None;
                 this.episode_flash = None;

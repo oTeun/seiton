@@ -51,6 +51,8 @@ pub enum Target {
     /// The setup helper for mpv and qBittorrent (#291).
     SetupHelper,
     Anime(AnimeId),
+    /// Play the anime's next episode.
+    Play(AnimeId),
     /// Search AniList (or this computer, `local`) for the text (UX.md N4).
     Search {
         text: String,
@@ -202,14 +204,19 @@ fn destructive(name: &str) -> bool {
     )
 }
 
-/// Next episodes to watch when the launcher field is empty: clicking opens the anime page.
+/// Next episodes to watch when the launcher field is empty: plays the ones on disk, opens the
+/// anime page for the rest.
 pub(crate) fn watch_items(watching: &[Watch]) -> Vec<Item> {
     watching
         .iter()
         .filter(|w| !w.finished())
         .take(LIMIT)
         .map(|w| Item {
-            target: Target::Anime(w.id),
+            target: if w.next_on_disk {
+                Target::Play(w.id)
+            } else {
+                Target::Anime(w.id)
+            },
             label: w.title.clone(),
             caption: if w.playing {
                 "Playing".into()
@@ -217,7 +224,11 @@ pub(crate) fn watch_items(watching: &[Watch]) -> Vec<Item> {
                 w.caption().into()
             },
             keys: None,
-            glyph: Icon::Play,
+            glyph: if w.next_on_disk {
+                Icon::Play
+            } else {
+                Icon::Info
+            },
             score: 0,
         })
         .collect()
@@ -526,6 +537,7 @@ impl Shell {
                 self.select(id, cx);
                 self.open_details(id, cx);
             }
+            Target::Play(id) => self.state.update(cx, |s, cx| s.play_next(id, cx)),
             Target::Search { text, local } => self.search_for(text, local, window, cx),
         }
     }
@@ -795,10 +807,12 @@ mod tests {
         ];
         let got = watch_items(&watching);
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0].target, Target::Anime(AnimeId(1)));
+        assert_eq!(got[0].target, Target::Play(AnimeId(1)));
+        assert_eq!(got[0].glyph, Icon::Play);
         assert_eq!(got[0].label.as_ref(), "Frieren");
         assert_eq!(got[0].caption.as_ref(), "Ep 5 \u{b7} on disk");
         assert_eq!(got[1].target, Target::Anime(AnimeId(3)));
+        assert_eq!(got[1].glyph, Icon::Info);
         assert_eq!(got[1].caption.as_ref(), "Playing");
     }
 

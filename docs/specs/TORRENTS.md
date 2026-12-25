@@ -1169,7 +1169,6 @@ Every place shows times as clock times ("14:05", "Mon 14:05", "Oct 21 14:05"), n
 - **"Why?" dialog** (row menu; the item reads "Why will this download?", "Why is this selected?", "Why is this waiting?", "Why won't this download?" or "Why was this skipped?"): the verdict in one plain sentence, then the filter trace under "Filters, top to bottom".
 - **Downloads tab**: a **Waiting for a better release** group first (title "Title · 19", "Best so far: {torrent} · N seeders", **Download now**, **Skip**, pill "Until {time}"); every download names who started it: **Automatic**, **You, from the feed**, **You, from search**, **Auto-downloader rule**.
 - **Settings > Torrents > Automatic downloads** (first tab, 11.0).
-- **Anime page** "Automatic downloads" card and **Torrent preferences** (8.12).
 
 ### 8.12 Torrent preferences (Seiton, #165)
 
@@ -1189,7 +1188,7 @@ Only fields that are set become conditions; with nothing set and *Like my other 
 
 **Dialog** ("Torrent preferences", 600 px): the anime title; **Download new episodes** (segmented, with one sentence on the choice); when not *Never*: **Release group** (text, "Empty = any group"), **Resolution** (segmented), **Words to leave out**, **Words that must appear**; a preview "Saved as the filter "[Show] Title": {filter sentence}." and "{n} of {m} releases of this anime in the feed fit now."; the other filters with **Edit filters** (Settings > Torrents > Filters); **Cancel** / **Save**. Esc does not close it (typed edits, like the filter editor). Opened from:
 
-- the **anime page**, card **Automatic downloads** in the side column: one line on the next episode (progress + 1): "Never: every release of this anime is skipped.", "Episode 5 is downloading.", "Episode 5 waits for a better release until 14:30.", "Episode 5 is in the feed and downloads at the next check.", "… is in the feed and selected; automatic downloads are off.", "Episode 5: Already in your library.", "… is in the feed but skipped: {reason}.", "Episode 5 is not in the feed yet." (plus "Automatic downloads are off." when off), "No episode left to download.", or for an anime not in the list "Not in your list. Your filters decide; the default ones skip anime not in the list, even with Always."; then the preferences in a few words on their own line ("SubsPlease · 1080p · without HEVC · Always", or "No torrent preferences") and **Torrent preferences...** below them;
+- the **anime page's More menu**: **Torrent preferences...**;
 - the **Feed row menu**: **Torrent preferences...** (filled in with the row's group and resolution) and **Prefer this group for this anime** (`select_fansub`: sets the preferences' group and resolution, keeping the rest; *Never* becomes *Like my other anime*);
 - the **"Why?" dialog**: **Torrent preferences...** next to Close for identified items;
 - the **Find torrents drawer**: **Get future episodes like this** (footer, with a selected result): the result's group and resolution and *Always*.
@@ -1406,7 +1405,7 @@ Seiton: the cached feeds and searches (snapshots) count in the one **Clear cache
 
 ### 11.7 Per-anime settings (MEDIA-13)
 
-In the anime details dialog **Settings** tab (group Titles): "Torrent search" line edit (`torrent_search_title` override; empty = default), checkbox "Use the first alternative title to search for torrents" (`torrent_use_first_synonym`), and the line `Fansub group preference: "A" or "B" (Change)` / `None (Change)` (8.10). Seiton (#165): the anime page's **Automatic downloads** card and **Torrent preferences** dialog (8.12) take the place of the fansub line and the old "Auto-download" button.
+In the anime details dialog **Settings** tab (group Titles): "Torrent search" line edit (`torrent_search_title` override; empty = default), checkbox "Use the first alternative title to search for torrents" (`torrent_use_first_synonym`), and the line `Fansub group preference: "A" or "B" (Change)` / `None (Change)` (8.10). Seiton (#165): the **Torrent preferences** dialog (8.12), in the anime page's More menu, takes the place of the fansub line and the old "Auto-download" button.
 
 ---
 

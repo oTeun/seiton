@@ -699,7 +699,8 @@ impl Shell {
             );
         }
 
-        // Torrents, files, now playing; trailer stays in the anime page's More menu only.
+        // Torrents, files, now playing; Torrent preferences and trailer stay in the anime page's
+        // More menu only.
         let mut files: Vec<AnyElement> = Vec::new();
         if shows.find_torrents {
             files.push(
@@ -709,6 +710,20 @@ impl Shell {
                         this.open_find_torrents(id, None, window, cx);
                     }))
                     .into_any_element(),
+            );
+        }
+        if on_anime_page {
+            files.push(
+                item(
+                    "torrent-prefs",
+                    Some(Icon::Filter),
+                    "Torrent preferences\u{2026}".into(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.open_torrent_prefs(id, window, cx);
+                }))
+                .into_any_element(),
             );
         }
         if shows.open_folder {

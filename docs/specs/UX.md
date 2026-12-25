@@ -342,14 +342,15 @@ Everything above landed in one PR (with MOTION.md), with these differences:
 - **Superseded later:** Idle Now Playing (N6) and the sidebar's Now Playing row were removed.
   Now Playing is opened from the bottom bar, Home hero, or launcher only while playback (or an
   Undo / skip-ahead question) is active, and leaves for Home once nothing remains to show.
-- **Superseded later (menus & pages simplification):** Single-anime context menu slimmed to
-  Play episode N, +1 episode, Status/Score submenus, Find torrents, Open folder, Open on AniList
-  and Remove (Watch trailer and Search on live in the anime page's More menu only; External links
-  and single-item Copy removed). Empty launcher shows next episodes to watch instead of all pages.
-  Anime page drops the refresh button (F5 stays), deduplicates Details against the eyebrow, keeps
-  official site and streaming links only, moves Automatic downloads beside Episodes, auto-saves
-  Title & files, makes genre/tag chips open Search, and offers Delete file… on downloaded episode
-  cards. Library drops scan summary, duplicate counts, legend, and rules banner; Not recognized
-  keeps Match…/Ignore always visible; Files hides the inspector until an item is selected.
-  Statistics drops the Storage card. Torrents Feed opens on My list with All one click away and
-  emits no toast per checked box. History drops the "Activity" heading.
+- **Superseded later (menus & pages simplification):** Single-anime context menu slimmed to Play
+  episode N, +1 episode, Status/Score submenus, Find torrents, Open folder, Open on AniList and
+  Remove (Watch trailer, Torrent preferences and Search on live in the anime page's More menu
+  only; External links and single-item Copy removed). Empty launcher shows next episodes to
+  watch instead of all pages; one on disk plays, the others open the anime page. Anime page
+  drops the refresh button (F5 stays), deduplicates Details against the eyebrow, keeps official
+  site and streaming links only, drops the Automatic downloads card, auto-saves Title & files,
+  makes genre/tag chips open Search, and offers Delete file… on downloaded episode cards.
+  Library drops scan summary, duplicate counts, legend, and rules banner; Not recognized keeps
+  Match…/Ignore always visible; Files hides the inspector until an item is selected. Statistics
+  drops the Storage card. Torrents Feed opens on My list with All one click away and emits no
+  toast per checked box. History drops the "Activity" heading.

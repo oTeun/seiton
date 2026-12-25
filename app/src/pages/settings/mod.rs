@@ -54,7 +54,7 @@ use crate::state::AppState;
 /// Width of the settings page list.
 const NAV_WIDTH: f32 = 232.0;
 /// The groups of the page list, in order.
-const GROUPS: [&str; 4] = ["App", "Your list", "Watching", "System"];
+const GROUPS: [&str; 3] = ["App", "Watching", "System"];
 
 /// A page of the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,8 +88,10 @@ impl SettingsPage {
     /// The page list group (one of [`GROUPS`]).
     fn group(self) -> &'static str {
         match self {
-            SettingsPage::General | SettingsPage::Appearance | SettingsPage::Shortcuts => "App",
-            SettingsPage::Account => "Your list",
+            SettingsPage::General
+            | SettingsPage::Appearance
+            | SettingsPage::Shortcuts
+            | SettingsPage::Account => "App",
             SettingsPage::Library | SettingsPage::Playback | SettingsPage::Torrents => "Watching",
             SettingsPage::Network | SettingsPage::About => "System",
         }

@@ -90,8 +90,6 @@ pub enum AnimePageEvent {
     OpenMenu(ContextMenu),
     /// Open the Find torrents drawer, for one episode or the whole anime.
     FindTorrents { id: AnimeId, episode: Option<u32> },
-    /// Open the anime's Torrent preferences.
-    TorrentPrefs(AnimeId),
     /// Open Search filtered to a genre.
     SearchGenre(String),
     /// Open Search filtered to a tag.
@@ -573,7 +571,6 @@ impl AnimePage {
             .flex()
             .flex_col()
             .gap(px(36.0))
-            .child(self.anime_downloads(&theme, &anime, cx))
             .child(card(&theme).child(self.anime_details(&theme, &anime, cx)))
             .children(anime_tags(&theme, &anime, cx).map(|tags| card(&theme).child(tags)))
             .children(
@@ -1099,7 +1096,6 @@ impl Shell {
             AnimePageEvent::FindTorrents { id, episode } => {
                 self.open_find_torrents(*id, *episode, window, cx)
             }
-            AnimePageEvent::TorrentPrefs(id) => self.open_torrent_prefs(*id, window, cx),
             AnimePageEvent::SearchGenre(genre) => {
                 self.page_texts.set(Page::Search, String::new());
                 let genre = genre.clone();
@@ -1864,81 +1860,6 @@ impl AnimePage {
 
     /// MEDIA-11: display title, extra names and folder, folded to a one-line summary since
     /// they are set once and rarely changed.
-    /// "Automatic downloads" (#165): what happens to the next episode, the anime's Torrent
-    /// preferences in a few words, and the button that edits them.
-    fn anime_downloads(&self, theme: &Theme, anime: &Anime, cx: &mut Context<Self>) -> Div {
-        let id = anime.id;
-        let s = self.state.read(cx);
-        let row = s.row(id);
-        let p = seiton_torrent::prefs::find(&s.torrent.filters, id).prefs;
-        let on_disk = s.library().map_or(&[][..], |l| l.episodes(id));
-        let next = row.and_then(|r| {
-            next_episode_to_download(r.entry.progress, anime.total_episodes(), on_disk)
-        });
-        let line = if row.is_some()
-            && next.is_none()
-            && p.new_episodes != seiton_torrent::prefs::NewEpisodes::Never
-        {
-            None
-        } else {
-            Some(
-                s.torrent
-                    .next_episode(id, next, row.is_some())
-                    .line(AppState::now()),
-            )
-        };
-        let mut summary: Vec<String> = Vec::new();
-        if p.new_episodes != seiton_torrent::prefs::NewEpisodes::Never {
-            if !p.group.is_empty() {
-                summary.push(p.group.clone());
-            }
-            if !p.resolution.is_empty() {
-                summary.push(p.resolution.clone());
-            }
-            if !p.exclude.is_empty() {
-                summary.push(format!("without {}", p.exclude.join(", ")));
-            }
-            if !p.require.is_empty() {
-                summary.push(format!("with {}", p.require.join(", ")));
-            }
-        }
-        if !matches!(
-            p.new_episodes,
-            seiton_torrent::prefs::NewEpisodes::LikeOthers
-                | seiton_torrent::prefs::NewEpisodes::Never
-        ) {
-            summary.push(p.new_episodes.label().to_string());
-        }
-        let summary = (!summary.is_empty()).then(|| summary.join(" \u{b7} "));
-        let edit = btn_ghost(theme, "Preferences\u{2026}")
-            .id("anime-torrent-prefs")
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(AnimePageEvent::TorrentPrefs(id));
-            }));
-        card(theme)
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child("Automatic downloads"),
-            )
-            .when_some(line, |el, line| {
-                el.child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .child(SharedString::from(line)),
-                )
-            })
-            .when_some(summary, |el, s| {
-                el.child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_faint)
-                        .child(SharedString::from(s)),
-                )
-            })
-            .child(div().flex().flex_row().child(edit))
-    }
-
     fn anime_recognition(&self, theme: &Theme, id: AnimeId, cx: &mut Context<Self>) -> Div {
         let open = self.recognition_open;
         let user = self
@@ -2175,21 +2096,6 @@ fn relation_rank(t: RelationType) -> u8 {
     }
 }
 
-/// First unwatched episode not already on disk; `None` once every known episode is watched
-/// or in the library.
-fn next_episode_to_download(progress: u32, total: Option<u32>, on_disk: &[u32]) -> Option<u32> {
-    let mut n = progress + 1;
-    loop {
-        if total.is_some_and(|t| t > 0 && n > t) {
-            return None;
-        }
-        if !on_disk.contains(&n) {
-            return Some(n);
-        }
-        n += 1;
-    }
-}
-
 /// The main column's width beside the side column: the page less its gutters, the gap and
 /// the side column.
 fn main_column_w(page_w: f32) -> f32 {
@@ -2199,18 +2105,6 @@ fn main_column_w(page_w: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn next_episode_to_download_skips_files_on_disk() {
-        assert_eq!(
-            next_episode_to_download(3, Some(12), &[1, 2, 3, 4, 5]),
-            Some(6)
-        );
-        assert_eq!(next_episode_to_download(0, Some(3), &[1, 2, 3]), None);
-        assert_eq!(next_episode_to_download(12, Some(12), &[]), None);
-        assert_eq!(next_episode_to_download(3, None, &[4, 5]), Some(6));
-        assert_eq!(next_episode_to_download(0, Some(0), &[1]), Some(2));
-    }
 
     #[test]
     fn related_entries_put_the_story_line_first() {

@@ -38,8 +38,8 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use filters::action_pill;
-use widgets::select_box_placeholder;
-pub(crate) use widgets::{SelectHost, caption, clock_time, read_input, select_box, set_input};
+pub(crate) use widgets::{SelectHost, caption, read_input, select_box, set_input};
+use widgets::{clock_time, select_box_placeholder};
 
 use feed::Col;
 use overlays::Explain;

@@ -343,7 +343,6 @@ impl TorrentDb {
         })
     }
 
-    /// (count, bytes of item JSON) for the cache page; `search` selects query snapshots.
     /// Bytes of the stored feed and search snapshots.
     pub fn snapshot_bytes(&self) -> Result<u64> {
         self.store.read(|c| {

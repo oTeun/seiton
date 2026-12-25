@@ -541,8 +541,8 @@ fn caches_and_clear_per_kind() {
 #[test]
 fn clearing_the_caches_keeps_anime_in_use() {
     let s = store();
-    let (listed, removed, unused) = (AnimeId(1), AnimeId(2), AnimeId(3));
-    for id in [listed, removed, unused] {
+    let (listed, removed, unused, on_disk) = (AnimeId(1), AnimeId(2), AnimeId(3), AnimeId(4));
+    for id in [listed, removed, unused, on_disk] {
         s.upsert_anime(&Anime::new(id), 1).unwrap();
     }
     for id in [listed, removed] {
@@ -553,12 +553,22 @@ fn clearing_the_caches_keeps_anime_in_use() {
         .unwrap();
     let history = s.history_list(5).unwrap();
     assert!(history.iter().any(|h| h.anime_id == removed));
+    // An unrecognized file has no anime; it must not keep every other one.
+    for (path, media_id) in [("/a/1.mkv", Some(on_disk)), ("/a/unknown.mkv", None)] {
+        s.local_file_put(&LocalFileRow {
+            path: path.into(),
+            media_id,
+            ..Default::default()
+        })
+        .unwrap();
+    }
 
     assert!(s.cache_bytes().unwrap() > 0);
     s.clear_caches().unwrap();
     assert_eq!(s.cache_bytes().unwrap(), 0);
     assert!(s.get_anime(listed).unwrap().is_some());
     assert!(s.get_anime(removed).unwrap().is_some());
+    assert!(s.get_anime(on_disk).unwrap().is_some());
     assert!(s.get_anime(unused).unwrap().is_none());
     assert_eq!(s.history_list(5).unwrap(), history);
 }

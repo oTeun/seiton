@@ -14,7 +14,7 @@ use seiton_core::query::{AnimeQuery, GENRES, GroupBy, ListScope, QueryField, Sor
 use seiton_core::{AiringStatus, ListGroup, MediaFormat, SeasonName};
 use seiton_store::settings::ViewMode;
 use seiton_ui::button::{btn_ghost, icon_button};
-use seiton_ui::dialog::text_tooltip;
+use seiton_ui::dialog::{menu_tooltip, text_tooltip};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{
     float, menu_heading, menu_list, menu_row, menu_separator, popover_card, select_row,
@@ -986,7 +986,7 @@ impl CollectionPage {
                                 icon(if asc { Icon::SortAsc } else { Icon::SortDesc })
                                     .size(px(15.0)),
                             )
-                            .tooltip(text_tooltip(if asc { "Ascending" } else { "Descending" }))
+                            .tooltip(menu_tooltip(if asc { "Ascending" } else { "Descending" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if sort.ascending != asc {
                                     this.update_query(c, cx, |q| q.sort = Sort::new(sort.key, asc));

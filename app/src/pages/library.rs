@@ -912,7 +912,9 @@ impl Shell {
                     .child(div().size(px(7.0)).rounded_full().bg(dot))
                     .child(g.name())
             }
-            None => div().child(seiton_ui::badge::badge(theme, "Not on list")),
+            None => div()
+                .flex()
+                .child(seiton_ui::badge::badge(theme, "Not on list")),
         };
         let strip = (length > 0 && length <= MAX_STRIP).then(|| {
             div()

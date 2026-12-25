@@ -195,6 +195,16 @@ fn innermost(cx: &App) -> Option<&'static str> {
         .map(|s| s.kind)
 }
 
+/// Whether a menu or popover card is on screen.
+pub(crate) fn menu_open(cx: &App) -> bool {
+    cx.try_global::<Scopes>().is_some_and(|scopes| {
+        scopes
+            .0
+            .iter()
+            .any(|s| s.kind == MENU && s.alive.strong_count() > 0)
+    })
+}
+
 /// A zero-size child of a scope container. On the scope's first frame it registers the
 /// scope and, after that frame is drawn, moves focus to the scope's first control unless
 /// focus is already inside (a dialog that focuses its own field).

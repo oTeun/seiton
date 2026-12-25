@@ -897,7 +897,7 @@ impl Shell {
             let p = menu.path.clone();
             card = card.child(
                 item("lib-menu-rename", Icon::List, "Rename".into())
-                    .tooltip(seiton_ui::dialog::text_tooltip("F2"))
+                    .tooltip(seiton_ui::dialog::menu_tooltip("F2"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         close(this);
                         this.start_rename(p.clone(), window, cx);

@@ -225,8 +225,6 @@ pub struct AnimeQuery {
     pub min_score: Option<u8>,
     /// Only anime whose next episode is on disk (local only).
     pub on_disk: bool,
-    /// Include adult titles (AniList only).
-    pub adult: bool,
     pub sort: Sort,
 }
 
@@ -243,7 +241,6 @@ pub enum QueryField {
     Tag,
     MinScore,
     OnDisk,
-    Adult,
 }
 
 /// What a source supports; the filter bar hides the rest.
@@ -254,8 +251,7 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// The local list: every field but Adult (the list shows what the user added) and every
-    /// sort (Relevance only with text).
+    /// The local list: every field and every sort (Relevance only with text).
     pub const LOCAL: Capabilities = Capabilities {
         fields: &[
             QueryField::Text,
@@ -283,7 +279,6 @@ impl Capabilities {
             QueryField::Tag,
             QueryField::MinScore,
             QueryField::OnDisk,
-            QueryField::Adult,
         ],
         sorts: &[
             SortKey::Relevance,
@@ -385,25 +380,6 @@ impl AnimeQuery {
         !self.text.trim().is_empty()
     }
 
-    /// How many filters besides text, list and sort are on, one per genre and tag (the
-    /// compact bar's "Filters (3)").
-    pub fn filter_count(&self) -> usize {
-        [
-            self.format.is_some(),
-            self.status.is_some(),
-            self.year.is_some(),
-            self.season.is_some(),
-            self.min_score.is_some(),
-            self.on_disk,
-            self.adult,
-        ]
-        .into_iter()
-        .filter(|on| *on)
-        .count()
-            + self.genres.len()
-            + self.tags.len()
-    }
-
     /// Any filter besides text and sort (what "Clear all" resets).
     pub fn has_filters(&self) -> bool {
         self.list.is_some()
@@ -415,7 +391,6 @@ impl AnimeQuery {
             || !self.tags.is_empty()
             || self.min_score.is_some()
             || self.on_disk
-            || self.adult
     }
 
     /// Clears every filter. Keeps text and sort.
@@ -442,7 +417,6 @@ impl AnimeQuery {
             QueryField::Tag => self.tags.clear(),
             QueryField::MinScore => self.min_score = None,
             QueryField::OnDisk => self.on_disk = false,
-            QueryField::Adult => self.adult = false,
         }
     }
 
@@ -998,16 +972,6 @@ pub fn group_items<T>(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn filter_count_counts_each_genre() {
-        let mut q = AnimeQuery::default();
-        assert_eq!(q.filter_count(), 0);
-        q.genres = vec!["Action".into(), "Drama".into()];
-        q.on_disk = true;
-        assert_eq!(q.filter_count(), 3);
-        assert_eq!(q.has_filters(), q.filter_count() > 0);
-    }
-
     use super::*;
     use crate::anime::Tag;
     use crate::enums::ListStatus;
@@ -1143,7 +1107,6 @@ mod tests {
             tags: vec!["Elf".into()],
             min_score: Some(80),
             on_disk: true,
-            adult: true,
             sort: Sort::new(SortKey::Popularity, false),
         };
         let json = serde_json::to_string(&query).unwrap();
@@ -1153,8 +1116,8 @@ mod tests {
             let json = serde_json::to_string(&scope).unwrap();
             assert_eq!(serde_json::from_str::<ListScope>(&json).unwrap(), scope);
         }
-        // Missing fields take their defaults.
-        let empty: AnimeQuery = serde_json::from_str("{}").unwrap();
+        // Missing fields take their defaults, and the old adult filter is skipped.
+        let empty: AnimeQuery = serde_json::from_str(r#"{"adult":true}"#).unwrap();
         assert_eq!(empty, AnimeQuery::default());
         let partial: AnimeQuery = serde_json::from_str(r#"{"sort":{"key":"season"}}"#).unwrap();
         assert_eq!(partial.sort, Sort::new(SortKey::Season, true));
@@ -1185,8 +1148,6 @@ mod tests {
         let local = Capabilities::LOCAL;
         let anilist = Capabilities::ANILIST;
         assert!(local.supports(QueryField::OnDisk));
-        assert!(!local.supports(QueryField::Adult));
-        assert!(anilist.supports(QueryField::Adult));
         assert!(!anilist.supports(QueryField::Season));
         assert!(anilist.supports(QueryField::List));
         for k in SortKey::ALL {
@@ -1223,7 +1184,6 @@ mod tests {
         query.tags = vec!["Elf".into()];
         query.min_score = Some(80);
         query.on_disk = true;
-        query.adult = true;
         assert!(query.has_filters());
 
         let labels = |q: &AnimeQuery, caps: &Capabilities| -> Vec<String> {
@@ -1273,7 +1233,6 @@ mod tests {
             QueryField::Tag,
             QueryField::MinScore,
             QueryField::OnDisk,
-            QueryField::Adult,
         ] {
             q3.clear(f);
         }
@@ -1464,8 +1423,6 @@ mod tests {
         assert_eq!(check(with(|q| q.min_score = Some(85))), (true, true));
         assert_eq!(check(with(|q| q.min_score = Some(86))), (false, true));
         assert_eq!(check(with(|q| q.min_score = Some(0))), (true, true));
-        // Adult is not filtered locally.
-        assert_eq!(check(with(|q| q.adult = false)), (true, true));
 
         // On disk.
         let query = with(|q| q.on_disk = true);

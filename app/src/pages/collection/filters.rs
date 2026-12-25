@@ -1,8 +1,8 @@
 //! The collection view's toolbar (#111, SRCH-01/02/04, SEAS-03), the same on the Anime List
-//! and Browse: the filter field, the season (Browse), Filters with the match count, then sort
-//! with its direction (not in a table, whose headers sort), group-by, columns (tables only),
-//! the view switch and the list's More. Filters folds out a pill per filter the source
-//! supports, each removable, and Clear all.
+//! and Browse: the filter field, the season (Browse), Filters, On disk (the list; a pill on
+//! Browse), the match count, then sort with its direction (not in a table, whose headers
+//! sort), group-by, columns (tables only), the view switch and the list's More. Filters folds
+//! out a pill per filter the source supports, each removable, and Clear all.
 //! Esc on an open filter menu only closes it; the pill's x clears it (SRCH-02, #238).
 
 use gpui::{
@@ -81,6 +81,18 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
 /// A [`tool_button`] of the collection toolbar: it keeps its own ground over the backdrop.
 pub(crate) fn bar_button(theme: &Theme, open: bool) -> Div {
     tool_button(theme, open).when(!open, |el| el.bg(theme.bg.opacity(0.62)))
+}
+
+/// A [`bar_button`] that is on or off: on, it takes the accent.
+fn bar_toggle(theme: &Theme, on: bool) -> Div {
+    seiton_ui::focus::control(bar_button(theme, false), theme)
+        .rounded(px(layout::CONTROL_RADIUS))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .when(on, |el| {
+            el.border_color(theme.accent)
+                .text_color(theme.accent)
+                .bg(theme.accent.opacity(0.14))
+        })
 }
 
 /// Comma-separated tags, trimmed, without blanks or case-insensitive duplicates.
@@ -333,8 +345,11 @@ impl CollectionPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let query = self.collection_query(c, cx);
-        let active = query.removable(&self.caps(c)).len();
-        let open = self.filters_open;
+        // On the list, On disk is its own button beside Filters.
+        let disk_button = c == Collection::List;
+        let active =
+            query.removable(&self.caps(c)).len() - usize::from(disk_button && query.on_disk);
+        let open = self.views.get(c).filters_open;
         let field = crate::searchbox::filter_field(
             theme,
             &self.search_box,
@@ -343,24 +358,25 @@ impl CollectionPage {
             cx,
         );
         let season = (c == Collection::Browse).then(|| self.season_control(theme, cx));
-        let on = open || active > 0;
-        let filters = seiton_ui::focus::control(bar_button(theme, false), theme)
-            .rounded(px(layout::CONTROL_RADIUS))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .when(on, |el| {
-                el.border_color(theme.accent)
-                    .text_color(theme.accent)
-                    .bg(theme.accent.opacity(0.14))
-            })
+        let filters = bar_toggle(theme, open || active > 0)
             .id("collection-filters")
             .child(icon(Icon::Filter).size(px(15.0)))
             .child("Filters")
             .when(active > 0, |el| el.child(active.to_string()))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
                 this.select_open = None;
-                this.filters_open = !this.filters_open;
+                this.views.get_mut(c).filters_open = !open;
                 cx.notify();
             }));
+        let disk = disk_button.then(|| {
+            bar_toggle(theme, query.on_disk)
+                .id("f-disk")
+                .child(icon(Icon::Folder).size(px(15.0)))
+                .child("On disk")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_query(c, cx, |q| q.on_disk = !q.on_disk);
+                }))
+        });
         let (shown, total) = self.collection_counts(c);
         let left = div()
             .flex()
@@ -376,6 +392,7 @@ impl CollectionPage {
             )
             .children(season)
             .child(filters)
+            .children(disk)
             .when(shown < total, |el| {
                 el.child(
                     div()
@@ -521,27 +538,8 @@ impl CollectionPage {
                 cx,
             ));
         }
-        if caps.supports(QueryField::OnDisk) {
-            bar = bar.child(self.toggle_pill(
-                c,
-                theme,
-                "f-disk",
-                "On disk",
-                q.on_disk,
-                |q| q.on_disk = !q.on_disk,
-                cx,
-            ));
-        }
-        if caps.supports(QueryField::Adult) {
-            bar = bar.child(self.toggle_pill(
-                c,
-                theme,
-                "f-adult",
-                "Include adult",
-                q.adult,
-                |q| q.adult = !q.adult,
-                cx,
-            ));
+        if c == Collection::Browse {
+            bar = bar.child(self.disk_pill(theme, q.on_disk, cx));
         }
         bar.when(!q.removable(&caps).is_empty(), |el| {
             el.child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(theme.border))
@@ -611,21 +609,11 @@ impl CollectionPage {
         })
     }
 
-    /// A filter without a menu: a click switches it.
-    #[allow(clippy::too_many_arguments)] // one pill = label + state + toggle
-    fn toggle_pill(
-        &mut self,
-        c: Collection,
-        theme: &Theme,
-        key: &'static str,
-        label: &'static str,
-        on: bool,
-        toggle: fn(&mut AnimeQuery),
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// Browse's On disk, a filter without a menu: a click switches it.
+    fn disk_pill(&self, theme: &Theme, on: bool, cx: &mut Context<Self>) -> Div {
         pill_frame(theme, on).child(
             div()
-                .id(key)
+                .id("f-disk")
                 .h_full()
                 .flex()
                 .flex_row()
@@ -643,9 +631,9 @@ impl CollectionPage {
                 .when(on, |el| {
                     el.child(icon(Icon::Check).size(px(12.0)).text_color(theme.text))
                 })
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_query(c, cx, toggle);
+                .child("On disk")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update_query(Collection::Browse, cx, |q| q.on_disk = !q.on_disk);
                 })),
         )
     }

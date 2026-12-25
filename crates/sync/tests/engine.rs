@@ -1456,11 +1456,9 @@ async fn seasons_are_reviewed_and_cached_for_offline() {
 #[tokio::test(start_paused = true)]
 async fn adult_anime_follow_the_setting() {
     let h = Harness::new(SyncConfig::default());
-    h.api.with(|s| {
-        let mut a = anime(9, "Meshi After Dark");
-        a.is_adult = true;
-        s.anime.insert(AnimeId(9), a);
-    });
+    let mut adult = anime(9, "Meshi After Dark");
+    adult.is_adult = true;
+    h.api.with(|s| s.anime.insert(AnimeId(9), adult.clone()));
     let q = SearchParams {
         text: Some("meshi".into()),
         ..Default::default()
@@ -1471,12 +1469,20 @@ async fn adult_anime_follow_the_setting() {
         [2],
         "hidden by default"
     );
+    // The local search follows the setting too, not the request (SRCH-05).
+    h.store.upsert_animes(&[adult], 0).unwrap();
+    let local = |adult| {
+        let params = SearchParams { adult, ..q.clone() };
+        h.svc.search_local(&params).unwrap().anime.len()
+    };
+    assert_eq!(local(None), 1);
     h.svc.set_config(SyncConfig {
         show_adult: true,
         ..Default::default()
     });
     let r = h.svc.search(&q, false).await.unwrap();
     assert_eq!(r.anime.len(), 2);
+    assert_eq!(local(Some(false)), 2);
 }
 
 #[tokio::test(start_paused = true)]

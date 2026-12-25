@@ -220,6 +220,30 @@ struct ShownItems {
     total: usize,
 }
 
+impl ShownItems {
+    /// The same anime in the same order, as the list has them now.
+    fn with_list_state(
+        &self,
+        state: StateInputs,
+        row: impl Fn(AnimeId) -> Option<Arc<Row>>,
+    ) -> Self {
+        let items = self.items.iter().map(|it| match row(it.id()) {
+            Some(r) => Item::Listed(r),
+            None => Item::Remote(Arc::new(it.anime().clone())),
+        });
+        Self {
+            key: ItemsKey {
+                state,
+                ..self.key.clone()
+            },
+            items: Rc::new(items.collect()),
+            ids: self.ids.clone(),
+            groups: self.groups.clone(),
+            total: self.total,
+        }
+    }
+}
+
 /// Cached output of [`build_lines`] so scroll/hover/poster frames never reallocate `lines`.
 struct BuiltLines {
     shown: Rc<ShownItems>,
@@ -259,6 +283,8 @@ pub(crate) struct CollectionView {
     pub query: AnimeQuery,
     pub view: ViewMode,
     pub group_by: Option<GroupBy>,
+    /// Whether the toolbar shows the filter pills.
+    pub filters_open: bool,
     /// The sort and grouping from before text was searched for on Browse, restored when the
     /// text goes.
     pub before_text: Option<(Sort, Option<GroupBy>)>,
@@ -760,20 +786,7 @@ impl CollectionPage {
             }
             if waiting {
                 let state = self.state.read(cx);
-                let items = cached.items.iter().map(|it| match state.row(it.id()) {
-                    Some(r) => Item::Listed(r.clone()),
-                    None => Item::Remote(Arc::new(it.anime().clone())),
-                });
-                let shown = Rc::new(ShownItems {
-                    key: ItemsKey {
-                        state: key.state,
-                        ..cached.key.clone()
-                    },
-                    items: Rc::new(items.collect()),
-                    ids: cached.ids.clone(),
-                    groups: cached.groups.clone(),
-                    total: cached.total,
-                });
+                let shown = Rc::new(cached.with_list_state(key.state, |id| state.row(id).cloned()));
                 self.views.get_mut(c).items = Some(shown.clone());
                 return shown;
             }
@@ -1022,7 +1035,7 @@ impl CollectionPage {
         let width_bucket = (self.content_width(window, cx) / 16.0).round().max(0.0) as u32;
         let browse = c == Collection::Browse;
         TopHeightKey {
-            filters_open: self.filters_open,
+            filters_open: self.views.get(c).filters_open,
             sidebar_shows_statuses: c == Collection::List
                 && self.sidebar_shows_statuses(window, cx),
             width_bucket,
@@ -1154,7 +1167,7 @@ impl CollectionPage {
                         .id("compact-filters")
                         .tooltip(text_tooltip("Show filters"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filters_open = true;
+                            this.views.get_mut(c).filters_open = true;
                             to_top(this, cx);
                         })),
                 )
@@ -1839,6 +1852,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn list_edits_show_on_anime_kept_for_a_search() {
+        let state = |list_version| StateInputs {
+            list_version,
+            title_language: TitleLanguage::Romaji,
+            score_format: ScoreFormat::Point100,
+        };
+        let row = |id, progress| {
+            let mut entry = seiton_core::ListEntry::new(id);
+            entry.progress = progress;
+            Arc::new(Row {
+                entry,
+                anime: Anime::new(id),
+                title: "".into(),
+            })
+        };
+        let ids = [1, 2, 3].map(AnimeId);
+        let kept = ShownItems {
+            key: ItemsKey {
+                query: AnimeQuery::default(),
+                page: Page::Browse,
+                group_by: None,
+                today: FuzzyDate::default(),
+                state: state(1),
+            },
+            items: Rc::new(vec![
+                Item::Listed(row(ids[0], 4)),
+                Item::Listed(row(ids[1], 1)),
+                Item::Remote(Arc::new(Anime::new(ids[2]))),
+            ]),
+            ids: Rc::from(ids),
+            groups: vec![(None, 3)],
+            total: 3,
+        };
+        // +1 on the first, the second removed from the list, the third added.
+        let now = kept.with_list_state(state(2), |id| match id.0 {
+            1 => Some(row(id, 5)),
+            3 => Some(row(id, 0)),
+            _ => None,
+        });
+        let progress = now.items.iter().map(|it| match it {
+            Item::Listed(r) => Some(r.entry.progress),
+            Item::Remote(_) => None,
+        });
+        assert_eq!(progress.collect::<Vec<_>>(), [Some(5), None, Some(0)]);
+        assert!(now.items.iter().map(Item::id).eq(ids));
+        assert!(now.key.state == state(2));
+    }
+
     fn layout(view: ViewMode, per_line: usize, top_scrolls: bool) -> Layout {
         Layout {
             view,
@@ -1932,6 +1994,5 @@ mod tests {
         assert!(!modes(Collection::List).contains(&ViewMode::Details));
         assert!(!LIST_CAPS.supports(QueryField::List));
         assert!(!SEASON_CAPS.supports(QueryField::Season));
-        assert!(!SEASON_CAPS.supports(QueryField::Adult));
     }
 }

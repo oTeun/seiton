@@ -71,7 +71,10 @@ impl ColumnSet {
     pub fn default_visible(self, column: Column) -> bool {
         match self {
             ColumnSet::List => matches!(column, Column::Progress | Column::Score | Column::Updated),
-            ColumnSet::Remote => column != Column::Duration,
+            // The line under the title has the format and season.
+            ColumnSet::Remote => {
+                !matches!(column, Column::Type | Column::Season | Column::Duration)
+            }
         }
     }
 }
@@ -449,9 +452,7 @@ mod tests {
             shown(&l),
             [
                 Column::MyList,
-                Column::Type,
                 Column::Episodes,
-                Column::Season,
                 Column::Average,
                 Column::Popularity
             ]

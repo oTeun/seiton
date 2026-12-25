@@ -338,8 +338,8 @@ Everything above landed in one PR (with MOTION.md), with these differences:
   settings migrate to the same look (`AppearanceSettings::migrate_colours`).
 - **Superseded later (Browse):** Search and Seasons are one page, Browse, and the Anime List and
   Browse share one toolbar row: field, season (Browse only), a "Filters (n)" button that folds out
-  the pills ("On disk" among them), Sort, Group, view. Columns only shows with a table, Sort only
-  without one. Recent searches, the genre buttons, the key hints in the field, Browse's `⋯` menu
+  the pills, On disk (Anime List only; a pill on Browse), Sort, Group, view. Columns only shows
+  with a table, Sort only without one. Recent searches, the genre buttons, the key hints in the field, Browse's `⋯` menu
   and Invert selection are gone (FEATURES.md Decisions 15).
 - **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
   fixed), and the per-page default view setting (C3: each collection keeps its last view, and

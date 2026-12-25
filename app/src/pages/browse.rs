@@ -243,10 +243,10 @@ impl CollectionPage {
         self.set_browse_text(String::new(), cx);
         self.browse.season = None;
         self.browse.local_only = false;
-        self.filters_open = true;
-        let q = &mut self.views.get_mut(Collection::Browse).query;
-        q.clear_filters();
-        filter(q);
+        let v = self.views.get_mut(Collection::Browse);
+        v.filters_open = true;
+        v.query.clear_filters();
+        filter(&mut v.query);
     }
 
     /// Show `season` (SEAS-02), or All seasons. Text in the field gives way to a season.
@@ -825,7 +825,9 @@ impl CollectionPage {
     /// Under the search results: the next page.
     pub(crate) fn browse_footer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let st = &self.browse;
+        // Full width: a list item is otherwise as wide as its content.
         let foot = div()
+            .w_full()
             .flex()
             .flex_row()
             .flex_wrap()

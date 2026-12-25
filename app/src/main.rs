@@ -129,7 +129,11 @@ fn main() {
             tracing::warn!("could not back up settings.json: {e}");
             dirs.settings_path()
         }));
-        seiton_store::Settings::default()
+        seiton_store::Settings {
+            // Not a new install: no first-run steps (#155).
+            onboarded: true,
+            ..Default::default()
+        }
     });
     // #249: the proxy password lives in the keyring; one left in settings.json moves there.
     if services::restore_proxy_password(&mut settings.proxy)
@@ -216,6 +220,14 @@ fn main() {
         })
         .detach();
 
+        if unreadable.is_some() {
+            // Without library folders the first scan would clear the stored files, with what was
+            // matched by hand, and restoring the backup does not bring those back.
+            match services.store.local_file_roots() {
+                Ok(roots) => settings.library.folders = roots.into_iter().map(Into::into).collect(),
+                Err(e) => tracing::warn!("could not restore the library folders: {e}"),
+            }
+        }
         let crash_log = crash::path(dirs.root());
         let state = cx.new(|_| {
             let mut state = AppState::new(services, settings, session, list);

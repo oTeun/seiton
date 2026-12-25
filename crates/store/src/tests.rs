@@ -857,6 +857,7 @@ fn local_file_scan_apply_and_actions() {
     )
     .unwrap();
     assert_eq!(s.local_dirs().unwrap().len(), 1);
+    assert_eq!(s.local_file_roots().unwrap(), ["/q", "/r"]);
     assert_eq!(s.local_files_retain_roots(&["/q".into()]).unwrap(), 1);
     assert!(s.local_dirs().unwrap().is_empty());
     assert_eq!(s.local_files().unwrap().len(), 1);

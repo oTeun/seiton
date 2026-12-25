@@ -352,6 +352,16 @@ impl Store {
         })
     }
 
+    /// The library folders that stored files were found under.
+    pub fn local_file_roots(&self) -> Result<Vec<String>> {
+        self.read(|c| {
+            let mut st =
+                c.prepare("SELECT DISTINCT root FROM local_file WHERE root <> '' ORDER BY root")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn local_files_for_media(&self, id: AnimeId) -> Result<Vec<LocalFileRow>> {
         self.read(|c| {
             let mut st = c.prepare(&format!(

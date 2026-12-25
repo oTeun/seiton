@@ -344,33 +344,20 @@ impl TorrentDb {
     }
 
     /// (count, bytes of item JSON) for the cache page; `search` selects query snapshots.
-    pub fn snapshot_stats(&self, search: bool) -> Result<(usize, u64)> {
-        let cond = if search {
-            "query_key != ''"
-        } else {
-            "query_key = ''"
-        };
+    /// Bytes of the stored feed and search snapshots.
+    pub fn snapshot_bytes(&self) -> Result<u64> {
         self.store.read(|c| {
             Ok(c.query_row(
-                &format!("SELECT COUNT(*), COALESCE(SUM(LENGTH(items_json)),0) FROM torrent_feed_snapshot WHERE {cond}"),
+                "SELECT COALESCE(SUM(LENGTH(items_json)),0) FROM torrent_feed_snapshot",
                 [],
-                |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as u64)),
+                |r| r.get(0),
             )?)
         })
     }
 
-    pub fn clear_snapshots(&self, search: bool) -> Result<usize> {
-        let cond = if search {
-            "query_key != ''"
-        } else {
-            "query_key = ''"
-        };
-        self.store.write(|tx| {
-            Ok(tx.execute(
-                &format!("DELETE FROM torrent_feed_snapshot WHERE {cond}"),
-                [],
-            )?)
-        })
+    pub fn clear_snapshots(&self) -> Result<usize> {
+        self.store
+            .write(|tx| Ok(tx.execute("DELETE FROM torrent_feed_snapshot", [])?))
     }
 
     // ---- filters ------------------------------------------------------------------------
@@ -1548,7 +1535,8 @@ mod tests {
             })
             .unwrap();
         }
-        assert_eq!(db.snapshot_stats(true).unwrap().0, MAX_QUERY_SNAPSHOTS);
+        let kept = (0..35).filter(|i| db.snapshot("nyaa", &format!("q:{i}")).unwrap().is_some());
+        assert_eq!(kept.count(), MAX_QUERY_SNAPSHOTS);
         assert!(db.snapshot("nyaa", "").unwrap().is_some());
         assert!(db.sources().unwrap().iter().any(|s| s.id == "nyaa"));
         db.set_anime_prefs(

@@ -460,32 +460,15 @@ impl AppState {
                     _ => None,
                 };
                 // NP-13: recognition notification.
-                let vars = seiton_player::notify::NotifyVars {
-                    title: self
-                        .now
-                        .recognized
-                        .as_ref()
-                        .map(|r| r.title.to_string())
-                        .unwrap_or_default(),
-                    episode: ep
-                        .watched_number()
-                        .map_or_else(String::new, |n| n.to_string()),
-                    total: total.map_or_else(|| "?".into(), |t| t.to_string()),
-                    group: id.file.parsed.release_group.clone(),
-                    resolution: match seiton_matching::extract_resolution_int(&id.file.name) {
-                        0 => String::new(),
-                        r => format!("{r}p"),
-                    },
-                    file: id.file.name.clone(),
-                };
-                let body = seiton_player::notify::format_notification(
-                    &self.settings.recognition.notify_format,
-                    &vars,
-                );
+                let number = ep
+                    .watched_number()
+                    .map_or_else(String::new, |n| n.to_string());
+                let title = self.now.recognized.as_ref().map(|r| r.title.clone());
+                let body = format!("{} · Episode {number}", title.unwrap_or_default());
                 let key = path
                     .clone()
-                    .unwrap_or_else(|| format!("{}#{}", id.media_id, vars.episode));
-                self.recognition_feedback(&key, true, body, cx);
+                    .unwrap_or_else(|| format!("{}#{number}", id.media_id));
+                self.recognition_feedback(&key, true, body.trim_end());
                 let config = self.session_config();
                 self.now.session.set_config(config);
                 if self.now.session.episode() != Some(&ep) {
@@ -506,7 +489,7 @@ impl AppState {
                     .unwrap_or_default();
                 // SHELL-04 / NP-13: tell the user once per file when they are not looking.
                 let key = path.clone().unwrap_or_else(|| name.clone());
-                self.recognition_feedback(&key, false, name.clone(), cx);
+                self.recognition_feedback(&key, false, &name);
                 self.now.unrecognized = Some(name.into());
             }
             Err(_) => {
@@ -794,11 +777,14 @@ fn same_clock(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> bool {
     shown_position(a) == shown_position(b)
 }
 
-/// The mpv watcher's settings: IPC name (SET-MPV-01) and poll interval (SET-REC-01).
+/// How often to look for mpv while none is running (DET-01).
+const MPV_POLL: Duration = Duration::from_secs(3);
+
+/// The mpv watcher's settings: the IPC name (SET-MPV-01).
 pub fn watch_config(settings: &seiton_store::Settings) -> WatchConfig {
     WatchConfig {
         name: settings.mpv.ipc_name.clone(),
-        poll: Duration::from_secs(u64::from(settings.recognition.poll_interval())),
+        poll: MPV_POLL,
     }
 }
 
@@ -917,10 +903,9 @@ mod tests {
     fn watch_config_follows_the_settings() {
         let mut s = seiton_store::Settings::default();
         s.mpv.ipc_name = "my-mpv".into();
-        s.recognition.poll_interval_secs = 500;
         let c = watch_config(&s);
         assert_eq!(c.name, "my-mpv");
-        assert_eq!(c.poll, Duration::from_secs(60), "clamped to 1-60 s");
+        assert_eq!(c.poll, MPV_POLL);
     }
 
     #[test]

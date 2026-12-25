@@ -214,7 +214,7 @@ async fn connect_and_serve(
 }
 
 /// Where and how often [`watch`] looks for mpv: the IPC name (SET-MPV-01) and the poll
-/// interval (SET-REC-01).
+/// interval.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchConfig {
     pub name: String,
@@ -226,7 +226,7 @@ pub struct WatchConfig {
 /// `events` is dropped.
 ///
 /// The config is re-read before every connection attempt, and a change ends the wait at once,
-/// so editing the IPC name or poll interval applies without a restart (#239). A connection that
+/// so editing the IPC name applies without a restart (#239). A connection that
 /// is already open stays on the mpv it found until that mpv closes.
 pub async fn watch(
     mut config: tokio::sync::watch::Receiver<WatchConfig>,

@@ -7,7 +7,6 @@ use crate::clock::Clock;
 use seiton_store::{ImageMeta, Store, is_stale};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 
 /// Wait this long before retrying a failed download (Taiga: 60 s).
 pub const RETRY_COOLDOWN_SECS: i64 = 60;
@@ -109,8 +108,7 @@ pub struct ImageCache {
     dir: PathBuf,
     transport: Arc<dyn ImageTransport>,
     clock: Arc<dyn Clock>,
-    /// Shared by every clone, so Settings > Network > Cache lifetimes applies at once.
-    ttl_secs: Arc<AtomicI64>,
+    ttl_secs: i64,
 }
 
 impl ImageCache {
@@ -126,13 +124,8 @@ impl ImageCache {
             dir: dir.into(),
             transport,
             clock,
-            ttl_secs: Arc::new(AtomicI64::new(ttl_secs)),
+            ttl_secs,
         }
-    }
-
-    /// Change how long a downloaded image counts as fresh (SET-CAC-01).
-    pub fn set_ttl(&self, ttl_secs: i64) {
-        self.ttl_secs.store(ttl_secs, Ordering::Relaxed);
     }
 
     /// Cached file for `url` if present on disk (no network).
@@ -201,7 +194,7 @@ impl ImageCache {
         if let (Some(path), Some(m)) = (&cached, &meta) {
             if !revalidate
                 || !online
-                || !is_stale(m.fetched_at, self.ttl_secs.load(Ordering::Relaxed), now)
+                || !is_stale(m.fetched_at, self.ttl_secs, now)
                 || in_cooldown(m, now)
             {
                 return Some(path.clone());

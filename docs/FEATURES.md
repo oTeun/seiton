@@ -110,7 +110,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - LIST-09 [CORE] [done] Row interactions (Decisions 14, #104): click opens the anime page or toggles while anything is selected, Ctrl/Shift+click select, checkbox, right-click context menu (on the selection when the item is in it), Enter opens, arrows move the focus, Shift+arrows extend, Space toggles, Shift+F10 / menu key open the menu, Ctrl+A, Esc clears, Del removes, Ctrl+C copies titles, Ctrl+O opens folder; double and middle click do nothing.
 - LIST-10 [CORE] [done] Persist list state (sort column/order, view mode, column layout) in session file.
 - LIST-11 [LATER] [done] Progress bar extra segments: available-in-library, aired-estimated; missing-episodes/airing tooltips — needs library index.
-- LIST-12 [LATER] [done] Highlight rows with the next episode in the library, optional float-on-top and a now-playing row icon. Anime List cards show a play button with the next episode number when it is on disk.
+- LIST-12 [LATER] [done] Highlight rows with the next episode in the library and a now-playing row icon. Anime List cards show a play button with the next episode number when it is on disk.
 - LIST-13 [LATER] [done] Advanced filter syntax (`id: eps: title: genre: producer: tag: note: type: season: year: rewatch: duration: score:` with `= >= > <= <`); v1 only. Typed into the search box on any collection, translated into the query model (`seiton-core` `query.rs`, #107) and shown as removable pills (#111). On Search only the terms a pill holds apply (they go to AniList); the rest (`score:`, `eps:`, `note:`, ...) are left out of the request and a note names them as ignored (#112). `score:` is your own list score on your score scale; AniList's average score is Search's Score pill.
 - LIST-14 [LATER] [open] Group view while typing (per-status groups plus "Not in list" remote results) — Search page covers this.
 - LIST-15 [SKIP] Configurable double-click / middle-click actions (nothing, edit, open folder, play next, info, page) — replaced by one set of click rules (Decisions 14, #104).
@@ -167,7 +167,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 - STAT-01 [LATER] [done] Statistics page: anime count, episodes watched (incl. rewatches), time spent, time to complete (planned), mean score, deviation.
 - STAT-02 [LATER] [done] Score distribution bar chart (10 bars, format-aware labels).
-- STAT-03 [SKIP] Local database stats on Statistics — removed; cache sizes and clearing live in Settings > Network & Storage (SET-CAC-01).
+- STAT-03 [SKIP] Local database stats on Statistics — removed; the cache size and Clear cache live in Settings > Network & Storage (SET-CAC-01).
 - STAT-04 [SKIP] Taiga connection counters, uptime, "Tigers harmed" — joke/noise.
 - STAT-05 [LATER] [done] Dashboard breakdowns: list by status, genres, formats, studios and release years, mean score against AniList's for the same anime; status, genre, format and year marks open the Anime List filtered to them.
 
@@ -199,13 +199,13 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NP-10 [SKIP] "Ask for confirmation" mode with keep-status / change-status choices and "don't ask again" — removed in favour of automatic updates with Undo.
 - NP-11 [CORE] [done] Home dashboard: Continue Watching (up to 20), watched last week, Recently Started / Finished, Upcoming airing (from cached schedule, AIR-*); "new episodes in library" once LIBR-05 exists. Renders offline from cache. The shelf and Recently completed use the shared card and row (#109); the hero poster opens the anime page (#104). Airing soon (next episode per Watching/Planning anime in the coming week, from the cached schedule) and Recently started (start date in the last 30 days) are compact row sections (#97).
 - NP-12 [LATER] [done] Unrecognized-media candidate picker with scores and "Not in the list? Search for more" (v1 Now Playing page).
-- NP-13 [LATER] [done] Recognition notifications: notify on recognized/not recognized, go-to-Now-Playing options, format string with title/episode/group.
+- NP-13 [LATER] [done] Recognition notifications: notify on recognized/not recognized, with a fixed text (Decisions 23).
 - NP-14 [CORE] [done] Tray badge and tooltip reflect playing state — tray is CORE (SHELL-07).
 - NP-15 [SKIP] Seanime AutoPlayNext player-queue append and manual streaming tracking — SEA torrent-streaming features, out of scope.
 
 ## DET: media detection
 
-- DET-01 [CORE] [done] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 1-60 s (default 3), reconnect on close, enable toggle, reset on no media. A changed IPC name or poll interval applies at once, without a restart (#239).
+- DET-01 [CORE] [done] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 3 s, reconnect on close, enable toggle, reset on no media. A changed IPC name applies at once, without a restart (#239).
 - DET-02 [SKIP] Linux MPRIS over D-Bus and `/proc/<pid>/fd` scan — MPV only by decision.
 - DET-03 [SKIP] Windows window/handle enumeration with `players.anisthesia`, UI Automation — MPV only by decision.
 - DET-04 [SKIP] macOS backend (AppleScript/MediaRemote/`lsof`) — MPV only by decision (macOS mpv IPC works via DET-01 later).
@@ -277,10 +277,10 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - DATA-04 [CORE] [done] Image cache: disk + memory, async load, `If-Modified-Since` revalidation (skipped offline), retry cooldown, 404 clears URL; AniList `coverImage.extraLarge`.
 - DATA-05 [CORE] [done] Config files: settings, accounts (tokens to keyring), session (UI state) as JSON; per-OS data dir (`dirs` crate).
 - DATA-06 [LATER] [done] Portable mode (data next to exe) — packaging option.
-- DATA-07 [CORE] [done] Cache management: sizes, clear images / metadata / search / schedule / mapping / history (v1 Cache page); queue never cleared silently.
+- DATA-07 [CORE] [done] Cache management: the total size and one Clear cache for images, metadata, search, schedule, mapping and the torrent feeds and searches. It never touches the queue, History, the torrent archive, stored `.torrent` files, or the metadata of anime on the list, in History or in the queue (Decisions 23).
 - DATA-08 [SKIP] v1 XML databases (`anime.xml`, `history.xml`, per-user folders) and `.new` write-swap — SQLite/JSON replace.
 - DATA-09 [CORE] [done] Offline mode: detect connectivity (request failures + OS hint), banner/status chip, every page renders from cache, queued edits survive restarts, sync resumes automatically on reconnect. Offline-first is a core principle. The OS network-change hint triggers the probe (#96).
-- DATA-10 [CORE] [done] Cache TTL / refresh policy: per-kind TTLs (metadata, list, schedule, search, mapping, images), stale-while-revalidate, manual refresh (F5), never evict while offline.
+- DATA-10 [CORE] [done] Cache TTL / refresh policy: fixed per-kind TTLs (metadata 1 h airing / 7 d finished, schedule 1 h, search 1 d, mapping 6 h airing / 7 d finished, images 7 d), stale-while-revalidate, manual refresh (F5), never evict while offline.
 - DATA-11 [CORE] [done] Persistent caches beyond metadata/list/images: search results, airing schedule, mapping data (SQLite).
 
 ## TOR: torrents and RSS (v1 only; Qt stub)
@@ -323,30 +323,30 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-APP-01 [CORE] [done] Title language (Romaji default / English / Native).
 - SET-APP-02 [LATER] [done] Appearance: theme presets, background and accent colours (picker + saturation), surface, backdrop, font — maps UI-16..19, UI-27.
 - SET-APP-03 [SKIP] List actions: double-click and middle-click (nothing, edit, open folder, play next, info, page) — removed with the shared click rules (Decisions 14, #104).
-- SET-APP-04 [LATER] [done] List appearance: highlight next-episode-available, float highlighted on top; progress shows aired estimate and library-available.
+- SET-APP-04 [SKIP] List appearance switches — removed (Decisions 23): the list always highlights an available next episode, and progress bars always show aired and library episodes (LIST-11, LIST-12).
 - SET-APP-05 [CORE] [done] Tray: close-to-tray, minimize-to-tray, start minimized (SHELL-07/08).
 - SET-APP-06 [SKIP] External links editor (`Name|URL`, `-` separator) — removed.
 - SET-APP-07 [SKIP] Qt Style factory (`app.style`), "restart to apply" scheme note; MALgraph/Senpai/Monthly.moe default links.
 - SET-LIB-01 [CORE] [done] Library folders list: add/remove, drag-and-drop hint.
 - SET-LIB-02 [LATER] [done] Detect new files/folders under library (watch) — see LIBR-07.
-- SET-REC-01 [CORE] [done] Enable media detection (mpv); mpv IPC poll interval 1-60 s.
+- SET-REC-01 [CORE] [done] Enable media detection (mpv).
 - SET-REC-02 [CORE] [done] Validation: ignore files outside library; ignore/confirm episode ahead of next.
 - SET-REC-03 [CORE] [done] List update: percent-watched threshold (default 85%); automatic update with Undo (delay, wait-for-close, pause-while-paused and ask-confirmation removed).
-- SET-REC-04 [LATER] [done] Behavior on recognized / not recognized: notify me, go to Now Playing.
+- SET-REC-04 [LATER] [done] Behavior on recognized / not recognized: notify me.
 - SET-REC-05 [SKIP] Media players checklist page — MPV only by decision.
 - SET-REC-06 [SKIP] Streaming page (browsers, providers) — streaming skipped by decision.
 - SET-SHARE-01 [SKIP] Discord and HTTP announce settings — sharing skipped by decision.
 - SET-SHARE-02 [SKIP] mIRC page (service name, channels, /me, multiserver) and Twitter keys.
-- SET-TOR-01 [LATER] [done] Automatic downloads tab (#165: switch, background checks, interval, wait, group searches, notify, "What gets downloaded" in sentences) and Feeds tab (was Discovery: feed picker/presets, search feed, custom feeds).
-- SET-TOR-02 [LATER] [done] Downloads: sort, use anime folder, download folder (default: a new folder in the first library folder), subfolder, open client (default/custom), magnet, Start downloads (Right away / When I press Start, #285).
+- SET-TOR-01 [LATER] [done] Automatic downloads tab (#165: switch, background checks, interval, wait, group searches, "What gets downloaded" in sentences) and Feeds tab (was Discovery: feed picker/presets, search feed, custom feeds).
+- SET-TOR-02 [LATER] [done] Downloads: use anime folder, download folder (default: a new folder in the first library folder), subfolder, open client (default/custom), magnet, Start downloads (Right away / When I press Start, #285).
 - SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/reset (no import or export, #153, #165); action pills, sentences and live match counts in the list and the editor (#165).
 - SET-ADV-01 [CORE] [done] Proxy: type (HTTP/SOCKS5), host, port, username, password (masked). The password is kept in the OS keyring, not in settings.json; one written there by an older version moves to the keyring at the next start (#249).
-- SET-ADV-02 [LATER] [done] Advanced list: episode notification format, library file-size threshold, torrent archive limit, download path, use magnet links.
+- SET-ADV-02 [LATER] [done] Advanced list: library file-size threshold, torrent archive limit, download path, use magnet links.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.
-- SET-APP-08 [LATER] [done] Startup: autostart, check for updates, scan library at startup (SHELL-09/12).
+- SET-APP-08 [LATER] [done] Startup: autostart, check for updates (SHELL-09/12). The library is always scanned at startup (LIBR-05).
 - SET-MPV-01 [CORE] [done] MPV group: mpv executable path, IPC pipe/socket name, extra args, "Add input-ipc-server to mpv.conf" action (DET-18).
 - SET-MPV-02 [LATER] [done] Setup helper for mpv and, when it is the chosen client (#361), qBittorrent (#291): one dialog that finds both programs (PATH, the usual install places, an mpv zip unzipped in Downloads), says what is missing or why Seiton does not see them, and fixes what it can: points Settings at an installed copy, adds or corrects `input-ipc-server` in `mpv.conf` (backup first), turns on detection, turns on qBittorrent's Web UI for this computer only or skips its local login by editing `qBittorrent.ini` while qBittorrent is closed (backup first), matches the port, starts qBittorrent and tests the connection. Missing programs get the download page and, where Seiton knows one, the install command to copy (winget, apt/dnf/pacman/zypper, Flathub, brew). Opened from Settings > Playback > mpv and Settings > Torrents > Clients ("Check setup..."), the command palette, the toast when mpv does not start and the Torrents Downloads popover when qBittorrent does not answer. Nothing is installed by Seiton itself.
-- SET-CAC-01 [CORE] [done] Cache page: sizes per kind, clear buttons, TTL/refresh options, offline status (DATA-07/09/10). Settings > Network & Storage: Storage (sizes, Clear) and Cache lifetimes (one select per kind, 1 hour to 30 days, applied at once, #216).
+- SET-CAC-01 [CORE] [done] Settings > Network & Storage: one Clear cache with the total size (DATA-07); the lifetimes are fixed (DATA-10, Decisions 23).
 
 
 ---
@@ -387,6 +387,8 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 22. Built-in torrent client (#361): new installs download with the client inside Seiton (TOR-16); installs that saved another client keep it, without a notice. Replaces the earlier "no built-in BitTorrent engine". It downloads video files only, judged by extension and by content (#393), and opens no port on the router unless asked (UPnP is off). A proxy, binding to a network interface and uTP come later (#392). Torrent streaming stays out of scope (NP-15).
 
+23. Fewer settings: a choice almost nobody changes is fixed at its default. Gone are the Anime List page (SET-APP-04), the seven cache lifetimes (each kind keeps its own, DATA-10), the notification text, "Focus Seiton" after recognizing, the mpv poll interval, "Scan at startup" and "Rescan interval" (always at startup and every 30 minutes, because folder watching misses changes made while Seiton is closed), the download queue order and "Download notifications" (General > Notifications > Torrents decides). The account card above the settings page list is gone too: Account & Sync shows the same. Old settings files with these keys keep loading.
+
 
 
 ## Counts
@@ -413,5 +415,5 @@ Status columns count CORE and LATER items by their audit status (#15).
 | DATA | 9 | 1 | 1 | 11 | 9 / 0 / 0 | 1 / 0 / 0 |
 | TOR | 0 | 13 | 3 | 16 | 0 / 0 / 0 | 12 / 1 / 0 |
 | SHARE | 0 | 0 | 7 | 7 | 0 / 0 / 0 | 0 / 0 / 0 |
-| SET | 12 | 10 | 8 | 30 | 11 / 1 / 0 | 10 / 0 / 0 |
-| **Total** | 131 | 76 | 65 | 272 | 123 / 8 / 0 | 72 / 2 / 2 |
+| SET | 12 | 9 | 9 | 30 | 11 / 1 / 0 | 9 / 0 / 0 |
+| **Total** | 131 | 75 | 66 | 272 | 123 / 8 / 0 | 71 / 2 / 2 |

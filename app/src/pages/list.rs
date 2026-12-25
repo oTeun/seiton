@@ -51,8 +51,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 impl CollectionPage {
-    /// The tab's entries through the query (LIST-08/13), sorted (LIST-03), with the ones whose
-    /// next episode is on disk first when that is on (LIST-12).
+    /// The tab's entries through the query (LIST-08/13), sorted (LIST-03).
     pub(crate) fn list_items(&mut self, cx: &mut Context<Self>) -> Shown {
         let query = self.collection_query(Collection::List, cx);
         let state = self.state.read(cx);
@@ -61,13 +60,7 @@ impl CollectionPage {
             None => state.rows.iter().cloned().map(Item::Listed).collect(),
         };
         let total = rows.len();
-        let mut items = evaluate(state, &query, fallback_sort(Collection::List), rows);
-        if state.settings.library.float_available && state.library().is_some() {
-            items.sort_by_cached_key(|it| match it {
-                Item::Listed(r) => !super::list_library::is_next_available(state, r),
-                Item::Remote(_) => true,
-            });
-        }
+        let items = evaluate(state, &query, fallback_sort(Collection::List), rows);
         Shown { items, total }
     }
 

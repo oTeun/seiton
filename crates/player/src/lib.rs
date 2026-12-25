@@ -8,7 +8,6 @@
 
 pub mod launch;
 pub mod mpv;
-pub mod notify;
 pub mod resume;
 pub mod session;
 pub mod thumbnail;

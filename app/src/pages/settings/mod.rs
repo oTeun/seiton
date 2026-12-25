@@ -11,7 +11,6 @@ mod fields;
 mod general;
 mod kit;
 mod library;
-mod list;
 mod network;
 mod playback;
 mod reset;
@@ -35,7 +34,7 @@ use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::tabs::{underline_bar, underline_tab};
-use seiton_ui::theme::{Theme, ink, layout, wash};
+use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use appearance::FontPicker;
@@ -64,7 +63,6 @@ pub enum SettingsPage {
     General,
     Account,
     Appearance,
-    List,
     Library,
     Playback,
     Torrents,
@@ -75,12 +73,11 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// In the order of the page list (and of search results).
-    pub const ALL: [SettingsPage; 10] = [
+    pub const ALL: [SettingsPage; 9] = [
         SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::Shortcuts,
         SettingsPage::Account,
-        SettingsPage::List,
         SettingsPage::Library,
         SettingsPage::Playback,
         SettingsPage::Torrents,
@@ -92,7 +89,7 @@ impl SettingsPage {
     fn group(self) -> &'static str {
         match self {
             SettingsPage::General | SettingsPage::Appearance | SettingsPage::Shortcuts => "App",
-            SettingsPage::Account | SettingsPage::List => "Your list",
+            SettingsPage::Account => "Your list",
             SettingsPage::Library | SettingsPage::Playback | SettingsPage::Torrents => "Watching",
             SettingsPage::Network | SettingsPage::About => "System",
         }
@@ -103,7 +100,6 @@ impl SettingsPage {
             SettingsPage::General => "General",
             SettingsPage::Account => "Account & Sync",
             SettingsPage::Appearance => "Appearance",
-            SettingsPage::List => "Anime List",
             SettingsPage::Library => "Library",
             SettingsPage::Playback => "Playback",
             SettingsPage::Torrents => "Torrents",
@@ -118,7 +114,6 @@ impl SettingsPage {
             SettingsPage::General => Icon::Settings,
             SettingsPage::Account => Icon::User,
             SettingsPage::Appearance => Icon::Filter,
-            SettingsPage::List => Icon::List,
             SettingsPage::Library => Icon::Folder,
             SettingsPage::Playback => Icon::Play,
             SettingsPage::Torrents => Icon::Magnet,
@@ -283,7 +278,7 @@ pub enum SettingsEvent {
 pub struct SettingsView {
     pub(crate) state: Entity<AppState>,
     pub(crate) form: SettingsForm,
-    /// Library settings section fields (MATCH-17, SET-LIB-02, SET-REC-04).
+    /// Library settings section fields (MATCH-17, SET-LIB-02).
     library: LibraryForm,
     /// Settings > Appearance font picker (UI-18).
     fonts: FontPicker,
@@ -601,7 +596,7 @@ impl SettingsView {
         self.library.sync_from(&s, window, cx);
         self.sync_torrent_settings(window, cx);
         self.mark_settings_fields_saved(cx);
-        self.load_cache_sizes(cx);
+        self.load_cache_size(cx);
     }
 
     /// The sections of `page`.
@@ -616,7 +611,6 @@ impl SettingsView {
             SettingsPage::General => self.settings_general(theme, cx),
             SettingsPage::Account => self.settings_account(theme, cx),
             SettingsPage::Appearance => self.settings_appearance(theme, window, cx),
-            SettingsPage::List => self.settings_list(theme, cx),
             SettingsPage::Library => self.settings_library(theme, cx),
             SettingsPage::Playback => self.settings_playback(theme, cx),
             SettingsPage::Torrents => {
@@ -659,75 +653,7 @@ impl SettingsView {
         )
     }
 
-    /// The account at the top of the page list: who is logged in and whether every change
-    /// reached AniList. Offline changes are "waiting" in grey; only changes AniList rejected
-    /// use the warning colour. Opens Account & Sync.
-    fn settings_account_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let sum = account::sync_summary(self.state.read(cx));
-        let name = sum.name.clone().unwrap_or_else(|| "AniList".to_string());
-        let avatar = div()
-            .size(px(32.0))
-            .flex_none()
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(ui_size(layout::TEXT_BODY))
-            .font_weight(gpui::FontWeight::SEMIBOLD);
-        let avatar = match sum.name.as_ref().filter(|_| sum.logged_in) {
-            Some(n) => avatar
-                .bg(theme.accent_strong)
-                .text_color(theme.on_accent)
-                .child(n.chars().next().unwrap_or('?').to_uppercase().to_string()),
-            None => avatar
-                .bg(ink(0.10))
-                .child(icon(Icon::User).size(px(14.0)).text_color(theme.text_faint)),
-        };
-        let (glyph, color, status) = sum.status(theme);
-        div()
-            .id("settings-account-card")
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(layout::PANEL_RADIUS))
-            .cursor_pointer()
-            .hover(|s| s.bg(wash(0.06)))
-            .child(avatar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.0))
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(color)
-                            .when_some(glyph, |el, g| el.child(icon(g).size(px(12.0))))
-                            .child(div().truncate().child(status)),
-                    ),
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.show_settings_page(SettingsPage::Account, window, cx)
-            }))
-    }
-
-    /// The page list: account, search, then the pages in their groups.
+    /// The page list: search, then the pages in their groups.
     fn settings_nav(
         &mut self,
         theme: &Theme,
@@ -791,7 +717,6 @@ impl SettingsView {
             .pt(px(18.0))
             .border_r_1()
             .border_color(theme.border)
-            .child(self.settings_account_card(theme, cx))
             .child(search_field(theme, search).flex_none())
             .child(groups)
     }

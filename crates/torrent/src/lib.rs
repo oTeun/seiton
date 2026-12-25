@@ -61,8 +61,7 @@
 //! * Settings (11): `settings`/`set_settings` ([`settings::TorrentSettings`], persisted in the
 //!   store's `kv`), `sources`/`save_source`/`delete_source` ([`feed::builtin_sources`],
 //!   [`feed::SUBSPLEASE_PRESETS`]), `test_feed(url)`, `test_client(kind)`,
-//!   `anime_prefs`/`set_anime_prefs` (MEDIA-13), `cache_stats`, `clear_torrent_files`,
-//!   `clear_feed_cache`.
+//!   `anime_prefs`/`set_anime_prefs` (MEDIA-13), `cache_bytes`, `clear_cache`.
 //! * Events: [`service::TorrentEvent`]; notification texts in [`notify`].
 //!
 //! # Layout

@@ -288,19 +288,6 @@ impl Section {
         self.row_el(format!("{title} {hint}"), sub_row(theme, inner, enabled))
     }
 
-    /// [`Section::sub`] with the control under the label.
-    pub fn sub_stacked(
-        self,
-        theme: &Theme,
-        title: &str,
-        hint: &str,
-        control: AnyElement,
-        enabled: bool,
-    ) -> Self {
-        let inner = stack_row(theme, title, hint, control);
-        self.row_el(format!("{title} {hint}"), sub_row(theme, inner, enabled))
-    }
-
     /// A custom row found by `text`.
     pub fn row_el(mut self, text: impl Into<String>, el: impl IntoElement) -> Self {
         self.items.push(Item::Row {

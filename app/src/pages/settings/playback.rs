@@ -1,6 +1,6 @@
 //! Settings > Playback: the mpv executable, IPC name and arguments (SET-MPV-01), adding the
 //! IPC server to mpv.conf (DET-18), recognition and the list update triggers
-//! (SET-REC-01..03), and what happens after an episode is recognized (SET-REC-04, NP-13).
+//! (SET-REC-01..03), and the notifications after recognizing an episode (SET-REC-04, NP-13).
 
 use gpui::{Context, InteractiveElement as _, IntoElement as _, StatefulInteractiveElement as _};
 use seiton_store::Settings;
@@ -68,12 +68,8 @@ impl SettingsView {
     /// mpv: where it is, its arguments, resuming and IPC.
     fn mpv_section(&mut self, theme: &Theme, s: &Settings, cx: &mut Context<Self>) -> Section {
         let f = &self.form.more;
-        let (mpv_path, mpv_ipc, mpv_args, poll) = (
-            f.mpv_path.clone(),
-            f.mpv_ipc.clone(),
-            f.mpv_args.clone(),
-            f.poll.clone(),
-        );
+        let (mpv_path, mpv_ipc, mpv_args) =
+            (f.mpv_path.clone(), f.mpv_ipc.clone(), f.mpv_args.clone());
         // #146: turning resume off also forgets the saved positions.
         let resume_on = s.mpv.resume;
         let resume = toggle_switch(theme, "mpv-resume", resume_on)
@@ -134,13 +130,6 @@ impl SettingsView {
                 "IPC name",
                 "",
                 self.field(theme, &mpv_ipc, Some(220.0)).into_any_element(),
-            )
-            .advanced()
-            .row(
-                theme,
-                "mpv poll interval (seconds)",
-                "",
-                self.field(theme, &poll, Some(90.0)).into_any_element(),
             )
             .advanced()
             .fold(advanced_open, "Advanced", None, advanced)
@@ -204,16 +193,15 @@ impl SettingsView {
             )
     }
 
-    /// After recognizing an episode (moved from General): notifications and the window.
+    /// After recognizing an episode (moved from General): notifications.
     fn after_recognizing_section(
         &mut self,
         theme: &Theme,
         s: &Settings,
         cx: &mut Context<Self>,
     ) -> Section {
-        let format = self.library.notify_format.clone();
         Section::new("After recognizing an episode")
-            .keywords("notification notify window")
+            .keywords("notification notify")
             .row(
                 theme,
                 "Notify when recognized",
@@ -226,13 +214,6 @@ impl SettingsView {
                     cx,
                 ),
             )
-            .sub_stacked(
-                theme,
-                "Notification text",
-                "Variables: %title%, %episode%, %total%, %group%, %resolution%, %file%.",
-                self.field(theme, &format, None).into_any_element(),
-                s.recognition.notify_recognized,
-            )
             .row(
                 theme,
                 "Notify when unrecognized",
@@ -242,30 +223,6 @@ impl SettingsView {
                     "rec-notify-fail",
                     s.recognition.notify_not_recognized,
                     |s, v| s.recognition.notify_not_recognized = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Focus Seiton when recognized",
-                "",
-                self.setting_toggle(
-                    theme,
-                    "rec-show-ok",
-                    s.recognition.show_on_recognized,
-                    |s, v| s.recognition.show_on_recognized = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Focus Seiton when unrecognized",
-                "",
-                self.setting_toggle(
-                    theme,
-                    "rec-show-fail",
-                    s.recognition.show_on_not_recognized,
-                    |s, v| s.recognition.show_on_not_recognized = v,
                     cx,
                 ),
             )

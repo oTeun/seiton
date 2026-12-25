@@ -1,6 +1,6 @@
-//! Settings > Network & Storage: connection state and the proxy (SET-ADV-01), cache sizes with
-//! Clear and their lifetimes (SET-CAC-01), and the history size (HIST-04). Also holds the text fields of the
-//! Library and Playback pages ([`MoreForm`]).
+//! Settings > Network & Storage: connection state and the proxy (SET-ADV-01), Clear cache
+//! (SET-CAC-01) and the history size (HIST-04). Also holds the text fields of the Playback page
+//! ([`MoreForm`]).
 
 use gpui::{
     AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
@@ -8,8 +8,8 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
+use seiton_store::Settings;
 use seiton_store::settings::{ProxyKind, ProxySettings};
-use seiton_store::{CacheKind, CacheSize, CacheTtls, Settings};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row, select_trigger};
@@ -32,7 +32,6 @@ const HISTORY_LIMITS: [(u32, &str); 5] = [
 
 /// Text fields of the recognition, mpv and proxy settings.
 pub struct MoreForm {
-    pub poll: Entity<InputState>,
     pub percent: Entity<InputState>,
     pub mpv_path: Entity<InputState>,
     pub mpv_ipc: Entity<InputState>,
@@ -41,8 +40,8 @@ pub struct MoreForm {
     pub proxy_port: Entity<InputState>,
     pub proxy_user: Entity<InputState>,
     pub proxy_pass: Entity<InputState>,
-    /// Storage rows, read when Settings opens and after a clear (#125).
-    pub cache_sizes: Vec<(CacheKind, CacheSize)>,
+    /// Size of the caches, read when Settings opens and after a clear (#125).
+    pub cache_bytes: u64,
 }
 
 impl MoreForm {
@@ -55,7 +54,6 @@ impl MoreForm {
             cx.new_input(window, placeholder, true)
         };
         let f = Self {
-            poll: field("3", window, cx),
             percent: field("85", window, cx),
             mpv_path: field("Auto-detect", window, cx),
             mpv_ipc: field("seiton-mpv", window, cx),
@@ -64,16 +62,8 @@ impl MoreForm {
             proxy_port: field("Port", window, cx),
             proxy_user: field("Username", window, cx),
             proxy_pass: pass,
-            cache_sizes: Vec::new(),
+            cache_bytes: 0,
         };
-        bind(
-            window,
-            cx,
-            "mpv poll interval",
-            &f.poll,
-            |t: &str| validate::number(t, 1, 60),
-            |this, v, _, cx| this.update_settings(cx, |s| s.recognition.poll_interval_secs = v),
-        );
         bind(
             window,
             cx,
@@ -162,12 +152,6 @@ impl MoreForm {
             e.update(cx, |i, cx| i.set_value(v, window, cx));
         };
         set(
-            &self.poll,
-            s.recognition.poll_interval_secs.to_string(),
-            window,
-            cx,
-        );
-        set(
             &self.percent,
             s.recognition.percent_threshold.to_string(),
             window,
@@ -227,43 +211,6 @@ impl NewInput for Context<'_, SettingsView> {
     }
 }
 
-/// The lifetimes a cache can be set to (SET-CAC-01).
-const TTL_CHOICES: [i64; 7] = [
-    HOUR_SECS,
-    6 * HOUR_SECS,
-    DAY_SECS,
-    3 * DAY_SECS,
-    7 * DAY_SECS,
-    14 * DAY_SECS,
-    30 * DAY_SECS,
-];
-const HOUR_SECS: i64 = 3600;
-const DAY_SECS: i64 = 24 * HOUR_SECS;
-
-/// "1 hour", "6 hours", "1 day", "30 days"; anything else (an edited settings.json) in
-/// minutes.
-fn ttl_label(secs: i64) -> String {
-    let plural = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-    if secs > 0 && secs % DAY_SECS == 0 {
-        plural(secs / DAY_SECS, "day")
-    } else if secs > 0 && secs % HOUR_SECS == 0 {
-        plural(secs / HOUR_SECS, "hour")
-    } else {
-        plural((secs / 60).max(0), "minute")
-    }
-}
-
-fn cache_label(k: CacheKind) -> &'static str {
-    match k {
-        CacheKind::Images => "Images",
-        CacheKind::Metadata => "Anime info",
-        CacheKind::Search => "Search and seasons",
-        CacheKind::Schedule => "Airing schedule",
-        CacheKind::Mapping => "Episode titles",
-        CacheKind::History => "History",
-    }
-}
-
 impl SettingsView {
     /// Change the proxy; it is read at startup, so say so when it changed.
     fn update_proxy(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProxySettings)) {
@@ -298,94 +245,47 @@ impl SettingsView {
         }
     }
 
-    fn clear_cache(&mut self, kind: CacheKind, cx: &mut Context<Self>) {
+    /// Clear every cache (DATA-07). The history, queued edits, the torrent archive and stored
+    /// `.torrent` files are not caches: they stay.
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            match s.services.store.clear_cache(kind) {
+            match s.services.store.clear_caches() {
                 Ok(files) => {
                     for f in files {
                         let _ = std::fs::remove_file(f);
                     }
-                    if kind == CacheKind::Images {
-                        s.posters.clear(cx);
-                        s.stills.clear(cx);
-                        s.thumbs.clear();
-                    }
-                    s.refresh_log();
+                    s.services.torrents.clear_cache();
+                    s.posters.clear(cx);
+                    s.stills.clear(cx);
+                    s.thumbs.clear();
                     s.off_list.clear();
                     s.titles_version += 1;
                     s.reload_airing();
                     s.data_version += 1;
-                    s.flash(format!("{} cleared.", cache_label(kind)), false);
+                    s.flash("Cache cleared.", false);
                 }
-                Err(e) => s.flash(format!("Could not clear {}: {e}", cache_label(kind)), true),
+                Err(e) => s.flash(format!("Could not clear the cache: {e}"), true),
             }
             cx.notify();
         });
-        self.load_cache_sizes(cx);
+        self.load_cache_size(cx);
     }
 
-    /// Read the Storage rows off the UI thread.
-    pub(crate) fn load_cache_sizes(&mut self, cx: &mut Context<Self>) {
-        let store = self.state.read(cx).services.store.clone();
-        let read = cx.background_spawn(async move { store.cache_sizes() });
+    /// Read the size of the caches off the UI thread.
+    pub(crate) fn load_cache_size(&mut self, cx: &mut Context<Self>) {
+        let services = &self.state.read(cx).services;
+        let (store, torrents) = (services.store.clone(), services.torrents.clone());
+        let read = cx.background_spawn(async move {
+            store.cache_bytes().or_log("the cache size") + torrents.cache_bytes()
+        });
         cx.spawn(async move |this, cx| {
-            let sizes = read.await.or_log("the cache sizes");
+            let bytes = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.form.more.cache_sizes = sizes;
+                this.form.more.cache_bytes = bytes;
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    /// A cache lifetime select (SET-CAC-01): `field` picks the TTL it changes.
-    fn ttl_select(
-        &mut self,
-        theme: &Theme,
-        key: &'static str,
-        current: i64,
-        field: fn(&mut CacheTtls) -> &mut i64,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.select_open == Some(key);
-        div()
-            .relative()
-            .w(px(170.0))
-            .child(
-                select_trigger(theme, ttl_label(current), open)
-                    .id(ElementId::from(SharedString::from(format!("{key}-select"))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_open = if this.select_open == Some(key) {
-                            None
-                        } else {
-                            Some(key)
-                        };
-                        cx.notify();
-                    })),
-            )
-            .when(open, |el| {
-                let card = popover_card(theme)
-                    .w(px(170.0))
-                    .children(TTL_CHOICES.map(|v| {
-                        select_row(theme, ttl_label(v), v == current)
-                            .id(ElementId::from(SharedString::from(format!("{key}-{v}"))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_open = None;
-                                this.state.update(cx, |s, cx| {
-                                    *field(&mut s.settings.cache) = v;
-                                    s.save_settings();
-                                    cx.notify();
-                                });
-                            }))
-                    }));
-                el.child(float(
-                    "ttl-menu",
-                    card,
-                    layout::CONTROL_H + 4.0,
-                    SettingsView::dismiss_select(cx),
-                ))
-            })
-            .into_any_element()
     }
 
     fn history_limit_select(
@@ -432,7 +332,6 @@ impl SettingsView {
                                     s.data_version += 1;
                                     cx.notify();
                                 });
-                                this.load_cache_sizes(cx);
                             }))
                     }));
                 el.child(float(
@@ -452,7 +351,6 @@ impl SettingsView {
     ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
         let offline = self.state.read(cx).connectivity == seiton_sync::Connectivity::Offline;
-        let sizes = self.form.more.cache_sizes.clone();
         let f = &self.form.more;
         let (host, port, user, pass) = (
             f.proxy_host.clone(),
@@ -544,89 +442,15 @@ impl SettingsView {
             });
 
         // ---- cache ----
-        let mut cache = Section::new("Storage").keywords("cache clear");
-        for (kind, size) in sizes {
-            let word = if size.rows == 1 { "item" } else { "items" };
-            cache = cache.row(
-                theme,
-                cache_label(kind),
-                &format!(
-                    "{} {word} \u{b7} {}",
-                    size.rows,
-                    seiton_core::stats::format_bytes(size.bytes)
-                ),
-                btn_ghost(theme, "Clear")
-                    .id(ElementId::from(SharedString::from(format!(
-                        "cache-{kind:?}"
-                    ))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.clear_cache(kind, cx)))
-                    .into_any_element(),
-            );
-        }
-
-        // ---- cache lifetimes (SET-CAC-01) ----
-        type Field = fn(&mut CacheTtls) -> &mut i64;
-        let ttl_rows: [(&'static str, &'static str, &'static str, i64, Field); 7] = [
-            (
-                "ttl-meta-airing",
-                "Anime info (airing)",
-                "",
-                s.cache.metadata_airing_secs,
-                |c| &mut c.metadata_airing_secs,
-            ),
-            (
-                "ttl-meta-finished",
-                "Anime info (finished)",
-                "",
-                s.cache.metadata_finished_secs,
-                |c| &mut c.metadata_finished_secs,
-            ),
-            (
-                "ttl-schedule",
-                "Airing schedule",
-                "",
-                s.cache.schedule_secs,
-                |c| &mut c.schedule_secs,
-            ),
-            (
-                "ttl-search",
-                "Search and seasons",
-                "",
-                s.cache.search_secs,
-                |c| &mut c.search_secs,
-            ),
-            (
-                "ttl-mapping",
-                "Episode titles (finished)",
-                "",
-                s.cache.mapping_secs,
-                |c| &mut c.mapping_secs,
-            ),
-            (
-                "ttl-mapping-airing",
-                "Episode titles (airing)",
-                "",
-                s.cache.mapping_airing_secs,
-                |c| &mut c.mapping_airing_secs,
-            ),
-            (
-                "ttl-images",
-                "Images",
-                "Posters, banners, and stills.",
-                s.cache.images_secs,
-                |c| &mut c.images_secs,
-            ),
-        ];
-        let mut lifetimes =
-            Section::new("Cache lifetimes").keywords("cache ttl refresh lifetime stale expire");
-        for (key, label, help, current, field) in ttl_rows {
-            let select = self.ttl_select(theme, key, current, field, cx);
-            lifetimes = lifetimes.row(theme, label, help, select);
-        }
-        let (ttl_open, ttl_trigger) = self.fold_trigger("network-cache-lifetimes", cx);
-        let lifetimes = lifetimes
-            .all_advanced()
-            .fold(ttl_open, "Advanced", None, ttl_trigger);
+        let cache = Section::new("Storage").row(
+            theme,
+            "Clear cache",
+            &seiton_core::stats::format_bytes(self.form.more.cache_bytes),
+            btn_ghost(theme, "Clear")
+                .id("cache-clear")
+                .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx)))
+                .into_any_element(),
+        );
 
         // ---- history ----
         let history = Section::new("History").row(
@@ -636,39 +460,6 @@ impl SettingsView {
             self.history_limit_select(theme, s.history.limit, cx),
         );
 
-        let torrent_caches = self.settings_torrent_caches(theme, cx);
-        vec![network, cache, lifetimes, torrent_caches, history]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ttl_labels_read_as_durations() {
-        let labels: Vec<String> = TTL_CHOICES.iter().map(|v| ttl_label(*v)).collect();
-        assert_eq!(
-            labels,
-            [
-                "1 hour", "6 hours", "1 day", "3 days", "7 days", "14 days", "30 days"
-            ]
-        );
-        // Values edited by hand in settings.json still read sensibly.
-        assert_eq!(ttl_label(90 * 60), "90 minutes");
-        assert_eq!(ttl_label(36 * HOUR_SECS), "36 hours");
-        // Every default lifetime is one of the choices, so the select shows it checked.
-        let d = CacheTtls::default();
-        for v in [
-            d.metadata_airing_secs,
-            d.metadata_finished_secs,
-            d.schedule_secs,
-            d.search_secs,
-            d.mapping_secs,
-            d.mapping_airing_secs,
-            d.images_secs,
-        ] {
-            assert!(TTL_CHOICES.contains(&v), "{v}");
-        }
+        vec![network, cache, history]
     }
 }

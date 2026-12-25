@@ -152,7 +152,7 @@ impl TorrentService {
     pub fn download_marked(&self) {
         let feed = self.feed();
         let mut items: Vec<_> = feed.marked().collect();
-        sort_for_download(&mut items, &self.settings_snapshot().download);
+        sort_for_download(&mut items);
         self.enqueue_examined(&items, DownloadOrigin::Manual);
     }
 

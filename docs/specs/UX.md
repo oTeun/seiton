@@ -211,7 +211,7 @@ collapsibles jump.
 | **Seasons** | Standard header (C1), underline season tabs (C2), one error presentation (C4). |
 | **Statistics** | An auto-fit tile grid (no orphan half rows), and durations as "6 d 15 h" with the full value in a tooltip (D7). |
 | **Torrents** | Standard header and tabs. The client status dot gets a label ("qBittorrent · not running"). The title column truncates in the middle (keeping the episode suffix visible). |
-| **Settings** | Already the most consistent page. It adopts the new tokens and the sliding tabs. |
+| **Settings** | Already the most consistent page. It adopts the new tokens and the sliding tabs. No account card above the page list, no Anime List page, and one Clear cache row (FEATURES.md Decisions 23). |
 | **Context menu** | Grouped as Primary (Details, Play next, Watched next / Undo), then Move to (with a check), Play, Library, Torrents, then a Share/Links submenu, then Remove (N7, C7). |
 
 ### 4.5 Keyboard and accessibility

@@ -205,8 +205,6 @@ struct StateInputs {
     title_language: TitleLanguage,
     /// The minimum score filter and the score sort.
     score_format: ScoreFormat,
-    /// LIST-12: the list puts anime with the next episode on disk first.
-    float_available: bool,
 }
 
 impl StateInputs {
@@ -215,7 +213,6 @@ impl StateInputs {
             list_version: state.list_version(),
             title_language: state.title_language(),
             score_format: state.score_format(),
-            float_available: state.settings.library.float_available,
         }
     }
 }
@@ -2007,7 +2004,6 @@ mod tests {
             list_version: 7,
             title_language: TitleLanguage::Romaji,
             score_format: ScoreFormat::Point100,
-            float_available: false,
         };
         let key = |state| ItemsKey {
             query: AnimeQuery::default(),
@@ -2032,11 +2028,6 @@ mod tests {
             // Another account's score format, or logging out (100-point scores).
             StateInputs {
                 score_format: ScoreFormat::Point5,
-                ..base
-            },
-            // Settings > List > Highlight available episodes > List them first.
-            StateInputs {
-                float_available: true,
                 ..base
             },
         ];

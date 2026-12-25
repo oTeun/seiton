@@ -47,11 +47,8 @@ fn profile_url(name: &str) -> String {
     )
 }
 
-/// Who is logged in and what is still on its way to AniList, for the account card above the
-/// page list and the top of Account & Sync.
+/// What is still on its way to AniList, for the page list's badge and the top of Account & Sync.
 pub(super) struct SyncSummary {
-    pub name: Option<String>,
-    pub logged_in: bool,
     pub expired: bool,
     /// Queued changes not (yet) rejected: offline, or simply not sent yet.
     pub waiting: usize,
@@ -75,8 +72,6 @@ pub(super) fn sync_summary(state: &AppState) -> SyncSummary {
             .count()
     };
     SyncSummary {
-        name: state.viewer.as_ref().map(|v| v.name.clone()),
-        logged_in: matches!(state.auth, AuthState::LoggedIn),
         expired: matches!(state.auth, AuthState::Expired(_)),
         waiting: state.queue_len.saturating_sub(failed),
         failed,
@@ -118,38 +113,16 @@ fn pending_changes(state: &AppState, limit: usize) -> Vec<(String, String, Optio
 }
 
 impl SyncSummary {
-    /// Icon, colour and text of the one-line sync state.
-    pub fn status(&self, theme: &Theme) -> (Option<Icon>, Hsla, String) {
-        if self.expired {
-            (
-                Some(Icon::Warning),
-                theme.warning,
-                "Log in again".to_string(),
-            )
-        } else if !self.logged_in {
-            (None, theme.text_faint, "Not logged in".to_string())
-        } else if self.failed > 0 {
-            (
-                Some(Icon::Warning),
-                theme.warning,
-                format!("{} not synced", self.failed),
-            )
+    /// Icon and colour of the sync state.
+    fn status(&self, theme: &Theme) -> (Icon, Hsla) {
+        if self.failed > 0 {
+            (Icon::Warning, theme.warning)
+        } else if self.waiting > 0 && self.offline {
+            (Icon::Offline, theme.text_muted)
         } else if self.waiting > 0 {
-            (
-                Some(if self.offline {
-                    Icon::Offline
-                } else {
-                    Icon::Cloud
-                }),
-                theme.text_muted,
-                if self.offline {
-                    format!("{} waiting · offline", self.waiting)
-                } else {
-                    format!("{} waiting", self.waiting)
-                },
-            )
+            (Icon::Cloud, theme.text_muted)
         } else {
-            (Some(Icon::Check), theme.text_faint, "Synced".to_string())
+            (Icon::Check, theme.text_faint)
         }
     }
 }
@@ -631,7 +604,7 @@ fn sync_status(
     sum: &SyncSummary,
     pending: Vec<(String, String, Option<String>)>,
 ) -> gpui::Div {
-    let (glyph, color, _) = sum.status(theme);
+    let (glyph, color) = sum.status(theme);
     div()
         .flex()
         .flex_col()
@@ -648,9 +621,7 @@ fn sync_status(
                 .gap(px(8.0))
                 .text_size(ui_size(layout::TEXT_BODY))
                 .text_color(theme.text_muted)
-                .when_some(glyph, |el, g| {
-                    el.child(icon(g).size(px(14.0)).text_color(color))
-                })
+                .child(icon(glyph).size(px(14.0)).text_color(color))
                 .child(div().flex_1().min_w_0().child(sync_line(sum))),
         )
         .children(

@@ -312,9 +312,7 @@ fn queue_orders_oldest_first_and_clear_is_explicit() {
         AnimeId(3)
     );
     // Cache clearing never touches the queue.
-    for k in CacheKind::ALL {
-        s.clear_cache(k).unwrap();
-    }
+    s.clear_caches().unwrap();
     assert_eq!(s.queue_len().unwrap(), 3);
     assert_eq!(s.queue_clear().unwrap(), 3);
     assert_eq!(s.queue_len().unwrap(), 0);
@@ -514,17 +512,10 @@ fn caches_and_clear_per_kind() {
     s.upsert_anime(&Anime::new(A), 1).unwrap();
     s.apply_edit(A, &watching(A, 1), 1).unwrap();
 
-    let sizes: std::collections::HashMap<_, _> = s.cache_sizes().unwrap().into_iter().collect();
-    assert_eq!(
-        sizes[&CacheKind::Images],
-        CacheSize {
-            rows: 1,
-            bytes: 123
-        }
-    );
-    assert_eq!(sizes[&CacheKind::Search].rows, 1);
-    assert_eq!(sizes[&CacheKind::Schedule].rows, 2);
-    assert_eq!(sizes[&CacheKind::History].rows, 1);
+    // The images, the search and the two airing rows; not the metadata the list needs.
+    let mapping = r#"{"a":1}"#.len() as u64;
+    let search = s.cache_bytes().unwrap() - 123 - 2 * 24 - mapping;
+    assert!((1..100).contains(&search), "{search}");
 
     assert_eq!(
         s.clear_cache(CacheKind::Images).unwrap(),
@@ -539,10 +530,37 @@ fn caches_and_clear_per_kind() {
     // Queued anime metadata survives a metadata clear; entries and queue untouched.
     s.clear_cache(CacheKind::Metadata).unwrap();
     assert!(s.get_anime(A).unwrap().is_some());
-    s.clear_cache(CacheKind::History).unwrap();
-    assert!(s.history_list(5).unwrap().is_empty());
+    assert_eq!(s.cache_bytes().unwrap(), 0);
+    assert_eq!(s.history_list(5).unwrap().len(), 1);
     assert_eq!(s.queue_len().unwrap(), 1);
     assert!(s.get_entry(A).unwrap().is_some());
+}
+
+/// Clear cache drops only anime that neither the list, the history nor a queued edit names:
+/// offline their titles could not be fetched again.
+#[test]
+fn clearing_the_caches_keeps_anime_in_use() {
+    let s = store();
+    let (listed, removed, unused) = (AnimeId(1), AnimeId(2), AnimeId(3));
+    for id in [listed, removed, unused] {
+        s.upsert_anime(&Anime::new(id), 1).unwrap();
+    }
+    for id in [listed, removed] {
+        s.apply_edit(id, &watching(id, 1), 1).unwrap();
+    }
+    s.queue_clear().unwrap();
+    s.write(|tx| Ok(tx.execute("DELETE FROM list_entry WHERE anime_id = 2", [])?))
+        .unwrap();
+    let history = s.history_list(5).unwrap();
+    assert!(history.iter().any(|h| h.anime_id == removed));
+
+    assert!(s.cache_bytes().unwrap() > 0);
+    s.clear_caches().unwrap();
+    assert_eq!(s.cache_bytes().unwrap(), 0);
+    assert!(s.get_anime(listed).unwrap().is_some());
+    assert!(s.get_anime(removed).unwrap().is_some());
+    assert!(s.get_anime(unused).unwrap().is_none());
+    assert_eq!(s.history_list(5).unwrap(), history);
 }
 
 #[test]
@@ -633,7 +651,6 @@ fn settings_defaults_and_roundtrip() {
         port: 1080,
         ..Default::default()
     };
-    s.cache.search_secs = 5;
     s.save(&path).unwrap();
     assert!(!path.with_extension("json.tmp").exists());
     assert_eq!(Settings::load(&path).unwrap(), s);
@@ -710,15 +727,9 @@ fn settings_fill_missing_fields() {
     assert_eq!(s.account.username, "x");
     assert!(s.account.sync_enabled);
     assert_eq!(s.mpv.ipc_name, "seiton-mpv");
-    assert_eq!(s.cache, CacheTtls::default());
     // Corrupt file is an error, not silent defaults.
     std::fs::write(&path, "{nope").unwrap();
     assert!(Settings::load(&path).is_err());
-    let r = RecognitionSettings {
-        poll_interval_secs: 500,
-        ..Default::default()
-    };
-    assert_eq!(r.poll_interval(), 60);
 }
 
 #[test]
@@ -735,6 +746,50 @@ fn removed_list_settings_are_ignored_in_old_files() {
             ..Default::default()
         }
     );
+}
+
+/// The settings the Settings clean-up removed: an old file keeps loading, keeps its other values
+/// and loses the keys at the next save.
+#[test]
+fn removed_settings_are_ignored_in_old_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "version": 2,
+            "cache": {"metadata_airing_secs": 60, "images_secs": 60},
+            "library": {
+                "folders": ["/anime"], "scan_at_startup": false, "rescan_minutes": 0,
+                "highlight_available": false, "float_available": true,
+                "progress_available": false, "progress_aired": false, "watch_folders": false
+            },
+            "recognition": {
+                "poll_interval_secs": 60, "show_on_recognized": true,
+                "show_on_not_recognized": true, "notify_format": "%file%",
+                "notify_recognized": true
+            },
+            "mpv": {"ipc_name": "mine"}
+        }"#,
+    )
+    .unwrap();
+    let s = Settings::load(&path).unwrap();
+    let mut expected = Settings::default();
+    expected.library.folders = vec!["/anime".into()];
+    expected.library.watch_folders = false;
+    expected.recognition.notify_recognized = true;
+    expected.mpv.ipc_name = "mine".into();
+    assert_eq!(s, expected);
+    s.save(&path).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    for key in [
+        "cache",
+        "rescan_minutes",
+        "float_available",
+        "notify_format",
+    ] {
+        assert!(!saved.contains(key), "{key}");
+    }
 }
 
 #[test]
@@ -964,12 +1019,10 @@ fn folder_renames_move_the_rows_inside() {
 #[test]
 fn library_settings_defaults() {
     let l: LibrarySettings = serde_json::from_str(r#"{"folders":["E:/Anime"]}"#).unwrap();
-    assert!(l.scan_at_startup && l.watch_folders);
-    assert_eq!(l.rescan_minutes, 30);
+    assert!(l.watch_folders);
     assert_eq!(l.min_file_size(), 10 * 1024 * 1024);
     let r: RecognitionSettings = serde_json::from_str("{}").unwrap();
     assert!(r.notify_not_recognized && !r.notify_recognized);
-    assert_eq!(r.notify_format, DEFAULT_NOTIFY_FORMAT);
 }
 
 trait Tap: Sized {

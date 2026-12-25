@@ -180,6 +180,36 @@ async fn check_notify_download() {
     assert_eq!(svc.feed().items[0].state, ItemState::DiscardedNormal);
 }
 
+/// Settings > Clear cache: the feeds and searches go; the archive, the queue and the `.torrent`
+/// file of a download stay.
+#[tokio::test(start_paused = true)]
+async fn clearing_the_cache_keeps_the_archive_and_torrent_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    svc.set_settings(s);
+    svc.startup();
+    svc.check_feed(false).await;
+    svc.download_marked();
+    svc.process_downloads().await;
+    let (archive, downloads) = (svc.archive(), svc.downloads());
+    let file = downloads[0].torrent_file.clone().unwrap();
+    assert!(svc.cache_bytes() > 0);
+
+    svc.clear_cache();
+    assert_eq!(svc.cache_bytes(), 0);
+    assert_eq!(archive.len(), 1);
+    assert_eq!(svc.archive(), archive);
+    assert_eq!(svc.downloads(), downloads);
+    assert!(file.is_file());
+}
+
 /// 8.11 (#165): with automatic downloads on, a check downloads what the filters select, once.
 #[tokio::test(start_paused = true)]
 async fn automatic_downloads_selected_episodes() {

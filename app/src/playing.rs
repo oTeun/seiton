@@ -20,6 +20,9 @@ use seiton_store::settings::EpisodeAhead;
 
 use crate::state::{AppState, OrLog, Undo, UndoKind};
 
+/// How long "Updated to episode N" with Undo stays after the player closed.
+const CLOSED_UPDATE_SHOWN: Duration = Duration::from_secs(30);
+
 /// A playback clock tick. Only the Shell (now playing bar) and NowPlayingPage
 /// show live playback progress, so they subscribe to this instead of notifying every `AppState` observer.
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +53,8 @@ pub struct NowPlaying {
     pub connected: bool,
     /// Snapshot for undoing the automatic/confirmed update of the current episode.
     pub commit_undo: Option<Undo>,
+    /// Counts player closes, so the expiry timer of one leaves later sessions alone.
+    close_generation: u64,
     /// The single episode playing from a file, whose position is saved for resuming (#146).
     resume: Option<ResumeTrack>,
 }
@@ -74,6 +79,7 @@ impl Default for NowPlaying {
             paused: false,
             connected: false,
             commit_undo: None,
+            close_generation: 0,
             resume: None,
         }
     }
@@ -113,7 +119,7 @@ impl NowPlaying {
     /// a due skip-ahead confirmation or an undoable commit still needs attention.
     fn close(&mut self) -> Vec<Output> {
         let out = self.session.media_closed();
-        let keep = matches!(self.session.phase(), Phase::Confirming)
+        let keep = matches!(self.session.phase(), Phase::Confirming { due: true })
             || (matches!(self.session.phase(), Phase::Committed) && self.commit_undo.is_some());
         if !keep {
             self.session.clear();
@@ -125,7 +131,22 @@ impl NowPlaying {
         self.position = None;
         self.paused = false;
         self.resume = None;
+        self.close_generation += 1;
         out
+    }
+
+    /// An update shown after the player closed, which goes away by itself.
+    fn shows_closed_update(&self) -> bool {
+        self.media.is_none() && matches!(self.phase(), Phase::Committed)
+    }
+
+    /// Clear the update left by close `generation`; false when something newer took its place.
+    fn expire_closed_update(&mut self, generation: u64) -> bool {
+        let expired = self.close_generation == generation && self.shows_closed_update();
+        if expired {
+            self.clear_finished();
+        }
+        expired
     }
 }
 
@@ -316,7 +337,26 @@ impl AppState {
     fn media_closed(&mut self, cx: &mut Context<Self>) {
         let out = self.now.close();
         self.handle_outputs(out, cx);
+        self.expire_closed_update_later(cx);
         self.leave_empty_now_playing(cx);
+    }
+
+    /// Clear "Updated to episode N" [`CLOSED_UPDATE_SHOWN`] from now if the player is closed.
+    fn expire_closed_update_later(&mut self, cx: &mut Context<Self>) {
+        if !self.now.shows_closed_update() {
+            return;
+        }
+        let generation = self.now.close_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CLOSED_UPDATE_SHOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.now.expire_closed_update(generation) {
+                    this.leave_empty_now_playing(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// DET-05/06, MATCH-12: identify the playing file and start the update session.
@@ -565,6 +605,8 @@ impl AppState {
     pub fn accept_update(&mut self, cx: &mut Context<Self>) {
         let out = self.now.session.accept();
         self.handle_outputs(out, cx);
+        // A skip-ahead question answered after the player closed.
+        self.expire_closed_update_later(cx);
         cx.notify();
     }
 
@@ -910,13 +952,45 @@ mod tests {
     }
 
     #[test]
-    fn closing_before_the_update_clears_everything() {
+    fn a_closed_update_expires_but_never_a_newer_session() {
+        let update_and_close = |now: &mut NowPlaying| {
+            playing_episode_2(now, Decision::Allow);
+            now.session.accept();
+            now.commit_undo = Some(Undo {
+                kind: UndoKind::Episode,
+                before: vec![(AnimeId(1), None)],
+            });
+            now.close();
+            now.close_generation
+        };
         let mut now = NowPlaying::default();
+        let first = update_and_close(&mut now);
+
+        // Playing again within the 30 seconds: the timer of the first close does nothing.
         playing_episode_2(&mut now, Decision::Allow);
-        assert!(now.close().is_empty());
+        assert!(!now.expire_closed_update(first));
+        assert!(now.playing().is_some());
+
+        // Nor after that one closed as well; its own timer clears it.
+        let second = update_and_close(&mut now);
+        assert!(!now.expire_closed_update(first));
+        assert!(now.is_active());
+        assert!(now.expire_closed_update(second));
         assert_eq!(now.phase(), Phase::Idle);
-        assert!(now.recognized.is_none());
-        assert!(now.playing().is_none());
+        assert!(!now.is_active());
+        assert!(now.commit_undo.is_none());
+    }
+
+    #[test]
+    fn closing_before_the_update_clears_everything() {
+        for decision in [Decision::Allow, Decision::Confirm] {
+            let mut now = NowPlaying::default();
+            playing_episode_2(&mut now, decision);
+            assert!(now.close().is_empty());
+            assert_eq!(now.phase(), Phase::Idle);
+            assert!(!now.is_active());
+            assert!(now.playing().is_none());
+        }
     }
 
     #[test]
@@ -927,7 +1001,7 @@ mod tests {
         assert!(!now.session.position(1300.0, 1440.0).is_empty());
         assert!(now.close().is_empty());
         // The skip-ahead question stays on screen; nothing is playing.
-        assert_eq!(now.phase(), Phase::Confirming);
+        assert_eq!(now.phase(), Phase::Confirming { due: true });
         assert!(now.recognized.is_some());
         assert!(now.playing().is_none());
     }

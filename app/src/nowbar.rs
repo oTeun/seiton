@@ -107,7 +107,7 @@ impl Shell {
                 },
                 false,
             ),
-            Phase::Confirming => {
+            Phase::Confirming { due: true } => {
                 let mut parts: Vec<String> = Vec::new();
                 if rec.number > 0 {
                     parts.push(format!("Episode {}/{total}", rec.number));
@@ -117,7 +117,7 @@ impl Shell {
             }
             _ => {
                 let status = match phase {
-                    Phase::Idle | Phase::Watching { .. } => "",
+                    Phase::Idle | Phase::Watching { .. } | Phase::Confirming { .. } => "",
                     Phase::Cancelled => "Update cancelled",
                     Phase::Denied(r) => match r {
                         DenyReason::AlreadyWatched => "Already watched",
@@ -125,7 +125,7 @@ impl Shell {
                         DenyReason::OutsideLibrary => "Outside library",
                         DenyReason::SkipsAhead => "Skips ahead",
                     },
-                    Phase::Confirming | Phase::Committed => unreachable!(),
+                    Phase::Committed => unreachable!(),
                 };
                 let mut parts: Vec<String> = Vec::new();
                 if playing {
@@ -157,7 +157,7 @@ impl Shell {
                             })),
                     ),
             ),
-            Phase::Confirming => Some(
+            Phase::Confirming { due: true } => Some(
                 div()
                     .flex_none()
                     .flex()

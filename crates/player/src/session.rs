@@ -123,8 +123,10 @@ pub enum Phase {
     Watching {
         percent: u8,
     },
-    /// Skipping ahead: waiting for the user to confirm.
-    Confirming,
+    /// Skipping ahead: waiting for the user to confirm, `due` once the percent is watched.
+    Confirming {
+        due: bool,
+    },
     Committed,
     Cancelled,
 }
@@ -220,7 +222,7 @@ impl NowPlayingSession {
     /// The player closed (or stopped playing this file).
     pub fn media_closed(&mut self) -> Vec<Output> {
         // A due confirmation stays on screen after the player closes.
-        if matches!(self.phase(), Phase::Confirming) && self.percent_reached {
+        if matches!(self.phase(), Phase::Confirming { due: true }) {
             return Vec::new();
         }
         let keep = matches!(self.phase(), Phase::Committed);
@@ -294,7 +296,9 @@ impl NowPlayingSession {
             Decision::Allow => Phase::Watching {
                 percent: self.config.percent.clamp(1, 100),
             },
-            Decision::Confirm => Phase::Confirming,
+            Decision::Confirm => Phase::Confirming {
+                due: self.percent_reached,
+            },
         }
     }
 }
@@ -422,18 +426,35 @@ mod tests {
     fn confirmations_for_skip_ahead_only() {
         let mut s = NowPlayingSession::new(SessionConfig::default());
         s.start(ep(&[5], Some(12)), Decision::Confirm);
-        assert_eq!(s.phase(), Phase::Confirming);
+        assert_eq!(s.phase(), Phase::Confirming { due: false });
         assert!(s.position(10.0, 1440.0).is_empty());
         assert_eq!(
             s.position(1230.0, 1440.0),
             vec![Output::ConfirmationRequested]
         );
+        assert_eq!(s.phase(), Phase::Confirming { due: true });
         assert!(s.position(1300.0, 1440.0).is_empty(), "asks once");
         // Still asking after the player closes.
         assert!(s.media_closed().is_empty());
-        assert_eq!(s.phase(), Phase::Confirming);
+        assert_eq!(s.phase(), Phase::Confirming { due: true });
         assert_eq!(s.accept(), commit(5));
         assert_eq!(s.phase(), Phase::Committed);
+    }
+
+    #[test]
+    fn closing_a_skip_ahead_before_the_threshold_asks_nothing() {
+        let mut s = NowPlayingSession::new(SessionConfig::default());
+        assert!(s.start(ep(&[5], Some(12)), Decision::Confirm).is_empty());
+        assert!(s.position(10.0, 1440.0).is_empty());
+        assert!(s.position(700.0, 1440.0).is_empty());
+        assert_eq!(s.phase(), Phase::Confirming { due: false });
+        assert!(s.media_closed().is_empty());
+        assert_eq!(s.phase(), Phase::Idle);
+        assert!(s.episode().is_none());
+
+        // "Update to 5" on the page works before the threshold.
+        s.start(ep(&[5], Some(12)), Decision::Confirm);
+        assert_eq!(s.accept(), commit(5));
     }
 
     #[test]

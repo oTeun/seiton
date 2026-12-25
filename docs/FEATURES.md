@@ -187,7 +187,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## NP: now playing and list-update session
 
-- NP-01 [CORE] [done] Now Playing bar: compact bar showing title and episode while playing, "Updated to episode N" with Undo after committing, or skip-ahead / unrecognized actions; clicking opens the Now Playing page; hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110). No idle Now Playing page or Details fold.
+- NP-01 [CORE] [done] Now Playing bar: compact bar showing title and episode while playing, "Updated to episode N" with Undo after committing (until 30 seconds after the player closes), or skip-ahead (from the update percent) / unrecognized actions; clicking opens the Now Playing page; hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110). No idle Now Playing page or Details fold.
 - NP-02 [CORE] [done] Update session state machine: Idle, Denied, Watching (percent), Confirming (skip-ahead), Committed, Cancelled; resets per new media.
 - NP-03 [CORE] [done] Update decision: Deny (outside library, invalid episode, already watched), Confirm (skips ahead), else Allow; status texts per reason.
 - NP-04 [CORE] [done] Trigger: percent watched (NP-09) only.

@@ -52,7 +52,7 @@ pub fn phase_text(phase: Phase) -> String {
     match phase {
         Phase::Idle => "Waiting".into(),
         Phase::Watching { percent } => format!("Updates at {percent}% watched"),
-        Phase::Confirming => "Skips ahead \u{2014} confirm update".into(),
+        Phase::Confirming { .. } => "Skips ahead \u{2014} confirm update".into(),
         Phase::Committed => "List updated".into(),
         Phase::Cancelled => "Update cancelled".into(),
         Phase::Denied(r) => match r {
@@ -469,7 +469,7 @@ impl NowPlayingPage {
                             }),
                         )),
                 ),
-            Phase::Confirming => {
+            Phase::Confirming { .. } => {
                 // A question for the user, not a warning (NP-03).
                 let detail = progress.and_then(|at| skipped_text(at, n));
                 panel
@@ -1155,7 +1155,7 @@ mod tests {
             phase_text(Phase::Watching { percent: 85 }),
             "Updates at 85% watched"
         );
-        assert!(phase_text(Phase::Confirming).contains("Skips ahead"));
+        assert!(phase_text(Phase::Confirming { due: true }).contains("Skips ahead"));
         assert!(phase_text(Phase::Denied(DenyReason::OutsideLibrary)).contains("library"));
     }
 

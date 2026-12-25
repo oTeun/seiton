@@ -130,7 +130,8 @@ pub struct SearchParams {
     pub tags: Vec<String>,
     /// Minimum weighted average score, 1-100 inclusive (SRCH-04). `None` or 0 = no filter.
     pub min_score: Option<u8>,
-    /// `Some(false)` hides adult titles (recommended default), `None` = no filter.
+    /// `Some(false)` hides adult titles, `None` = no filter. `SyncService::search` sets it from
+    /// the setting (SYNC-12).
     pub adult: Option<bool>,
     /// `None`: SEARCH_MATCH with text, else START_DATE_DESC.
     pub sort: Option<Sort>,
@@ -157,7 +158,7 @@ impl SearchParams {
             genres: r.genres.clone(),
             tags: r.tags.clone(),
             min_score: r.min_score,
-            adult: (!r.adult).then_some(false),
+            adult: Some(false),
             sort: anilist_sort(r.sort, has_text),
             page,
             per_page,
@@ -356,14 +357,12 @@ mod tests {
         q.genres = vec!["Fantasy".into()];
         q.tags = vec!["Elf".into()];
         q.min_score = Some(80);
-        q.adult = true;
         q.sort = QuerySort::new(QueryKey::Relevance, true);
         let p = SearchParams::from_query(&q, 2, 50);
         assert_eq!(p.text.as_deref(), Some("frieren"));
         assert_eq!(p.genres, vec!["Fantasy".to_string()]);
         assert_eq!(p.tags, vec!["Elf".to_string()]);
         assert_eq!(p.min_score, Some(80));
-        assert_eq!(p.adult, None);
         assert_eq!(p.page, 2);
         assert_eq!(p.sort, Some(Sort::new(SortKey::SearchMatch, false)));
 

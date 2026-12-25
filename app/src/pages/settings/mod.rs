@@ -11,7 +11,6 @@ mod fields;
 mod general;
 mod kit;
 mod library;
-mod list;
 mod network;
 mod playback;
 mod reset;
@@ -25,24 +24,22 @@ pub(crate) use library::pick_library_folders;
 use std::collections::HashSet;
 
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, ParentElement as _,
-    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, point, prelude::FluentBuilder as _, px,
+    Context, Div, ElementId, Entity, InteractiveElement as _, ParentElement as _, Render,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, point, prelude::FluentBuilder as _, px,
 };
-use gpui_base::input::{InputEvent, InputState, TextareaState};
+use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
-use seiton_core::links::{ExternalLink, parse_external_links};
-use seiton_ui::button::icon_button;
+use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
-use seiton_ui::menu::{float, menu_heading, menu_row, popover_card};
 use seiton_ui::tabs::{underline_bar, underline_tab};
-use seiton_ui::theme::{Theme, ink, layout, wash};
+use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use appearance::FontPicker;
 use color_picker::ColorPicker;
-use fields::{bind, bind_text_area};
+use fields::bind;
 use kit::{Section, matches, search_words};
 pub(crate) use kit::{segmented, setting_row, settings_card};
 use library::LibraryForm;
@@ -56,10 +53,8 @@ use crate::state::AppState;
 
 /// Width of the settings page list.
 const NAV_WIDTH: f32 = 232.0;
-/// `select_open` key of the page's ⋯ menu.
-const PAGE_MENU: &str = "settings-page-menu";
 /// The groups of the page list, in order.
-const GROUPS: [&str; 4] = ["App", "Your list", "Watching", "System"];
+const GROUPS: [&str; 3] = ["App", "Watching", "System"];
 
 /// A page of the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,7 +63,6 @@ pub enum SettingsPage {
     General,
     Account,
     Appearance,
-    List,
     Library,
     Playback,
     Torrents,
@@ -79,12 +73,11 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// In the order of the page list (and of search results).
-    pub const ALL: [SettingsPage; 10] = [
+    pub const ALL: [SettingsPage; 9] = [
         SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::Shortcuts,
         SettingsPage::Account,
-        SettingsPage::List,
         SettingsPage::Library,
         SettingsPage::Playback,
         SettingsPage::Torrents,
@@ -95,8 +88,10 @@ impl SettingsPage {
     /// The page list group (one of [`GROUPS`]).
     fn group(self) -> &'static str {
         match self {
-            SettingsPage::General | SettingsPage::Appearance | SettingsPage::Shortcuts => "App",
-            SettingsPage::Account | SettingsPage::List => "Your list",
+            SettingsPage::General
+            | SettingsPage::Appearance
+            | SettingsPage::Shortcuts
+            | SettingsPage::Account => "App",
             SettingsPage::Library | SettingsPage::Playback | SettingsPage::Torrents => "Watching",
             SettingsPage::Network | SettingsPage::About => "System",
         }
@@ -107,7 +102,6 @@ impl SettingsPage {
             SettingsPage::General => "General",
             SettingsPage::Account => "Account & Sync",
             SettingsPage::Appearance => "Appearance",
-            SettingsPage::List => "Anime List",
             SettingsPage::Library => "Library",
             SettingsPage::Playback => "Playback",
             SettingsPage::Torrents => "Torrents",
@@ -122,7 +116,6 @@ impl SettingsPage {
             SettingsPage::General => Icon::Settings,
             SettingsPage::Account => Icon::User,
             SettingsPage::Appearance => Icon::Filter,
-            SettingsPage::List => Icon::List,
             SettingsPage::Library => Icon::Folder,
             SettingsPage::Playback => Icon::Play,
             SettingsPage::Torrents => Icon::Magnet,
@@ -192,8 +185,6 @@ pub struct SettingsForm {
     pub fields: fields::FieldState,
     /// Open Advanced folds, by key (see `SettingsView::fold_trigger`).
     pub folds: HashSet<&'static str>,
-    /// Settings > Anime List: the external links editor (SET-APP-06).
-    pub links: Entity<TextareaState>,
 }
 
 impl SettingsForm {
@@ -219,28 +210,6 @@ impl SettingsForm {
             }
         })
         .detach();
-        // `rows(n)` alone only sets a one-line minimum height; auto-grow reserves the rows and
-        // grows with the text up to the cap, then scrolls (#36).
-        let links = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(8, 24)
-                .placeholder("Name|https://example.com")
-        });
-        // Settings > Anime List: saved when the editor loses focus (#36).
-        bind_text_area(window, cx, &links, |this, text, _, cx| {
-            if this.state.read(cx).settings.list.external_links == text {
-                return;
-            }
-            let n = parse_external_links(&text)
-                .iter()
-                .filter(|l| matches!(l, ExternalLink::Link { .. }))
-                .count();
-            this.update_settings(cx, |s| s.list.external_links = text);
-            this.state.update(cx, |s, cx| {
-                s.flash(format!("External links saved ({n})."), false);
-                cx.notify();
-            });
-        });
         Self {
             page: SettingsPage::default(),
             torrent_tab: TorrentTab::default(),
@@ -253,7 +222,6 @@ impl SettingsForm {
             more: network::MoreForm::new(window, cx),
             fields: Default::default(),
             folds: HashSet::new(),
-            links,
         }
     }
 }
@@ -312,7 +280,7 @@ pub enum SettingsEvent {
 pub struct SettingsView {
     pub(crate) state: Entity<AppState>,
     pub(crate) form: SettingsForm,
-    /// Library settings section fields (MATCH-17, SET-LIB-02, SET-REC-04).
+    /// Library settings section fields (MATCH-17, SET-LIB-02).
     library: LibraryForm,
     /// Settings > Appearance font picker (UI-18).
     fonts: FontPicker,
@@ -416,18 +384,10 @@ impl SettingsView {
         self.sync_torrent_settings(window, cx);
     }
 
-    /// Load the external links text into the editor (Settings opened).
-    fn sync_links(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = text.to_owned();
-        self.form
-            .links
-            .update(cx, |i, cx| i.set_value(text, window, cx));
-    }
-
     /// Open `page` (Torrents' Settings button, the first-run "Set up account"); the Shell
     /// navigates (`Shell::open_settings_at`).
     fn open_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
-        // About dialog > More... gets here while already on Settings, where neither the page
+        // Main menu > About Seiton can get here while already on Settings, where neither the page
         // change nor `show_settings_page` runs: stop a shortcut recording here too (#240).
         self.close_settings_overlays(cx);
         // Not on the settings yet (or about to reload them): no text is pending.
@@ -635,11 +595,10 @@ impl SettingsView {
             .username
             .update(cx, |i, cx| i.set_value(user, window, cx));
         self.form.more.sync_from(&s, window, cx);
-        self.sync_links(&s.list.external_links, window, cx);
         self.library.sync_from(&s, window, cx);
         self.sync_torrent_settings(window, cx);
         self.mark_settings_fields_saved(cx);
-        self.load_cache_sizes(cx);
+        self.load_cache_size(cx);
     }
 
     /// The sections of `page`.
@@ -654,7 +613,6 @@ impl SettingsView {
             SettingsPage::General => self.settings_general(theme, cx),
             SettingsPage::Account => self.settings_account(theme, cx),
             SettingsPage::Appearance => self.settings_appearance(theme, window, cx),
-            SettingsPage::List => self.settings_list(theme, cx),
             SettingsPage::Library => self.settings_library(theme, cx),
             SettingsPage::Playback => self.settings_playback(theme, cx),
             SettingsPage::Torrents => {
@@ -697,75 +655,7 @@ impl SettingsView {
         )
     }
 
-    /// The account at the top of the page list: who is logged in and whether every change
-    /// reached AniList. Offline changes are "waiting" in grey; only changes AniList rejected
-    /// use the warning colour. Opens Account & Sync.
-    fn settings_account_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let sum = account::sync_summary(self.state.read(cx));
-        let name = sum.name.clone().unwrap_or_else(|| "AniList".to_string());
-        let avatar = div()
-            .size(px(32.0))
-            .flex_none()
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(ui_size(layout::TEXT_BODY))
-            .font_weight(gpui::FontWeight::SEMIBOLD);
-        let avatar = match sum.name.as_ref().filter(|_| sum.logged_in) {
-            Some(n) => avatar
-                .bg(theme.accent_strong)
-                .text_color(theme.on_accent)
-                .child(n.chars().next().unwrap_or('?').to_uppercase().to_string()),
-            None => avatar
-                .bg(ink(0.10))
-                .child(icon(Icon::User).size(px(14.0)).text_color(theme.text_faint)),
-        };
-        let (glyph, color, status) = sum.status(theme);
-        div()
-            .id("settings-account-card")
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(layout::PANEL_RADIUS))
-            .cursor_pointer()
-            .hover(|s| s.bg(wash(0.06)))
-            .child(avatar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.0))
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(color)
-                            .when_some(glyph, |el, g| el.child(icon(g).size(px(12.0))))
-                            .child(div().truncate().child(status)),
-                    ),
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.show_settings_page(SettingsPage::Account, window, cx)
-            }))
-    }
-
-    /// The page list: account, search, then the pages in their groups.
+    /// The page list: search, then the pages in their groups.
     fn settings_nav(
         &mut self,
         theme: &Theme,
@@ -829,15 +719,13 @@ impl SettingsView {
             .pt(px(18.0))
             .border_r_1()
             .border_color(theme.border)
-            .child(self.settings_account_card(theme, cx))
             .child(search_field(theme, search).flex_none())
             .child(groups)
     }
 
-    /// Title and the ⋯ menu with "Reset to defaults…" of the open page.
+    /// Title and "Reset to defaults…" of the open page.
     fn settings_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (page, tab) = (self.form.page, self.form.torrent_tab);
-        let open = self.select_open == Some(PAGE_MENU);
         div()
             .flex()
             .flex_row()
@@ -858,48 +746,14 @@ impl SettingsView {
                     ),
             )
             .when(reset::resettable(page, tab), |el| {
-                let menu = popover_card(theme)
-                    .w(px(240.0))
-                    .child(menu_heading(theme, &reset_title(page, tab)))
-                    .child(
-                        menu_row(theme, false)
-                            .id("settings-reset-page")
-                            .child("Reset to defaults…")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_open = None;
-                                cx.emit(SettingsEvent::Confirm(Confirm::ResetSettings {
-                                    page,
-                                    tab,
-                                }));
-                                cx.notify();
-                            })),
-                    );
                 el.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .child(
-                            icon_button(theme, Icon::More, true)
-                                .size(ui_size(layout::CONTROL_H))
-                                .id("settings-page-menu-button")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_open = if this.select_open == Some(PAGE_MENU) {
-                                        None
-                                    } else {
-                                        Some(PAGE_MENU)
-                                    };
-                                    cx.notify();
-                                })),
-                        )
-                        .when(open, |el| {
-                            // Right-aligned under the button.
-                            el.child(div().absolute().top_0().right_0().w(px(240.0)).child(float(
-                                PAGE_MENU,
-                                menu,
-                                layout::CONTROL_H + 4.0,
-                                SettingsView::dismiss_select(cx),
-                            )))
-                        }),
+                    btn_ghost(theme, "Reset to defaults\u{2026}")
+                        .id("settings-reset-page")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_open = None;
+                            cx.emit(SettingsEvent::Confirm(Confirm::ResetSettings { page, tab }));
+                            cx.notify();
+                        })),
                 )
             })
     }
@@ -964,7 +818,7 @@ impl Render for SettingsView {
 /// confirmation dialog, the keystroke interceptor and Home's first-run steps.
 impl Shell {
     /// Open Settings at `page` (Torrents' Settings button, the first-run "Set up account",
-    /// About > More..., the Library page).
+    /// main menu > About Seiton, the Library page).
     pub(crate) fn open_settings_at(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.settings.update(cx, |v, cx| v.open_at(page, cx));
         self.state

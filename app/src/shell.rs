@@ -46,10 +46,9 @@ pub struct Shell {
     pub(crate) selected: Option<AnimeId>,
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) confirm: Option<Confirm>,
-    /// Exit animations of the context menu, confirmations and About (MOTION.md 3.2).
+    /// Exit animations of the context menu and confirmations (MOTION.md 3.2).
     pub(crate) menu_fx: seiton_ui::motion::Presence<ContextMenu>,
     pub(crate) confirm_fx: seiton_ui::motion::Presence<Confirm>,
-    pub(crate) about_fx: seiton_ui::motion::Presence<()>,
     /// The setup helper for mpv and qBittorrent (#291) and its exit animation.
     pub(crate) setup: crate::setup_helper::SetupHelper,
     pub(crate) setup_fx: seiton_ui::motion::Presence<()>,
@@ -68,7 +67,7 @@ pub struct Shell {
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The Now Playing page, its own view (#299).
     pub(crate) now_playing: Entity<crate::pages::now_playing::NowPlayingPage>,
-    /// The Anime List, Search and Seasons pages, their own view (#302).
+    /// The Anime List and Browse pages, their own view (#302).
     pub(crate) collections: Entity<crate::pages::CollectionPage>,
     /// Home, its own view (#299).
     pub(crate) home: Entity<crate::pages::home::HomePage>,
@@ -95,8 +94,6 @@ pub struct Shell {
     first_frame: bool,
     /// The command palette, when open (UI-20).
     pub(crate) palette: Option<crate::palette::Palette>,
-    /// The About dialog from the main menu is open (NAV-04).
-    pub(crate) about_open: bool,
     /// The background glow texture (UI-27).
     pub(crate) glow: crate::glow::GlowCache,
 }
@@ -122,6 +119,11 @@ pub enum Confirm {
     /// HIST-03 "Keep locally": apply the queue to the local list without sending it.
     MergeQueue,
     ClearHistory,
+    /// Deleting an episode file from the anime page's episode menu.
+    DeleteFile {
+        path: std::path::PathBuf,
+        label: String,
+    },
     /// #243: logging in as `next` while edits made as `previous` are still queued. The token
     /// waits in `SettingsForm::switch_token`.
     SwitchAccount {
@@ -187,21 +189,23 @@ impl Shell {
         cx.subscribe_in(
             &search,
             window,
-            |this, input, ev: &InputEvent, _, cx| match ev {
-                InputEvent::Change => {
-                    this.filter = input.read(cx).value().to_lowercase().into();
-                    // The text filters the list and Seasons live: their selection goes (#104).
-                    this.search_text_typed(cx);
-                    cx.notify();
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.search_text_typed(cx),
+                InputEvent::PressEnter { secondary, .. } => {
+                    this.on_search_enter(*secondary, window, cx)
                 }
-                InputEvent::PressEnter { secondary, .. } => this.on_search_enter(*secondary, cx),
                 _ => {}
             },
         )
         .detach();
-        // Notes typed just before the window closes still save (MEDIA-10).
-        cx.on_release(|this, cx| this.anime.update(cx, |a, cx| a.flush_notes(cx)))
-            .detach();
+        // Notes and recognition fields typed just before the window closes still save (MEDIA-10/11).
+        cx.on_release(|this, cx| {
+            this.anime.update(cx, |a, cx| {
+                a.flush_notes(cx);
+                a.flush_recognition(cx);
+            })
+        })
+        .detach();
         // The focused control left the frame (its menu or dialog closed, its page changed):
         // hand focus back to the menu's opener, else to the shell, so the shortcuts and
         // Tab keep working (#14).
@@ -216,8 +220,8 @@ impl Shell {
             let (state, focus) = (state.clone(), focus.clone());
             cx.new(|cx| crate::pages::torrents::TorrentsPage::new(state, focus, window, cx))
         };
-        cx.subscribe(&torrents, |this, _, ev, cx| {
-            this.on_page_event(ev.clone(), cx)
+        cx.subscribe_in(&torrents, window, |this, _, ev, window, cx| {
+            this.on_page_event(ev.clone(), window, cx)
         })
         .detach();
         let scroll = ScrollHandle::new();
@@ -297,7 +301,6 @@ impl Shell {
             confirm: None,
             menu_fx: Default::default(),
             confirm_fx: Default::default(),
-            about_fx: Default::default(),
             setup: Default::default(),
             setup_fx: Default::default(),
             pages: crate::pages::PageState::new(window, cx),
@@ -322,7 +325,6 @@ impl Shell {
             geometry_generation: 0,
             first_frame: true,
             palette: None,
-            about_open: false,
             glow: Default::default(),
         }
     }
@@ -347,18 +349,18 @@ impl Shell {
     }
 
     /// Requests from a page entity (#126).
-    fn on_page_event(&mut self, ev: crate::pages::torrents::PageEvent, cx: &mut Context<Self>) {
+    fn on_page_event(
+        &mut self,
+        ev: crate::pages::torrents::PageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::pages::torrents::PageEvent;
         match ev {
             PageEvent::OpenSettings(page) => self.open_settings_at(page, cx),
             PageEvent::OpenTorrentSettings(tab) => self.open_torrent_settings_at(tab, cx),
-            PageEvent::SearchAniList(title) => {
-                self.page_texts.set(Page::Search, title.clone());
-                self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
-                self.run_search(title, cx);
-            }
+            PageEvent::SearchAniList(title) => self.search_for(title, false, window, cx),
             PageEvent::OpenDetails(id) => self.open_details(id, cx),
-            PageEvent::OpenSetupHelper(tool) => self.open_setup_helper(tool, cx),
         }
         cx.notify();
     }
@@ -778,7 +780,6 @@ impl Shell {
         if self.menu.take().is_some()
             || self.anime.update(cx, |a, cx| a.close_on_escape(cx))
             || self.pages.browser.file_menu.take().is_some()
-            || std::mem::take(&mut self.about_open)
             || self.close_setup_helper()
             || self.dates.close()
             || self.schedule.update(cx, |p, cx| p.close_dates(cx))
@@ -908,6 +909,9 @@ impl Render for Shell {
         });
 
         self.tick_toasts(window, cx);
+        if self.state.read(cx).page() == Page::NowPlaying && !self.state.read(cx).now.is_active() {
+            self.state.update(cx, |s, cx| s.leave_empty_now_playing(cx));
+        }
         let sidebar_w = self.tick_sidebar(window, cx);
         let sidebar_body = self.sidebar_body_view(cx);
         let page = self.state.read(cx).page();
@@ -975,7 +979,6 @@ impl Render for Shell {
                     .update(cx, |t, cx| t.render_torrent_overlays(window, cx)),
             )
             .children(self.render_palette(window, cx))
-            .children(self.render_about(window, cx))
             .children(self.render_setup_helper(window, cx))
             .children(self.render_toasts(window, cx))
             .children(self.render_swipe(&theme, cx))

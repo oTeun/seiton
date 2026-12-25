@@ -178,14 +178,21 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let _ = events.send(PlayerEvent::Connected).await;
     let mut state = MpvState::default();
     let mut lines = BufReader::new(read).lines();
-    while let Some(line) = lines.next_line().await? {
-        for ev in state.apply(&line) {
-            if events.send(ev).await.is_err() {
-                return Ok(());
+    let result = loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => {
+                for ev in state.apply(&line) {
+                    if events.send(ev).await.is_err() {
+                        return Ok(());
+                    }
+                }
             }
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
         }
-    }
-    Ok(())
+    };
+    let _ = events.send(PlayerEvent::Disconnected).await;
+    result
 }
 
 #[cfg(windows)]
@@ -207,7 +214,7 @@ async fn connect_and_serve(
 }
 
 /// Where and how often [`watch`] looks for mpv: the IPC name (SET-MPV-01) and the poll
-/// interval (SET-REC-01).
+/// interval.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchConfig {
     pub name: String,
@@ -219,7 +226,7 @@ pub struct WatchConfig {
 /// `events` is dropped.
 ///
 /// The config is re-read before every connection attempt, and a change ends the wait at once,
-/// so editing the IPC name or poll interval applies without a restart (#239). A connection that
+/// so editing the IPC name applies without a restart (#239). A connection that
 /// is already open stays on the mpv it found until that mpv closes.
 pub async fn watch(
     mut config: tokio::sync::watch::Receiver<WatchConfig>,
@@ -231,9 +238,7 @@ pub async fn watch(
         }
         let WatchConfig { name, poll } = config.borrow_and_update().clone();
         match connect_and_serve(&ipc_path(&name), &events).await {
-            Ok(()) => {
-                let _ = events.send(PlayerEvent::Disconnected).await;
-            }
+            Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::debug!("mpv ipc: {e}"),
         }
@@ -358,5 +363,76 @@ mod tests {
         );
         assert!(s.apply("not json").is_empty());
         assert_eq!(observe_commands().lines().count(), 6);
+    }
+
+    struct ResetStream {
+        fail_write: bool,
+    }
+
+    impl AsyncRead for ResetStream {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "reset by peer",
+            )))
+        }
+    }
+
+    impl AsyncWrite for ResetStream {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.fail_write {
+                return std::task::Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "broken pipe",
+                )));
+            }
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn disconnected_fires_on_read_error_but_not_before_connected() {
+        let (tx, rx) = async_channel::unbounded();
+        let err = serve(ResetStream { fail_write: false }, &tx)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
+        drop(tx);
+        let mut got = Vec::new();
+        while let Ok(ev) = rx.recv().await {
+            got.push(ev);
+        }
+        assert_eq!(got, vec![PlayerEvent::Connected, PlayerEvent::Disconnected]);
+
+        // Failing before Connected never sends Disconnected.
+        let (tx, rx) = async_channel::unbounded();
+        let err = serve(ResetStream { fail_write: true }, &tx)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+        drop(tx);
+        assert!(rx.recv().await.is_err());
     }
 }

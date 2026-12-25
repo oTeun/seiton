@@ -32,18 +32,8 @@ pub(crate) fn reset_settings(page: SettingsPage, s: &mut Settings) {
             s.account.sync_at_startup = d.account.sync_at_startup;
         }
         SettingsPage::Appearance => s.appearance = d.appearance,
-        SettingsPage::List => {
-            s.list = d.list;
-            let (l, dl) = (&mut s.library, LibrarySettings::default());
-            l.highlight_available = dl.highlight_available;
-            l.float_available = dl.float_available;
-            l.progress_available = dl.progress_available;
-            l.progress_aired = dl.progress_aired;
-        }
         SettingsPage::Library => {
             let (l, dl) = (&mut s.library, LibrarySettings::default());
-            l.scan_at_startup = dl.scan_at_startup;
-            l.rescan_minutes = dl.rescan_minutes;
             l.watch_folders = dl.watch_folders;
             l.min_file_size_mb = dl.min_file_size_mb;
         }
@@ -115,14 +105,14 @@ mod tests {
         let mut s = Settings::default();
         s.library.folders.push(PathBuf::from("/anime"));
         s.library.match_rules.push(Default::default());
-        s.library.rescan_minutes = 5;
+        s.library.min_file_size_mb = 5;
         s.recognition.percent_threshold = 50;
         reset_settings(SettingsPage::Library, &mut s);
         assert_eq!(s.library.folders.len(), 1);
         assert_eq!(s.library.match_rules.len(), 1);
         assert_eq!(
-            s.library.rescan_minutes,
-            LibrarySettings::default().rescan_minutes
+            s.library.min_file_size_mb,
+            LibrarySettings::default().min_file_size_mb
         );
         // Recognition belongs to Playback.
         assert_eq!(s.recognition.percent_threshold, 50);

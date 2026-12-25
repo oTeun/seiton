@@ -193,15 +193,6 @@ pub struct FeedTest {
     pub kind: crate::model::SourceKind,
 }
 
-/// Cache page rows (11.6).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CacheStats {
-    pub torrent_files: (usize, u64),
-    pub history: usize,
-    pub feed_cache: (usize, u64),
-    pub search_cache: (usize, u64),
-}
-
 // ---- state --------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default)]

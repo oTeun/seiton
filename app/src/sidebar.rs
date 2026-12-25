@@ -19,22 +19,20 @@ const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 2.0;
 
 /// The row a page's selection sits on, counting Home as 0 and the list children (All, then
-/// each status) as rows 2..=7 (the Anime List header between them never holds the
+/// each status) as rows 1..=6 (the Anime List header between them never holds the
 /// selection). `None`: the page has no row, or (Settings) sits below the flexible gap where
 /// the slide can't reach.
 fn sel_row(page: Page) -> Option<f32> {
     let n = ListTab::ALL.len() as f32;
     Some(match page {
         Page::Home => 0.0,
-        Page::NowPlaying => 1.0,
-        Page::AnimeList(tab) => 2.0 + tab.index() as f32,
-        Page::Schedule => 2.0 + n,
-        Page::Search => 3.0 + n,
-        Page::Seasons => 4.0 + n,
-        Page::History => 5.0 + n,
-        Page::Statistics => 6.0 + n,
-        Page::Library => 7.0 + n,
-        Page::Torrents => 8.0 + n,
+        Page::AnimeList(tab) => 1.0 + tab.index() as f32,
+        Page::Schedule => 1.0 + n,
+        Page::Browse => 2.0 + n,
+        Page::History => 3.0 + n,
+        Page::Statistics => 4.0 + n,
+        Page::Library => 5.0 + n,
+        Page::Torrents => 6.0 + n,
         _ => return None,
     })
 }
@@ -45,12 +43,12 @@ fn sel_y(row: f32, list_h: f32) -> f32 {
     let step = ROW_HEIGHT + ROW_GAP;
     let n = ListTab::ALL.len() as f32;
     let at = |k: f32| {
-        if k < 2.0 {
+        if k < 1.0 {
             k * step
-        } else if k < 2.0 + n {
-            3.0 * step + (k - 2.0) * step
+        } else if k < 1.0 + n {
+            2.0 * step + (k - 1.0) * step
         } else {
-            3.0 * step + list_h + ROW_GAP + (k - 2.0 - n) * step
+            2.0 * step + list_h + ROW_GAP + (k - 1.0 - n) * step
         }
     };
     let lo = row.floor();
@@ -324,13 +322,6 @@ impl Shell {
             })
             .children(indicator)
             .child(simple("nav-home", Icon::Home, "Home", Page::Home, cx))
-            .child(simple(
-                "nav-now-playing",
-                Icon::Play,
-                "Now Playing",
-                Page::NowPlaying,
-                cx,
-            ))
             .child(list_header)
             .child(
                 div()
@@ -349,20 +340,7 @@ impl Shell {
                 Page::Schedule,
                 cx,
             ))
-            .child(simple(
-                "nav-search",
-                Icon::Search,
-                "Search",
-                Page::Search,
-                cx,
-            ))
-            .child(simple(
-                "nav-seasons",
-                Icon::Grid,
-                "Seasons",
-                Page::Seasons,
-                cx,
-            ))
+            .child(simple("nav-browse", Icon::Grid, "Browse", Page::Browse, cx))
             .child(
                 simple("nav-history", Icon::History, "History", Page::History, cx)
                     .when(queue_len > 0, |el| {
@@ -472,15 +450,6 @@ impl Shell {
                 cx,
             ))
             .child(rail_row(
-                "rail-now-playing",
-                Icon::Play,
-                "Now Playing",
-                Page::NowPlaying,
-                page == Page::NowPlaying,
-                false,
-                cx,
-            ))
-            .child(rail_row(
                 "rail-list",
                 Icon::List,
                 "Anime List",
@@ -499,20 +468,11 @@ impl Shell {
                 cx,
             ))
             .child(rail_row(
-                "rail-search",
-                Icon::Search,
-                "Search",
-                Page::Search,
-                page == Page::Search,
-                false,
-                cx,
-            ))
-            .child(rail_row(
-                "rail-seasons",
+                "rail-browse",
                 Icon::Grid,
-                "Seasons",
-                Page::Seasons,
-                page == Page::Seasons,
+                "Browse",
+                Page::Browse,
+                page == Page::Browse,
                 false,
                 cx,
             ))
@@ -576,18 +536,19 @@ mod tests {
         assert_eq!(sel_y(sel_row(Page::Home).unwrap(), 0.0), 0.0);
         // The status block: All, then Watching.
         let all = sel_row(Page::AnimeList(ListTab::All)).unwrap();
-        assert_eq!(sel_y(all, LIST_CHILDREN_HEIGHT), 3.0 * step);
+        assert_eq!(sel_y(all, LIST_CHILDREN_HEIGHT), 2.0 * step);
         let watching = sel_row(Page::AnimeList(ListGroup::Watching.into())).unwrap();
-        assert_eq!(sel_y(watching, LIST_CHILDREN_HEIGHT), 4.0 * step);
+        assert_eq!(sel_y(watching, LIST_CHILDREN_HEIGHT), 3.0 * step);
         let schedule = sel_row(Page::Schedule).unwrap();
         // Closed block: Schedule sits right under the Anime List header.
-        assert_eq!(sel_y(schedule, 0.0), 3.0 * step + ROW_GAP);
+        assert_eq!(sel_y(schedule, 0.0), 2.0 * step + ROW_GAP);
         assert_eq!(
             sel_y(schedule, LIST_CHILDREN_HEIGHT),
-            3.0 * step + LIST_CHILDREN_HEIGHT + ROW_GAP
+            2.0 * step + LIST_CHILDREN_HEIGHT + ROW_GAP
         );
-        // Halfway between Home and Now Playing.
-        assert_eq!(sel_y(0.5, 0.0), step / 2.0);
+        // Halfway between Home and All (across the Anime List header).
+        assert_eq!(sel_y(0.5, 0.0), step);
+        assert_eq!(sel_row(Page::NowPlaying), None);
         assert_eq!(sel_row(Page::Settings), None);
     }
 }

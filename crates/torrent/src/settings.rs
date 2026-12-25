@@ -101,22 +101,6 @@ impl ClientKind {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SortBy {
-    #[default]
-    EpisodeNumber,
-    ReleaseDate,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SortOrder {
-    #[default]
-    Ascending,
-    Descending,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum ExternalMode {
     /// OS handler for `.torrent` files and `magnet:` links.
     #[default]
@@ -162,8 +146,6 @@ impl Default for ExternalSettings {
 #[serde(default)]
 pub struct DownloadSettings {
     pub client: ClientKind,
-    pub sort_by: SortBy,
-    pub sort_order: SortOrder,
     pub use_anime_folder: bool,
     /// Where anime without a folder download to; empty = the first library folder (#172).
     pub fallback_folder: String,
@@ -188,8 +170,6 @@ impl Default for DownloadSettings {
     fn default() -> Self {
         DownloadSettings {
             client: ClientKind::default(),
-            sort_by: SortBy::EpisodeNumber,
-            sort_order: SortOrder::Ascending,
             use_anime_folder: true,
             fallback_folder: String::new(),
             create_subfolder: true,
@@ -375,7 +355,6 @@ pub struct AutomaticSettings {
     pub wait_minutes: u32,
     /// Also search the feed for release groups named in filters (8.11.3).
     pub group_searches: bool,
-    pub notify: bool,
     /// `discovery.new_action` was folded into `enabled`.
     pub migrated: bool,
     /// The auto-downloader's rules became Torrent preferences (#165).
@@ -388,7 +367,6 @@ impl Default for AutomaticSettings {
             enabled: false,
             wait_minutes: 0,
             group_searches: true,
-            notify: true,
             migrated: false,
             rules_migrated: false,
         }
@@ -457,6 +435,20 @@ mod tests {
         let v = parsed.validated();
         assert_eq!(v.discovery.check_interval_min, 10);
         assert!(v.discovery.auto_check);
+    }
+
+    /// The queue order and the notification switch are gone; settings that have them still load.
+    #[test]
+    fn removed_settings_are_ignored() {
+        let old: TorrentSettings = serde_json::from_str(
+            r#"{"download":{"sort_by":"release_date","sort_order":"descending","use_magnet":true},
+                "automatic":{"notify":false,"wait_minutes":30}}"#,
+        )
+        .unwrap();
+        assert!(old.download.use_magnet);
+        assert_eq!(old.automatic.wait_minutes, 30);
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(!saved.contains("sort_by") && !saved.contains("\"notify\":"));
     }
 
     #[test]
@@ -531,7 +523,7 @@ mod tests {
     fn download_immediately_becomes_automatic_downloads() {
         let fresh = TorrentSettings::default().validated();
         assert!(!fresh.automatic.enabled && fresh.automatic.migrated);
-        assert!(fresh.automatic.group_searches && fresh.automatic.notify);
+        assert!(fresh.automatic.group_searches);
         assert_eq!(fresh.automatic.wait_minutes, 0);
 
         let old: TorrentSettings =

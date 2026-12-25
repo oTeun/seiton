@@ -81,14 +81,8 @@ impl TorrentService {
         let mut feed = (*st.feed).clone();
         apply_marks(&mut feed.items, &st.marks);
         st.feed = Arc::new(feed);
-        let n = st.feed.marked().count();
         drop(st);
         self.emit(TorrentEvent::FeedChanged);
-        self.emit(TorrentEvent::Status(if n == 1 {
-            "Marked 1 torrent.".into()
-        } else {
-            format!("Marked {n} torrents.")
-        }));
     }
 
     /// "Discard" (context menu) / "Discard marked" (toolbar): archive and uncheck.
@@ -158,7 +152,7 @@ impl TorrentService {
     pub fn download_marked(&self) {
         let feed = self.feed();
         let mut items: Vec<_> = feed.marked().collect();
-        sort_for_download(&mut items, &self.settings_snapshot().download);
+        sort_for_download(&mut items);
         self.enqueue_examined(&items, DownloadOrigin::Manual);
     }
 

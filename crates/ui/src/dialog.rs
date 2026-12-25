@@ -2,9 +2,9 @@
 
 use crate::typography::ui_size;
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
-    Size, Styled as _, Window, anchored, deferred, div, point, px,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, Empty,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Render, SharedString, Size, Styled as _, Window, anchored, deferred, div, point, px,
 };
 
 use gpui::prelude::FluentBuilder as _;
@@ -132,11 +132,18 @@ fn modal_inner(
     .into_any_element()
 }
 
-/// A one-line frosted hover note.
-pub struct TextTooltip(SharedString);
+/// A one-line frosted hover note. Hidden while a menu is open, which it would cover, unless it
+/// belongs to a control `in_menu`.
+pub struct TextTooltip {
+    text: SharedString,
+    in_menu: bool,
+}
 
 impl Render for TextTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.in_menu && focus::menu_open(cx) {
+            return Empty.into_any_element();
+        }
         let theme = Theme::of(cx);
         let card = div()
             .max_w(px(320.0))
@@ -149,8 +156,8 @@ impl Render for TextTooltip {
             .shadow(theme.float_shadow())
             .text_size(ui_size(layout::TEXT_TINY))
             .text_color(theme.text_muted)
-            .child(self.0.clone());
-        frosted(layout::CONTROL_RADIUS, card)
+            .child(self.text.clone());
+        frosted(layout::CONTROL_RADIUS, card).into_any_element()
     }
 }
 
@@ -158,6 +165,25 @@ impl Render for TextTooltip {
 pub fn text_tooltip(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text: SharedString = text.into();
-    move |_, cx| cx.new(|_| TextTooltip(text.clone())).into()
+    tooltip(text.into(), false)
+}
+
+/// [`text_tooltip`] for a control inside a menu or popover card.
+pub fn menu_tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    tooltip(text.into(), true)
+}
+
+fn tooltip(
+    text: SharedString,
+    in_menu: bool,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        cx.new(|_| TextTooltip {
+            text: text.clone(),
+            in_menu,
+        })
+        .into()
+    }
 }

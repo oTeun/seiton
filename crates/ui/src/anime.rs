@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, EmptyView, Hsla,
-    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Empty, EmptyView,
+    Hsla, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas,
     div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
 };
@@ -144,7 +144,7 @@ pub struct RowSlots {
     pub title_tip: Option<SharedString>,
 }
 
-/// The wide Seasons tile (SEAS-04): cover, title, facts, synopsis, genres and studio.
+/// The wide details tile (SEAS-04): cover, title, facts, synopsis, genres and studio.
 #[derive(Clone)]
 pub struct AnimeDetailsModel {
     pub id: AnimeId,
@@ -700,7 +700,7 @@ pub fn anime_row(theme: &Theme, m: &AnimeRowModel, slots: RowSlots) -> Stateful<
         .children(slots.cells)
 }
 
-/// The wide details tile (SEAS-04, Seasons' Details view).
+/// The wide details tile (SEAS-04, Browse's Details view).
 pub fn anime_details(
     theme: &Theme,
     m: &AnimeDetailsModel,
@@ -853,6 +853,10 @@ pub struct AnimePreview(pub Preview, pub Option<Bounds<Pixels>>);
 
 impl Render for AnimePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A preview already showing makes way for the menu, like `TextTooltip`.
+        if crate::focus::menu_open(cx) {
+            return Empty.into_any_element();
+        }
         PREVIEW_SEEN.with(|seen| seen.set(Some(Instant::now())));
         let theme = Theme::of(cx);
         let p = &self.0;

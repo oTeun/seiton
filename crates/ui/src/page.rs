@@ -44,7 +44,7 @@ pub fn page_header(title: impl Into<SharedString>) -> PageHeader {
 }
 
 impl PageHeader {
-    /// Replace the plain title with an element (Seasons and Schedule put their prev/next
+    /// Replace the plain title with an element (the Schedule puts its prev/next
     /// arrows around it); it keeps the title's size.
     pub fn title_slot(mut self, el: impl IntoElement) -> Self {
         self.title_slot = Some(el.into_any_element());

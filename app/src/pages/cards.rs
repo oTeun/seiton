@@ -22,9 +22,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::Theme;
 
 use super::anime_item::{Collection, ItemHost, ItemScope};
-use super::list_library::{
-    highlight_row, is_next_available, is_next_new, is_playing, progress_segments,
-};
+use super::list_library::{is_next_available, is_next_new, is_playing, progress_segments};
 use crate::shell::Shell;
 use crate::state::{AppState, Row};
 
@@ -52,15 +50,6 @@ pub(crate) struct CardSpec {
     pub steps: bool,
 }
 
-/// Share of a progress bar without library data: an unknown total shows 0.8 (LIST-05).
-fn plain_ratio(progress: u32, total: Option<u32>) -> f32 {
-    match total {
-        Some(t) if t > 0 => (progress as f32 / t as f32).min(1.0),
-        _ if progress > 0 => 0.8,
-        _ => 0.0,
-    }
-}
-
 /// The progress bar of a list entry (LIST-11): watched, aired and on disk.
 pub(crate) fn progress_model(state: &AppState, row: &Row) -> ProgressModel {
     let total = row.anime.total_episodes();
@@ -70,18 +59,12 @@ pub(crate) fn progress_model(state: &AppState, row: &Row) -> ProgressModel {
         total.map_or("?".to_string(), |t| t.to_string())
     )
     .into();
-    match progress_segments(state, row) {
-        Some(s) => ProgressModel {
-            watched: s.watched,
-            aired: s.aired,
-            available: s.available,
-            label,
-        },
-        None => ProgressModel {
-            watched: plain_ratio(row.entry.progress, total),
-            label,
-            ..Default::default()
-        },
+    let s = progress_segments(state, row);
+    ProgressModel {
+        watched: s.watched,
+        aired: s.aired,
+        available: s.available,
+        label,
     }
 }
 
@@ -300,7 +283,7 @@ pub(crate) trait CardHost: ItemHost {
             score: row
                 .filter(|r| shows_score_badge(r))
                 .map(|r| (state.score_format(), r.entry.score)),
-            new: row.is_some_and(|r| highlight_row(state, r)),
+            new: row.is_some_and(|r| is_next_available(state, r)),
             fresh: row.is_some_and(|r| is_next_new(state, r)),
             playing: is_playing(state, id),
             waiting: state.queued.contains(&id),
@@ -439,14 +422,6 @@ impl<V: ItemHost> CardHost for V {}
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plain_ratios() {
-        assert_eq!(plain_ratio(6, Some(12)), 0.5);
-        assert_eq!(plain_ratio(20, Some(12)), 1.0);
-        assert_eq!(plain_ratio(3, None), 0.8);
-        assert_eq!(plain_ratio(0, None), 0.0);
-    }
 
     #[test]
     fn synopsis_is_cut_on_a_char_boundary() {

@@ -3,6 +3,7 @@
 pub(crate) mod anime;
 mod anime_episodes;
 mod anime_item;
+mod browse;
 mod cards;
 mod collection;
 pub(crate) mod history;
@@ -17,13 +18,11 @@ mod menu_items;
 pub(crate) mod now_playing;
 mod play_menu;
 pub(crate) mod schedule;
-mod search;
-mod seasons;
 mod selection;
 pub(crate) mod settings;
 pub(crate) mod statistics;
 pub(crate) mod torrents;
-mod up_next;
+pub(crate) mod up_next;
 
 pub(crate) use anime_item::Step;
 pub(crate) use collection::CollectionPage;
@@ -36,12 +35,12 @@ use gpui::{
     Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
-use seiton_core::{AnimeId, ListGroup};
+use seiton_core::AnimeId;
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title};
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{menu_row, menu_separator, popover_card};
 use seiton_ui::page::page_header;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
@@ -55,15 +54,14 @@ const REMOVE_TITLES_SHOWN: usize = 5;
 
 /// Per-page UI state that is not shared through `AppState`.
 pub struct PageState {
-    /// Context menu submenus, the batch dialog and the external links editor (MEDIA-05..07,
-    /// SET-APP-06).
+    /// Context menu submenus and the batch dialog (MEDIA-05..07).
     pub list: list_actions::ListUi,
     /// Library page file browser (LIBR-08).
     pub browser: library_browser::LibraryBrowser,
     /// Play submenu of the context menu and the now-playing candidate picker (LIBR-06, NP-12).
     pub play: play_menu::PlayMenuState,
-    /// Selection, displayed order and keyboard focus of the Library (#104). The Anime List,
-    /// Search and Seasons keep theirs in their own view, [`CollectionPage`] (#302).
+    /// Selection, displayed order and keyboard focus of the Library (#104). The Anime List and
+    /// Browse keep theirs in their own view, [`CollectionPage`] (#302).
     pub items: anime_item::Collections,
     /// Off-list anime being read for `AppState::off_list` (#125).
     pub anime_loading: HashSet<AnimeId>,
@@ -253,7 +251,7 @@ pub(crate) fn scrolled_page(
 }
 
 /// Data fetched less than a day ago: the freshness pill shrinks to a refresh button (Schedule,
-/// Seasons), its text in the tooltip.
+/// Browse), its text in the tooltip.
 pub(crate) fn is_fresh(fetched_at: Option<i64>, now: i64) -> bool {
     fetched_at.is_some_and(|f| now - f < 24 * 60 * 60)
 }
@@ -311,7 +309,7 @@ impl Shell {
         if page == Page::Home {
             return self.home_view(cx);
         }
-        // The collection pages (#111): the Anime List, Search and Seasons are their own view
+        // The collection pages (#111): the Anime List and Browse are their own view
         // (#302), cached like Torrents.
         if self.shown_collection(cx).is_some() {
             return self.collection_view(cx);
@@ -349,8 +347,7 @@ impl Shell {
             | Page::Library
             | Page::NowPlaying
             | Page::Schedule
-            | Page::Search
-            | Page::Seasons
+            | Page::Browse
             | Page::Settings
             | Page::AnimeList(_) => {
                 unreachable!("drawn above")
@@ -398,10 +395,8 @@ impl Shell {
             Page::AnimeList(_) => self.state.update(cx, |s, _| s.posters.forget_missing()),
             Page::Home => self.load_home(cx),
             Page::Schedule => self.schedule.update(cx, |p, cx| p.opened(cx)),
-            Page::Seasons => self.load_season(false, cx),
-            Page::Statistics => self.statistics.update(cx, |p, cx| p.measure(cx)),
-            Page::History => {}
-            Page::Search => self.search_page_opened(window, cx),
+            Page::Statistics | Page::History => {}
+            Page::Browse => self.collections.update(cx, |p, cx| p.browse_opened(cx)),
             Page::Library | Page::NowPlaying => {}
             Page::Torrents => self.torrents.update(cx, |t, cx| t.torrents_page_opened(cx)),
             Page::Anime(id) => self.anime_page_opened(id, window, cx),
@@ -455,24 +450,17 @@ impl Shell {
         .detach();
     }
 
-    /// Enter in the global search box: on the Search page run the query (an empty box browses
-    /// the filters), elsewhere switch to Search with it (NAV-05). `local` is Ctrl+Enter's
-    /// local-only search (SRCH-05).
-    pub(crate) fn on_search_enter(&mut self, local: bool, cx: &mut Context<Self>) {
+    /// Enter in the global search box: Browse searches for its text (NAV-05). `local` is
+    /// Ctrl+Enter's local-only search (SRCH-05).
+    pub(crate) fn on_search_enter(
+        &mut self,
+        local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = self.search.read(cx).value().trim().to_string();
-        let on_search = matches!(self.state.read(cx).page(), Page::Search);
-        if text.is_empty() && !on_search {
-            return;
-        }
-        if !on_search {
-            // The Search page's remembered text becomes this query (NAV-05).
-            self.page_texts.set(Page::Search, text.clone());
-            self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
-        }
-        if local {
-            self.run_local_search(text, cx);
-        } else {
-            self.run_search(text, cx);
+        if !text.is_empty() || self.state.read(cx).page() == Page::Browse {
+            self.search_for(text, local, window, cx);
         }
     }
 
@@ -487,9 +475,7 @@ impl Shell {
                     cx.notify();
                 });
             }
-            Page::Search => self.search_filters_changed(cx),
-            Page::Seasons => self.load_season(true, cx),
-            Page::Statistics => self.statistics.update(cx, |p, cx| p.measure(cx)),
+            Page::Browse => self.collections.update(cx, |p, cx| p.ask(true, cx)),
             // NAV-07: F5 on the list and the library scans for episodes (LIBR-05).
             Page::AnimeList(_) | Page::Library => {
                 self.state
@@ -498,7 +484,7 @@ impl Shell {
             // TOR-06: F5 checks the feed.
             Page::Torrents => self.state.read(cx).services.torrents.check_now(),
             Page::Anime(id) => self.refresh_anime(id, cx),
-            Page::Home | Page::History | Page::Settings | Page::NowPlaying => {
+            Page::Home | Page::History | Page::Statistics | Page::Settings | Page::NowPlaying => {
                 self.state.read(cx).services.sync.synchronize();
             }
         }
@@ -624,6 +610,7 @@ impl Shell {
         let in_list = row.is_some();
         let unrecognized = state.now.unrecognized.is_some();
         let available = state.available_episodes(id);
+        let on_anime_page = matches!(state.page(), Page::Anime(p) if p == id);
         // #303: only the items that apply in this state.
         let shows = menu_items::AnimeMenuFacts {
             in_list,
@@ -632,7 +619,7 @@ impl Shell {
             status: anime.as_ref().and_then(|a| a.status),
             available: &available,
             has_folder: state.has_anime_folder(id),
-            on_anime_page: matches!(state.page(), Page::Anime(p) if p == id),
+            on_anime_page,
         }
         .items();
 
@@ -649,15 +636,8 @@ impl Shell {
                 .child(label)
         };
 
-        // Primary (N7): open, play, mark the next episode. MEDIA-01 / LIBR-04.
+        // Primary: play next episode on disk, mark +1 episode. MEDIA-01 / LIBR-04.
         let mut primary: Vec<AnyElement> = Vec::new();
-        if shows.details {
-            primary.push(
-                item("details", Some(Icon::Info), "Details".into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx)))
-                    .into_any_element(),
-            );
-        }
         if let Some(n) = shows.play {
             primary.push(
                 item("play", Some(Icon::Play), format!("Play episode {n}").into())
@@ -678,63 +658,63 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        if shows.undo_last {
-            primary.push(
-                item("dec", Some(Icon::Minus), "-1 episode".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        this.state.update(cx, |s, cx| s.increment(id, -1, cx));
-                    }))
-                    .into_any_element(),
-            );
-        }
 
-        let mut groups_section: Vec<AnyElement> = vec![
-            menu_heading(&theme, if in_list { "Move to" } else { "Add to list" })
+        // List entry: Status and Score submenus.
+        let mut entry_section: Vec<AnyElement> = Vec::new();
+        if shows.status {
+            entry_section.push(
+                Self::menu_sub_row(
+                    &theme,
+                    "menu-status",
+                    Icon::List,
+                    "Status",
+                    list_actions::MenuSub::Status,
+                    cx,
+                )
                 .into_any_element(),
-        ];
-        let current = row.as_ref().map(|r| r.entry.status.group());
-        // Adding offers only the common two; the status can be changed right after.
-        let groups: &[ListGroup] = if in_list {
-            &ListGroup::ALL
-        } else {
-            &[ListGroup::Watching, ListGroup::Planning]
-        };
-        for &group in groups {
-            let anime = anime.clone();
-            // The current status carries a check, not a hover-like wash (N7).
-            let is_current = current == Some(group);
-            groups_section.push(
-                menu_row(&theme, false)
-                    .id(ElementId::from(SharedString::from(format!(
-                        "menu-group-{}",
-                        group.name()
-                    ))))
-                    .child(if is_current {
-                        icon(Icon::Check)
-                            .size(px(14.0))
-                            .text_color(theme.accent)
-                            .into_any_element()
-                    } else {
-                        div().w(px(14.0)).flex_none().into_any_element()
-                    })
-                    .child(group.name())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            );
+        }
+        if shows.score {
+            entry_section.push(
+                Self::menu_sub_row(
+                    &theme,
+                    "menu-score",
+                    Icon::Star,
+                    "Score",
+                    list_actions::MenuSub::Score,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+
+        // Torrents, files, now playing; Torrent preferences and trailer stay in the anime page's
+        // More menu only.
+        let mut files: Vec<AnyElement> = Vec::new();
+        if shows.find_torrents {
+            files.push(
+                item("find-torrents", Some(Icon::Magnet), "Find torrents".into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
-                        let status = group.status();
-                        this.state
-                            .update(cx, |s, cx| match (&anime, s.row(id).is_some()) {
-                                (_, true) => s.set_status(id, status, cx),
-                                (Some(a), false) => s.add_to_list(a, status, cx),
-                                (None, false) => {}
-                            });
+                        this.open_find_torrents(id, None, window, cx);
                     }))
                     .into_any_element(),
             );
         }
-
-        // LIBR-04 / MEDIA-04: files and playback, then torrents.
-        let mut files: Vec<AnyElement> = Vec::new();
+        if on_anime_page {
+            files.push(
+                item(
+                    "torrent-prefs",
+                    Some(Icon::Filter),
+                    "Torrent preferences\u{2026}".into(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.open_torrent_prefs(id, window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
         if shows.open_folder {
             files.push(
                 item("open-folder", Some(Icon::Folder), "Open folder".into())
@@ -745,7 +725,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        if let Some(url) = anime.as_ref().and_then(|a| a.trailer_url()) {
+        if on_anime_page && let Some(url) = anime.as_ref().and_then(|a| a.trailer_url()) {
             files.push(
                 item("trailer", Some(Icon::Play), "Watch trailer".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -770,27 +750,12 @@ impl Shell {
                 .into_any_element(),
             );
         }
-        // TOR 9.7: per-anime "Find torrents" drawer.
-        if shows.find_torrents {
-            files.push(
-                item(
-                    "find-torrents",
-                    Some(Icon::Magnet),
-                    "Find torrents\u{2026}".into(),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.menu = None;
-                    this.open_find_torrents(id, None, window, cx);
-                }))
-                .into_any_element(),
-            );
-        }
 
-        let links = self.menu_extra_rows(&theme, id, anime.is_some(), cx);
+        let links = self.menu_extra_rows(&theme, id, anime.is_some(), on_anime_page, cx);
         let mut remove: Vec<AnyElement> = Vec::new();
-        if in_list {
+        if shows.remove {
             remove.push(
-                item("remove", Some(Icon::Trash), "Remove from list".into())
+                item("remove", Some(Icon::Trash), "Remove".into())
                     .text_color(theme.danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -802,7 +767,7 @@ impl Shell {
         let card = popover_card(&theme)
             .w(px(220.0))
             .children(menu_items::join_sections(
-                vec![primary, groups_section, files, links, remove],
+                vec![primary, entry_section, files, links, remove],
                 || menu_separator().into_any_element(),
             ));
         Some(
@@ -884,6 +849,21 @@ impl Shell {
                 "Changes stay local and will not sync to AniList; the next sync overwrites them."
                     .into(),
                 "Keep locally".into(),
+            ),
+            Confirm::DeleteFile { label, .. } => (
+                format!("Delete {label}?").into(),
+                if cfg!(windows) {
+                    "Moves the file to the Recycle Bin."
+                } else {
+                    "Moves the file to Trash."
+                }
+                .into(),
+                if cfg!(windows) {
+                    "Move to Recycle Bin"
+                } else {
+                    "Move to Trash"
+                }
+                .into(),
             ),
             Confirm::ClearHistory => (
                 "Clear activity history?".into(),
@@ -1016,6 +996,11 @@ impl Shell {
                 cx.notify();
             }),
             Confirm::MergeQueue => self.merge_queue(cx),
+            Confirm::DeleteFile { path, .. } => {
+                self.state.update(cx, |s, cx| {
+                    s.trash_file(&path, cx);
+                });
+            }
             Confirm::ClearHistory => self.state.update(cx, |s, cx| {
                 if let Err(e) = s.services.store.history_clear() {
                     s.flash(format!("Could not clear history: {e}"), true);

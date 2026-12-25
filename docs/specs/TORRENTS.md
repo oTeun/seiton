@@ -461,8 +461,6 @@ Defaults are normative. Taiga key in parentheses. Passwords are never in this fi
     "client": "builtin",            // "builtin" | "qbittorrent" | "transmission" | "external" (#361)
     "queue_start": "immediately",   // #285 "Start downloads": "immediately" (Right away) | "manual" (When I press Start: new downloads are held, 14.7)
     "start_client": true,           // #285 "Start {client} when a download needs it" (15.1)
-    "sort_by": "episode_number",    // (downloadsortby) "episode_number" | "release_date"
-    "sort_order": "ascending",      // (downloadsortorder) "ascending" | "descending"
     "use_anime_folder": true,       // (autosetfolder)
     "fallback_folder": "",          // (downloadpath) "" = the first library folder (D-52)
     "create_subfolder": true,       // (autocreatefolder) only for a set fallback_folder (D-52)
@@ -495,7 +493,6 @@ Defaults are normative. Taiga key in parentheses. Passwords are never in this fi
     "enabled": false,               // "Download automatically"; on after migration for new_action == "download"
     "wait_minutes": 0,              // "Wait for a better release", 0..=1440, 0 = download at once
     "group_searches": true,         // also search the feed for groups named in filters (8.11.3)
-    "notify": true,                 // 18.1 and 18.4
     "migrated": false,              // new_action was folded in
     "rules_migrated": false         // the auto-downloader's rules became Torrent preferences (13.2)
   },
@@ -1172,7 +1169,6 @@ Every place shows times as clock times ("14:05", "Mon 14:05", "Oct 21 14:05"), n
 - **"Why?" dialog** (row menu; the item reads "Why will this download?", "Why is this selected?", "Why is this waiting?", "Why won't this download?" or "Why was this skipped?"): the verdict in one plain sentence, then the filter trace under "Filters, top to bottom".
 - **Downloads tab**: a **Waiting for a better release** group first (title "Title · 19", "Best so far: {torrent} · N seeders", **Download now**, **Skip**, pill "Until {time}"); every download names who started it: **Automatic**, **You, from the feed**, **You, from search**, **Auto-downloader rule**.
 - **Settings > Torrents > Automatic downloads** (first tab, 11.0).
-- **Anime page** "Automatic downloads" card and **Torrent preferences** (8.12).
 
 ### 8.12 Torrent preferences (Seiton, #165)
 
@@ -1192,7 +1188,7 @@ Only fields that are set become conditions; with nothing set and *Like my other 
 
 **Dialog** ("Torrent preferences", 600 px): the anime title; **Download new episodes** (segmented, with one sentence on the choice); when not *Never*: **Release group** (text, "Empty = any group"), **Resolution** (segmented), **Words to leave out**, **Words that must appear**; a preview "Saved as the filter "[Show] Title": {filter sentence}." and "{n} of {m} releases of this anime in the feed fit now."; the other filters with **Edit filters** (Settings > Torrents > Filters); **Cancel** / **Save**. Esc does not close it (typed edits, like the filter editor). Opened from:
 
-- the **anime page**, card **Automatic downloads** in the side column: one line on the next episode (progress + 1): "Never: every release of this anime is skipped.", "Episode 5 is downloading.", "Episode 5 waits for a better release until 14:30.", "Episode 5 is in the feed and downloads at the next check.", "… is in the feed and selected; automatic downloads are off.", "Episode 5: Already in your library.", "… is in the feed but skipped: {reason}.", "Episode 5 is not in the feed yet." (plus "Automatic downloads are off." when off), "No episode left to download.", or for an anime not in the list "Not in your list. Your filters decide; the default ones skip anime not in the list, even with Always."; then the preferences in a few words on their own line ("SubsPlease · 1080p · without HEVC · Always", or "No torrent preferences") and **Torrent preferences...** below them;
+- the **anime page's More menu**: **Torrent preferences...**;
 - the **Feed row menu**: **Torrent preferences...** (filled in with the row's group and resolution) and **Prefer this group for this anime** (`select_fansub`: sets the preferences' group and resolution, keeping the rest; *Never* becomes *Like my other anime*);
 - the **"Why?" dialog**: **Torrent preferences...** next to Close for identified items;
 - the **Find torrents drawer**: **Get future episodes like this** (footer, with a selected result): the result's group and resolution and *Always*.
@@ -1281,7 +1277,7 @@ Shown on right-click or the context-menu key for the selected row (first selecte
 | &nbsp;&nbsp;Select this fansub group for this anime | `SelectFansub` | with submenu | requires identified anime and non-empty group: for rows of that anime whose group differs (case-insensitive) or (when the clicked row has a resolution) whose raw resolution differs: `DiscardedNormal` + uncheck; then `set_fansub_filter(media_id, group, resolution)` (creates/updates the strong Prefer filter, 8.10). |
 | --- | | | |
 | Search for more torrents with this title | `MoreTorrents` | always | `Search(search_url, parsed.title)` (parsed title string, not the anime title), 9.6 |
-| Search for anime with this title | `SearchService` | always | go to the Search page with `parsed.title` (AniList search) |
+| Search for anime with this title | `SearchService` | always | go to Browse with `parsed.title` (AniList search) |
 
 Seiton additions (P1/P2, listed so nothing is ambiguous): **Copy magnet link** / **Copy torrent link** (P1), **Why is this item selected?** (opens the trace, 8.9, P1), **Torrent preferences...** (#165, identified rows; opens the dialog of 8.12 filled in with the row's release group and resolution; was "Create auto-download rule..."), "Select this fansub group for this anime" reads **Prefer this group for this anime** and sets the Torrent preferences' group and resolution (8.12), **Open download page** = `info_link` alias (no). Context menu also opens on Shift+F10 and the Menu key.
 
@@ -1358,7 +1354,7 @@ Zeron settings pattern (`settings/widgets.rs`: section cards with `card_row`, `t
 
 ### 11.0 Automatic downloads (Seiton, #165)
 
-Card **Automatic downloads** ("Your filters decide what is wanted; this decides whether it downloads on its own."): **Download new episodes automatically** (`automatic.enabled`), **Check for new torrents in the background** (`discovery.auto_check`), sub-row **Check every (minutes)** (10-3600, default 60; dimmed while background checks are off), sub-rows **Wait for a better release** and **Also search for groups your filters name** (dimmed while automatic downloads are off), **Notify me**. Reset puts these back (keeping `automatic.migrated`) and leaves the feeds alone.
+Card **Automatic downloads** ("Your filters decide what is wanted; this decides whether it downloads on its own."): **Download new episodes automatically** (`automatic.enabled`), **Check for new torrents in the background** (`discovery.auto_check`), sub-row **Check every (minutes)** (10-3600, default 60; dimmed while background checks are off), sub-rows **Wait for a better release** and **Also search for groups your filters name** (dimmed while automatic downloads are off). Notifications follow General > Notifications > Torrents. Reset puts these back (keeping `automatic.migrated`) and leaves the feeds alone.
 
 Card **What gets downloaded**: every enabled filter as a pill (**Select**, **Prefer**, **Skip**) with its name and its sentence (`automatic::filter_sentence`, e.g. "Skip torrents when episode number is less than or equal to your progress"), selects first, then prefers, then skips, under the line "A torrent downloads when a Select filter matches and no Skip filter does; Prefer picks the best release of an episode."; then **Change what gets downloaded** > **Edit filters** (Filters tab) and **Where files go** ("{client}, into the anime's folder, else your download folder / a new folder in your library / the client's default folder." from 14.3) > **Change** (Downloads tab).
 
@@ -1371,14 +1367,12 @@ Group **Sources**:
 Group **Automation**:
 - Checkbox "Check new torrents automatically" (default on).
 - "Interval:" numeric spinner 10-3600 with suffix "(minutes)" (default 60); disabled when auto-check is off.
-- ~~"When there are new torrents:" Notify me / Download immediately~~ (#165): replaced by **Download automatically** (switch, `automatic.enabled`), **Wait for a better release** (select, `automatic.wait_minutes`), **Also search for groups your filters name** (switch, `automatic.group_searches`) and **Notify me** (switch, `automatic.notify`), see 8.11.
+- ~~"When there are new torrents:" Notify me / Download immediately~~ (#165): replaced by **Download automatically** (switch, `automatic.enabled`), **Wait for a better release** (select, `automatic.wait_minutes`), **Also search for groups your filters name** (switch, `automatic.group_searches`), see 8.11.
 - Seiton (#165): the Automation group moved to the Automatic downloads tab (11.0); this tab keeps the sources and custom feeds.
 
 ### 11.2 Downloads (`IDD_SETTINGS_TORRENTS_DOWNLOADS`)
 
 **Start downloads** (#285): select `Right away` (default, `queue_start = immediately`) | `When I press Start` (`manual`): every new download, automatic ones included, is stored on hold and waits in Torrents > Downloads (14.7). Switching back to `Right away` does not start what is already on hold.
-
-Group **Download queue** (two selects side by side): sort by `Sort by episode number` (default) | `Sort by release date`; order `In ascending order` (default) | `In descending order`.
 
 Group **Download location**:
 - Checkbox "Use anime folders as the download folder" (default on; off = the client's default folder for every torrent).
@@ -1407,11 +1401,11 @@ Name/Value rows (double-click edits via an input dialog titled "Advanced Setting
 
 ### 11.6 Cache page (DATA-07, STAT-03)
 
-Checkbox rows with counts (`RefreshCache`): `Torrent files`: `{N} item(s), {size}` (count and size of stored `.torrent` files); `Torrent history`: `{N} item(s)` (archive size); Seiton adds `Torrent feed cache` (snapshots) and `Torrent search cache`. **Clear** button enabled when any box is checked; clearing Torrent files deletes files in `torrent_file_dir`; clearing Torrent history empties the archive (`archive.Clear(); Save()`); clearing feed cache deletes snapshots (never while offline without a confirmation warning: offline caches are the only data source). The download queue and the waiting releases are never cleared silently (ARCHITECTURE).
+Seiton: the cached feeds and searches (snapshots) count in the one **Clear cache** row of Settings > Network & Storage (DATA-07). It leaves the archive, the download queue, the waiting releases and the stored `.torrent` files: a retry reads those, and `torrent_file_dir` can be a folder with files of the user's own. The archive is cleared from the Torrents page.
 
 ### 11.7 Per-anime settings (MEDIA-13)
 
-In the anime details dialog **Settings** tab (group Titles): "Torrent search" line edit (`torrent_search_title` override; empty = default), checkbox "Use the first alternative title to search for torrents" (`torrent_use_first_synonym`), and the line `Fansub group preference: "A" or "B" (Change)` / `None (Change)` (8.10). Seiton (#165): the anime page's **Automatic downloads** card and **Torrent preferences** dialog (8.12) take the place of the fansub line and the old "Auto-download" button.
+In the anime details dialog **Settings** tab (group Titles): "Torrent search" line edit (`torrent_search_title` override; empty = default), checkbox "Use the first alternative title to search for torrents" (`torrent_use_first_synonym`), and the line `Fansub group preference: "A" or "B" (Change)` / `None (Change)` (8.10). Seiton (#165): the **Torrent preferences** dialog (8.12), in the anime page's More menu, takes the place of the fansub line and the old "Auto-download" button.
 
 ---
 
@@ -1631,7 +1625,7 @@ One `DownloadService` serves manual downloads (Torrents page, search drawer, con
 `Download(item)` enqueues exactly that item (any state). `Download(marked)` enqueues all items with `state == Selected` from the current examined feed, ordered by:
 
 1. `media_id` ascending (unidentified = 0 sorts first; Taiga compared `anime_id`),
-2. then by `settings.download.sort_by`: `episode_number` -> first parsed episode number, or `release_date` -> parsed `pub_date`; direction `settings.download.sort_order` (`ascending` default = oldest/lowest first, so episodes are queued in watch order). Unknown `sort_by` = keep feed order (stable sort; Taiga's `std::sort` returned false = unspecified order, D-35).
+2. then by the first parsed episode number, lowest first, so episodes are queued in watch order (stable sort, D-35; Taiga's sort settings are dropped, FEATURES.md Decisions 23).
 
 Every download enters the queue in one place (`TorrentService::enqueue`, #285), whoever asked: Download in the Feed and the Find torrents drawer, Download now on a waiting release, and automatic downloads. It stores the row as `Queued`, or as `Held` when `download.queue_start == manual` (14.7).
 
@@ -1901,7 +1895,7 @@ All jobs are cancelled on shutdown; state that matters is already in SQLite.
 
 ### 18.1 New torrents (filter path; `T1:ui/ui.cpp:OnFeedNotify`)
 
-Only for **automatic** checks while automatic downloads are off (8.11) and `automatic.notify` is on (before #165: `new_action == Notify`), only when `success` (any item Selected) and only for selected items not yet notified (6.5). Build:
+Only for **automatic** checks while automatic downloads are off (8.11; before #165: `new_action == Notify`), only when `success` (any item Selected) and only for selected items not yet notified (6.5). Build:
 
 ```
 found: BTreeMap<anime title, BTreeSet<episode text>>
@@ -1929,7 +1923,7 @@ Torrent download failures: status bar text (9.6) and, when the app is in the bac
 
 ### 18.4 Automatic downloads (#165)
 
-When a check (or a waiting release coming due, 8.11.2) downloads episodes and `automatic.notify` is on: title "New episode downloading" (one) or "{n} new episodes downloading" (with `queue_start == manual`, #285: "New episode added to the queue" / "{n} new episodes added to the queue", and the check summary says "added to the queue"); body the episodes as "Title · 19", one per line, limited to 255 characters. Kind `NewTorrents`: clicking opens the Torrents page. Waiting releases produce no toast until they download.
+When a check (or a waiting release coming due, 8.11.2) downloads episodes: title "New episode downloading" (one) or "{n} new episodes downloading" (with `queue_start == manual`, #285: "New episode added to the queue" / "{n} new episodes added to the queue", and the check summary says "added to the queue"); body the episodes as "Title · 19", one per line, limited to 255 characters. Kind `NewTorrents`: clicking opens the Torrents page. Waiting releases produce no toast until they download.
 
 ---
 

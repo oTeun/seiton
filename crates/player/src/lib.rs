@@ -8,7 +8,6 @@
 
 pub mod launch;
 pub mod mpv;
-pub mod notify;
 pub mod resume;
 pub mod session;
 pub mod thumbnail;
@@ -16,6 +15,6 @@ pub mod thumbnail;
 pub use launch::{ConfResult, LaunchConfig};
 pub use mpv::{MpvState, PlayerEvent, WatchConfig, ipc_path};
 pub use session::{
-    AheadPolicy, ConfirmReason, Decision, DenyReason, NowPlayingSession, Output, Phase,
-    PlayingEpisode, SessionConfig, decide,
+    AheadPolicy, Decision, DenyReason, NowPlayingSession, Output, Phase, PlayingEpisode,
+    SessionConfig, decide,
 };

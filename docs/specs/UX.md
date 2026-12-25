@@ -33,8 +33,7 @@ with a `remote_id`).
 - Offline-first messaging in the status strip, and the History "Everything is on AniList / Sync
   now" card.
 - The welcome checklist on first run, and empty states on most pages.
-- The Library page: the per-episode strip (watched, up next, file here, no file) with its legend
-  is the best information design in the app.
+- The Library page: the per-episode strip (watched, up next, file here, no file) is clear and dense.
 - Episode cards (#144–#149), the hover preview (#110), the frosted context menu and the palette.
 - The selection and keyboard model of Decisions 14, and the virtualized collections.
 - The light paper theme and the dark theme both look calm and consistent at the colour level.
@@ -206,13 +205,13 @@ collapsibles jump.
 | **Anime table row** | Score shows "–" muted, and the score menu opens on hover or click (D2). Play gets its own fixed-width column (D6). |
 | **Home** | The hero gets two real buttons, Play and Details (R3). Shelves get arrow buttons and an edge fade when they overflow, plus horizontal wheel and touchpad scrolling. The welcome checklist steps become **buttons** that go to the right page and tick off when done; it disappears once all three are done. |
 | **Anime page** | A real banner scrim: a top-to-bottom gradient plus a blur of the banner behind the meta block, keeping contrast ≥ 4.5:1 for the meta line (R1). The narrow layout (W1) stacks the hero and puts *My list* next to the details at full width. Score "-" becomes "Not scored". |
-| **Now Playing (idle)** | "Nothing playing", then **Continue** with the next episode card from Home, then "or open mpv yourself" (N6). |
+| **Now Playing** | Shown only while media is active (or an automatic-update Undo / skip-ahead confirmation is pending). Reached from the bottom bar, Home hero, or launcher; no sidebar row and no idle view. |
 | **Schedule** | An error state with the cached week (C4). Freshness reads "Updated 2 h ago · Refresh" everywhere (C5). |
 | **Search** | No "0 results" when the request failed (C4). Recent searches appear in the empty state. |
 | **Seasons** | Standard header (C1), underline season tabs (C2), one error presentation (C4). |
 | **Statistics** | An auto-fit tile grid (no orphan half rows), and durations as "6 d 15 h" with the full value in a tooltip (D7). |
 | **Torrents** | Standard header and tabs. The client status dot gets a label ("qBittorrent · not running"). The title column truncates in the middle (keeping the episode suffix visible). |
-| **Settings** | Already the most consistent page. It adopts the new tokens and the sliding tabs. |
+| **Settings** | Already the most consistent page. It adopts the new tokens and the sliding tabs. No account card above the page list, no Anime List page, and one Clear cache row (FEATURES.md Decisions 23). |
 | **Context menu** | Grouped as Primary (Details, Play next, Watched next / Undo), then Move to (with a check), Play, Library, Torrents, then a Share/Links submenu, then Remove (N7, C7). |
 
 ### 4.5 Keyboard and accessibility
@@ -337,6 +336,26 @@ Everything above landed in one PR (with MOTION.md), with these differences:
   gentle curve with more travel near 0) and a hex field. The slider positions are saved, so
   black or grey keeps its hue. Old
   settings migrate to the same look (`AppearanceSettings::migrate_colours`).
+- **Superseded later (Browse):** Search and Seasons are one page, Browse, and the Anime List and
+  Browse share one toolbar row: field, season (Browse only), a "Filters (n)" button that folds out
+  the pills, On disk (Anime List only; a pill on Browse), Sort, Group, view. Columns only shows
+  with a table, Sort only without one. Recent searches, the genre buttons, the key hints in the field, Browse's `⋯` menu
+  and Invert selection are gone (FEATURES.md Decisions 15).
 - **Not done:** the Tab-order test that checks a ring on every stop (A1; the ring itself is
   fixed), and the per-page default view setting (C3: each collection keeps its last view, and
   a new one starts in its default).
+- **Superseded later:** Idle Now Playing (N6) and the sidebar's Now Playing row were removed.
+  Now Playing is opened from the bottom bar, Home hero, or launcher only while playback (or an
+  Undo / skip-ahead question) is active, and leaves for Home once nothing remains to show.
+- **Superseded later (menus & pages simplification):** Single-anime context menu slimmed to Play
+  episode N, +1 episode, Status/Score submenus, Find torrents, Open folder, Open on AniList and
+  Remove (Watch trailer, Torrent preferences and Search on live in the anime page's More menu
+  only; External links and single-item Copy removed). Empty launcher shows next episodes to
+  watch instead of all pages; the one playing opens Now Playing, one on disk plays, the others open the anime page. Anime page
+  drops the refresh button (F5 stays), deduplicates Details against the eyebrow, keeps official
+  site and streaming links only, drops the Automatic downloads card, auto-saves Title & files,
+  makes genre/tag chips open Browse, and offers Delete file… on downloaded episode cards.
+  Library drops scan summary, duplicate counts, legend, and rules banner; Not recognized keeps
+  Match…/Ignore always visible; Files hides the inspector until an item is selected. Statistics
+  drops the Storage card. Torrents Feed opens on My list with All one click away and emits no
+  toast per checked box. History drops the "Activity" heading.

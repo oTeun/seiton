@@ -121,7 +121,7 @@ impl Store {
     }
 
     /// Cached anime that started, or have their AniList season, in one of `years` (the
-    /// Seasons page adds these to a season's results, SEAS-05).
+    /// Browse page adds these to a season's results, SEAS-05).
     pub fn anime_in_years(&self, years: &[u16]) -> Result<Vec<Anime>> {
         if years.is_empty() {
             return Ok(Vec::new());

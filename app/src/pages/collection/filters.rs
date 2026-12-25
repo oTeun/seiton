@@ -1,12 +1,14 @@
-//! The collection view's filter bar and toolbar (#111, SRCH-01/02/04, SEAS-03): a pill per
-//! filter the source supports, each removable, and Clear all; then the text and match count,
-//! sort with its direction, group-by, columns (table mode), the view switch and More.
+//! The collection view's toolbar (#111, SRCH-01/02/04, SEAS-03), the same on the Anime List
+//! and Browse: the filter field, the season (Browse), Filters, On disk (the list; a pill on
+//! Browse), the match count, then sort with its direction (not in a table, whose headers
+//! sort), group-by, columns (tables only), the view switch and the list's More. Filters folds
+//! out a pill per filter the source supports, each removable, and Clear all.
 //! Esc on an open filter menu only closes it; the pill's x clears it (SRCH-02, #238).
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
-    MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, MouseButton,
+    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::format::{format_name, season_name};
@@ -14,17 +16,17 @@ use seiton_core::query::{AnimeQuery, GENRES, GroupBy, ListScope, QueryField, Sor
 use seiton_core::{AiringStatus, ListGroup, MediaFormat, SeasonName};
 use seiton_store::settings::ViewMode;
 use seiton_ui::button::{btn_ghost, icon_button};
-use seiton_ui::dialog::text_tooltip;
+use seiton_ui::dialog::{menu_tooltip, text_tooltip};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{
     float, menu_heading, menu_list, menu_row, menu_separator, popover_card, select_row,
 };
 use seiton_ui::tabs::{segment_icon, segment_track};
-use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
+use seiton_ui::theme::{Theme, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::page::CollectionPage;
-use super::{PAGE_X, caps, effective_group_by, modes};
+use super::{CollectionEvent, PAGE_X, effective_group_by, modes};
 use crate::nav::{ListTab, Page};
 use crate::pages::anime_item::{Collection, ItemHost as _};
 
@@ -76,12 +78,17 @@ pub(crate) fn tool_button(theme: &Theme, open: bool) -> Div {
         .hover(move |s| s.bg(wash(0.06)).text_color(text))
 }
 
-fn list_button(theme: &Theme, selected: bool) -> Div {
-    seiton_ui::focus::control(tool_button(theme, selected), theme)
+/// A [`tool_button`] of the collection toolbar: it keeps its own ground over the backdrop.
+pub(crate) fn bar_button(theme: &Theme, open: bool) -> Div {
+    tool_button(theme, open).when(!open, |el| el.bg(theme.bg.opacity(0.62)))
+}
+
+/// A [`bar_button`] that is on or off: on, it takes the accent.
+fn bar_toggle(theme: &Theme, on: bool) -> Div {
+    seiton_ui::focus::control(bar_button(theme, false), theme)
         .rounded(px(layout::CONTROL_RADIUS))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .bg(theme.bg.opacity(0.62))
-        .when(selected, |el| {
+        .when(on, |el| {
             el.border_color(theme.accent)
                 .text_color(theme.accent)
                 .bg(theme.accent.opacity(0.14))
@@ -199,14 +206,7 @@ fn pill(
             ),
         })
         .id(ElementId::from(SharedString::from(format!("pill-{key}"))))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.select_open = if this.select_open == Some(key) {
-                None
-            } else {
-                Some(key)
-            };
-            cx.notify();
-        }));
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_select(key, cx)));
     pill_frame(theme, on)
         .when(!on, |el| el.hover(|s| s.bg(ink(0.08))))
         .when(open && !on, |el| el.bg(ink(0.08)))
@@ -336,50 +336,64 @@ impl CollectionPage {
         }
     }
 
-    /// Keep the common offline filter next to the disclosure. The status tabs and text
-    /// search stay in the header, and the same filter editors are used on all pages.
-    pub(super) fn list_toolbar(
+    /// The toolbar of the Anime List and Browse, and the filter pills it folds out.
+    pub(super) fn collection_toolbar(
         &mut self,
+        c: Collection,
         theme: &Theme,
-        controls: Div,
+        view: ViewMode,
         cx: &mut Context<Self>,
     ) -> Div {
-        let c = Collection::List;
         let query = self.collection_query(c, cx);
-        let active = query
-            .removable(&caps(c))
-            .iter()
-            .filter(|(field, _)| *field != QueryField::OnDisk)
-            .count();
-        let open = self.list_filters_open;
-        let filters = list_button(theme, open || active > 0)
-            .id("list-filters")
+        // On the list, On disk is its own button beside Filters.
+        let disk_button = c == Collection::List;
+        let active =
+            query.removable(&self.caps(c)).len() - usize::from(disk_button && query.on_disk);
+        let open = self.views.get(c).filters_open;
+        let field = crate::searchbox::filter_field(
+            theme,
+            &self.search_box,
+            220.0,
+            |_: &mut Self, _, cx| cx.emit(CollectionEvent::ClearSearchBox { focus: true }),
+            cx,
+        );
+        let season = (c == Collection::Browse).then(|| self.season_control(theme, cx));
+        let filters = bar_toggle(theme, open || active > 0)
+            .id("collection-filters")
             .child(icon(Icon::Filter).size(px(15.0)))
             .child("Filters")
             .when(active > 0, |el| el.child(active.to_string()))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
                 this.select_open = None;
-                this.list_filters_open = !this.list_filters_open;
+                this.views.get_mut(c).filters_open = !open;
                 cx.notify();
             }));
-        let disk = list_button(theme, query.on_disk)
-            .id("f-disk")
-            .child(icon(Icon::Folder).size(px(15.0)))
-            .child("On disk")
-            .tooltip(text_tooltip("Next on disk"))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.update_query(c, cx, |q| q.on_disk = !q.on_disk);
-            }));
+        let disk = disk_button.then(|| {
+            bar_toggle(theme, query.on_disk)
+                .id("f-disk")
+                .child(icon(Icon::Folder).size(px(15.0)))
+                .child("On disk")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_query(c, cx, |q| q.on_disk = !q.on_disk);
+                }))
+        });
         let (shown, total) = self.collection_counts(c);
-        let filtered = active > 0 || query.on_disk || !query.text.trim().is_empty();
         let left = div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .gap(px(layout::SPACE_SM))
+            .child(
+                div()
+                    .rounded(px(layout::CONTROL_RADIUS))
+                    .bg(theme.bg.opacity(0.78))
+                    .child(field),
+            )
+            .children(season)
             .child(filters)
-            .child(disk)
-            .when(filtered && total > 0, |el| {
+            .children(disk)
+            .when(shown < total, |el| {
                 el.child(
                     div()
                         .text_size(ui_size(layout::TEXT_SMALL))
@@ -387,75 +401,8 @@ impl CollectionPage {
                         .child(format!("{shown} of {total}")),
                 )
             });
-        let row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .justify_between()
-            .items_center()
-            .gap(px(layout::SPACE_SM))
-            .child(left)
-            .child(controls);
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(layout::SPACE_MD))
-            .px(px(PAGE_X))
-            .pt(px(layout::SPACE_XS))
-            .pb(px(layout::SPACE_LG))
-            .child(row)
-            .when(open, |el| el.child(self.filter_pills(c, theme, None, cx)))
-    }
-
-    /// The always-visible filter row for Search and Seasons.
-    pub(crate) fn collection_toolbar(
-        &mut self,
-        c: Collection,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        // Seasons filters as you type in its own field, first in the pill row
-        // (UX.md N4); Search's box is in its header.
-        let field = (c != Collection::Search).then(|| self.page_filter_field(theme, 220.0, cx));
-        let pills = self.filter_pills(c, theme, field, cx);
-        let query = self.collection_query(c, cx);
-        let (shown, total) = self.collection_counts(c);
-        let text = query.text.trim().to_string();
-        // Only filters the user set count: Seasons' own year and season pick the list, so
-        // they would show "100 of 100 match" on an untouched page.
-        let filtered = !text.is_empty()
-            || !query.removable(&caps(c)).is_empty()
-            || query.adult
-            || (caps(c).supports(QueryField::List) && query.list.is_some());
-        let count = (filtered && total > 0 && c != Collection::Search).then(|| {
-            div()
-                .flex_none()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .child(format!("{shown} of {total}"))
-        });
-        // The whole width is the filters': how the page is shown lives in its header.
-        div()
-            .flex_none()
-            .px(px(PAGE_X))
-            .pt(px(layout::SPACE_XS))
-            .pb(px(layout::SPACE_MD))
-            .child(pills.children(count))
-    }
-
-    /// Sort, group, columns and view. In the Anime List toolbar or the browse page header.
-    pub(crate) fn collection_controls(
-        &mut self,
-        c: Collection,
-        theme: &Theme,
-        view: ViewMode,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let columns_open = self.column_menu.is_some();
-        let columns_button = (view == ViewMode::Table).then(|| {
-            tool_button(theme, columns_open)
-                .when(c == Collection::List, |el| el.bg(theme.bg.opacity(0.62)))
+        let columns = (view == ViewMode::Table).then(|| {
+            bar_button(theme, self.column_menu.is_some())
                 .id("collection-columns")
                 .child(icon(Icon::Settings).size(px(13.0)))
                 .child("Columns")
@@ -469,42 +416,52 @@ impl CollectionPage {
                     }),
                 )
         });
+        let right = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .when(view != ViewMode::Table, |el| {
+                el.child(self.sort_select(c, theme, cx))
+            })
+            .child(self.group_select(c, theme, cx))
+            .children(columns)
+            .child(self.view_switch(c, theme, view, "view", cx))
+            .when(c == Collection::List, |el| {
+                el.child(self.list_more_menu(theme, cx))
+            });
+        let row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_between()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .child(left)
+            .child(right);
         div()
             .flex_none()
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .when(c == Collection::List, |el| {
-                el.gap(px(layout::SPACE_SM)).flex_wrap().flex_shrink(1.0)
-            })
-            .child(self.sort_select(c, theme, cx))
-            .child(self.group_select(c, theme, cx))
-            .children(columns_button)
-            .child(self.view_switch(c, theme, view, cx))
-            .when(c != Collection::List, |el| {
-                el.child(div().w(px(1.0)).h(px(18.0)).bg(hairline(0.08)))
-            })
-            .child(self.collection_more_menu(c, theme, cx))
+            .flex_col()
+            .gap(px(layout::SPACE_MD))
+            .px(px(PAGE_X))
+            .pt(px(layout::SPACE_XS))
+            .pb(px(layout::SPACE_LG))
+            .child(row)
+            .when(open, |el| el.child(self.filter_pills(c, theme, cx)))
     }
 
-    /// `lead` (the filter field), one pill per supported filter, then Clear all.
-    fn filter_pills(
-        &mut self,
-        c: Collection,
-        theme: &Theme,
-        lead: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let caps = caps(c);
+    /// One pill per supported filter, then Clear all.
+    fn filter_pills(&mut self, c: Collection, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let caps = self.caps(c);
         let q = self.collection_query(c, cx);
         let mut bar = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
-            .children(lead);
+            .gap(px(8.0));
         if caps.supports(QueryField::List) {
             let mut options = vec![
                 (ListScope::InList, "In list".to_string()),
@@ -581,33 +538,10 @@ impl CollectionPage {
                 cx,
             ));
         }
-        if c != Collection::List && caps.supports(QueryField::OnDisk) {
-            bar = bar.child(self.toggle_pill(
-                c,
-                theme,
-                "f-disk",
-                "Next on disk",
-                q.on_disk,
-                |q| q.on_disk = !q.on_disk,
-                cx,
-            ));
+        if c == Collection::Browse {
+            bar = bar.child(self.disk_pill(theme, q.on_disk, cx));
         }
-        if caps.supports(QueryField::Adult) {
-            bar = bar.child(self.toggle_pill(
-                c,
-                theme,
-                "f-adult",
-                "Include adult",
-                q.adult,
-                |q| q.adult = !q.adult,
-                cx,
-            ));
-        }
-        let any = !q.removable(&caps).is_empty()
-            || q.adult
-            || (caps.supports(QueryField::List) && q.list.is_some());
-        bar.when(any, |el| {
-            let list_supported = caps.supports(QueryField::List);
+        bar.when(!q.removable(&caps).is_empty(), |el| {
             el.child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(theme.border))
                 .child(
                     // Pill height and text size, so it sits in the row like the filters it
@@ -616,12 +550,7 @@ impl CollectionPage {
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .id("collection-clear-filters")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_query(c, cx, |q| {
-                                q.clear_filters();
-                                if list_supported {
-                                    q.list = None;
-                                }
-                            });
+                            this.update_query(c, cx, AnimeQuery::clear_filters);
                         })),
                 )
         })
@@ -680,21 +609,11 @@ impl CollectionPage {
         })
     }
 
-    /// A filter without a menu: a click switches it.
-    #[allow(clippy::too_many_arguments)] // one pill = label + state + toggle
-    fn toggle_pill(
-        &mut self,
-        c: Collection,
-        theme: &Theme,
-        key: &'static str,
-        label: &'static str,
-        on: bool,
-        toggle: fn(&mut AnimeQuery),
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// Browse's On disk, a filter without a menu: a click switches it.
+    fn disk_pill(&self, theme: &Theme, on: bool, cx: &mut Context<Self>) -> Div {
         pill_frame(theme, on).child(
             div()
-                .id(key)
+                .id("f-disk")
                 .h_full()
                 .flex()
                 .flex_row()
@@ -712,9 +631,9 @@ impl CollectionPage {
                 .when(on, |el| {
                     el.child(icon(Icon::Check).size(px(12.0)).text_color(theme.text))
                 })
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_query(c, cx, toggle);
+                .child("On disk")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update_query(Collection::Browse, cx, |q| q.on_disk = !q.on_disk);
                 })),
         )
     }
@@ -922,7 +841,7 @@ impl CollectionPage {
     fn sort_select(&mut self, c: Collection, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let sort = self.sort_in_force(c);
         let has_text = !self.collection_query(c, cx).free_text().is_empty();
-        let options = caps(c).sort_options(has_text);
+        let options = self.caps(c).sort_options(has_text);
         let key = "c-sort";
         let open = self.select_open == Some(key);
         let direction_icon = if sort.ascending {
@@ -933,8 +852,7 @@ impl CollectionPage {
         div()
             .relative()
             .child(
-                tool_button(theme, open)
-                    .when(c == Collection::List, |el| el.bg(theme.bg.opacity(0.62)))
+                bar_button(theme, open)
                     .id("sort-trigger")
                     .child(div().text_color(theme.text_faint).child("Sort"))
                     .child(
@@ -946,14 +864,7 @@ impl CollectionPage {
                     .when(sort.key != seiton_core::query::SortKey::Relevance, |el| {
                         el.child(icon(direction_icon).size(px(14.0)))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_open = if this.select_open == Some(key) {
-                            None
-                        } else {
-                            Some(key)
-                        };
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_select(key, cx))),
             )
             .when(open, |el| {
                 // "Sort by" with the direction beside it as two icons: a fill marks the
@@ -986,7 +897,7 @@ impl CollectionPage {
                                 icon(if asc { Icon::SortAsc } else { Icon::SortDesc })
                                     .size(px(15.0)),
                             )
-                            .tooltip(text_tooltip(if asc { "Ascending" } else { "Descending" }))
+                            .tooltip(menu_tooltip(if asc { "Ascending" } else { "Descending" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if sort.ascending != asc {
                                     this.update_query(c, cx, |q| q.sort = Sort::new(sort.key, asc));
@@ -1041,8 +952,7 @@ impl CollectionPage {
         div()
             .relative()
             .child(
-                tool_button(theme, open)
-                    .when(c == Collection::List, |el| el.bg(theme.bg.opacity(0.62)))
+                bar_button(theme, open)
                     .id("group-trigger")
                     .child(div().text_color(theme.text_faint).child("Group"))
                     .child(
@@ -1051,14 +961,7 @@ impl CollectionPage {
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(current.map_or("None", GroupBy::label)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_open = if this.select_open == Some(key) {
-                            None
-                        } else {
-                            Some(key)
-                        };
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_select(key, cx))),
             )
             .when(open, |el| {
                 let mut card = popover_card(theme)
@@ -1100,28 +1003,27 @@ impl CollectionPage {
             })
     }
 
-    /// The view switch: the modes `c` offers (#111).
-    fn view_switch(
+    /// The view switch: the modes `c` offers (#111). The toolbar and the compact bar can both
+    /// be drawn, so each has its own `id`.
+    pub(super) fn view_switch(
         &mut self,
         c: Collection,
         theme: &Theme,
         view: ViewMode,
+        id: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let bar = SharedString::from(format!("view-{c:?}"));
-        let mut track = segment_track(theme, bar.clone());
-        if c == Collection::List {
-            track = track.bg(theme.bg.opacity(0.62));
-        }
+        let bar = SharedString::from(format!("{id}-{c:?}"));
+        let mut track = segment_track(theme, bar.clone()).bg(theme.bg.opacity(0.62));
         for (ix, &mode) in modes(c).iter().enumerate() {
-            let (id, glyph, label) = match mode {
-                ViewMode::Cards => ("view-cards", Icon::Grid, "Cards"),
-                ViewMode::Table => ("view-table", Icon::List, "Table"),
-                ViewMode::Details => ("view-details", Icon::Info, "Details"),
+            let (glyph, label) = match mode {
+                ViewMode::Cards => (Icon::Grid, "Cards"),
+                ViewMode::Table => (Icon::List, "Table"),
+                ViewMode::Details => (Icon::Info, "Details"),
             };
             track = track.child(
                 segment_icon(theme, bar.clone(), ix, glyph, mode == view)
-                    .id(id)
+                    .id((id, ix))
                     .tooltip(text_tooltip(label))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_view(c, mode, cx))),
             );
@@ -1129,13 +1031,8 @@ impl CollectionPage {
         track
     }
 
-    /// More: export (the list), select all and invert.
-    fn collection_more_menu(
-        &mut self,
-        c: Collection,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The Anime List's More: export and select all.
+    fn list_more_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let key = "c-more";
         let open = self.select_open == Some(key);
         div()
@@ -1145,44 +1042,25 @@ impl CollectionPage {
                     .size(ui_size(layout::CONTROL_H))
                     .id("collection-more")
                     .tooltip(text_tooltip("More"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_open = if this.select_open == Some(key) {
-                            None
-                        } else {
-                            Some(key)
-                        };
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_select(key, cx))),
             )
             .when(open, |el| {
                 let item = |key: &'static str, label: &'static str| {
                     menu_row(theme, false).id(key).child(label)
                 };
                 let menu_w = 240.0;
-                let mut card = popover_card(theme).w(px(menu_w));
-                if c == Collection::List {
-                    card = card
-                        .child(
-                            item("more-export", "Export as Markdown\u{2026}")
-                                .on_click(cx.listener(|this, _, _, cx| this.export_markdown(cx))),
-                        )
-                        .child(menu_separator());
-                }
-                card = card
+                let card = popover_card(theme)
+                    .w(px(menu_w))
+                    .child(
+                        item("more-export", "Export as Markdown\u{2026}")
+                            .on_click(cx.listener(|this, _, _, cx| this.export_markdown(cx))),
+                    )
                     .child(item("more-select-all", "Select all").on_click(cx.listener(
                         |this, _, _, cx| {
                             this.select_open = None;
                             this.select_all(cx);
                         },
-                    )))
-                    .child(
-                        item("more-invert", "Invert selection").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.select_open = None;
-                                this.invert_selection(cx);
-                            },
-                        )),
-                    );
+                    )));
                 // Right-align the menu under the trailing trigger (#348).
                 el.child(
                     div()

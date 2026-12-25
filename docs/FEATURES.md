@@ -71,18 +71,18 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## NAV: navigation, toolbar, search box, status bar, shortcuts
 
-- NAV-01 [CORE] [done] Sidebar: Search; Anime List with 5 status children and live counts (Watching, Completed, Paused, Dropped, Planning); History with pending-queue badge; Library; separators; sidebar toggle.
+- NAV-01 [CORE] [done] Sidebar: Browse; Anime List with 5 status children and live counts (Watching, Completed, Paused, Dropped, Planning); History with pending-queue badge; Library; separators; sidebar toggle.
 - NAV-02 [CORE] [done] Startup page: Anime List > Watching if non-empty, else Anime List; pages lazily constructed on first visit.
 - NAV-03 [CORE] [done] Back/Forward history (Alt+Left/Right, mouse buttons XBUTTON1/2); duplicates moved to end; switching clears selection message.
-- NAV-04 [CORE] [done] Titlebar/toolbar actions: main menu button (toggle detection/sync, Help, Exit), Synchronize (Ctrl+S, disables window while syncing), Settings; ZER titlebar cluster hosts them.
-- NAV-05 [CORE] [done] Search: the titlebar's "Search or jump" box opens the command palette, which also searches AniList or this computer; the List, Seasons, Schedule and Search pages filter in their own toolbar field with per-page remembered text, a clear button, Ctrl+F / F3 focus, Esc clears and Enter searching AniList (Decisions 19).
+- NAV-04 [CORE] [done] Titlebar/toolbar actions: main menu button (toggle detection/sync, Settings, Help, About via Settings > About, Exit), Synchronize (Ctrl+S, disables window while syncing); ZER titlebar cluster hosts them.
+- NAV-05 [CORE] [done] Search: the titlebar's "Search or jump" box opens the command palette, which also searches AniList or this computer; the List, Browse and Schedule pages have their own toolbar field with per-page remembered text, a clear button, Ctrl+F / F3 focus, Esc clears and Enter searching AniList (Decisions 19).
 - NAV-06 [CORE] [done] Status bar messages by priority (Sync, Export, Playback, Selection) + spinner: "Logged in as", "Synchronizing... (45%)", "Authenticating...", "Updating list entry...", queued-for-update, "Anime removed from database", export result, "Could not find episode #N", selection summary "N selected · N episodes · avg" (in the Anime List's batch bar, #95).
-- NAV-07 [CORE] [done] Core global shortcuts: Ctrl+S sync, Ctrl+N play next, Ctrl+R play random, Ctrl+Shift+R play next of last watched, F5 refresh per page (list=scan episodes, history, search, seasons, torrents, info), F1 help/support.
+- NAV-07 [CORE] [done] Core global shortcuts: Ctrl+S sync, Ctrl+N play next, Ctrl+R play random, Ctrl+Shift+R play next of last watched, F5 refresh per page (list=scan episodes, history, browse, torrents, info), F1 help/support.
 - NAV-08 [LATER] [done] Alt+1..9 opens library folder N; Ctrl+Tab / Ctrl+Shift+Tab cycles status tabs — power-user shortcuts.
-- NAV-09 [LATER] [open] Toolbar "Library folders" and "External links" dropdowns (whole-button menus) — duplicate of menus/settings. Audit: no toolbar dropdowns; folders open with Alt+1..9 and on the Library page, external links sit in the context menu.
+- NAV-09 [SKIP] Toolbar "Library folders" and "External links" dropdowns — folders open with Alt+1..9 and on the Library page; external links were removed.
 - NAV-10 [CORE] [done] Home page as dashboard (Qt stub "TODO"), see NP-11; promoted by decision.
-- NAV-11 [LATER] [done] Profile page/toolbar button (Qt stub) plus "Go to my profile / stats" AniList links — AniList web links suffice initially.
-- NAV-12 [LATER] [done] Now Playing as a top-level sidebar page (v1 ViewContent 0) — collapsible into NP bar + Home.
+- NAV-11 [LATER] [done] "AniList profile" web link in Settings > Account (for logged-in or public username); no titlebar profile button or stats link.
+- NAV-12 [LATER] [done] Now Playing page opened from the bottom bar, Home hero, or launcher while playback (or a post-commit Undo / skip-ahead question) is active; no sidebar row and no idle page.
 - NAV-13 [SKIP] Drag anime onto status tabs / search box / sidebar Torrents (v1) — context menu covers; drag-drop bloat.
 - NAV-14 [SKIP] Tray menu submenus Folders / Services / External links — redundant clutter.
 - NAV-15 [SKIP] Services menu with MyAnimeList/Kitsu submenus; View radio menu duplicating sidebar; File menu duplicates.
@@ -110,9 +110,9 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - LIST-09 [CORE] [done] Row interactions (Decisions 14, #104): click opens the anime page or toggles while anything is selected, Ctrl/Shift+click select, checkbox, right-click context menu (on the selection when the item is in it), Enter opens, arrows move the focus, Shift+arrows extend, Space toggles, Shift+F10 / menu key open the menu, Ctrl+A, Esc clears, Del removes, Ctrl+C copies titles, Ctrl+O opens folder; double and middle click do nothing.
 - LIST-10 [CORE] [done] Persist list state (sort column/order, view mode, column layout) in session file.
 - LIST-11 [LATER] [done] Progress bar extra segments: available-in-library, aired-estimated; missing-episodes/airing tooltips — needs library index.
-- LIST-12 [LATER] [done] Highlight rows with the next episode in the library, optional float-on-top and a now-playing row icon. Anime List cards show a play button with the next episode number when it is on disk.
-- LIST-13 [LATER] [done] Advanced filter syntax (`id: eps: title: genre: producer: tag: note: type: season: year: rewatch: duration: score:` with `= >= > <= <`); v1 only. Typed into the search box on any collection, translated into the query model (`seiton-core` `query.rs`, #107) and shown as removable pills (#111). On Search only the terms a pill holds apply (they go to AniList); the rest (`score:`, `eps:`, `note:`, ...) are left out of the request and a note names them as ignored (#112). `score:` is your own list score on your score scale; AniList's average score is Search's Score pill.
-- LIST-14 [LATER] [open] Group view while typing (per-status groups plus "Not in list" remote results) — Search page covers this.
+- LIST-12 [LATER] [done] Highlight rows with the next episode in the library and a now-playing row icon. Anime List cards show a play button with the next episode number when it is on disk.
+- LIST-13 [LATER] [done] Advanced filter syntax (`id: eps: title: genre: producer: tag: note: type: season: year: rewatch: duration: score:` with `= >= > <= <`); v1 only. Typed into the search box on any collection, translated into the query model (`seiton-core` `query.rs`, #107) and shown as removable pills (#111). On Browse only the terms a pill holds apply (they go to AniList); the rest (`score:`, `eps:`, `note:`, ...) are left out of the request and a note names them as ignored (#112). `score:` is your own list score on your score scale; AniList's average score is the Avg score pill.
+- LIST-14 [LATER] [open] Group view while typing (per-status groups plus "Not in list" remote results) — Browse covers this.
 - LIST-15 [SKIP] Configurable double-click / middle-click actions (nothing, edit, open folder, play next, info, page) — replaced by one set of click rules (Decisions 14, #104).
 - LIST-16 [LATER] [done] Export list as Markdown (`animelist_<epoch>.md`, per-status headings) with folder picker and status message.
 - LIST-17 [LATER] [done] List tooltips (Title, Season dates, Last updated absolute, Notes) — polish.
@@ -121,39 +121,39 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## MEDIA: anime context menu and anime page
 
-- MEDIA-01 [CORE] [done] Context menu core: Details (Enter), Play, Open on AniList (adult flag honoured), Search on, Open folder, Copy. Each item shows only when it applies (#303): Details not on the anime's own page; Play only when the next episode is in the library; Watched next episode only on the list, before the last episode and once airing; Undo last episode only with progress; Open folder only when a folder is known; Find torrents not when every episode is downloaded or the anime has not aired. Separators sit only between non-empty sections. Refreshing the anime is F5 on its page (#215).
+- MEDIA-01 [CORE] [done] Context menu core: Play episode N (only when downloaded), +1 episode (when listed and below total), Status submenu (5 statuses with check, or Watching/Planning when unlisted), Score submenu (listed only), Find torrents (not when complete or unreleased), Open folder (when known), Open on AniList, Remove (when listed); "This is what's playing" when media is unrecognized. Watch trailer, Torrent preferences and Search on live in the anime page's More menu only. Separators sit only between non-empty sections. Refreshing the anime is F5 on its page (#215).
 - MEDIA-02 [CORE] [done] Add to list submenu (Watching, Planning; change the status after adding) for not-in-list anime (with several selected and none on the list, Add to list offers every status, #303); list-status change for entries.
 - MEDIA-03 [CORE] [done] Edit... (single) opens the anime page; Remove (Del, menu, batch menu) for one entry or the whole selection: up to ten at once with Undo, more after a confirmation listing the titles (#95).
 - MEDIA-04 [CORE] [done] Set as now playing... (manual match of unidentified playing media; adds detected title as user synonym) — see MATCH-11.
 - MEDIA-05 [LATER] [done] External search links: AniDB, Anime News Network, Reddit episode discussion, Wikipedia, YouTube (trailer id else search) — convenience.
 - MEDIA-06 [LATER] [done] Batch Edit submenu: date started (clear/set to airing start/pick a date), date completed (clear/airing end/last updated/pick a date), Episode..., Notes..., Score, Status — multi-select power feature.
-- MEDIA-07 [LATER] [done] Copy Title(s)/Link(s), Invert selection, "Torrents" submenu entry (Qt stub) — minor.
+- MEDIA-07 [LATER] [done] Multi-selection Copy Titles/Links (and Ctrl+C), Clear selection.
 - MEDIA-08 [SKIP] Kitsu and MyAnimeList entries in External/Search menus; MAL/Kitsu web-links menus.
-- MEDIA-09 [CORE] [done] Anime page information: titles, synonyms, type, episodes, duration (non-TV), status, season, score, genres, tags, studios, producers, HTML synopsis (long ones collapsed with Show more), trailer link (YouTube/Dailymotion), poster click opens AniList, alternative titles header.
+- MEDIA-09 [CORE] [done] Anime page information: eyebrow (format, season, episodes, score), Details (airing status, duration, dates, studios, popularity, producers, synonyms, official site and streaming links only), clickable genre and tag chips opening Browse filtered to that genre/tag over all seasons, HTML synopsis (long ones collapsed with Show more), trailer link in More menu, poster click opens AniList, alternative titles header, hero Play button only when next episode is on disk.
 - MEDIA-10 [CORE] [done] Anime page list entry (only if in list, else Watching / Planning add buttons): episodes watched (max=count), times rewatched, status, score (AniList format), start/finish dates (date pickers), rewatching, notes; rewatch toggle resets progress, Completed auto-fills progress.
-- MEDIA-11 [CORE] [done] Anime page recognition settings: display title override, recognition synonyms (one per line), library folder + Browse.
-- MEDIA-12 [CORE] [done] Anime page (issue #2, replaces the details windows): a page of the main window in the back/forward history (Esc / Alt+Left return), banner (blurred cover fallback), F5 refresh, refetch on open when not refreshed in the last 5 minutes, cached data offline. Episodes (#144) are one grid of episode cards (`seiton_ui::episode`), 24 per page in 3, 4, 6 or 8 columns, opening on the page with the next episode and staying there after an edit. A card shows its 16:9 picture (AniZip still #145, mpv thumbnail #147, else a blurred slice of the banner spread over the row), the number badge (✓ when watched), UP NEXT, a progress bar (watched, or the resume position #146), two title lines and the air date or countdown with the sync state as an icon (cloud waiting, spinning sync sending, warning that retries on click). One action ring: ▶ play, ⤓ download, 🕒 not aired; it rests on episodes not downloaded (in the list, aired, unwatched, no file), the next episode and those not aired, and shows on hover elsewhere. Click plays (resumes) the file, opens Find torrents for that episode when it aired without a file, or shakes when not aired; right click offers Resume at / Play from the start, Mark watched up to N, Mark unwatched from N, Find torrents and Open folder; progress changes only through the menu. Up to 8 pages: range chips with the share watched and a dot for pages with downloads; more: a minimap (one segment per page: watched, files, to download, not aired, current), the arrow pager, Go to episode (jumps and flashes the card) and Go to next episode.
+- MEDIA-11 [CORE] [done] Anime page recognition settings ("Title & files"): display title override, recognition synonyms, library folder — auto-saves on change/blur/Enter with no Save button.
+- MEDIA-12 [CORE] [done] Anime page (issue #2, replaces the details windows): a page of the main window in the back/forward history (Esc / Alt+Left return), banner (blurred cover fallback), F5 refresh, refetch on open when not refreshed in the last 5 minutes, cached data offline. Episodes (#144) are one grid of episode cards (`seiton_ui::episode`), 24 per page in 3, 4, 6 or 8 columns, opening on the page with the next episode and staying there after an edit. A card shows its 16:9 picture (AniZip still #145, mpv thumbnail #147, else a blurred slice of the banner spread over the row), the number badge (✓ when watched), UP NEXT, a progress bar (watched, or the resume position #146), two title lines and the air date or countdown with the sync state as an icon (cloud waiting, spinning sync sending, warning that retries on click). One action ring: ▶ play, ⤓ download, 🕒 not aired; it rests on episodes not downloaded (in the list, aired, unwatched, no file), the next episode and those not aired, and shows on hover elsewhere. Click plays (resumes) the file, opens Find torrents for that episode when it aired without a file, or shakes when not aired; right click offers Resume at / Play from the start, Mark watched up to N, Mark unwatched from N, Find torrents, Open folder and (when on disk) Delete file… (moves to Trash / Recycle Bin after confirmation); progress changes only through the menu. Up to 8 pages: range chips with the share watched and a dot for pages with downloads; more: a minimap (one segment per page: watched, files, to download, not aired, current), the arrow pager, Go to episode (jumps and flashes the card) and Go to next episode.
 - MEDIA-15 [CORE] [done] Resume where you stopped (#146): the position of a playing single-episode file is saved locally (every 10 s of playback, on pause and close; not in the first minute; forgotten once the episode counts as watched) and playing an unwatched episode starts 5 s before it, unless the file changed size. Settings > Playback > mpv > "Resume episodes where I stopped" (on; off forgets every position).
 - MEDIA-16 [LATER] [done] Episode pictures (#145, #147): AniZip stills downloaded once and never revalidated, in their own small memory cache (8 MB, at least one page); "Blur until watched" hides unwatched ones. Opt-in frames from the user's own files made by mpv (one frame at 22%, two at a time, cached per file version with the downloaded images, failures remembered). Settings > Appearance > Episodes.
-- MEDIA-13 [LATER] [done] Torrent-search title override and "use first alternative title to search torrents"; fansub group preference (v1) — tied to TOR. #165: the anime page's Automatic downloads card and Torrent preferences (TOR-14).
+- MEDIA-13 [LATER] [done] Torrent-search title override and "use first alternative title to search torrents"; fansub group preference (v1) — tied to TOR. #165: Torrent preferences (TOR-14), in the anime page's More menu.
 - MEDIA-14 [SKIP] Separate v1 "Anime Information" popup vs Now Playing modes — Qt MediaDialog unifies.
 
-## SRCH: search page
+## SRCH: searching AniList on Browse
 
-- SRCH-01 [CORE] [done] Remote AniList search: text + filters Year (current+1..1940), Season, Type (TV, OVA, Movie, Special, ONA, Music), Status (Airing, Finished, Not yet aired), List status (local filter); Enter or filter change triggers; paginated accumulation. Runs on the collection view (#112): the same toolbar, pills, views and selection as the Anime List; the query model (#107) is translated to AniList variables. #202: titled "Search" until something is searched, starting from recent searches, two seasons and the non-adult genres.
-- SRCH-02 [CORE] [done] Sort (Title, Duration, Average, Type, Season, Started, Popularity; Relevance for text), view Cards/Table (default Cards), defaults year/season/TV and sort Average desc, persisted; Esc on an open filter menu closes it and keeps its picks; the pill's x clears the filter (#238).
+- SRCH-01 [CORE] [done] Remote AniList search over all seasons on Browse (Decisions 15): text + filters Type (TV, OVA, Movie, Special, ONA, Music), Status (Airing, Finished, Not yet aired), List status and On disk (local filters). Typing searches after half a second from three characters on, Enter at once; a filter change searches again; paginated accumulation ("Load more"). A search answered in the last day comes from the cache, F5 asks AniList again. The query model (#107) is translated to AniList variables (#112).
+- SRCH-02 [CORE] [done] Sort (Title, Duration, Average, Type, Season, Popularity, Episodes; Relevance while there is text, then the sort from before again), view Cards/Table/Details (default Cards), sort and view persisted, filters not; Esc on an open filter menu closes it and keeps its picks; the pill's x clears the filter (#238).
 - SRCH-03 [CORE] [done] Results carry list state (in list/not) and support full context menu; "No results found" empty state.
-- SRCH-04 [LATER] [done] Additional AniList filters: genres (several), tags, minimum average score, adult toggle (SEA `ListAnime`), as pills on the collection toolbar (#111).
+- SRCH-04 [LATER] [done] Additional AniList filters: genres (several), tags, minimum average score (SEA `ListAnime`), as pills on the collection toolbar (#111).
 - SRCH-05 [LATER] [done] Ctrl+Enter local-only title search (v1) — LIST-08 filter suffices.
 - SRCH-06 [CORE] [done] Offline search: show cached results for previously run queries; otherwise filter local list and cached metadata with an "offline" notice.
 
-## SEAS: seasons browser (v1)
+## SEAS: seasons on Browse (v1)
 
-- SEAS-01 [CORE] [done] Season definitions with AniList shifted seasons (Winter = Dec-Feb), date ranges, prev/next, unknown sorts as future — used by Search filters.
-- SEAS-02 [LATER] [done] Seasons page: prev/next, season selector (latest 2, per-year to 2010, decades), Refresh data. A Search preset since #113: the collection view with the season as its query, filtered locally.
+- SEAS-01 [CORE] [done] Season definitions with AniList shifted seasons (Winter = Dec-Feb), date ranges, prev/next, unknown sorts as future.
+- SEAS-02 [LATER] [done] Browse opens on the current season: prev/next, season selector (All seasons, latest 2, per-year to 2010, decades), Refresh data. A season is filtered and sorted locally (#113).
 - SEAS-03 [LATER] [done] Group by (Airing status/List status/Type and the other collection groupings), Sort by (Airing date/Episodes/Popularity/Score/Title), View (Cards/Details/Table) persisted (#113).
-- SEAS-04 [LATER] [done] Season hover preview (#110), context menu, empty-state texts, text filter; middle click does nothing (Decisions 14).
-- SEAS-05 [LATER] [done] Season review: drop NSFW, out-of-range start dates, add list items in range; refresh if >20 items lack data. Pure logic in `seiton-core` (`season_review.rs`), applied to the Seasons preset (#113).
+- SEAS-04 [LATER] [done] Season hover preview (#110), context menu, empty-state texts; middle click does nothing (Decisions 14).
+- SEAS-05 [LATER] [done] Season review: drop NSFW, out-of-range start dates, add list items in range; refresh if >20 items lack data. Pure logic in `seiton-core` (`season_review.rs`), applied to Browse's season (#113).
 - SEAS-06 [SKIP] v1 in-memory SeasonDatabase file/format and MAL season endpoint — AniList season query replaces.
 
 ## HIST: history and sync queue
@@ -167,7 +167,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 - STAT-01 [LATER] [done] Statistics page: anime count, episodes watched (incl. rewatches), time spent, time to complete (planned), mean score, deviation.
 - STAT-02 [LATER] [done] Score distribution bar chart (10 bars, format-aware labels).
-- STAT-03 [LATER] [done] Local database stats (image files, torrent files + sizes) — pairs with cache clearing.
+- STAT-03 [SKIP] Local database stats on Statistics — removed; the cache size and Clear cache live in Settings > Network & Storage (SET-CAC-01).
 - STAT-04 [SKIP] Taiga connection counters, uptime, "Tigers harmed" — joke/noise.
 - STAT-05 [LATER] [done] Dashboard breakdowns: list by status, genres, formats, studios and release years, mean score against AniList's for the same anime; status, genre, format and year marks open the Anime List filtered to them.
 
@@ -187,25 +187,25 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## NP: now playing and list-update session
 
-- NP-01 [CORE] [done] Now Playing bar: 64 px poster, title (click = details, right-click = menu), "Watching · Episode N/M · title", status row with icon, tooltip (player, episode title, group); hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110). #202: nothing playing shows the next episode, player status and an Up next list with Play, instead of a second Home.
-- NP-02 [CORE] [done] Update session state machine: Idle, Denied, Countdown (mm:ss), WaitingForClose, Confirming, Committed, Cancelled; resets per new media; delay 10-3600 s default 120; immediate when delay 0.
+- NP-01 [CORE] [done] Now Playing bar: compact bar showing title and episode while playing, "Updated to episode N" with Undo after committing (until 30 seconds after the player closes), or skip-ahead (from the update percent) / unrecognized actions; clicking opens the Now Playing page; hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110). No idle Now Playing page or Details fold.
+- NP-02 [CORE] [done] Update session state machine: Idle, Denied, Watching (percent), Confirming (skip-ahead), Committed, Cancelled; resets per new media.
 - NP-03 [CORE] [done] Update decision: Deny (outside library, invalid episode, already watched), Confirm (skips ahead), else Allow; status texts per reason.
-- NP-04 [CORE] [done] Triggers: after delay, on player close (after delay), or percent watched (NP-09). Taiga has no percent logic; Seiton adds it.
-- NP-05 [CORE] [done] Buttons: Update now / Cancel; Update to N / Ignore; Update (after cancel); v1 status-bar countdown with Cancel.
+- NP-04 [CORE] [done] Trigger: percent watched (NP-09) only.
+- NP-05 [CORE] [done] Buttons: Update now / Cancel on the Now Playing page; Undo on both the bar and page after an automatic update; Update to N / Cancel for skip-ahead confirmation; Update to N after cancel on the page.
 - NP-06 [CORE] [done] Entry mutation on commit: watched=n, start date at ep 1, completion date at last ep, rewatch finish increments count, status Completed/Watching; StartWatching adds absent anime and fetches metadata.
-- NP-07 [CORE] [done] Confirm-required update raises notification when window inactive (Qt "Confirm list update").
-- NP-08 [CORE] [done] Pause countdown while mpv is paused (mpv `pause` property) — replaces Taiga `pauseWhenUnfocused`/focus detection.
-- NP-09 [CORE] [done] Percent-watched trigger from mpv `time-pos`/`duration`; configurable threshold, default 85% (Seanime uses 80%; strict `>`; first tick after a file change never fires), alongside the optional delay (off by default, #36) and on-close triggers.
-- NP-10 [LATER] [done] "Ask for confirmation" mode with keep-status / change-status choices and "don't ask again" (v1 dialog).
+- NP-07 [CORE] [done] Confirm-required update (skip-ahead) raises notification when window inactive (Qt "Confirm list update").
+- NP-08 [SKIP] Pause countdown while mpv is paused — removed with the delay countdown.
+- NP-09 [CORE] [done] Percent-watched trigger from mpv `time-pos`/`duration`; configurable threshold, default 85% (Seanime uses 80%; strict `>`; first tick after a file change never fires); commits automatically with Undo.
+- NP-10 [SKIP] "Ask for confirmation" mode with keep-status / change-status choices and "don't ask again" — removed in favour of automatic updates with Undo.
 - NP-11 [CORE] [done] Home dashboard: Continue Watching (up to 20), watched last week, Recently Started / Finished, Upcoming airing (from cached schedule, AIR-*); "new episodes in library" once LIBR-05 exists. Renders offline from cache. The shelf and Recently completed use the shared card and row (#109); the hero poster opens the anime page (#104). Airing soon (next episode per Watching/Planning anime in the coming week, from the cached schedule) and Recently started (start date in the last 30 days) are compact row sections (#97).
 - NP-12 [LATER] [done] Unrecognized-media candidate picker with scores and "Not in the list? Search for more" (v1 Now Playing page).
-- NP-13 [LATER] [done] Recognition notifications: notify on recognized/not recognized, go-to-Now-Playing options, format string with title/episode/group.
+- NP-13 [LATER] [done] Recognition notifications: notify on recognized/not recognized, with a fixed text (Decisions 23).
 - NP-14 [CORE] [done] Tray badge and tooltip reflect playing state — tray is CORE (SHELL-07).
 - NP-15 [SKIP] Seanime AutoPlayNext player-queue append and manual streaming tracking — SEA torrent-streaming features, out of scope.
 
 ## DET: media detection
 
-- DET-01 [CORE] [done] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 1-60 s (default 3), reconnect on close, enable toggle, reset on no media. A changed IPC name or poll interval applies at once, without a restart (#239).
+- DET-01 [CORE] [done] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 3 s, reconnect on close, enable toggle, reset on no media. A changed IPC name applies at once, without a restart (#239).
 - DET-02 [SKIP] Linux MPRIS over D-Bus and `/proc/<pid>/fd` scan — MPV only by decision.
 - DET-03 [SKIP] Windows window/handle enumeration with `players.anisthesia`, UI Automation — MPV only by decision.
 - DET-04 [SKIP] macOS backend (AppleScript/MediaRemote/`lsof`) — MPV only by decision (macOS mpv IPC works via DET-01 later).
@@ -217,7 +217,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - DET-10 [SKIP] Add current streaming services (Crunchyroll, HIDIVE, Netflix) — streaming skipped by decision.
 - DET-11 [SKIP] Defunct providers AnimeLab, Funimation, VRV, Wakanim, Veoh, Yahoo View — streaming skipped.
 - DET-12 [SKIP] User override of players/providers data file — no player list exists.
-- DET-13 [CORE] [done] mpv playback state via `observe_property`: `path`, `media-title`, `time-pos`, `duration`, `pause`, `eof-reached`; feeds NP-08/NP-09.
+- DET-13 [CORE] [done] mpv playback state via `observe_property`: `path`, `media-title`, `time-pos`, `duration`, `pause`, `eof-reached`; feeds NP-09 and the Now Playing page.
 - DET-14 [SKIP] Player focus detection — replaced by mpv pause state (NP-08).
 - DET-15 [SKIP] Windows-only player entries (window classes, Windows Media Player, Winamp) — no player list.
 - DET-16 [SKIP] v1 Anitomy-specific ignored-strings and delimiter options — habari has no such options.
@@ -264,7 +264,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - SYNC-09 [CORE] [done] Auto-sync toggle (`sync.enabled`), sync at startup, "queued for update" when unauthenticated.
 - SYNC-10 [CORE] [done] Airing schedule queries (AiringSchedule: upcoming/recent for list entries and all airing anime) for AIR-*, dashboard and estimates; cached (DATA-11).
 - SYNC-11 [LATER] [done] Failed-update notification with click-to-retry (v1 "Update failed" balloon).
-- SYNC-12 [LATER] [done] Adult-content handling: isAdult flag, NSFW hide/show setting.
+- SYNC-12 [LATER] [done] Adult-content handling: isAdult flag, NSFW hide/show setting, which every search follows.
 - SYNC-13 [SKIP] MyAnimeList service: OAuth2 PKCE, REST v2, client id, rating names, `Authorize...`, PIN dialogs, upcoming link, not-approved balloon.
 - SYNC-14 [SKIP] Kitsu service: password grant, JSON:API, rating systems, partial library, "Categories" label, profile URL.
 - SYNC-15 [SKIP] Multi-service switching (confirm, clear local DB, queue-empty check) and per-service id maps — single service.
@@ -277,10 +277,10 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - DATA-04 [CORE] [done] Image cache: disk + memory, async load, `If-Modified-Since` revalidation (skipped offline), retry cooldown, 404 clears URL; AniList `coverImage.extraLarge`.
 - DATA-05 [CORE] [done] Config files: settings, accounts (tokens to keyring), session (UI state) as JSON; per-OS data dir (`dirs` crate).
 - DATA-06 [LATER] [done] Portable mode (data next to exe) — packaging option.
-- DATA-07 [CORE] [done] Cache management: sizes, clear images / metadata / search / schedule / mapping / history (v1 Cache page); queue never cleared silently.
+- DATA-07 [CORE] [done] Cache management: the total size and one Clear cache for images, metadata, search, schedule, mapping and the torrent feeds and searches. It never touches the queue, History, the torrent archive, stored `.torrent` files, or the metadata of anime on the list, in History, in the queue or with files on disk (Decisions 23).
 - DATA-08 [SKIP] v1 XML databases (`anime.xml`, `history.xml`, per-user folders) and `.new` write-swap — SQLite/JSON replace.
 - DATA-09 [CORE] [done] Offline mode: detect connectivity (request failures + OS hint), banner/status chip, every page renders from cache, queued edits survive restarts, sync resumes automatically on reconnect. Offline-first is a core principle. The OS network-change hint triggers the probe (#96).
-- DATA-10 [CORE] [done] Cache TTL / refresh policy: per-kind TTLs (metadata, list, schedule, search, mapping, images), stale-while-revalidate, manual refresh (F5), never evict while offline.
+- DATA-10 [CORE] [done] Cache TTL / refresh policy: fixed per-kind TTLs (metadata 1 h airing / 7 d finished, schedule 1 h, search 1 d, mapping 6 h airing / 7 d finished, images 7 d), stale-while-revalidate, manual refresh (F5), never evict while offline.
 - DATA-11 [CORE] [done] Persistent caches beyond metadata/list/images: search results, airing schedule, mapping data (SQLite).
 
 ## TOR: torrents and RSS (v1 only; Qt stub)
@@ -300,7 +300,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - TOR-11 [SKIP] Defunct or dead feeds: nyaa.net, Pantsu, minglong, ShanaProject, acgnx, AnimeBytes title hack.
 - TOR-12 [SKIP] SEA provider-extension runtime (goja), auto-select scoring profiles, torrent file analyzer — heavy; duplicates Taiga filters.
 - TOR-13 [LATER] [done] Find the qBittorrent/Transmission executable (Windows App Paths and Program Files, `PATH`) to start the client when a download needs it (was SKIP; revised in #285 at the user's request, spec 15.1). The Windows default `.torrent` handler lookup stays dropped (OS `open`).
-- TOR-14 [LATER] [done] Merged into filters (#165): the Seanime auto-downloader (rules, profiles, simulation, its queue and settings) is removed. Automatic downloads (TOR-06, spec 8.11) download what the filters select; per-anime **Torrent preferences** (group, resolution, words to leave out or require, Download new episodes: like my other anime / always / never) are one "[Show]" filter (spec 8.12), edited from the anime page, the Feed menu, the "Why?" dialog and the Find drawer. Existing rules and profiles become preferences once, with a notice (spec 13).
+- TOR-14 [LATER] [done] Merged into filters (#165): the Seanime auto-downloader (rules, profiles, simulation, its queue and settings) is removed. Automatic downloads (TOR-06, spec 8.11) download what the filters select; per-anime **Torrent preferences** (group, resolution, words to leave out or require, Download new episodes: like my other anime / always / never) are one "[Show]" filter (spec 8.12), edited from the anime page's More menu, the Feed menu, the "Why?" dialog and the Find drawer. Existing rules and profiles become preferences once, with a notice (spec 13).
 - TOR-15 [LATER] [done] Format script language (`%vars%`, `$functions()`) reused for notification format (SET-ADV-02) and filter/save-path templates; only kept if TOR needs it (see SHARE-03).
 - TOR-16 [LATER] [done] Built-in BitTorrent client (librqbit, #361, spec 15.6), the default of a new install: downloads, resumes and seeds inside Seiton, video files only (#393). qBittorrent, Transmission and external apps stay as choices.
 
@@ -323,30 +323,30 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-APP-01 [CORE] [done] Title language (Romaji default / English / Native).
 - SET-APP-02 [LATER] [done] Appearance: theme presets, background and accent colours (picker + saturation), surface, backdrop, font — maps UI-16..19, UI-27.
 - SET-APP-03 [SKIP] List actions: double-click and middle-click (nothing, edit, open folder, play next, info, page) — removed with the shared click rules (Decisions 14, #104).
-- SET-APP-04 [LATER] [done] List appearance: highlight next-episode-available, float highlighted on top; progress shows aired estimate and library-available.
+- SET-APP-04 [SKIP] List appearance switches — removed (Decisions 23): the list always highlights an available next episode, and progress bars always show aired and library episodes (LIST-11, LIST-12).
 - SET-APP-05 [CORE] [done] Tray: close-to-tray, minimize-to-tray, start minimized (SHELL-07/08).
-- SET-APP-06 [LATER] [done] External links editor (`Name|URL`, `-` separator) with curated defaults (AniChart, trace.moe, etc.).
+- SET-APP-06 [SKIP] External links editor (`Name|URL`, `-` separator) — removed.
 - SET-APP-07 [SKIP] Qt Style factory (`app.style`), "restart to apply" scheme note; MALgraph/Senpai/Monthly.moe default links.
 - SET-LIB-01 [CORE] [done] Library folders list: add/remove, drag-and-drop hint.
 - SET-LIB-02 [LATER] [done] Detect new files/folders under library (watch) — see LIBR-07.
-- SET-REC-01 [CORE] [done] Enable media detection (mpv); mpv IPC poll interval 1-60 s.
+- SET-REC-01 [CORE] [done] Enable media detection (mpv).
 - SET-REC-02 [CORE] [done] Validation: ignore files outside library; ignore/confirm episode ahead of next.
-- SET-REC-03 [CORE] [done] List update: percent-watched threshold (default 85%), optional delay (empty = off), wait-for-close trigger, pause countdown while mpv paused, ask for confirmation.
-- SET-REC-04 [LATER] [done] Behavior on recognized / not recognized: notify me, go to Now Playing.
+- SET-REC-03 [CORE] [done] List update: percent-watched threshold (default 85%); automatic update with Undo (delay, wait-for-close, pause-while-paused and ask-confirmation removed).
+- SET-REC-04 [LATER] [done] Behavior on recognized / not recognized: notify me.
 - SET-REC-05 [SKIP] Media players checklist page — MPV only by decision.
 - SET-REC-06 [SKIP] Streaming page (browsers, providers) — streaming skipped by decision.
 - SET-SHARE-01 [SKIP] Discord and HTTP announce settings — sharing skipped by decision.
 - SET-SHARE-02 [SKIP] mIRC page (service name, channels, /me, multiserver) and Twitter keys.
-- SET-TOR-01 [LATER] [done] Automatic downloads tab (#165: switch, background checks, interval, wait, group searches, notify, "What gets downloaded" in sentences) and Feeds tab (was Discovery: feed picker/presets, search feed, custom feeds).
-- SET-TOR-02 [LATER] [done] Downloads: sort, use anime folder, download folder (default: a new folder in the first library folder), subfolder, open client (default/custom), magnet, Start downloads (Right away / When I press Start, #285).
+- SET-TOR-01 [LATER] [done] Automatic downloads tab (#165: switch, background checks, interval, wait, group searches, "What gets downloaded" in sentences) and Feeds tab (was Discovery: feed picker/presets, search feed, custom feeds).
+- SET-TOR-02 [LATER] [done] Downloads: use anime folder, download folder (default: a new folder in the first library folder), subfolder, open client (default/custom), magnet, Start downloads (Right away / When I press Start, #285).
 - SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/reset (no import or export, #153, #165); action pills, sentences and live match counts in the list and the editor (#165).
 - SET-ADV-01 [CORE] [done] Proxy: type (HTTP/SOCKS5), host, port, username, password (masked). The password is kept in the OS keyring, not in settings.json; one written there by an older version moves to the keyring at the next start (#249).
-- SET-ADV-02 [LATER] [done] Advanced list: episode notification format, library file-size threshold, torrent archive limit, download path, use magnet links.
+- SET-ADV-02 [LATER] [done] Advanced list: library file-size threshold, torrent archive limit, download path, use magnet links.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.
-- SET-APP-08 [LATER] [done] Startup: autostart, check for updates, scan library at startup (SHELL-09/12).
+- SET-APP-08 [LATER] [done] Startup: autostart, check for updates (SHELL-09/12). The library is always scanned at startup (LIBR-05).
 - SET-MPV-01 [CORE] [done] MPV group: mpv executable path, IPC pipe/socket name, extra args, "Add input-ipc-server to mpv.conf" action (DET-18).
 - SET-MPV-02 [LATER] [done] Setup helper for mpv and, when it is the chosen client (#361), qBittorrent (#291): one dialog that finds both programs (PATH, the usual install places, an mpv zip unzipped in Downloads), says what is missing or why Seiton does not see them, and fixes what it can: points Settings at an installed copy, adds or corrects `input-ipc-server` in `mpv.conf` (backup first), turns on detection, turns on qBittorrent's Web UI for this computer only or skips its local login by editing `qBittorrent.ini` while qBittorrent is closed (backup first), matches the port, starts qBittorrent and tests the connection. Missing programs get the download page and, where Seiton knows one, the install command to copy (winget, apt/dnf/pacman/zypper, Flathub, brew). Opened from Settings > Playback > mpv and Settings > Torrents > Clients ("Check setup..."), the command palette, the toast when mpv does not start and the Torrents Downloads popover when qBittorrent does not answer. Nothing is installed by Seiton itself.
-- SET-CAC-01 [CORE] [done] Cache page: sizes per kind, clear buttons, TTL/refresh options, offline status (DATA-07/09/10). Settings > Network & Storage: Storage (sizes, Clear) and Cache lifetimes (one select per kind, 1 hour to 30 days, applied at once, #216).
+- SET-CAC-01 [CORE] [done] Settings > Network & Storage: one Clear cache with the total size (DATA-07); the lifetimes are fixed (DATA-10, Decisions 23).
 
 
 ---
@@ -355,7 +355,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 1. Player detection: MPV only, via JSON IPC (DET-01, 05, 13, 17, 18); other players and MPRIS/window enumeration SKIP; MPV settings group (SET-MPV-01).
 2. Streaming-site detection: skipped entirely.
-3. Percent-watched trigger CORE (default 85%), pause countdown while mpv paused (NP-08/09).
+3. Percent-watched trigger CORE (default 85%), automatic list update with Undo (NP-09); delay countdown, wait-for-close, pause-while-paused and ask-before-updating removed (skip-ahead confirmation stays via `episode_ahead`).
 4. Offline-first is a core principle: caches, offline queue, offline banner, TTL policy (DATA-04/07/09/10/11, SYNC-03).
 5. Home dashboard and a dedicated airing schedule page (AIR-*) CORE; SYNC-10 CORE.
 6. Episode mapping (MATCH-14/19/23) CORE via external provider, cached offline; anime-relations.txt SKIP (outdated).
@@ -369,9 +369,9 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 13. Settings save model (#36): no OK/Cancel and no Save buttons. Toggles and selects save on change; text fields save on Enter, on blur, on switching settings page and on leaving Settings, and text that does not parse stays unsaved with a message under the field. Torrent filters save each change too.
 
-14. Click and selection rules (#104): one set for every anime card and row. A left click opens the anime page, or toggles the item while anything in its collection is selected; Ctrl+click toggles, Shift+click selects a range, the checkbox toggles; right click opens the context menu, on the selection when the item is in it, else on the item alone (the selection is dropped); buttons inside an item act alone; double and middle clicks mean nothing (LIST-15 and SET-APP-03 dropped). Selection lives per collection (Anime List, Search, Seasons, Library); Home, Schedule and Now Playing have no selection. Keyboard: arrows move a visible focus, Shift+arrows extend, Space toggles, Enter opens, Ctrl+A selects all, Esc clears, Shift+F10 / the menu key open the menu. A drag that starts on empty space in a card grid draws a marquee and selects the cards it touches; Shift keeps the selection it started with (amended by Decisions 18).
+14. Click and selection rules (#104): one set for every anime card and row. A left click opens the anime page, or toggles the item while anything in its collection is selected; Ctrl+click toggles, Shift+click selects a range, the checkbox toggles; right click opens the context menu, on the selection when the item is in it, else on the item alone (the selection is dropped); buttons inside an item act alone; double and middle clicks mean nothing (LIST-15 and SET-APP-03 dropped). Selection lives per collection (Anime List, Browse, Library); Home, Schedule and Now Playing have no selection. Keyboard: arrows move a visible focus, Shift+arrows extend, Space toggles, Enter opens, Ctrl+A selects all, Esc clears, Shift+F10 / the menu key open the menu. A drag that starts on empty space in a card grid draws a marquee and selects the cards it touches; Shift keeps the selection it started with (amended by Decisions 18).
 
-15. Collection views (#111-#113): the Anime List, Search and Seasons are one collection view over one query model (#107) with the same toolbar, pills, sort, group-by and views. Cards and Table everywhere; the Details view (poster, synopsis, genres) only on Seasons, where browsing a whole season benefits from it.
+15. Collection views (#111-#113): the Anime List and Browse are one collection view over one query model (#107) with one toolbar: filter field, season (Browse), Filters, On disk (the list; a filter pill on Browse), Sort, Group, view. Sort shows with cards and details and Columns with a table, whose headers sort. Cards and Table on both; the Details view (poster, synopsis, genres) only on Browse, where looking through a whole season benefits from it. Browse replaces the Search and Seasons pages: it shows the season picked, filtered locally, while its field is empty; with text, or with All seasons picked, AniList searches with the filters. Clearing the text returns to the season, and removing the last filter from All seasons returns to the current one.
 
 16. List status tabs (UX.md N1): the Anime List page shows no status tabs while the sidebar lists the statuses with their counts; the tabs come back when the sidebar is collapsed or an icon rail.
 
@@ -386,6 +386,8 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 21. No torrent site by default: a new install has no feed chosen, so Seiton contacts no torrent site (no automatic checks, no Find torrents search) until the user picks a feed or adds their own. The presets stay selectable, and saved choices are kept. Replaces TORRENTS.md D-2.
 
 22. Built-in torrent client (#361): new installs download with the client inside Seiton (TOR-16); installs that saved another client keep it, without a notice. Replaces the earlier "no built-in BitTorrent engine". It downloads video files only, judged by extension and by content (#393), and opens no port on the router unless asked (UPnP is off). A proxy, binding to a network interface and uTP come later (#392). Torrent streaming stays out of scope (NP-15).
+
+23. Fewer settings: a choice almost nobody changes is fixed at its default. Gone are the Anime List page (SET-APP-04), the seven cache lifetimes (each kind keeps its own, DATA-10), the notification text, "Focus Seiton" after recognizing, the mpv poll interval, "Scan at startup" and "Rescan interval" (always at startup and every 30 minutes, because folder watching misses changes made while Seiton is closed), the download queue order and "Download notifications" (General > Notifications > Torrents decides). The account card above the settings page list is gone too: Account & Sync shows the same. Old settings files with these keys keep loading.
 
 
 
@@ -413,5 +415,5 @@ Status columns count CORE and LATER items by their audit status (#15).
 | DATA | 9 | 1 | 1 | 11 | 9 / 0 / 0 | 1 / 0 / 0 |
 | TOR | 0 | 13 | 3 | 16 | 0 / 0 / 0 | 12 / 1 / 0 |
 | SHARE | 0 | 0 | 7 | 7 | 0 / 0 / 0 | 0 / 0 / 0 |
-| SET | 12 | 10 | 8 | 30 | 11 / 1 / 0 | 10 / 0 / 0 |
-| **Total** | 131 | 76 | 65 | 272 | 123 / 8 / 0 | 72 / 2 / 2 |
+| SET | 12 | 9 | 9 | 30 | 11 / 1 / 0 | 9 / 0 / 0 |
+| **Total** | 131 | 75 | 66 | 272 | 123 / 8 / 0 | 71 / 2 / 2 |

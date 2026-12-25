@@ -1,10 +1,9 @@
 //! `settings.json` and `session.json` (DATA-05): serde structs whose fields all default, so old
 //! or partial files load fine. Written atomically (temp file + rename).
 
-use crate::cache::CacheTtls;
 use crate::error::{Result, StoreError};
-use seiton_core::query::{AnimeQuery, GroupBy};
-use seiton_core::{AiringStatus, MediaFormat, SeasonName, TitleLanguage};
+use seiton_core::TitleLanguage;
+use seiton_core::query::{AnimeQuery, GroupBy, Sort, SortKey};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -54,10 +53,6 @@ impl Default for AppSettings {
 #[serde(default)]
 pub struct LibrarySettings {
     pub folders: Vec<PathBuf>,
-    /// LIBR-05: look for changed files when Seiton starts.
-    pub scan_at_startup: bool,
-    /// LIBR-05: look for changed files every this many minutes; 0 = never.
-    pub rescan_minutes: u32,
     /// LIBR-07 / SET-LIB-02: watch the folders and rescan when files change.
     pub watch_folders: bool,
     /// SET-ADV-02: smaller files are samples or extras, in MiB (Taiga: 10).
@@ -66,30 +61,16 @@ pub struct LibrarySettings {
     pub match_rules: Vec<MatchRule>,
     /// MATCH-17: file name regex -> episode number expression.
     pub hydration_rules: Vec<HydrationRule>,
-    /// SET-APP-04 / LIST-12: highlight list rows whose next episode is in the library.
-    pub highlight_available: bool,
-    /// SET-APP-04 / LIST-12: and list them first.
-    pub float_available: bool,
-    /// SET-APP-04 / LIST-11: progress bars mark episodes available in the library.
-    pub progress_available: bool,
-    /// SET-APP-04 / LIST-11: progress bars show how far the anime has aired.
-    pub progress_aired: bool,
 }
 
 impl Default for LibrarySettings {
     fn default() -> Self {
         Self {
             folders: Vec::new(),
-            scan_at_startup: true,
-            rescan_minutes: 30,
             watch_folders: true,
             min_file_size_mb: 10,
             match_rules: Vec::new(),
             hydration_rules: Vec::new(),
-            highlight_available: true,
-            float_available: false,
-            progress_available: true,
-            progress_aired: true,
         }
     }
 }
@@ -138,70 +119,36 @@ pub enum EpisodeAhead {
 #[serde(default)]
 pub struct RecognitionSettings {
     pub detection_enabled: bool,
-    /// mpv IPC poll interval, 1-60 s (see [`RecognitionSettings::poll_interval`]).
-    pub poll_interval_secs: u32,
-    /// Countdown before updating the list: `None` = no countdown (the percent decides),
-    /// `Some(0)` = update at once.
-    pub update_delay_secs: Option<u32>,
-    pub wait_for_close: bool,
-    /// Percent watched that triggers the update (the main trigger, #36).
+    /// Percent watched that triggers the automatic list update (#36).
     pub percent_threshold: u8,
-    pub pause_countdown_while_paused: bool,
-    pub ask_confirmation: bool,
     pub ignore_outside_library: bool,
     pub episode_ahead: EpisodeAhead,
     /// NP-13 / SET-REC-04: notify when media is recognized.
     pub notify_recognized: bool,
     /// NP-13 / SET-REC-04: notify when media is not recognized.
     pub notify_not_recognized: bool,
-    /// SET-REC-04 "go to Now Playing": bring Seiton forward when media is recognized.
-    pub show_on_recognized: bool,
-    /// SET-REC-04: bring Seiton forward when media is not recognized.
-    pub show_on_not_recognized: bool,
-    /// SET-ADV-02: notification text; `%title%`, `%episode%`, `%total%`, `%group%`,
-    /// `%resolution%` and `%file%` are replaced.
-    pub notify_format: String,
 }
 
 /// Default percent watched before the list is updated.
 pub const DEFAULT_PERCENT: u8 = 85;
 
-/// Default recognition notification text.
-pub const DEFAULT_NOTIFY_FORMAT: &str = "%title% · Episode %episode%";
-
 impl Default for RecognitionSettings {
     fn default() -> Self {
         Self {
             detection_enabled: true,
-            poll_interval_secs: 3,
-            update_delay_secs: None,
-            wait_for_close: false,
             percent_threshold: DEFAULT_PERCENT,
-            pause_countdown_while_paused: true,
-            ask_confirmation: true,
             ignore_outside_library: false,
             episode_ahead: EpisodeAhead::Confirm,
             notify_recognized: false,
             notify_not_recognized: true,
-            show_on_recognized: false,
-            show_on_not_recognized: false,
-            notify_format: DEFAULT_NOTIFY_FORMAT.into(),
         }
     }
 }
 
 impl RecognitionSettings {
-    /// Poll interval clamped to 1-60 s.
-    pub fn poll_interval(&self) -> u32 {
-        self.poll_interval_secs.clamp(1, 60)
-    }
     /// Threshold clamped to 1-100.
     pub fn percent(&self) -> u8 {
         self.percent_threshold.clamp(1, 100)
-    }
-    /// Countdown capped at an hour; `None` = off.
-    pub fn delay(&self) -> Option<u32> {
-        self.update_delay_secs.map(|d| d.min(3600))
     }
 }
 
@@ -298,10 +245,8 @@ pub struct Settings {
     pub library: LibrarySettings,
     pub recognition: RecognitionSettings,
     pub mpv: MpvSettings,
-    pub cache: CacheTtls,
     pub proxy: ProxySettings,
     pub mapping: MappingSettings,
-    pub list: ListSettings,
     pub startup: StartupSettings,
     pub notifications: NotificationSettings,
     pub content: ContentSettings,
@@ -323,34 +268,14 @@ impl Default for Settings {
             library: Default::default(),
             recognition: Default::default(),
             mpv: Default::default(),
-            cache: Default::default(),
             proxy: Default::default(),
             mapping: Default::default(),
-            list: Default::default(),
             startup: Default::default(),
             notifications: Default::default(),
             content: Default::default(),
             history: Default::default(),
             appearance: Default::default(),
             shortcuts: Default::default(),
-        }
-    }
-}
-
-/// The external links menu of the anime list (SET-APP-06). The old click actions
-/// (`double_click`, `middle_click`, SET-APP-03) are gone: clicks follow one rule everywhere
-/// (FEATURES.md Decisions 14), and their keys in old files are ignored.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ListSettings {
-    /// `Name|URL` lines, `-` for a separator.
-    pub external_links: String,
-}
-
-impl Default for ListSettings {
-    fn default() -> Self {
-        Self {
-            external_links: seiton_core::links::DEFAULT_EXTERNAL_LINKS.to_owned(),
         }
     }
 }
@@ -474,8 +399,7 @@ impl Default for AppearanceSettings {
     }
 }
 
-/// SET-APP-08: what happens when Seiton starts (SHELL-09/12). The startup library scan is
-/// [`LibrarySettings::scan_at_startup`].
+/// SET-APP-08: what happens when Seiton starts (SHELL-09/12).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StartupSettings {
@@ -634,8 +558,10 @@ pub struct MappingSettings {
 pub enum ViewMode {
     #[default]
     Table,
+    /// "images" in files from before Browse.
+    #[serde(alias = "images")]
     Cards,
-    /// The wide tile with the synopsis (Seasons only, FEATURES.md Decisions 15).
+    /// The wide tile with the synopsis (Browse only, FEATURES.md Decisions 15).
     Details,
 }
 
@@ -687,57 +613,6 @@ impl Default for ListViewState {
     }
 }
 
-/// SRCH-01/02/04: search page filters, sort and view. The session holds `None` until the
-/// user changes one, so the app can apply its seasonal defaults (this year and season, TV,
-/// Average descending, Cards).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SearchViewState {
-    pub view_mode: ViewMode,
-    /// Sort key id used while browsing without text (the app's search sort ids).
-    pub sort: String,
-    pub sort_ascending: bool,
-    pub year: Option<u16>,
-    pub season: Option<SeasonName>,
-    pub format: Option<MediaFormat>,
-    pub status: Option<AiringStatus>,
-    /// Local list-status filter id; empty = any.
-    pub list_filter: String,
-    pub genre: Option<String>,
-    pub tags: Vec<String>,
-    pub min_score: Option<u8>,
-    /// Include adult titles.
-    pub adult: bool,
-    /// The collection query (#112). `None` in files written before it; the app then builds it
-    /// from the fields above.
-    pub query: Option<AnimeQuery>,
-    pub group_by: Option<GroupBy>,
-    /// Table columns (order, width, visibility), like the list's.
-    pub columns: Vec<ColumnState>,
-}
-
-impl Default for SearchViewState {
-    fn default() -> Self {
-        Self {
-            view_mode: ViewMode::Cards,
-            sort: "average".into(),
-            sort_ascending: false,
-            year: None,
-            season: None,
-            format: None,
-            status: None,
-            list_filter: String::new(),
-            genre: None,
-            tags: Vec::new(),
-            min_score: None,
-            adult: false,
-            query: None,
-            group_by: None,
-            columns: Vec::new(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowState {
@@ -748,34 +623,24 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
-/// SEAS-02/03: Seasons page state. Ids are owned by the app; unknown values fall back to
-/// its defaults.
+/// SEAS-03: how Browse is shown. Its season, text and filters are not kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SeasonsViewState {
-    /// Last shown season as `"FALL 2024"`; empty = the current season.
-    pub season: String,
-    /// `airing_status`, `list_status` or `type`.
+pub struct BrowseViewState {
+    pub view: ViewMode,
+    /// A [`GroupBy`] id; empty is no grouping.
     pub group_by: String,
-    /// `airing_date`, `episodes`, `popularity`, `score` or `title`.
-    pub sort_by: String,
-    /// `images` or `details` (Cards or Details on the collection view).
-    pub view: String,
-    /// Filters and sort of the season collection (#113). `None` in files written before it;
-    /// the app then builds it from `sort_by`.
-    pub query: Option<AnimeQuery>,
+    pub sort: Sort,
     /// Table columns (order, width, visibility).
     pub columns: Vec<ColumnState>,
 }
 
-impl Default for SeasonsViewState {
+impl Default for BrowseViewState {
     fn default() -> Self {
         Self {
-            season: String::new(),
+            view: ViewMode::Cards,
             group_by: "type".into(),
-            sort_by: "popularity".into(),
-            view: "images".into(),
-            query: None,
+            sort: Sort::by(SortKey::Popularity),
             columns: Vec::new(),
         }
     }
@@ -791,15 +656,11 @@ pub struct Session {
     /// Sidebar width dragged by the user (G4); 0 is the default width.
     #[serde(default)]
     pub sidebar_width: f32,
-    #[serde(default)]
-    pub seasons: SeasonsViewState,
-    /// `None` until the search page is first changed (see [`SearchViewState`]).
-    pub search: Option<SearchViewState>,
+    /// The Seasons page's in files from before Browse.
+    #[serde(default, alias = "seasons")]
+    pub browse: BrowseViewState,
     #[serde(default)]
     pub torrents: TorrentsViewState,
-    /// The last AniList searches, newest first (UX.md 4.4: Search's empty state).
-    #[serde(default)]
-    pub recent_searches: Vec<String>,
     /// Card size per collection (MOTION.md G2): 0 small, 1 medium (missing), 2 large.
     #[serde(default)]
     pub card_sizes: std::collections::BTreeMap<String, u8>,
@@ -816,7 +677,7 @@ pub struct TorrentsViewState {
     pub columns: Vec<ColumnState>,
     /// "Show hidden (N)": list items discarded by a "hide" filter.
     pub show_hidden: bool,
-    /// Feed quick view (8.11.4): `download`, `skipped`, else all items.
+    /// Feed quick view (8.11.4): `all`, `download`, `skipped`, else anime on the user's list.
     pub feed_view: String,
     /// The Feed's "Download new episodes automatically" card was closed with "Not now".
     pub automatic_intro_dismissed: bool,
@@ -867,12 +728,8 @@ impl Settings {
     /// an old default change; anything the user picked stays.
     pub fn upgrade(&mut self) {
         if self.version < 1 {
-            // #36: every file had the 120 s countdown, which beat the percent trigger on any
-            // full-length episode. Untouched defaults move to "85 %, no countdown".
+            // #36: untouched v0 percent default moves from 80% to 85%.
             let r = &mut self.recognition;
-            if r.update_delay_secs == Some(120) {
-                r.update_delay_secs = None;
-            }
             if r.percent_threshold == 80 {
                 r.percent_threshold = DEFAULT_PERCENT;
             }
@@ -892,7 +749,13 @@ impl Settings {
 
 impl Session {
     pub fn load(path: &Path) -> Result<Session> {
-        load_json(path)
+        let mut s: Session = load_json(path)?;
+        // Browse took over from the Search and Seasons pages.
+        s.card_sizes.remove("search");
+        if let Some(size) = s.card_sizes.remove("seasons") {
+            s.card_sizes.insert("browse".into(), size);
+        }
+        Ok(s)
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         save_json(path, self)
@@ -1016,5 +879,33 @@ mod appearance_tests {
             ..Default::default()
         };
         assert_eq!(small.font_size(), 12);
+    }
+
+    #[test]
+    fn removed_keys_in_old_settings_load_cleanly() {
+        let json = r#"{
+            "version": 2,
+            "list": {
+                "external_links": "AniChart|https://anichart.net/",
+                "double_click": "open_folder",
+                "middle_click": "nothing"
+            },
+            "recognition": {
+                "percent_threshold": 85,
+                "ask_confirmation": true,
+                "update_delay_secs": 120,
+                "wait_for_close": true,
+                "pause_countdown_while_paused": true,
+                "ignore_outside_library": true,
+                "episode_ahead": "confirm"
+            }
+        }"#;
+        let mut s: Settings = serde_json::from_str(json).unwrap();
+        s.upgrade();
+        assert_eq!(s.recognition.percent(), 85);
+        assert!(s.recognition.ignore_outside_library);
+        assert_eq!(s.recognition.episode_ahead, EpisodeAhead::Confirm);
+        let serialized = serde_json::to_string(&s).unwrap();
+        assert!(!serialized.contains("external_links"));
     }
 }

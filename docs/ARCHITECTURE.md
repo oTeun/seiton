@@ -93,8 +93,8 @@ everything. No crate below `app` depends on gpui.
   that page. It holds its UI state and talks back through `PageEvent`s that the `Shell`
   subscribes to (open settings, search, open details); helpers shared with `Shell` code are
   generic over the view (`select_box` via `SelectHost`, `segmented`, `text_field`). A page is an
-  entity (`TorrentsPage`, `SettingsView`, `AnimePage`, `HomePage`, ...; the Anime List, Search
-  and Seasons share `CollectionPage`) unless `Shell::render_page` still draws it itself (#299).
+  entity (`TorrentsPage`, `SettingsView`, `AnimePage`, `HomePage`, ...; the Anime List and
+  Browse share `CollectionPage`) unless `Shell::render_page` still draws it itself (#299).
   A cached page redraws only when it is
   notified, so it must `cx.observe` every entity it reads, and narrow events stand in for a full
   `AppState` notify where only one page draws the data (`PosterLoaded`, `EpisodeImagesChanged`).
@@ -182,7 +182,7 @@ driven by player events + a clock, with triggers: percent watched (the main one,
 reused wholesale): Theme global with Zeron Dark tokens, motion presets, popover/dialog/menu
 recipes, Geist fonts and Solar icons embedded with `include_bytes!`/`rust-embed`. Shell: 38 px
 custom titlebar, animated sidebar, inset rounded content card over frosted glass (opaque on
-Linux). Pages: Home, Anime List (per status; table + cards), Schedule, Search, History, Library,
+Linux). Pages: Home, Anime List (per status; table + cards), Schedule, Browse, History, Library,
 Settings, the per-anime page (banner, information, list entry, episodes; part of the
 back/forward history) and the now-playing bar.
 

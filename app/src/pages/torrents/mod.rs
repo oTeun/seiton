@@ -38,8 +38,8 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 pub(crate) use filters::action_pill;
-use widgets::select_box_placeholder;
-pub(crate) use widgets::{SelectHost, caption, clock_time, read_input, select_box, set_input};
+pub(crate) use widgets::{SelectHost, caption, read_input, select_box, set_input};
+use widgets::{clock_time, select_box_placeholder};
 
 use feed::Col;
 use overlays::Explain;
@@ -179,8 +179,6 @@ pub enum PageEvent {
     SearchAniList(String),
     /// Open the anime page (feed row menu).
     OpenDetails(seiton_core::AnimeId),
-    /// Open the setup helper from the Downloads popover when qBittorrent does not answer.
-    OpenSetupHelper(crate::setup_helper::Tool),
 }
 
 /// The Torrents page as its own view (#126). Its state, timers and overlays live here, so
@@ -557,7 +555,7 @@ impl TorrentsPage {
                     super::settings::SettingsPage::Torrents,
                 ));
             }));
-        let client = self.downloads_popover_button(theme, cx);
+        let client = self.client_status_button(theme, cx);
         let automatic = self.automatic_card(theme, cx);
         // One line: the page is the feed below it. Automation on the left, the client, the
         // source and Check now on the right. Every control is one control high and the status
@@ -586,15 +584,15 @@ impl TorrentsPage {
     }
 
     /// Automatic downloads status (8.11.4): the switch, what the last check did (which opens its
-    /// details, the next check in its tooltip), and what holds downloads back (offline,
-    /// background checks off, the client starting). The client's state shows once, on its chip.
+    /// details, the next check in its tooltip), and what holds downloads back (background checks
+    /// off, the client starting). The client's state shows once, on its chip.
     fn automatic_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         const KEY: &str = "tor-check-pop";
         let svc = self.tor_svc(cx);
         let now = AppState::now();
         // Only the three settings the card shows are copied, not all of them (#253), and the
         // selected client's wait (#285).
-        let (on, client, auto_check, last, checking, offline, waiting, wait) = {
+        let (on, client, auto_check, last, checking, waiting, wait) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
             let client = t.settings.download.client;
@@ -604,7 +602,6 @@ impl TorrentsPage {
                 t.settings.discovery.auto_check,
                 t.last_check.clone(),
                 t.checking,
-                s.connectivity == seiton_sync::Connectivity::Offline,
                 t.waiting.len(),
                 t.client_wait.clone().filter(|w| w.client == client),
             )
@@ -659,9 +656,7 @@ impl TorrentsPage {
             .next_check_at()
             .filter(|_| !checking)
             .map(|at| format!("Next check {}", clock_time(at, now)));
-        let next: Option<AnyElement> = if offline {
-            Some(caption(theme, "Offline").flex_none().into_any_element())
-        } else if on && !auto_check {
+        let next: Option<AnyElement> = if on && !auto_check {
             Some(
                 div()
                     .id("tor-auto-bg-off")

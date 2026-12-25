@@ -1,7 +1,7 @@
 //! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part), one
 //! tab each: discovery (11.1), downloads (11.2) with the advanced values (11.5), clients with
 //! keyring passwords and Test (11.4) and filters (11.3, `torrents/filters.rs`). The torrent
-//! caches (11.6) are shown under Network & Storage. Everything saves as it changes; text fields
+//! caches (11.6) are cleared under Network & Storage. Everything saves as it changes; text fields
 //! when Enter is pressed or they lose focus (#36).
 
 use gpui::{
@@ -10,12 +10,9 @@ use gpui::{
     px,
 };
 use gpui_base::input::{InputEvent, InputState};
-use seiton_core::stats::format_bytes;
 use seiton_torrent::TorrentSettings;
 use seiton_torrent::model::FeedSource;
-use seiton_torrent::settings::{
-    BuiltinSettings, ClientKind, ExternalMode, QueueStart, SortBy, SortOrder,
-};
+use seiton_torrent::settings::{BuiltinSettings, ClientKind, ExternalMode, QueueStart};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, ink, layout};
@@ -66,7 +63,6 @@ pub struct TorSettingsForm {
     qbt_test: Option<String>,
     tr_test: Option<String>,
     message: Option<String>,
-    cache: Option<seiton_torrent::service::CacheStats>,
     /// The client executables found on this computer (#285, TOR-13), looked up when the page
     /// opens, shown when no path is typed.
     qbt_found: Option<String>,
@@ -127,7 +123,6 @@ impl TorSettingsForm {
             qbt_test: None,
             tr_test: None,
             message: None,
-            cache: None,
             qbt_found: None,
             tr_found: None,
             open: None,
@@ -353,7 +348,7 @@ impl SettingsView {
             st.refresh_torrent_settings();
             st.torrent.filters = st.services.torrents.filters();
         });
-        let (s, stats, qbt_found, tr_found) = self.state.update(cx, |st, _| {
+        let (s, qbt_found, tr_found) = self.state.update(cx, |st, _| {
             let svc = &st.services.torrents;
             let found = |kind| {
                 svc.found_client(kind)
@@ -361,7 +356,6 @@ impl SettingsView {
             };
             (
                 st.torrent.settings.clone(),
-                svc.cache_stats(),
                 found(ClientKind::QBittorrent),
                 found(ClientKind::Transmission),
             )
@@ -399,7 +393,6 @@ impl SettingsView {
         for (e, v) in pairs {
             set_input(&e, v, window, cx);
         }
-        self.tor.cache = Some(stats);
     }
 
     fn tor_set(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TorrentSettings)) {
@@ -658,75 +651,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The torrent caches (11.6), shown under Settings > Network & Storage.
-    pub(super) fn settings_torrent_caches(
-        &mut self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Section {
-        let cache = self.tor.cache.clone();
-        // ---- cache (11.6) ----
-        let stats = cache.unwrap_or_default();
-        let clear = |key: &'static str, what: u8, cx: &mut Context<Self>| {
-            btn_ghost(theme, "Clear")
-                .id(key)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let svc = this.state.read(cx).services.torrents.clone();
-                    match what {
-                        0 => svc.clear_torrent_files(),
-                        1 => svc.archive_clear(),
-                        2 => svc.clear_feed_cache(false),
-                        _ => svc.clear_feed_cache(true),
-                    }
-                    this.tor.cache = Some(svc.cache_stats());
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
-        let items_label = |n: usize| {
-            let word = if n == 1 { "item" } else { "items" };
-            format!("{n} {word}")
-        };
-        Section::new("Torrent caches")
-            .keywords("clear")
-            .row(
-                theme,
-                ".torrent files",
-                &format!(
-                    "{} \u{b7} {}",
-                    items_label(stats.torrent_files.0),
-                    format_bytes(stats.torrent_files.1)
-                ),
-                clear("st-clear-files", 0, cx),
-            )
-            .row(
-                theme,
-                "History",
-                &items_label(stats.history),
-                clear("st-clear-history", 1, cx),
-            )
-            .row(
-                theme,
-                "Feed",
-                &format!(
-                    "{} \u{b7} {} \u{b7} Used while offline.",
-                    items_label(stats.feed_cache.0),
-                    format_bytes(stats.feed_cache.1)
-                ),
-                clear("st-clear-feeds", 2, cx),
-            )
-            .row(
-                theme,
-                "Search",
-                &format!(
-                    "{} \u{b7} {}",
-                    items_label(stats.search_cache.0),
-                    format_bytes(stats.search_cache.1)
-                ),
-                clear("st-clear-search", 3, cx),
-            )
-    }
-
     /// Settings > Torrents > Automatic downloads: the filters in plain sentences and where the
     /// files go, each with a way to change them (8.11.4).
     fn what_gets_downloaded(
@@ -870,7 +794,7 @@ impl SettingsView {
     }
 
     /// Automatic downloads (8.11, #165): the switch, waiting for a better release, group
-    /// searches, background checks and notifications.
+    /// searches and background checks.
     fn tor_automatic_section(
         &mut self,
         theme: &Theme,
@@ -960,18 +884,6 @@ impl SettingsView {
                 self.field(theme, &self.tor.interval, Some(100.0))
                     .into_any_element(),
                 s.discovery.auto_check,
-            )
-            .row(
-                theme,
-                "Download notifications",
-                "Requires General \u{203a} Notifications \u{203a} Torrents.",
-                self.tor_toggle(
-                    theme,
-                    "st-auto-notify",
-                    s.automatic.notify,
-                    |s, v| s.automatic.notify = v,
-                    cx,
-                ),
             )
     }
 
@@ -1110,7 +1022,7 @@ impl SettingsView {
         self.download_advanced_rows(downloads, theme, s, cx)
     }
 
-    /// When downloads start and in which order.
+    /// When downloads start.
     fn download_queue_rows(
         &mut self,
         section: Section,
@@ -1119,32 +1031,6 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Section {
         let open = self.tor.open.clone();
-        let sort_sel = select_box(
-            theme,
-            open.as_deref(),
-            "st-sort",
-            200.0,
-            &s.download.sort_by,
-            vec![
-                (SortBy::EpisodeNumber, "Episode number".into()),
-                (SortBy::ReleaseDate, "Release date".into()),
-            ],
-            |this, v, _, cx| this.tor_set(cx, |s| s.download.sort_by = v),
-            cx,
-        );
-        let order_sel = select_box(
-            theme,
-            open.as_deref(),
-            "st-order",
-            180.0,
-            &s.download.sort_order,
-            vec![
-                (SortOrder::Ascending, "Ascending".into()),
-                (SortOrder::Descending, "Descending".into()),
-            ],
-            |this, v, _, cx| this.tor_set(cx, |s| s.download.sort_order = v),
-            cx,
-        );
         // #285: one queue; it starts by itself or when Start is pressed.
         let queue_start_sel = select_box(
             theme,
@@ -1159,26 +1045,12 @@ impl SettingsView {
             |this, v, _, cx| this.tor_set(cx, |s| s.download.queue_start = v),
             cx,
         );
-        section
-            .row(
-                theme,
-                "Start downloads",
-                "Manual mode holds new downloads in Torrents \u{203a} Downloads.",
-                queue_start_sel,
-            )
-            .row(
-                theme,
-                "Download queue order",
-                "",
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(sort_sel)
-                    .child(order_sel)
-                    .into_any_element(),
-            )
+        section.row(
+            theme,
+            "Start downloads",
+            "Manual mode holds new downloads in Torrents \u{203a} Downloads.",
+            queue_start_sel,
+        )
     }
 
     /// Where downloads go: the anime's folder, the fallback folder and its subfolders.

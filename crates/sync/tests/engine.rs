@@ -1153,12 +1153,12 @@ async fn search_falls_back_offline() {
         text: Some("meshi".into()),
         ..Default::default()
     };
-    let r = h.svc.search(&q).await.unwrap();
+    let r = h.svc.search(&q, false).await.unwrap();
     assert_eq!(r.source, SearchSource::Remote);
     assert_eq!(r.anime.len(), 1);
 
     h.api.with(|s| s.online = false);
-    let r = h.svc.search(&q).await.unwrap();
+    let r = h.svc.search(&q, true).await.unwrap();
     assert!(matches!(r.source, SearchSource::Cached { .. }));
     assert_eq!(r.anime[0].id, AnimeId(2));
     assert_eq!(h.svc.connectivity(), Connectivity::Offline);
@@ -1166,10 +1166,13 @@ async fn search_falls_back_offline() {
     // Never searched: local filter over cached metadata.
     let r = h
         .svc
-        .search(&SearchParams {
-            text: Some("dungeon".into()),
-            ..Default::default()
-        })
+        .search(
+            &SearchParams {
+                text: Some("dungeon".into()),
+                ..Default::default()
+            },
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(r.source, SearchSource::Local);
@@ -1188,6 +1191,22 @@ async fn search_falls_back_offline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_fresh_search_is_not_asked_again() {
+    let h = Harness::new(SyncConfig::default());
+    let q = SearchParams {
+        text: Some("meshi".into()),
+        ..Default::default()
+    };
+    h.svc.search(&q, false).await.unwrap();
+    // Not noticed to be offline yet: the cached answer needs no request, F5 does.
+    h.api.with(|s| s.online = false);
+    let r = h.svc.search(&q, false).await.unwrap();
+    assert_eq!((r.source, r.anime.len()), (SearchSource::Remote, 1));
+    let r = h.svc.search(&q, true).await.unwrap();
+    assert!(matches!(r.source, SearchSource::Cached { .. }));
+}
+
+#[tokio::test(start_paused = true)]
 async fn offline_load_more_uses_cached_pages_only() {
     let h = Harness::new(SyncConfig::default());
     let page = |page| SearchParams {
@@ -1195,16 +1214,16 @@ async fn offline_load_more_uses_cached_pages_only() {
         page,
         ..Default::default()
     };
-    h.svc.search(&page(1)).await.unwrap();
-    h.svc.search(&page(2)).await.unwrap();
+    h.svc.search(&page(1), false).await.unwrap();
+    h.svc.search(&page(2), false).await.unwrap();
     h.api.with(|s| s.online = false);
-    let r = h.svc.search(&page(1)).await.unwrap();
+    let r = h.svc.search(&page(1), true).await.unwrap();
     assert!(matches!(r.source, SearchSource::Cached { .. }));
     assert!(r.has_next_page, "page 2 is cached");
-    let r = h.svc.search(&page(2)).await.unwrap();
+    let r = h.svc.search(&page(2), false).await.unwrap();
     assert!(!r.has_next_page, "page 3 was never fetched");
     // An uncached later page does not repeat the local results.
-    let r = h.svc.search(&page(3)).await.unwrap();
+    let r = h.svc.search(&page(3), false).await.unwrap();
     assert_eq!(r.source, SearchSource::Local);
     assert!(r.anime.is_empty());
 }
@@ -1437,27 +1456,33 @@ async fn seasons_are_reviewed_and_cached_for_offline() {
 #[tokio::test(start_paused = true)]
 async fn adult_anime_follow_the_setting() {
     let h = Harness::new(SyncConfig::default());
-    h.api.with(|s| {
-        let mut a = anime(9, "Meshi After Dark");
-        a.is_adult = true;
-        s.anime.insert(AnimeId(9), a);
-    });
+    let mut adult = anime(9, "Meshi After Dark");
+    adult.is_adult = true;
+    h.api.with(|s| s.anime.insert(AnimeId(9), adult.clone()));
     let q = SearchParams {
         text: Some("meshi".into()),
         ..Default::default()
     };
-    let r = h.svc.search(&q).await.unwrap();
+    let r = h.svc.search(&q, false).await.unwrap();
     assert_eq!(
         r.anime.iter().map(|a| a.id.0).collect::<Vec<_>>(),
         [2],
         "hidden by default"
     );
+    // The local search follows the setting too, not the request (SRCH-05).
+    h.store.upsert_animes(&[adult], 0).unwrap();
+    let local = |adult| {
+        let params = SearchParams { adult, ..q.clone() };
+        h.svc.search_local(&params).unwrap().anime.len()
+    };
+    assert_eq!(local(None), 1);
     h.svc.set_config(SyncConfig {
         show_adult: true,
         ..Default::default()
     });
-    let r = h.svc.search(&q).await.unwrap();
+    let r = h.svc.search(&q, false).await.unwrap();
     assert_eq!(r.anime.len(), 2);
+    assert_eq!(local(Some(false)), 2);
 }
 
 #[tokio::test(start_paused = true)]

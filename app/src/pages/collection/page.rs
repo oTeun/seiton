@@ -1,5 +1,5 @@
 //! The collection pages as their own view (#302, as #126 did for Torrents). One entity draws
-//! the Anime List, Search and Seasons: they share the filter bar, the item cache ([`Views`]),
+//! the Anime List and Browse: they share the toolbar, the item cache ([`Views`]),
 //! selection and keyboard focus ([`Collections`]), the column menu and the card zoom, and only
 //! one of them shows at a time. The [`Shell`] draws it with `.cached(...)`, so a hover, a
 //! scroll or a selection on these pages draws only this view again, not the sidebar.
@@ -12,9 +12,8 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ListOffset,
-    ParentElement as _, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
-    Styled as _, Window, div,
+    App, Context, Entity, InteractiveElement as _, IntoElement, ListOffset, ParentElement as _,
+    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Styled as _, Window, div,
 };
 use gpui_base::input::InputState;
 use seiton_core::{Anime, AnimeId};
@@ -22,9 +21,8 @@ use seiton_core::{Anime, AnimeId};
 use super::{Collection, Column, Views, tag_field};
 use crate::nav::Page;
 use crate::pages::anime_item::{Collections, ItemHost};
+use crate::pages::browse::BrowseState;
 use crate::pages::list_actions::{BatchInput, MenuSub};
-use crate::pages::search::SearchState;
-use crate::pages::seasons::SeasonsState;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
 
@@ -43,29 +41,24 @@ pub enum CollectionEvent {
     OpenBatchInput(BatchInput, Vec<AnimeId>),
     /// Empty the global search box; `focus` puts the caret back in it (the field's x).
     ClearSearchBox { focus: bool },
-    /// Search AniList for this text (Search's recent searches).
-    SearchFor(String),
 }
 
-/// The Anime List, Search and Seasons pages (#111) as one view (#302).
+/// The Anime List and Browse pages (#111) as one view (#302).
 pub struct CollectionPage {
     pub(crate) state: Entity<AppState>,
     /// The global search box (the Shell's), drawn in the toolbar (UX.md N4).
     pub(crate) search_box: Entity<InputState>,
-    pub(crate) search: SearchState,
-    pub(crate) seasons: SeasonsState,
+    pub(crate) browse: BrowseState,
     /// Anime whose inline score popover is open (LIST-07).
     pub(crate) score_open: Option<AnimeId>,
     /// Position of the column show/hide menu (LIST-02), when open.
     pub(crate) column_menu: Option<Point<Pixels>>,
     /// Column whose header was right-clicked (for Move left/right).
     pub(crate) column_target: Option<Column>,
-    /// Selection, displayed order and keyboard focus of the three collections (#104).
+    /// Selection, displayed order and keyboard focus of the collections (#104).
     pub(crate) items: Collections,
     /// Query, view and scroll state of the collections (#111), and their item cache (#117).
     pub(crate) views: Views,
-    /// Whether Anime List shows the secondary filter row.
-    pub(crate) list_filters_open: bool,
     /// The Tags filter's field (#111).
     pub(crate) tag_input: Entity<InputState>,
     /// Ctrl+wheel / pinch travel not yet turned into a card size step (MOTION.md G2).
@@ -104,14 +97,12 @@ impl CollectionPage {
         Self {
             state,
             search_box,
-            search: SearchState::default(),
-            seasons: SeasonsState::default(),
+            browse: BrowseState::new(),
             score_open: None,
             column_menu: None,
             column_target: None,
             items: Collections::default(),
             views: Views::default(),
-            list_filters_open: false,
             tag_input: tag_field(window, cx),
             zoom_travel: 0.0,
             selected: None,
@@ -169,6 +160,12 @@ impl CollectionPage {
         closed
     }
 
+    /// The trigger of the popover `key`: open it, or close it again.
+    pub(crate) fn toggle_select(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        self.select_open = (self.select_open != Some(key)).then_some(key);
+        cx.notify();
+    }
+
     /// Outside-press handler for a floated select: closes whichever is open.
     pub(crate) fn dismiss_select(
         cx: &mut Context<Self>,
@@ -197,11 +194,6 @@ impl CollectionPage {
         cx.emit(CollectionEvent::ClearSearchBox { focus: false });
     }
 
-    /// Search AniList for `text` (Search's recent searches): the box takes the text.
-    pub(crate) fn search_for(&mut self, text: String, cx: &mut Context<Self>) {
-        cx.emit(CollectionEvent::SearchFor(text));
-    }
-
     /// Whether `surface` is in its first-load entrance: the first 700 ms after it first drew
     /// in this session (MOTION.md 4.11). Later visits, filters and sorts swap instantly.
     pub(crate) fn first_load(&mut self, surface: &'static str) -> bool {
@@ -224,35 +216,16 @@ impl CollectionPage {
         !s.sidebar_collapsed && s.list_expanded && !Shell::narrow_window(window)
     }
 
-    /// The page's filter field (UX.md N4): the Shell's search box in this page's toolbar.
-    pub(crate) fn page_filter_field(
-        &self,
-        theme: &seiton_ui::theme::Theme,
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let on_search = self.state.read(cx).page() == Page::Search;
-        crate::searchbox::filter_field(
-            theme,
-            &self.search_box,
-            on_search,
-            width,
-            |_: &mut Self, _, cx| cx.emit(CollectionEvent::ClearSearchBox { focus: true }),
-            cx,
-        )
-    }
-
-    /// An anime of the search results or the season shown.
+    /// An anime Browse shows.
     pub(crate) fn page_anime(&self, id: AnimeId) -> Option<Anime> {
-        self.search.anime(id).or_else(|| self.seasons.anime(id))
+        self.browse.anime(id).map(|a| (**a).clone())
     }
 
     /// Whether `page` (a collection) shows `id`, for the keyboard actions (#98).
     pub(crate) fn lists(&self, page: Page, id: AnimeId) -> bool {
         match page {
             Page::AnimeList(_) => self.items.order(Collection::List).contains(&id),
-            Page::Search => self.search.shows(id),
-            Page::Seasons => self.seasons.anime(id).is_some(),
+            Page::Browse => self.browse.anime(id).is_some(),
             _ => false,
         }
     }

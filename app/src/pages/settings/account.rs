@@ -30,11 +30,25 @@ use crate::state::AppState;
 /// SET-ACC-01: AniList's sign-up page.
 const SIGNUP_URL: &str = "https://anilist.co/signup";
 
-/// Who is logged in and what is still on its way to AniList, for the account card above the
-/// page list and the top of Account & Sync.
+/// Whose AniList profile the link opens: the logged-in viewer, else the public username.
+fn profile_name(viewer: Option<&str>, username: &str) -> Option<String> {
+    viewer
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .or_else(|| Some(username.trim()).filter(|n| !n.is_empty()))
+        .map(str::to_owned)
+}
+
+/// AniList profile page (NAV-11).
+fn profile_url(name: &str) -> String {
+    format!(
+        "https://anilist.co/user/{}/",
+        seiton_core::links::url_encode(name)
+    )
+}
+
+/// What is still on its way to AniList, for the page list's badge and the top of Account & Sync.
 pub(super) struct SyncSummary {
-    pub name: Option<String>,
-    pub logged_in: bool,
     pub expired: bool,
     /// Queued changes not (yet) rejected: offline, or simply not sent yet.
     pub waiting: usize,
@@ -58,8 +72,6 @@ pub(super) fn sync_summary(state: &AppState) -> SyncSummary {
             .count()
     };
     SyncSummary {
-        name: state.viewer.as_ref().map(|v| v.name.clone()),
-        logged_in: matches!(state.auth, AuthState::LoggedIn),
         expired: matches!(state.auth, AuthState::Expired(_)),
         waiting: state.queue_len.saturating_sub(failed),
         failed,
@@ -101,38 +113,16 @@ fn pending_changes(state: &AppState, limit: usize) -> Vec<(String, String, Optio
 }
 
 impl SyncSummary {
-    /// Icon, colour and text of the one-line sync state.
-    pub fn status(&self, theme: &Theme) -> (Option<Icon>, Hsla, String) {
-        if self.expired {
-            (
-                Some(Icon::Warning),
-                theme.warning,
-                "Log in again".to_string(),
-            )
-        } else if !self.logged_in {
-            (None, theme.text_faint, "Not logged in".to_string())
-        } else if self.failed > 0 {
-            (
-                Some(Icon::Warning),
-                theme.warning,
-                format!("{} not synced", self.failed),
-            )
+    /// Icon and colour of the sync state.
+    fn status(&self, theme: &Theme) -> (Icon, Hsla) {
+        if self.failed > 0 {
+            (Icon::Warning, theme.warning)
+        } else if self.waiting > 0 && self.offline {
+            (Icon::Offline, theme.text_muted)
         } else if self.waiting > 0 {
-            (
-                Some(if self.offline {
-                    Icon::Offline
-                } else {
-                    Icon::Cloud
-                }),
-                theme.text_muted,
-                if self.offline {
-                    format!("{} waiting · offline", self.waiting)
-                } else {
-                    format!("{} waiting", self.waiting)
-                },
-            )
+            (Icon::Cloud, theme.text_muted)
         } else {
-            (Some(Icon::Check), theme.text_faint, "Synced".to_string())
+            (Icon::Check, theme.text_faint)
         }
     }
 }
@@ -334,7 +324,7 @@ impl SettingsView {
 
         let (other_open, other) = self.fold_trigger("account-other-ways", cx);
         let account = Section::new("AniList account")
-            .keywords("login log in logout sign up sync now")
+            .keywords("login log in logout sign up sync now profile")
             .row_el(
                 "AniList account Edits sync to AniList; everything also works offline.",
                 hero,
@@ -400,13 +390,18 @@ impl SettingsView {
             .child(sync_status(theme, sum, pending))
     }
 
-    /// The initial and name of the logged-in user, Sync now and Log out.
+    /// The initial and name of the logged-in user, AniList profile, Sync now and Log out.
     fn viewer_row(
         &mut self,
         theme: &Theme,
         v: &seiton_anilist::Viewer,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let profile = profile_name(
+            Some(v.name.as_str()),
+            &self.state.read(cx).settings.account.username,
+        )
+        .map(|name| profile_url(&name));
         div()
             .flex()
             .flex_row()
@@ -444,6 +439,13 @@ impl SettingsView {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(v.name.clone()),
             )
+            .when_some(profile, |el, url| {
+                el.child(
+                    btn_ghost(theme, "AniList profile")
+                        .id("account-anilist-profile")
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
             .child(
                 btn_ghost(theme, "Sync now")
                     .id("account-sync-now")
@@ -495,6 +497,8 @@ impl SettingsView {
     /// Log in to AniList (busy while the browser login runs) and Create an account.
     fn login_buttons(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let busy = self.form.login_busy;
+        let profile = profile_name(None, &self.state.read(cx).settings.account.username)
+            .map(|name| profile_url(&name));
         div()
             .flex()
             .flex_row()
@@ -520,6 +524,13 @@ impl SettingsView {
                     .id("signup")
                     .on_click(|_, _, cx| cx.open_url(SIGNUP_URL)),
             )
+            .when_some(profile, |el, url| {
+                el.child(
+                    btn_ghost(theme, "AniList profile")
+                        .id("account-anilist-profile")
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
     }
 
     /// Synchronization switches.
@@ -593,7 +604,7 @@ fn sync_status(
     sum: &SyncSummary,
     pending: Vec<(String, String, Option<String>)>,
 ) -> gpui::Div {
-    let (glyph, color, _) = sum.status(theme);
+    let (glyph, color) = sum.status(theme);
     div()
         .flex()
         .flex_col()
@@ -610,9 +621,7 @@ fn sync_status(
                 .gap(px(8.0))
                 .text_size(ui_size(layout::TEXT_BODY))
                 .text_color(theme.text_muted)
-                .when_some(glyph, |el, g| {
-                    el.child(icon(g).size(px(14.0)).text_color(color))
-                })
+                .child(icon(glyph).size(px(14.0)).text_color(color))
                 .child(div().flex_1().min_w_0().child(sync_line(sum))),
         )
         .children(
@@ -652,4 +661,18 @@ fn pending_row(
                     .child(e),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_link() {
+        assert_eq!(profile_name(Some("Teun"), "other").as_deref(), Some("Teun"));
+        assert_eq!(profile_name(None, " pub ").as_deref(), Some("pub"));
+        assert_eq!(profile_name(Some(""), ""), None);
+        assert_eq!(profile_url("Teun"), "https://anilist.co/user/Teun/");
+        assert_eq!(profile_url("a b/c"), "https://anilist.co/user/a%20b%2Fc/");
+    }
 }

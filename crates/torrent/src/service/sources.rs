@@ -1,7 +1,7 @@
 //! Per-anime prefs, feed sources and the cache (11.1, 11.6).
 
 use super::check::feed_error_text;
-use super::{CacheStats, FeedTest, TorrentService};
+use super::{FeedTest, TorrentService};
 use crate::feed::parse_rss;
 use crate::model::{FeedSource, MediaId};
 use crate::net::{FeedFetch, fetch_feed};
@@ -44,57 +44,16 @@ impl TorrentService {
         }
     }
 
-    pub(super) fn torrent_root(&self) -> PathBuf {
-        let st = self.state();
-        let custom = st.settings.download.torrent_file_dir.trim().to_string();
-        if custom.is_empty() {
-            st.config.data_dir.join("torrents")
-        } else {
-            PathBuf::from(custom)
-        }
+    /// Bytes of the cached feeds and searches (11.6).
+    pub fn cache_bytes(&self) -> u64 {
+        self.inner.db.snapshot_bytes().unwrap_or_default()
     }
 
-    pub fn cache_stats(&self) -> CacheStats {
-        let mut files = (0usize, 0u64);
-        let mut stack = vec![self.torrent_root()];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "torrent") {
-                    files.0 += 1;
-                    files.1 += e.metadata().map_or(0, |m| m.len());
-                }
-            }
-        }
-        CacheStats {
-            torrent_files: files,
-            history: self.archive().len(),
-            feed_cache: self.inner.db.snapshot_stats(false).unwrap_or_default(),
-            search_cache: self.inner.db.snapshot_stats(true).unwrap_or_default(),
-        }
-    }
-
-    pub fn clear_torrent_files(&self) {
-        let mut stack = vec![self.torrent_root()];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "torrent") {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-    }
-
-    pub fn clear_feed_cache(&self, search: bool) {
-        self.report(self.inner.db.clear_snapshots(search));
-        if search {
-            self.state().search_cache.clear();
-        }
+    /// Forget the cached feeds and searches. The archive, the queue and the `.torrent` files a
+    /// retry reads stay.
+    pub fn clear_cache(&self) {
+        self.report(self.inner.db.clear_snapshots());
+        self.state().search_cache.clear();
     }
 
     /// Test a feed URL (Discovery "Test" button).

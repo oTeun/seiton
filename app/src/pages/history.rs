@@ -25,13 +25,14 @@ use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::{float, menu_row, menu_row_danger, menu_separator, popover_card};
+use seiton_ui::page::page_header;
 use seiton_ui::poster::poster;
 use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 use seiton_ui::windowed::windowed_rows;
 
-use super::{empty_state, scrolled_page, section_title};
+use super::empty_state;
 use crate::nav::Page;
 use crate::shell::{Confirm, Shell};
 use crate::state::AppState;
@@ -45,8 +46,6 @@ const LOG_POSTER_W: f32 = 20.0;
 /// Uniform row heights at the default base text size: poster + vertical padding + 1 px top border.
 const QUEUE_ROW_H: f32 = 63.0;
 const LOG_ROW_H: f32 = 39.0;
-const QUEUE_MENU: &str = "history-queue-menu";
-const LOG_MENU: &str = "history-log-menu";
 
 /// "Episode 5 · Score 8 · Completed · Started 2024-01-02".
 pub fn describe_patch(p: &EntryPatch, fmt: ScoreFormat) -> String {
@@ -388,8 +387,8 @@ pub struct HistoryPage {
     /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
     /// this page.
     scroll: ScrollHandle,
-    /// Which menu is open ([`QUEUE_MENU`], [`LOG_MENU`]), if any.
-    select_open: Option<&'static str>,
+    /// Whether the queue's `⋯` menu is open.
+    queue_menu_open: bool,
     /// HIST-02: row whose inline "Remove?" confirmation is showing.
     pending_remove: Option<i64>,
     /// Cached grouped & formatted log, reused across scroll frames.
@@ -553,7 +552,7 @@ impl HistoryPage {
         Self {
             state,
             scroll,
-            select_open: None,
+            queue_menu_open: false,
             pending_remove: None,
             prepared: None,
         }
@@ -561,7 +560,7 @@ impl HistoryPage {
 
     /// Esc, the palette or another page: close the open menu. True when one closed.
     pub(crate) fn close_select(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = self.select_open.take().is_some();
+        let closed = std::mem::take(&mut self.queue_menu_open);
         if closed {
             cx.notify();
         }
@@ -577,18 +576,9 @@ impl HistoryPage {
         })
     }
 
-    fn toggle_menu(&mut self, key: &'static str, cx: &mut Context<Self>) {
-        self.select_open = if self.select_open == Some(key) {
-            None
-        } else {
-            Some(key)
-        };
-        cx.notify();
-    }
-
     /// A menu entry that asks first: close the menu, open the Shell's dialog.
     fn ask(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
-        self.select_open = None;
+        self.queue_menu_open = false;
         cx.emit(HistoryEvent::Confirm(confirm));
         cx.notify();
     }
@@ -695,30 +685,26 @@ impl HistoryPage {
         }
     }
 
-    /// Everything under the page title: the sync card, then the log.
-    fn body(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// Everything under the page title: the sync card, then the log, plus whether there is
+    /// history to clear.
+    fn body(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> (Div, bool) {
         let s = self.snapshot(cx);
         let today = Local::now().date_naive();
         let log = self.prepare_log(&s.history, s.fmt, today);
+        let has_history = !log.groups.is_empty();
         let queue_row_h = scaled_row_height(QUEUE_ROW_H, window);
         let log_row_h = scaled_row_height(LOG_ROW_H, window);
         // Signed out with nothing queued: the status strip already says so.
         let sync = (s.signed_in || !s.queue.is_empty())
             .then(|| self.sync_card(theme, &s, queue_row_h, cx));
-        div()
+        let body = div()
             .flex()
             .flex_col()
-            .gap(px(32.0))
-            .pt(px(4.0))
+            .gap(px(layout::SPACE_2XL))
+            .pt(px(layout::SPACE_XS))
             .children(sync)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(self.log_head(theme, !log.groups.is_empty(), cx))
-                    .child(self.log(theme, log, log_row_h, cx)),
-            )
+            .child(self.log(theme, log, log_row_h, cx));
+        (body, has_history)
     }
 
     // ---- sync card ---------------------------------------------------------------------------
@@ -897,16 +883,7 @@ impl HistoryPage {
                 )
             })
             .when(!s.queue.is_empty(), |el| {
-                el.child(self.more_menu(
-                    theme,
-                    QUEUE_MENU,
-                    "history-queue-more",
-                    "Queue actions",
-                    "history-queue-float",
-                    250.0,
-                    |cx| Self::queue_menu(theme, busy, cx),
-                    cx,
-                ))
+                el.child(self.queue_more_menu(theme, busy, cx))
             })
     }
 
@@ -947,36 +924,29 @@ impl HistoryPage {
             )
     }
 
-    /// A "..." button with the menu `key` floating under it while that is open, `width` wide.
-    #[allow(clippy::too_many_arguments)]
-    fn more_menu(
-        &self,
-        theme: &Theme,
-        key: &'static str,
-        button: &'static str,
-        tip: &'static str,
-        float_id: &'static str,
-        width: f32,
-        menu: impl FnOnce(&mut Context<Self>) -> Div,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let open = self.select_open == Some(key);
+    /// The queue's "..." button and its floating menu.
+    fn queue_more_menu(&self, theme: &Theme, busy: bool, cx: &mut Context<Self>) -> Div {
+        const WIDTH: f32 = 250.0;
+        let open = self.queue_menu_open;
         div()
             .relative()
             .child(
                 icon_button(theme, Icon::More, true)
                     .size(ui_size(layout::CONTROL_H))
-                    .id(button)
-                    .when(!open, |el| el.tooltip(text_tooltip(tip)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(key, cx))),
+                    .id("history-queue-more")
+                    .when(!open, |el| el.tooltip(text_tooltip("Queue actions")))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.queue_menu_open = !this.queue_menu_open;
+                        cx.notify();
+                    })),
             )
             .when(open, |el| {
                 // Right-align the menu under the trigger: `float` anchors at its parent's
                 // top-left, so that parent starts one menu width left of the trigger's right
                 // edge.
-                el.child(right_anchor(width).child(float(
-                    float_id,
-                    menu(cx).w(px(width)),
+                el.child(right_anchor(WIDTH).child(float(
+                    "history-queue-float",
+                    Self::queue_menu(theme, busy, cx).w(px(WIDTH)),
                     layout::CONTROL_H + 4.0,
                     Self::dismiss_select(cx),
                 )))
@@ -1247,38 +1217,6 @@ impl HistoryPage {
             )
     }
 
-    /// "Log" and, when there is one, its menu.
-    fn log_head(&self, theme: &Theme, has_history: bool, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(section_title(theme, "Activity"))
-            .child(div().flex_1())
-            .when(has_history, |el| {
-                el.child(self.more_menu(
-                    theme,
-                    LOG_MENU,
-                    "history-log-more",
-                    "History actions",
-                    "history-log-float",
-                    230.0,
-                    |cx| {
-                        popover_card(theme).child(
-                            menu_row_danger(theme)
-                                .id("clear-history")
-                                .child(icon(Icon::Trash).size(px(14.0)))
-                                .child("Clear history…")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ask(Confirm::ClearHistory, cx)
-                                })),
-                        )
-                    },
-                    cx,
-                ))
-            })
-    }
-
     /// The groups of the log, windowed per period so only rows in view are built.
     fn log(
         &self,
@@ -1329,8 +1267,28 @@ impl HistoryPage {
 impl Render for HistoryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
-        let body = self.body(&theme, window, cx);
-        scrolled_page(&theme, Page::History.title(), &self.scroll, body)
+        let (body, has_history) = self.body(&theme, window, cx);
+        let mut header = page_header(Page::History.title());
+        if has_history {
+            header = header.action(
+                btn_ghost(&theme, "Clear history\u{2026}")
+                    .id("clear-history")
+                    .on_click(cx.listener(|this, _, _, cx| this.ask(Confirm::ClearHistory, cx))),
+            );
+        }
+        div().size_full().flex().flex_col().child(header).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(seiton_ui::scroll::scroll_column(
+                    "page-scroll",
+                    &self.scroll,
+                    div()
+                        .px(px(layout::PAGE_GUTTER))
+                        .pb(px(layout::SPACE_XL))
+                        .child(body),
+                )),
+        )
     }
 }
 

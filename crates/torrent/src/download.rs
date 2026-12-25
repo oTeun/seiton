@@ -4,7 +4,7 @@
 use crate::format::{FieldMap, replace};
 use crate::magnet::{TorrentMeta, parse_torrent};
 use crate::model::{AnimeView, ExaminedItem, MediaId, TorrentItem};
-use crate::settings::{DownloadSettings, ExternalMode, SortBy, SortOrder};
+use crate::settings::{DownloadSettings, ExternalMode};
 use crate::util::sanitize_file_name;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -163,28 +163,9 @@ impl DownloadRequest {
     }
 }
 
-/// Download order for `Download(marked)` (14.1, D-35 stable).
-pub fn sort_for_download(items: &mut [&ExaminedItem], s: &DownloadSettings) {
-    items.sort_by(|a, b| {
-        let ka = a.media_id.map_or(0, |m| m.0);
-        let kb = b.media_id.map_or(0, |m| m.0);
-        let mut o = ka.cmp(&kb);
-        if o == std::cmp::Ordering::Equal {
-            o = match s.sort_by {
-                SortBy::EpisodeNumber => a.parsed.episode_low().cmp(&b.parsed.episode_low()),
-                // Unknown dates sort last when ascending.
-                SortBy::ReleaseDate => a
-                    .item
-                    .pub_date
-                    .unwrap_or(i64::MAX)
-                    .cmp(&b.item.pub_date.unwrap_or(i64::MAX)),
-            };
-            if s.sort_order == SortOrder::Descending {
-                o = o.reverse();
-            }
-        }
-        o
-    });
+/// Download order for `Download(marked)` (14.1, D-35 stable): per anime, lowest episode first.
+pub fn sort_for_download(items: &mut [&ExaminedItem]) {
+    items.sort_by_key(|i| (i.media_id.map_or(0, |m| m.0), i.parsed.episode_low()));
 }
 
 /// Magnet or `.torrent` for the external client (14.2).

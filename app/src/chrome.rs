@@ -228,8 +228,6 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .h_full()
-                    // NAV-11: AniList profile / stats links.
-                    .child(self.render_profile_button(&theme, window, cx))
                     // NAV-04: the main menu.
                     .child(self.render_main_menu(&theme, window, cx))
                     .children(self.render_caption_side(
@@ -580,7 +578,6 @@ fn linux_button(
 const MAIN_MENU: &str = "main-menu";
 /// Where Help (F1) points: the README on GitHub.
 pub const HELP_URL: &str = "https://github.com/oTeun/seiton#readme";
-const SOURCE_URL: &str = "https://github.com/oTeun/seiton";
 
 /// Display text of the first key bound to `action` (`"Synchronize"` -> `"Ctrl+S"`).
 fn shortcut_hint(action: &str, cx: &gpui::App) -> Option<String> {
@@ -607,138 +604,139 @@ impl Shell {
         use seiton_ui::toggle::toggle_switch;
 
         let open = self.select_open == Some(MAIN_MENU);
-        let menu =
-            open.then(|| {
-                let (detection, sync) = {
-                    let s = &self.state.read(cx).settings;
-                    (s.recognition.detection_enabled, s.account.sync_enabled)
-                };
-                let checking = matches!(
-                    cx.try_global::<crate::system::SystemState>()
-                        .map(|g| &g.update),
-                    Some(crate::system::UpdateStatus::Checking)
+        let menu = open.then(|| {
+            let (detection, sync) = {
+                let s = &self.state.read(cx).settings;
+                (s.recognition.detection_enabled, s.account.sync_enabled)
+            };
+            let checking = matches!(
+                cx.try_global::<crate::system::SystemState>()
+                    .map(|g| &g.update),
+                Some(crate::system::UpdateStatus::Checking)
+            );
+            let label_el = |label: &str| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(label.to_string()))
+            };
+            let row = |id: &'static str, glyph: Icon, label: &str, hint: Option<String>| {
+                menu_row(theme, false)
+                    .id(id)
+                    .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+                    .child(label_el(label))
+                    .when_some(hint, |el, hint| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_faint)
+                                .child(hint),
+                        )
+                    })
+            };
+            let switch_row = |id: &'static str, glyph: Icon, label: &str, on: bool| {
+                menu_row(theme, false)
+                    .id(id)
+                    .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+                    .child(label_el(label))
+                    .child(toggle_switch(
+                        theme,
+                        SharedString::from(format!("{id}-switch")),
+                        on,
+                    ))
+            };
+            let card = popover_card(theme)
+                .w(px(260.0))
+                .child(
+                    row(
+                        "mm-sync",
+                        Icon::Sync,
+                        "Sync now",
+                        shortcut_hint("Synchronize", cx),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_open = None;
+                        this.state.read(cx).services.sync.synchronize();
+                        cx.notify();
+                    })),
+                )
+                .child(menu_separator())
+                .child(
+                    switch_row("mm-detection", Icon::Play, "Playback detection", detection)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_detection(cx))),
+                )
+                .child(
+                    switch_row("mm-autosync", Icon::Cloud, "Sync automatically", sync)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_auto_sync(cx))),
+                )
+                .child(menu_separator())
+                .child(
+                    row(
+                        "mm-updates",
+                        Icon::Bell,
+                        if checking {
+                            "Checking for updates\u{2026}"
+                        } else {
+                            "Check for updates"
+                        },
+                        None,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_open = None;
+                        let state = this.state.clone();
+                        crate::system::check_for_updates(&state, true, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    row(
+                        "mm-settings",
+                        Icon::Settings,
+                        "Settings",
+                        shortcut_hint("OpenSettings", cx),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_open = None;
+                        this.state
+                            .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx));
+                    })),
+                )
+                .child(
+                    row("mm-help", Icon::Info, "Help", shortcut_hint("OpenHelp", cx)).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.select_open = None;
+                            cx.open_url(HELP_URL);
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    row("mm-about", Icon::Star, "About Seiton", None).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.select_open = None;
+                            this.open_settings_at(crate::pages::settings::SettingsPage::About, cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(menu_separator())
+                .child(
+                    row(
+                        "mm-exit",
+                        Icon::Close,
+                        if cfg!(target_os = "macos") {
+                            "Quit Seiton"
+                        } else {
+                            "Exit"
+                        },
+                        shortcut_hint("Quit", cx),
+                    )
+                    .on_click(|_, _, cx| cx.quit()),
                 );
-                let label_el = |label: &str| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(label.to_string()))
-                };
-                let row = |id: &'static str, glyph: Icon, label: &str, hint: Option<String>| {
-                    menu_row(theme, false)
-                        .id(id)
-                        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
-                        .child(label_el(label))
-                        .when_some(hint, |el, hint| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(ui_size(layout::TEXT_SMALL))
-                                    .text_color(theme.text_faint)
-                                    .child(hint),
-                            )
-                        })
-                };
-                let switch_row = |id: &'static str, glyph: Icon, label: &str, on: bool| {
-                    menu_row(theme, false)
-                        .id(id)
-                        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
-                        .child(label_el(label))
-                        .child(toggle_switch(
-                            theme,
-                            SharedString::from(format!("{id}-switch")),
-                            on,
-                        ))
-                };
-                let card =
-                    popover_card(theme)
-                        .w(px(260.0))
-                        .child(
-                            row(
-                                "mm-sync",
-                                Icon::Sync,
-                                "Sync now",
-                                shortcut_hint("Synchronize", cx),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.select_open = None;
-                                this.state.read(cx).services.sync.synchronize();
-                                cx.notify();
-                            })),
-                        )
-                        .child(menu_separator())
-                        .child(
-                            switch_row("mm-detection", Icon::Play, "Playback detection", detection)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_detection(cx))),
-                        )
-                        .child(
-                            switch_row("mm-autosync", Icon::Cloud, "Sync automatically", sync)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_auto_sync(cx))),
-                        )
-                        .child(menu_separator())
-                        .child(
-                            row(
-                                "mm-updates",
-                                Icon::Bell,
-                                if checking {
-                                    "Checking for updates\u{2026}"
-                                } else {
-                                    "Check for updates"
-                                },
-                                None,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.select_open = None;
-                                let state = this.state.clone();
-                                crate::system::check_for_updates(&state, true, cx);
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            row(
-                                "mm-settings",
-                                Icon::Settings,
-                                "Settings",
-                                shortcut_hint("OpenSettings", cx),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.select_open = None;
-                                this.state
-                                    .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx));
-                            })),
-                        )
-                        .child(
-                            row("mm-help", Icon::Info, "Help", shortcut_hint("OpenHelp", cx))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_open = None;
-                                    cx.open_url(HELP_URL);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(row("mm-about", Icon::Star, "About Seiton", None).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.select_open = None;
-                                this.about_open = true;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(menu_separator())
-                        .child(
-                            row(
-                                "mm-exit",
-                                Icon::Close,
-                                if cfg!(target_os = "macos") {
-                                    "Quit Seiton"
-                                } else {
-                                    "Exit"
-                                },
-                                shortcut_hint("Quit", cx),
-                            )
-                            .on_click(|_, _, cx| cx.quit()),
-                        );
-                float("main-menu-in", card, 36.0, Shell::dismiss_select(cx))
-            });
+            float("main-menu-in", card, 36.0, Shell::dismiss_select(cx))
+        });
         div()
             .relative()
             .h(px(layout::TITLEBAR_HEIGHT))
@@ -782,73 +780,6 @@ impl Shell {
             s.save_settings();
             cx.notify();
         });
-    }
-
-    /// The About dialog from the main menu (NAV-04, UI-15).
-    pub(crate) fn render_about(
-        &mut self,
-        window: &Window,
-        cx: &mut gpui::Context<Self>,
-    ) -> Option<AnyElement> {
-        use seiton_ui::button::{btn_ghost, btn_primary};
-        use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title};
-        let open = self.about_open.then_some(());
-        let (shown, moving) = self.about_fx.sync(open.as_ref(), cx.reduce_motion());
-        if moving {
-            window.request_animation_frame();
-        }
-        let ((), phase) = shown?;
-        let theme = Theme::of(cx).clone();
-        let card = dialog_card(&theme)
-            .id("about-card")
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.about_open = false;
-                cx.notify();
-            }))
-            .child(dialog_title(
-                &theme,
-                format!("Seiton {}", env!("CARGO_PKG_VERSION")),
-            ))
-            .child(dialog_body(
-                &theme,
-                "Offline-first AniList tracker. Inspired by Taiga, Seanime, and Zeron. \
-                 GPL-3.0-or-later.",
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        btn_ghost(&theme, "Source code")
-                            .id("about-dlg-source")
-                            .on_click(|_, _, cx| cx.open_url(SOURCE_URL)),
-                    )
-                    .child(
-                        btn_ghost(&theme, "Details & notices")
-                            .id("about-dlg-more")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.about_open = false;
-                                this.open_settings_at(
-                                    crate::pages::settings::SettingsPage::About,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(btn_primary(&theme, "Close").id("about-dlg-close").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.about_open = false;
-                            cx.notify();
-                        }),
-                    )),
-            );
-        Some(seiton_ui::dialog::modal_phase(
-            "about",
-            window.viewport_size(),
-            div().child(card),
-            phase,
-        ))
     }
 
     /// Handlers for the menu commands that have shortcuts (NAV-07 F1).

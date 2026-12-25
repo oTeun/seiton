@@ -11,7 +11,7 @@ use gpui::{Context, SharedString};
 use seiton_core::{AnimeId, ListStatus};
 use seiton_library::pick::{self, RandomCandidate, Rng};
 use seiton_library::rules::CompiledRules;
-use seiton_library::scan::{self, ScanStage, ScanSummary};
+use seiton_library::scan::{self, ScanStage};
 use seiton_library::watch::FolderWatcher;
 use seiton_library::{LibraryIndex, ScanOptions, StoreEpisodeData};
 use seiton_store::FileAction;
@@ -21,13 +21,14 @@ use crate::state::{AppState, OrLog};
 /// How long the folders must be quiet before a watcher rescan, and the longest wait.
 const WATCH_QUIET: Duration = Duration::from_secs(5);
 const WATCH_MAX_WAIT: Duration = Duration::from_secs(60);
+/// Time between periodic rescans (LIBR-05).
+const RESCAN_EVERY: Duration = Duration::from_secs(30 * 60);
 
 /// Library state that is not the index itself.
 #[derive(Default)]
 pub struct LibraryRuntime {
     /// Stage of the running scan (status line and Library page).
     pub progress: Option<ScanStage>,
-    pub summary: Option<ScanSummary>,
     /// Which library folders are connected, as last checked (#258).
     pub folders: crate::library_folders::FolderChecks,
     /// Invalid matching/episode rules of the last scan (MATCH-17).
@@ -40,8 +41,6 @@ pub struct LibraryRuntime {
     periodic: bool,
     /// Anime picked for unrecognized media that are not on the list (NP-12).
     pub extra_candidates: Vec<AnimeId>,
-    /// NP-10: the next commit keeps the list status.
-    pub keep_status: bool,
     /// Media a recognition notification was shown for (once per file, NP-13).
     pub notified: Option<String>,
 }
@@ -55,7 +54,7 @@ impl AppState {
     }
 
     /// Startup (LIBR-05): load the stored index so play next works at once, then scan for
-    /// changes when enabled, watch the folders and start the periodic rescan.
+    /// changes made while Seiton was closed, watch the folders and start the periodic rescan.
     pub fn start_library(&mut self, cx: &mut Context<Self>) {
         let store = self.services.store.clone();
         let load = gpui_tokio::Tokio::spawn(cx, async move {
@@ -74,9 +73,7 @@ impl AppState {
                 if s.library().is_none() && !index.rows().is_empty() {
                     s.set_library(Some(Arc::new(index)));
                 }
-                if s.settings.library.scan_at_startup || s.library().is_none() {
-                    s.scan_library(false, false, cx);
-                }
+                s.scan_library(false, false, cx);
                 s.restart_watcher(cx);
                 s.start_periodic_scan(cx);
                 cx.notify();
@@ -228,7 +225,6 @@ impl AppState {
                             s.flash(summary.message(), false);
                         }
                         s.report(saved, "save library folders", cx);
-                        s.lib.summary = Some(summary);
                         s.set_library(Some(Arc::new(index)));
                         // Files may have moved or changed: look their thumbnails up again.
                         s.thumbs.clear();
@@ -283,25 +279,15 @@ impl AppState {
         .detach();
     }
 
-    /// LIBR-05: rescan every `rescan_minutes` (re-read each round; 0 = off).
+    /// LIBR-05: rescan every [`RESCAN_EVERY`].
     fn start_periodic_scan(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.lib.periodic, true) {
             return;
         }
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(mins) = this.update(cx, |s, _| s.settings.library.rescan_minutes) else {
-                    break;
-                };
-                let wait = if mins == 0 { 10 } else { mins.max(1) };
-                cx.background_executor()
-                    .timer(Duration::from_secs(u64::from(wait) * 60))
-                    .await;
-                let ok = this.update(cx, |s, cx| {
-                    if s.settings.library.rescan_minutes > 0 {
-                        s.scan_library(false, false, cx);
-                    }
-                });
+                cx.background_executor().timer(RESCAN_EVERY).await;
+                let ok = this.update(cx, |s, cx| s.scan_library(false, false, cx));
                 if ok.is_err() {
                     break;
                 }
@@ -608,51 +594,17 @@ impl AppState {
         Some(if t.is_empty() { name } else { t })
     }
 
-    /// NP-10: would writing episode `n` change the list status (e.g. to Completed)?
-    pub fn update_changes_status(&self, id: AnimeId, n: u32) -> bool {
-        let Some(row) = self.row(id) else {
-            return false;
-        };
-        let e = seiton_core::edit::entry_with_episode_watched(
-            &row.anime,
-            Some(&row.entry),
-            n,
-            Self::today(),
-        );
-        e.status != row.entry.status
-    }
-
-    /// NP-10: update but keep the current status.
-    pub fn accept_update_keep_status(&mut self, cx: &mut Context<Self>) {
-        self.lib.keep_status = true;
-        self.accept_update(cx);
-        self.lib.keep_status = false;
-    }
-
-    /// NP-10: update and stop asking for confirmation.
-    pub fn accept_update_dont_ask(&mut self, cx: &mut Context<Self>) {
-        self.settings.recognition.ask_confirmation = false;
-        self.save_settings();
-        self.accept_update(cx);
-    }
-
-    /// NP-13 / SET-REC-04: notify (and bring Seiton forward) once per file.
-    pub(crate) fn recognition_feedback(
-        &mut self,
-        key: &str,
-        recognized: bool,
-        body: String,
-        cx: &mut Context<Self>,
-    ) {
+    /// NP-13 / SET-REC-04: notify once per file.
+    pub(crate) fn recognition_feedback(&mut self, key: &str, recognized: bool, body: &str) {
         if self.lib.notified.as_deref() == Some(key) {
             return;
         }
         self.lib.notified = Some(key.to_string());
         let r = &self.settings.recognition;
-        let (notify, show) = if recognized {
-            (r.notify_recognized, r.show_on_recognized)
+        let notify = if recognized {
+            r.notify_recognized
         } else {
-            (r.notify_not_recognized, r.show_on_not_recognized)
+            r.notify_not_recognized
         };
         if notify && !self.window_active {
             seiton_platform::shell::notify(
@@ -661,11 +613,8 @@ impl AppState {
                 } else {
                     "Not recognized"
                 },
-                &body,
+                body,
             );
-        }
-        if show && !self.window_active {
-            cx.defer(crate::desktop::show_main_window);
         }
     }
 }

@@ -21,6 +21,7 @@ use seiton_ui::typography::ui_size;
 
 use crate::keymap::{self, Keymap};
 use crate::nav::{ListTab, Page};
+use crate::pages::up_next::{Watch, watch_rows};
 use crate::shell::Shell;
 use crate::state::OrLog;
 
@@ -50,6 +51,8 @@ pub enum Target {
     /// The setup helper for mpv and qBittorrent (#291).
     SetupHelper,
     Anime(AnimeId),
+    /// Play the anime's next episode.
+    Play(AnimeId),
     /// Search AniList (or this computer, `local`) for the text (UX.md N4).
     Search {
         text: String,
@@ -68,17 +71,19 @@ pub struct Item {
     score: i32,
 }
 
-/// Pages the palette can jump to.
-pub fn pages() -> Vec<(Page, &'static str, Icon)> {
+/// Pages the palette can jump to. `now_playing` is true only while playback or a pending
+/// Now Playing action is active.
+pub fn pages(now_playing: bool) -> Vec<(Page, &'static str, Icon)> {
     let mut out = vec![(Page::Home, "Home", Icon::Home)];
     for tab in ListTab::ALL {
         out.push((Page::AnimeList(tab), tab.name(), Icon::List));
     }
+    if now_playing {
+        out.push((Page::NowPlaying, "Now Playing", Icon::Play));
+    }
     out.extend([
-        (Page::NowPlaying, "Now Playing", Icon::Play),
         (Page::Schedule, "Schedule", Icon::Calendar),
-        (Page::Search, "Search", Icon::Search),
-        (Page::Seasons, "Seasons", Icon::Grid),
+        (Page::Browse, "Browse", Icon::Grid),
         (Page::History, "History", Icon::History),
         (Page::Statistics, "Statistics", Icon::Star),
         (Page::Library, "Library", Icon::Folder),
@@ -198,10 +203,43 @@ fn destructive(name: &str) -> bool {
     )
 }
 
-/// Rank everything against `query`. Empty query: pages and actions only, in order.
+/// Next episodes to watch when the launcher field is empty: opens Now Playing for the one
+/// playing, plays the ones on disk and opens the anime page for the rest.
+pub(crate) fn watch_items(watching: &[Watch]) -> Vec<Item> {
+    watching
+        .iter()
+        .filter(|w| !w.finished())
+        .take(LIMIT)
+        .map(|w| Item {
+            target: if w.playing {
+                Target::Page(Page::NowPlaying)
+            } else if w.next_on_disk {
+                Target::Play(w.id)
+            } else {
+                Target::Anime(w.id)
+            },
+            label: w.title.clone(),
+            caption: if w.playing {
+                "Playing".into()
+            } else {
+                w.caption().into()
+            },
+            keys: None,
+            glyph: if w.playing || w.next_on_disk {
+                Icon::Play
+            } else {
+                Icon::Info
+            },
+            score: 0,
+        })
+        .collect()
+}
+
+/// Rank everything against `query`. Empty query (e.g. `>`): kept items only, in order.
 pub fn rank_items(query: &str, mut items: Vec<Item>, anime: Vec<Item>) -> Vec<Item> {
     let query = query.trim();
     if query.is_empty() {
+        items.retain(|it| it.score > i32::MIN);
         items.truncate(LIMIT);
         return items;
     }
@@ -332,35 +370,47 @@ impl Shell {
             return Vec::new();
         };
         let query = p.input.read(cx).value().to_string();
+        // Empty field: next episodes to watch instead of listing every sidebar page.
+        if query.trim().is_empty() {
+            let (_, watching) = watch_rows(self.state.read(cx));
+            return watch_items(&watching);
+        }
         // ">" lists commands only (the VS Code convention).
         let (q, commands_only) = match query.trim().strip_prefix('>') {
             Some(rest) => (rest.trim(), true),
             None => (query.trim(), false),
         };
         let score = |names: &[&str], kind: Kind| -> i32 {
-            if q.is_empty() {
-                return 0;
-            }
             if commands_only && kind == Kind::Content {
                 return i32::MIN;
+            }
+            if q.is_empty() {
+                return 0;
             }
             tiered(q, names, kind)
         };
         let mut items = Vec::new();
-        for (page, name, glyph) in pages() {
+        let now_playing = self.state.read(cx).now.is_active();
+        for (page, name, glyph) in pages(now_playing) {
             let caption = if matches!(page, Page::AnimeList(_)) {
                 "Anime List"
             } else {
                 "Page"
             };
             let keys_page = format!("{caption} {name}");
+            // The pages Browse took over from still find it.
+            let old_names = if page == Page::Browse {
+                "Search Seasons"
+            } else {
+                ""
+            };
             items.push(Item {
                 target: Target::Page(page),
                 label: name.into(),
                 caption: caption.into(),
                 keys: None,
                 glyph,
-                score: score(&[name, &keys_page], Kind::Content),
+                score: score(&[name, &keys_page, old_names], Kind::Content),
             });
         }
         if cx.has_global::<Keymap>() {
@@ -443,7 +493,7 @@ impl Shell {
                         label: row.title.clone(),
                         caption: row.entry.status.group().name().into(),
                         keys: None,
-                        glyph: Icon::Play,
+                        glyph: Icon::Info,
                         // List entries edge out cached anime on ties.
                         score: s + 2,
                     });
@@ -494,6 +544,7 @@ impl Shell {
                 self.select(id, cx);
                 self.open_details(id, cx);
             }
+            Target::Play(id) => self.state.update(cx, |s, cx| s.play_next(id, cx)),
             Target::Search { text, local } => self.search_for(text, local, window, cx),
         }
     }
@@ -720,10 +771,67 @@ mod tests {
     }
 
     #[test]
-    fn empty_query_lists_commands_in_order_without_anime() {
-        let got = rank_items("", vec![item("a", 0), item("b", 0)], vec![item("x", 0)]);
+    fn empty_query_lists_commands_in_order_without_filtered_out_items() {
+        let got = rank_items(
+            "",
+            vec![item("a", 0), item("skip", i32::MIN), item("b", 0)],
+            vec![item("x", 0)],
+        );
         let labels: Vec<_> = got.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(labels, ["a", "b"]);
+    }
+
+    #[test]
+    fn empty_launcher_shows_next_episodes_to_watch() {
+        let watching = vec![
+            Watch {
+                id: AnimeId(1),
+                title: "Frieren".into(),
+                progress: 4,
+                total: Some(28),
+                next: 5,
+                next_on_disk: true,
+                playing: false,
+            },
+            Watch {
+                id: AnimeId(2),
+                title: "Finished Show".into(),
+                progress: 12,
+                total: Some(12),
+                next: 1,
+                next_on_disk: false,
+                playing: false,
+            },
+            Watch {
+                id: AnimeId(3),
+                title: "Dandadan".into(),
+                progress: 2,
+                total: Some(12),
+                next: 3,
+                next_on_disk: true,
+                playing: true,
+            },
+            Watch {
+                id: AnimeId(4),
+                title: "Mushishi".into(),
+                progress: 0,
+                total: Some(26),
+                next: 1,
+                next_on_disk: false,
+                playing: false,
+            },
+        ];
+        let got = watch_items(&watching);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].target, Target::Play(AnimeId(1)));
+        assert_eq!(got[0].glyph, Icon::Play);
+        assert_eq!(got[0].label.as_ref(), "Frieren");
+        assert_eq!(got[0].caption.as_ref(), "Ep 5 \u{b7} on disk");
+        assert_eq!(got[1].target, Target::Page(Page::NowPlaying));
+        assert_eq!(got[1].glyph, Icon::Play);
+        assert_eq!(got[1].caption.as_ref(), "Playing");
+        assert_eq!(got[2].target, Target::Anime(AnimeId(4)));
+        assert_eq!(got[2].glyph, Icon::Info);
     }
 
     #[test]
@@ -790,14 +898,17 @@ mod tests {
 
     #[test]
     fn every_page_is_reachable() {
-        let p = pages();
-        assert!(p.iter().any(|(pg, _, _)| *pg == Page::Settings));
+        let idle = pages(false);
+        assert!(idle.iter().any(|(pg, _, _)| *pg == Page::Settings));
+        assert!(!idle.iter().any(|(pg, _, _)| *pg == Page::NowPlaying));
         assert_eq!(
-            p.iter()
+            idle.iter()
                 .filter(|(pg, _, _)| matches!(pg, Page::AnimeList(_)))
                 .count(),
             ListTab::ALL.len()
         );
+        let active = pages(true);
+        assert!(active.iter().any(|(pg, _, _)| *pg == Page::NowPlaying));
     }
 
     #[test]

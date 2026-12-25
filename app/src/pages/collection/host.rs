@@ -20,7 +20,7 @@ impl Shell {
     pub(crate) fn watch_posters(state: &Entity<AppState>, cx: &mut Context<Self>) {
         cx.subscribe(state, |this, state, _: &PosterLoaded, cx| {
             match state.read(cx).page() {
-                Page::AnimeList(_) | Page::Search | Page::Seasons => {
+                Page::AnimeList(_) | Page::Browse => {
                     this.collections.update(cx, |_, cx| cx.notify());
                 }
                 Page::Home => this.home.update(cx, |_, cx| cx.notify()),
@@ -84,7 +84,6 @@ impl Shell {
                     self.search.update(cx, |i, cx| i.focus(window, cx));
                 }
             }
-            CollectionEvent::SearchFor(text) => self.search_for(text, false, window, cx),
         }
         cx.notify();
     }
@@ -109,7 +108,7 @@ impl Shell {
                     Page::Torrents => self.torrents.update(cx, |_, cx| cx.notify()),
                     Page::Anime(_) => self.anime.update(cx, |_, cx| cx.notify()),
                     Page::NowPlaying => self.now_playing.update(cx, |_, cx| cx.notify()),
-                    Page::Library | Page::AnimeList(_) | Page::Search | Page::Seasons => {}
+                    Page::Library | Page::AnimeList(_) | Page::Browse => {}
                 }
             }
         }
@@ -121,46 +120,22 @@ impl Shell {
         self.collections.read(cx).scroll_top(page)
     }
 
-    /// Search AniList for `text` on the Search page (NAV-05).
-    pub(crate) fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
-        self.collections.update(cx, |p, cx| p.run_search(text, cx));
-    }
-
-    /// Ctrl+Enter (SRCH-05): search this computer only.
-    pub(crate) fn run_local_search(&mut self, text: String, cx: &mut Context<Self>) {
-        self.collections
-            .update(cx, |p, cx| p.run_local_search(text, cx));
-    }
-
-    pub(crate) fn search_page_opened(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.collections
-            .update(cx, |p, cx| p.search_page_opened(cx));
-    }
-
-    /// F5 on Search: search again.
-    pub(crate) fn search_filters_changed(&mut self, cx: &mut Context<Self>) {
-        self.collections
-            .update(cx, |p, cx| p.search_filters_changed(cx));
-    }
-
-    /// Load the season shown; `force` fetches even when it is fresh (F5).
-    pub(crate) fn load_season(&mut self, force: bool, cx: &mut Context<Self>) {
-        self.collections
-            .update(cx, |p, cx| p.load_season(force, cx));
-    }
-
-    /// The search box text changed: it filters the list and Seasons live, so their
-    /// selection goes (#104). Search keeps its own until Enter.
+    /// The search box text changed: it filters the list live, so its selection goes (#104);
+    /// Browse searches for it.
     pub(crate) fn search_text_typed(&mut self, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).value().to_string();
+        self.filter = text.to_lowercase().into();
+        cx.notify();
         let Some(c) = self.current_collection(cx) else {
             return;
         };
-        if c == Collection::Search {
-            return;
-        }
         match self.shown_collection(cx) {
             Some(page) => page.update(cx, |p, cx| {
-                p.items.selection_mut(c).clear();
+                if c == Collection::Browse {
+                    p.browse_typed(text, cx);
+                } else {
+                    p.items.selection_mut(c).clear();
+                }
                 cx.notify();
             }),
             None => self.pages.items.selection_mut(c).clear(),
@@ -215,14 +190,6 @@ impl Shell {
         match self.shown_collection(cx) {
             Some(page) => page.update(cx, |p, cx| p.select_all(cx)),
             None => ItemHost::select_all(self, cx),
-        }
-    }
-
-    /// MEDIA-07: invert the selection among the items shown (the batch menu).
-    pub(crate) fn invert_selection(&mut self, cx: &mut Context<Self>) {
-        match self.shown_collection(cx) {
-            Some(page) => page.update(cx, |p, cx| p.invert_selection(cx)),
-            None => ItemHost::invert_selection(self, cx),
         }
     }
 }

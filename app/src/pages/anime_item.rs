@@ -4,7 +4,7 @@
 //! opens the context menu; buttons inside an item stop propagation; double and middle clicks
 //! mean nothing. Pages never write their own handlers: they call [`ItemHost::item_events`].
 //!
-//! Multi-selection lives per collection (Anime List, Search, Seasons, Library). On Home,
+//! Multi-selection lives per collection (Anime List, Browse, Library). On Home,
 //! Schedule, Now Playing and History items are [`ItemScope::Plain`]: modified clicks open
 //! too, because those pages have no batch bar. The keyboard follows the same rules: arrows
 //! move a visible focus, Space toggles, Shift+arrows extend, Enter opens, Ctrl+A selects all,
@@ -25,8 +25,7 @@ use crate::state::AppState;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Collection {
     List,
-    Search,
-    Seasons,
+    Browse,
     Library,
 }
 
@@ -35,8 +34,7 @@ impl Collection {
     pub fn surface(self) -> &'static str {
         match self {
             Collection::List => "list",
-            Collection::Search => "search",
-            Collection::Seasons => "seasons",
+            Collection::Browse => "browse",
             Collection::Library => "library",
         }
     }
@@ -45,8 +43,7 @@ impl Collection {
     pub fn of(page: Page) -> Option<Collection> {
         match page {
             Page::AnimeList(_) => Some(Collection::List),
-            Page::Search => Some(Collection::Search),
-            Page::Seasons => Some(Collection::Seasons),
+            Page::Browse => Some(Collection::Browse),
             Page::Library => Some(Collection::Library),
             _ => None,
         }
@@ -66,13 +63,13 @@ pub enum ItemScope {
 }
 
 /// Selection, displayed order and keyboard focus of every collection. The Shell keeps one
-/// for the Library, the collection page entity one for the Anime List, Search and Seasons.
+/// for the Library, the collection page entity one for the Anime List and Browse.
 pub struct Collections {
-    selections: [Selection; 4],
+    selections: [Selection; 3],
     /// Ids as last drawn, for Shift ranges, Ctrl+A and the arrow keys.
-    order: [std::rc::Rc<[AnimeId]>; 4],
+    order: [std::rc::Rc<[AnimeId]>; 3],
     /// Items per line as last drawn (1 in a table), for Up and Down.
-    per_line: [usize; 4],
+    per_line: [usize; 3],
     /// The arrow keys moved the focus since the last click: draw the focus ring.
     pub keyboard: bool,
 }
@@ -82,7 +79,7 @@ impl Default for Collections {
         Self {
             selections: Default::default(),
             order: std::array::from_fn(|_| std::rc::Rc::from([])),
-            per_line: [0; 4],
+            per_line: [0; 3],
             keyboard: false,
         }
     }
@@ -377,25 +374,6 @@ pub(crate) trait ItemHost: 'static + Sized {
         cx.notify();
     }
 
-    /// MEDIA-07: invert the selection among the items shown.
-    fn invert_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(c) = self.current_collection(cx) else {
-            return;
-        };
-        let order = self.items().order(c).to_vec();
-        let focused = self.focused_item();
-        let sel = self.items_mut().selection_mut(c);
-        if sel.is_empty()
-            && let Some(id) = focused
-        {
-            sel.set_single(id);
-        }
-        sel.invert(&order);
-        let first = sel.in_order(&order).first().copied();
-        self.set_focused_item(first);
-        cx.notify();
-    }
-
     /// The selected ids of the current collection in displayed order.
     fn collection_selected(&self, cx: &App) -> Vec<AnimeId> {
         self.current_collection(cx)
@@ -476,7 +454,7 @@ mod tests {
         c.selection_mut(Collection::List)
             .click(AnimeId(2), true, false, &order);
         assert_eq!(c.selected(Collection::List), vec![AnimeId(2)]);
-        assert!(c.selection(Collection::Search).is_empty());
+        assert!(c.selection(Collection::Browse).is_empty());
         assert_eq!(c.per_line(Collection::List), 1);
         c.clear_all();
         assert!(c.selection(Collection::List).is_empty());

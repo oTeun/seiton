@@ -21,10 +21,10 @@ use seiton_ui::typography::ui_size;
 
 use super::columns::{self, Column};
 use super::page::CollectionPage;
-use super::{Item, PAGE_X, ROW_PL, caps, column_layout};
+use super::{Item, PAGE_X, ROW_PL, column_layout};
 use crate::pages::anime_item::{Collection, ItemHost as _, ItemScope};
 use crate::pages::cards::CardHost as _;
-use crate::pages::list_library::highlight_row;
+use crate::pages::list_library::is_next_available;
 use crate::state::{AppState, Row};
 
 const ROW_GAP: f32 = 24.0;
@@ -154,7 +154,7 @@ impl CollectionPage {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let sort = self.sort_in_force(c);
-        let caps = caps(c);
+        let caps = self.caps(c);
         let columns = columns::visible(&column_layout(self.state.read(cx), c));
         let select_all = self.select_all_cell(c, theme, cx);
         let title_cell = Self::title_head(c, sort, theme, cx);
@@ -441,7 +441,7 @@ impl CollectionPage {
                 Item::Remote(_) => state.row(id).cloned(),
             };
             let subline = Self::row_subline(theme, state, anime, row.as_deref(), now);
-            let ready = row.as_ref().is_some_and(|r| highlight_row(state, r));
+            let ready = row.as_ref().is_some_and(|r| is_next_available(state, r));
             let tip = title_tooltip(&m.title, anime, row.as_deref());
             (row, subline, ready, tip)
         };

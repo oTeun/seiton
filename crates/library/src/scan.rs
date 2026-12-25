@@ -39,8 +39,11 @@ pub struct DiscoveredFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Discovery {
     pub files: Vec<DiscoveredFile>,
-    /// Files and folders that gave a read error: nothing is known about what is below them.
+    /// Files and folders that are not there or gave a read error: nothing is known about what
+    /// is below them.
     pub unread: Vec<PathBuf>,
+    /// Library folders with a read error that does not say where.
+    pub unread_within: Vec<PathBuf>,
     /// Library folders with nothing visible in them, like the mount point of an unmounted drive.
     pub empty: Vec<PathBuf>,
 }
@@ -52,6 +55,7 @@ pub fn discover_files<P: AsRef<Path>>(folders: &[P], opts: &ScanOptions) -> Disc
     for root in folders {
         let root = root.as_ref();
         if !root.is_dir() {
+            out.unread.push(root.to_path_buf());
             continue;
         }
         let walker = walkdir::WalkDir::new(root)
@@ -68,7 +72,10 @@ pub fn discover_files<P: AsRef<Path>>(folders: &[P], opts: &ScanOptions) -> Disc
                 Err(e) => {
                     tracing::warn!("library scan: {e}");
                     empty = false;
-                    out.unread.push(e.path().unwrap_or(root).to_path_buf());
+                    match e.path() {
+                        Some(p) => out.unread.push(p.to_path_buf()),
+                        None => out.unread_within.push(root.to_path_buf()),
+                    }
                     continue;
                 }
             };
@@ -103,7 +110,10 @@ pub fn discover_files<P: AsRef<Path>>(folders: &[P], opts: &ScanOptions) -> Disc
                 mtime,
             });
         }
-        if empty {
+        if !root.is_dir() {
+            // The drive went away during the walk.
+            out.unread.push(root.to_path_buf());
+        } else if empty {
             out.empty.push(root.to_path_buf());
         }
     }
@@ -130,23 +140,27 @@ fn key(p: &str) -> String {
     normalize_path(p).trim_end_matches('/').to_string()
 }
 
-/// Whether a library folder could be scanned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RootState {
-    Available,
-    /// It is there but nothing is in it (#373): an unmounted drive often leaves its mount point.
-    /// Unlike with an unavailable folder, its files may have moved to another library folder.
-    Empty,
-    Unavailable,
+fn keys(paths: &[PathBuf]) -> HashSet<String> {
+    paths.iter().map(|p| key(&p.to_string_lossy())).collect()
+}
+
+/// Whether `path` (a [`key`]) is one of `folders` or below one.
+fn within(path: &str, folders: &HashSet<String>) -> bool {
+    !folders.is_empty()
+        && (folders.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(i, _)| folders.contains(&path[..i])))
 }
 
 /// Locked and ignored files that were renamed or moved outside Seiton (#241): stored key by
 /// the key of the new path. A rename keeps the size and the mtime, so nothing is read from the
-/// files. Only a pair that is unique on both sides counts; `out_of_reach` rows stay shelved.
+/// files. Only a pair that is unique on both sides counts; rows in an `unread` place stay
+/// shelved.
 fn moved_files(
     stored: &HashMap<String, LocalFileRow>,
     discovered: &[DiscoveredFile],
-    out_of_reach: impl Fn(&str, &LocalFileRow) -> bool,
+    unread: &HashSet<String>,
 ) -> HashMap<String, String> {
     let on_disk: HashSet<String> = discovered
         .iter()
@@ -154,7 +168,7 @@ fn moved_files(
         .collect();
     let mut gone: HashMap<(u64, i64), Vec<&String>> = HashMap::new();
     for (k, r) in stored {
-        if (r.locked || r.ignored) && r.mtime != 0 && !on_disk.contains(k) && !out_of_reach(k, r) {
+        if (r.locked || r.ignored) && r.mtime != 0 && !on_disk.contains(k) && !within(k, unread) {
             gone.entry((r.size, r.mtime)).or_default().push(k);
         }
     }
@@ -176,41 +190,30 @@ fn moved_files(
         .collect()
 }
 
-/// Compare stored rows with the files on disk. `roots` are the configured library folders and
-/// `unread` the paths that gave a read error ([`Discovery::unread`]). `force` parses every file that is not locked or
-/// ignored (a full rescan).
+/// Compare stored rows with what the walk saw. `roots` are the configured library folders.
+/// `force` parses every file that is not locked or ignored (a full rescan).
 pub fn plan_scan(
     existing: Vec<LocalFileRow>,
-    discovered: Vec<DiscoveredFile>,
-    roots: &[(PathBuf, RootState)],
-    unread: &[PathBuf],
+    disk: Discovery,
+    roots: &[PathBuf],
     force: bool,
 ) -> ScanPlan {
     let mut stored: HashMap<String, LocalFileRow> =
         existing.into_iter().map(|r| (key(&r.path), r)).collect();
-    let root_state: HashMap<String, RootState> = roots
-        .iter()
-        .map(|(p, state)| (key(&p.to_string_lossy()), *state))
-        .collect();
-    let state_of = |r: &LocalFileRow| root_state.get(&key(&r.root)).copied();
-    let unread: Vec<String> = unread.iter().map(|p| key(&p.to_string_lossy())).collect();
-    // The drive is not there, or the file is at or below a path that could not be read.
-    let out_of_reach = |k: &str, r: &LocalFileRow| match state_of(r) {
-        None => false,
-        Some(RootState::Unavailable) => true,
-        Some(_) => unread.iter().any(|u| {
-            k.strip_prefix(u.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        }),
-    };
-    let moved = moved_files(&stored, &discovered, out_of_reach);
+    let (roots, unread, empty) = (keys(roots), keys(&disk.unread), keys(&disk.empty));
+    let moved = moved_files(&stored, &disk.files, &unread);
+    // Library folders whose shelved files are back.
+    let mut back: HashSet<String> = HashSet::new();
     let mut plan = ScanPlan::default();
-    for d in discovered {
+    for d in disk.files {
         let path = d.path.to_string_lossy().into_owned();
         let root = d.root.to_string_lossy().into_owned();
         let at = key(&path);
         match stored.remove(moved.get(&at).unwrap_or(&at)) {
             Some(row) => {
+                if row.shelved && key(&row.path) == at {
+                    back.insert(key(&row.root));
+                }
                 let unchanged = row.size == d.size && row.mtime == d.mtime;
                 if row.path != path {
                     plan.remove.push(row.path.clone());
@@ -238,8 +241,15 @@ pub fn plan_scan(
     let mut rest: Vec<(String, LocalFileRow)> = stored.into_iter().collect();
     rest.sort_by(|a, b| a.1.path.cmp(&b.1.path));
     for (k, row) in rest {
-        // Not seen, but not known to be gone either: keep the file until it comes back.
-        if out_of_reach(&k, &row) || state_of(&row) == Some(RootState::Empty) {
+        // Not seen, but not known to be gone either: keep the file until it comes back. A new
+        // download can land in the mount point of a drive that is still away, so what the user
+        // did by hand also outlives an empty folder that fills up, until one of its files is
+        // back.
+        let root = key(&row.root);
+        let away = within(&k, &unread)
+            || within(&k, &empty)
+            || (row.shelved && (row.locked || row.ignored) && !back.contains(&root));
+        if away && roots.contains(&root) {
             plan.shelve.push(LocalFileRow {
                 shelved: true,
                 ..row
@@ -415,37 +425,40 @@ pub fn prepare_scan(
 ) -> PreparedScan {
     let started = Instant::now();
     progress(ScanStage::Discovering);
-    let there: Vec<PathBuf> = folders.iter().filter(|f| f.is_dir()).cloned().collect();
-    let Discovery {
-        files: mut discovered,
-        unread,
-        empty,
-    } = discover_files(&there, opts);
-    let roots: Vec<(PathBuf, RootState)> = folders
-        .iter()
-        .map(|f| {
-            let state = if !there.contains(f) {
-                RootState::Unavailable
-            } else if empty.contains(f) {
-                RootState::Empty
-            } else {
-                RootState::Available
-            };
-            (f.clone(), state)
-        })
-        .collect();
+    let mut disk = discover_files(folders, opts);
+    if !disk.unread_within.is_empty() {
+        // Somewhere in these folders the walk could not go on. A stored file it did not come
+        // across is only gone if it cannot be found on its own either.
+        let unread_within = keys(&disk.unread_within);
+        let seen: HashSet<String> = disk
+            .files
+            .iter()
+            .map(|d| key(&d.path.to_string_lossy()))
+            .collect();
+        for r in &existing {
+            let k = key(&r.path);
+            if within(&k, &unread_within)
+                && !seen.contains(&k)
+                && !std::fs::symlink_metadata(&r.path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                disk.unread.push(PathBuf::from(&r.path));
+            }
+        }
+    }
     if !opts.unfinished.is_empty() {
         let unfinished: HashSet<String> = opts.unfinished.iter().map(|p| key(p)).collect();
         let stored: HashSet<String> = existing.iter().map(|r| key(&r.path)).collect();
-        discovered.retain(|d| {
+        disk.files.retain(|d| {
             let k = key(&d.path.to_string_lossy());
             !unfinished.contains(&k) || stored.contains(&k)
         });
     }
-    let found = discovered.len();
+    let found = disk.files.len();
     progress(ScanStage::Matching);
-    let dirs = identify_dirs(&discovered, container);
-    let plan = plan_scan(existing, discovered, &roots, &unread, force);
+    let dirs = identify_dirs(&disk.files, container);
+    let away: Vec<PathBuf> = [&disk.unread[..], &disk.empty].concat();
+    let plan = plan_scan(existing, disk, folders, force);
 
     let root_strings: Vec<String> = folders
         .iter()
@@ -476,18 +489,13 @@ pub fn prepare_scan(
                 .find_map(|d| dir_of.get(&key(&d.to_string_lossy())).copied());
         }
     }
-    // A folder with shelved files keeps its identified folders too, unless only a part of it
-    // could not be read.
+    // A library folder that is away with its files keeps its identified folders too.
     let shelved: HashSet<&str> = plan.shelve.iter().map(|r| r.root.as_str()).collect();
-    let scanned_roots = roots
+    let scanned_roots = folders
         .iter()
-        .map(|(p, state)| (p.to_string_lossy().into_owned(), *state))
-        .filter(|(p, state)| match state {
-            RootState::Available => true,
-            RootState::Empty => !shelved.contains(p.as_str()),
-            RootState::Unavailable => false,
-        })
-        .map(|(p, _)| p)
+        .map(|f| (f, f.to_string_lossy().into_owned()))
+        .filter(|(f, root)| !(away.contains(f) && shelved.contains(root.as_str())))
+        .map(|(_, root)| root)
         .collect();
     PreparedScan {
         plan,
@@ -676,11 +684,13 @@ mod tests {
             found("E:/A/ignored.mkv", "E:/A", 10, 1),
             found("E:/A/new.mkv", "E:/A", 10, 1),
         ];
-        let roots = [
-            ("E:/A".into(), RootState::Available),
-            ("F:/B".into(), RootState::Unavailable),
-        ];
-        let p = plan_scan(existing.clone(), disk.clone(), &roots, &[], false);
+        let disk = Discovery {
+            files: disk,
+            unread: vec!["F:/B".into()],
+            ..Default::default()
+        };
+        let roots = ["E:/A".into(), "F:/B".into()];
+        let p = plan_scan(existing.clone(), disk.clone(), &roots, false);
         let names = |v: &[LocalFileRow]| v.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
         assert_eq!(
             names(&p.keep),
@@ -701,7 +711,7 @@ mod tests {
         assert_eq!(p.remove, ["E:/A/gone.mkv", "G:/C/removed-root.mkv"]);
 
         // A full rescan parses everything except locked and ignored files.
-        let f = plan_scan(existing, disk, &roots, &[], true);
+        let f = plan_scan(existing, disk, &roots, true);
         assert_eq!(names(&f.keep), ["E:/A/locked.mkv", "E:/A/ignored.mkv"]);
         assert_eq!(f.parse.len(), 4);
     }
@@ -710,9 +720,11 @@ mod tests {
     fn case_only_path_change_replaces_the_row() {
         let p = plan_scan(
             vec![row("e:/a/Show.mkv", "E:/A", 1, 1, Some(1))],
-            vec![found("E:/A/Show.mkv", "E:/A", 1, 1)],
-            &[("E:/A".into(), RootState::Available)],
-            &[],
+            Discovery {
+                files: vec![found("E:/A/Show.mkv", "E:/A", 1, 1)],
+                ..Default::default()
+            },
+            &["E:/A".into()],
             false,
         );
         assert_eq!(p.keep[0].path, "E:/A/Show.mkv");
@@ -868,22 +880,26 @@ mod tests {
             mtime,
             ..Default::default()
         };
-        let plan = |rows: &[LocalFileRow], files: &[DiscoveredFile], state: RootState| {
-            plan_scan(
-                rows.to_vec(),
-                files.to_vec(),
-                &[("/lib".into(), state)],
-                &[],
-                true,
-            )
-        };
+        let plan_away =
+            |rows: &[LocalFileRow], files: &[DiscoveredFile], unread: &[&str], empty: &[&str]| {
+                let paths = |p: &[&str]| p.iter().map(PathBuf::from).collect();
+                let disk = Discovery {
+                    files: files.to_vec(),
+                    unread: paths(unread),
+                    empty: paths(empty),
+                    ..Default::default()
+                };
+                plan_scan(rows.to_vec(), disk, &["/lib".into()], true)
+            };
+        let plan =
+            |rows: &[LocalFileRow], files: &[DiscoveredFile]| plan_away(rows, files, &[], &[]);
 
         let rows = [
             row("/lib/a.mkv", 50, 5, true),
             row("/lib/b.mkv", 60, 6, false),
         ];
         let files = [file("/lib/new/x.mkv", 50, 5), file("/lib/y.mkv", 60, 6)];
-        let p = plan(&rows, &files, RootState::Available);
+        let p = plan(&rows, &files);
         assert!(p.parse.is_empty());
         assert_eq!(p.remove, ["/lib/a.mkv", "/lib/b.mkv"]);
         assert_eq!(p.moved, 2);
@@ -896,42 +912,32 @@ mod tests {
 
         let a = &rows[..1];
         // Another size or mtime is another file.
-        assert!(
-            plan(a, &[file("/lib/x.mkv", 51, 5)], RootState::Available)
-                .keep
-                .is_empty()
-        );
-        assert!(
-            plan(a, &[file("/lib/x.mkv", 50, 4)], RootState::Available)
-                .keep
-                .is_empty()
-        );
+        assert!(plan(a, &[file("/lib/x.mkv", 51, 5)]).keep.is_empty());
+        assert!(plan(a, &[file("/lib/x.mkv", 50, 4)]).keep.is_empty());
         // Two candidates on either side: no guess.
         let two = [file("/lib/x.mkv", 50, 5), file("/lib/y.mkv", 50, 5)];
-        assert!(plan(a, &two, RootState::Available).keep.is_empty());
+        assert!(plan(a, &two).keep.is_empty());
         let twins = [a[0].clone(), row("/lib/c.mkv", 50, 5, true)];
-        assert!(
-            plan(&twins, &two[..1], RootState::Available)
-                .keep
-                .is_empty()
-        );
+        assert!(plan(&twins, &two[..1]).keep.is_empty());
         // A copy next to the original is a new file.
-        let p = plan(
-            a,
-            &[file("/lib/a.mkv", 50, 5), file("/lib/x.mkv", 50, 5)],
-            RootState::Available,
-        );
+        let p = plan(a, &[file("/lib/a.mkv", 50, 5), file("/lib/x.mkv", 50, 5)]);
         assert_eq!((p.keep.len(), p.parse.len()), (1, 1));
         assert_eq!(p.keep[0].path, "/lib/a.mkv");
         // The old folder is offline: its file is shelved, not moved.
-        let p = plan(a, &two[..1], RootState::Unavailable);
+        let p = plan_away(a, &two[..1], &["/lib"], &[]);
         assert!(p.keep.is_empty());
         assert_eq!(p.shelve.len(), 1);
         // The old folder is empty: what was in it may have moved, the rest is shelved (#373).
-        let p = plan(&rows, &two[..1], RootState::Empty);
+        let p = plan_away(&rows, &two[..1], &[], &["/lib"]);
         assert_eq!(p.keep[0].path, "/lib/x.mkv");
         assert_eq!(p.remove, ["/lib/a.mkv"]);
         assert_eq!(p.shelve[0].path, "/lib/b.mkv");
+        // Only that file is at a place that could not be read.
+        let p = plan_away(&rows, &[], &["/lib/a.mkv"], &[]);
+        assert_eq!(p.shelve[0].path, "/lib/a.mkv");
+        assert_eq!(p.remove, ["/lib/b.mkv"]);
+        // The start of a name is not a folder.
+        assert!(plan_away(a, &[], &["/lib/a"], &[]).shelve.is_empty());
     }
 
     /// #373: only a file the scan really looked for is gone.
@@ -983,7 +989,14 @@ mod tests {
         assert!(out.scanned_roots.is_empty(), "its folders are kept too");
         assert!(out.index.available(AnimeId(99)).is_empty());
         assert!(row(&kept).unwrap().shelved);
-        std::fs::remove_dir(&root).unwrap();
+        // A download lands in the mount point: the match made by hand is still kept.
+        let new = root.join("New").join("New - 01.mkv");
+        write(&new);
+        for _ in 0..2 {
+            assert_eq!(scan().summary.shelved, 1);
+            assert!(row(&kept).unwrap().shelved && !row(&new).unwrap().shelved);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
         std::fs::rename(&away, &root).unwrap();
         assert_eq!(scan().index.pinned(&kept), Some((AnimeId(99), 7)));
 
@@ -1005,6 +1018,23 @@ mod tests {
             let out = scan();
             assert_eq!((out.summary.shelved, out.summary.removed), (1, 0));
             std::fs::rename(dir.path().join("gone"), &target).unwrap();
+            assert_eq!(scan().index.pinned(&kept), Some((AnimeId(99), 7)));
+
+            // The error for a linked folder without read permission does not say where it was.
+            // Only what is in there is kept. (Root reads everything.)
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| {
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(m)).unwrap();
+            };
+            write(&deleted);
+            scan();
+            std::fs::remove_file(&deleted).unwrap();
+            mode(0o000);
+            if std::fs::read_dir(&target).is_err() {
+                let out = scan();
+                assert_eq!((out.summary.shelved, out.summary.removed), (1, 1));
+            }
+            mode(0o755);
             assert_eq!(scan().index.pinned(&kept), Some((AnimeId(99), 7)));
         }
     }

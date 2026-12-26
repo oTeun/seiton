@@ -27,6 +27,7 @@ use seiton_core::format::{
 use seiton_core::{Anime, AnimeId, AnimeUserSettings, ListGroup, ListStatus, RelationType, Titles};
 use seiton_mapping::AnimeMapping;
 use seiton_store::QueueItem;
+use seiton_ui::anime::status_dot;
 use seiton_ui::button::{btn_ghost, btn_ghost_danger, btn_primary, icon_button};
 use seiton_ui::frost::faded_out;
 use seiton_ui::icons::{Icon, icon};
@@ -1737,7 +1738,7 @@ impl AnimePage {
                         true => SharedString::from(format!("Anime #{}", r.id)),
                         false => SharedString::from(r.title.clone()),
                     });
-                let on_list = state.row(r.id).map(|row| row.entry.status.group().name());
+                let on_list = state.row(r.id).map(|row| row.entry.status.group());
                 (r.clone(), title, on_list, known)
             })
             .collect();
@@ -1782,13 +1783,18 @@ impl AnimePage {
                                     .child(caption),
                             ),
                     )
-                    .when_some(on_list, |el, status| {
+                    .when_some(on_list, |el, group| {
                         el.child(
                             div()
                                 .flex_none()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(layout::SPACE_XS_SM))
                                 .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.accent)
-                                .child(status),
+                                .text_color(theme.text_muted)
+                                .child(status_dot(theme, group, false))
+                                .child(group.name()),
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {

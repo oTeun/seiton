@@ -5,6 +5,7 @@
 //! when Enter is pressed or they lose focus (#36).
 
 use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
@@ -14,6 +15,7 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_torrent::TorrentSettings;
+use seiton_torrent::download::DownloadTarget;
 use seiton_torrent::model::FeedSource;
 use seiton_torrent::settings::{BuiltinSettings, ClientKind, ExternalMode, QueueStart};
 use seiton_ui::button::btn_ghost;
@@ -24,6 +26,7 @@ use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
 use super::SettingsView;
+use super::fields::prompt_path;
 use super::kit::Section;
 use super::{bind, validate};
 use crate::pages::text_field;
@@ -39,7 +42,6 @@ const ADVANCED: &str = "tor-advanced";
 pub struct TorSettingsForm {
     custom_name: Entity<InputState>,
     custom_url: Entity<InputState>,
-    fallback_folder: Entity<InputState>,
     app_path: Entity<InputState>,
     app_args: Entity<InputState>,
     subfolder_template: Entity<InputState>,
@@ -98,7 +100,6 @@ impl TorSettingsForm {
         let f = Self {
             custom_name: text_field(window, cx, "Name"),
             custom_url: text_field(window, cx, "https://example.org/rss"),
-            fallback_folder: text_field(window, cx, "Optional"),
             app_path: text_field(window, cx, "Path to executable"),
             app_args: text_field(window, cx, ""),
             subfolder_template: text_field(window, cx, "%romaji%"),
@@ -132,14 +133,6 @@ impl TorSettingsForm {
 
     /// Every field saves itself (#36).
     fn bind_all(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
-        bind(
-            window,
-            cx,
-            "Fallback download folder",
-            &self.fallback_folder,
-            validate::optional_folder,
-            |this, v, _, cx| this.tor_set(cx, |s| s.download.fallback_folder = v),
-        );
         bind(
             window,
             cx,
@@ -323,7 +316,6 @@ impl SettingsView {
         self.tor.tr_found = tr_found;
         let f = &self.tor;
         let pairs = [
-            (&f.fallback_folder, s.download.fallback_folder.clone()),
             (&f.app_path, s.download.external.path.clone()),
             (&f.app_args, s.download.external.extra_args.clone()),
             (&f.subfolder_template, s.download.subfolder_template.clone()),
@@ -644,7 +636,7 @@ impl SettingsView {
             )
             .found_by("select prefer rank skip discard resolution release group");
         let page = self.client_rows(page, theme, &s, cx);
-        let page = self.download_folder_rows(page, theme, &s, cx);
+        let page = self.download_to_row(page, theme, &s, cx);
 
         let more = Section::new("").heading(theme, "Automatic downloads");
         let more = self.automatic_rows(more, theme, &s, cx);
@@ -900,12 +892,16 @@ impl SettingsView {
             |this, v, _, cx| this.tor_set(cx, |s| s.download.queue_start = v),
             cx,
         );
-        let custom_folder =
-            s.download.use_anime_folder && !s.download.fallback_folder.trim().is_empty();
+        // A library folder always gets one.
+        let folders = &self.state.read(cx).settings.library.folders;
+        let other_folder = matches!(
+            DownloadTarget::of(&s.download, folders),
+            DownloadTarget::Folder(_)
+        );
         section
             .row(theme, "Start downloads", "", queue_start_sel)
             .found_by("queue hold manual")
-            .when(custom_folder, |el| {
+            .when(other_folder, |el| {
                 el.row(
                     theme,
                     "Create anime subfolder",
@@ -936,38 +932,58 @@ impl SettingsView {
             )
     }
 
-    /// Where downloads go: the anime's folder, else the fallback folder.
-    fn download_folder_rows(
+    /// "Download to": the library folders, any other folder, or what the client does (14.3).
+    fn download_to_row(
         &mut self,
         section: Section,
         theme: &Theme,
         s: &TorrentSettings,
         cx: &mut Context<Self>,
     ) -> Section {
-        let use_folder = s.download.use_anime_folder;
-        let folder_input = self.tor.fallback_folder.clone();
+        let folders = self.state.read(cx).settings.library.folders.clone();
+        let current = DownloadTarget::of(&s.download, &folders);
+        let mut options: Vec<(Option<DownloadTarget>, SharedString)> = folders
+            .into_iter()
+            .map(|f| (folder_label(&f), DownloadTarget::Library(f)))
+            .map(|(label, target)| (Some(target), label))
+            .collect();
+        if let DownloadTarget::Folder(f) = &current {
+            options.push((Some(current.clone()), folder_label(f)));
+        }
+        options.push((None, "Other folder\u{2026}".into()));
+        options.push((
+            Some(DownloadTarget::ClientDefault),
+            "Client's default".into(),
+        ));
+        let target_sel = select_box(
+            theme,
+            self.tor.open.as_deref(),
+            "st-download-to",
+            320.0,
+            &Some(current),
+            options,
+            |this, v: Option<DownloadTarget>, _, cx| match v {
+                Some(target) => this.tor_set(cx, |s| target.save(&mut s.download)),
+                None => this.pick_download_folder(cx),
+            },
+            cx,
+        );
         section
-            .row(
-                theme,
-                "Download to anime folder",
-                "",
-                self.tor_toggle(
-                    theme,
-                    "st-anime-folder",
-                    use_folder,
-                    |s, v| s.download.use_anime_folder = v,
-                    cx,
-                ),
-            )
-            .when(use_folder, |el| {
-                el.row(
-                    theme,
-                    "Fallback download folder",
-                    "",
-                    self.path_field(theme, &folder_input, true, cx)
-                        .into_any_element(),
-                )
-            })
+            .row(theme, "Download to", "", target_sel)
+            .found_by("anime folder library other default location path")
+    }
+
+    fn pick_download_folder(&mut self, cx: &mut Context<Self>) {
+        let picked = prompt_path(true, cx);
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = picked.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.tor_set(cx, |s| DownloadTarget::Folder(folder).save(&mut s.download))
+            });
+        })
+        .detach();
     }
 
     /// "Start qBittorrent automatically" (#285): off, downloads wait until it runs.
@@ -1148,8 +1164,7 @@ impl SettingsView {
                 theme,
                 "Executable",
                 &found_hint(&s.clients.qbittorrent.path, &f.qbt_found),
-                self.path_field(theme, &f.qbt_path, false, cx)
-                    .into_any_element(),
+                self.path_field(theme, &f.qbt_path, cx).into_any_element(),
             )
             .found_by("qbittorrent path")
             .row(
@@ -1279,8 +1294,7 @@ impl SettingsView {
                 theme,
                 "Executable",
                 &found_hint(&tr.path, &f.tr_found),
-                self.path_field(theme, &f.tr_path, false, cx)
-                    .into_any_element(),
+                self.path_field(theme, &f.tr_path, cx).into_any_element(),
             )
             .found_by("transmission path")
             .row(
@@ -1325,7 +1339,7 @@ impl SettingsView {
                     theme,
                     "Application path",
                     "",
-                    self.path_field(theme, &self.tor.app_path, false, cx)
+                    self.path_field(theme, &self.tor.app_path, cx)
                         .into_any_element(),
                 )
             },
@@ -1375,6 +1389,24 @@ impl SettingsView {
                 )
             })
     }
+}
+
+/// A folder in a select: a long path keeps its end, which is what tells two folders apart.
+fn folder_label(folder: &Path) -> SharedString {
+    const MAX: usize = 38;
+    let full = folder.display().to_string();
+    if full.chars().count() <= MAX {
+        return full.into();
+    }
+    let sep = std::path::MAIN_SEPARATOR;
+    let mut end = String::new();
+    for part in folder.iter().rev().map(|p| p.to_string_lossy()) {
+        if !end.is_empty() && end.chars().count() + part.chars().count() + 1 > MAX {
+            break;
+        }
+        end = format!("{sep}{part}{end}");
+    }
+    format!("\u{2026}{end}").into()
 }
 
 /// The text of a number whose 0 is the field's placeholder.
@@ -1471,6 +1503,19 @@ mod tests {
         assert_eq!(labels(45).len(), usual.len() + 1);
         assert_eq!(wait_choices(0)[0], (0, "Don't wait".into()));
         assert_eq!(wait_choices(90)[4], (90, "90 minutes".into()));
+    }
+
+    #[test]
+    fn long_folders_keep_their_end() {
+        let label = |parts: &[&str]| {
+            let path: std::path::PathBuf = parts.iter().collect();
+            folder_label(&path).replace('\\', "/")
+        };
+        assert_eq!(label(&["media", "Anime"]), "media/Anime");
+        let deep = ["a-long-folder-name", "another-long-name", "disk", "Anime"];
+        assert_eq!(label(&deep), "\u{2026}/another-long-name/disk/Anime");
+        let one = "x".repeat(60);
+        assert_eq!(label(&["media", &one]), format!("\u{2026}/{one}"));
     }
 
     #[test]

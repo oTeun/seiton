@@ -708,6 +708,9 @@ impl AppState {
     pub fn remove_library_folder(&mut self, folder: &std::path::Path, cx: &mut Context<Self>) {
         self.settings.library.folders.retain(|f| f != folder);
         self.save_settings();
+        self.update_torrent_settings(|t| {
+            seiton_torrent::download::library_folder_removed(&mut t.download, folder)
+        });
         if self.settings.library.folders.is_empty() {
             self.set_library(None);
             self.recognition_cache = None;

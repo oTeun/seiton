@@ -5,6 +5,7 @@
 //! never writes old text over settings changed elsewhere (a reset).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -19,6 +20,24 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 use super::SettingsView;
+
+/// Ask for one folder or file. `None` when the dialog was cancelled.
+pub(super) fn prompt_path(folder: bool, cx: &App) -> impl Future<Output = Option<PathBuf>> + use<> {
+    let rx = cx.prompt_for_paths(PathPromptOptions {
+        files: !folder,
+        directories: folder,
+        multiple: false,
+        prompt: Some(
+            if folder {
+                "Select folder"
+            } else {
+                "Select file"
+            }
+            .into(),
+        ),
+    });
+    async move { rx.await.ok()?.ok()??.into_iter().next() }
+}
 
 type Commit =
     Rc<dyn Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>) -> Result<(), String>>;
@@ -226,7 +245,6 @@ impl SettingsView {
         &self,
         theme: &Theme,
         input: &Entity<InputState>,
-        folder: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let target = input.clone();
@@ -245,32 +263,17 @@ impl SettingsView {
                         "browse-{}",
                         input.entity_id()
                     ))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.browse_into(target.clone(), folder, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.browse_into(target.clone(), cx)),
+                    ),
             )
     }
 
-    /// Pick a folder or file into `input` and save it.
-    fn browse_into(&mut self, input: Entity<InputState>, folder: bool, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: !folder,
-            directories: folder,
-            multiple: false,
-            prompt: Some(
-                if folder {
-                    "Select folder"
-                } else {
-                    "Select file"
-                }
-                .into(),
-            ),
-        });
+    /// Pick a file into `input` and save it.
+    fn browse_into(&mut self, input: Entity<InputState>, cx: &mut Context<Self>) {
+        let picked = prompt_path(false, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(p) = paths.into_iter().next() else {
+            let Some(p) = picked.await else {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {

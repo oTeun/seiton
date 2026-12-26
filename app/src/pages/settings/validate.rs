@@ -70,16 +70,6 @@ pub(crate) fn optional_file(text: &str) -> Result<String, String> {
     }
 }
 
-/// Empty, or an existing folder.
-pub(crate) fn optional_folder(text: &str) -> Result<String, String> {
-    let text = text.trim();
-    if text.is_empty() || Path::new(text).is_dir() {
-        Ok(text.to_string())
-    } else {
-        Err("Folder not found.".into())
-    }
-}
-
 /// Any text, trimmed.
 pub(crate) fn trimmed(text: &str) -> Result<String, String> {
     Ok(text.trim().to_string())
@@ -171,11 +161,8 @@ mod tests {
 
     #[test]
     fn paths() {
-        let dir = std::env::temp_dir();
-        let shown = dir.display().to_string();
-        assert_eq!(optional_folder(""), Ok(String::new()));
-        assert_eq!(optional_folder(&shown), Ok(shown.clone()));
-        assert!(optional_file(&shown).is_err(), "a folder is not a file");
-        assert!(optional_folder(&format!("{shown}/seiton-no-such-dir")).is_err());
+        let dir = std::env::temp_dir().display().to_string();
+        assert_eq!(optional_file(""), Ok(String::new()));
+        assert!(optional_file(&dir).is_err(), "a folder is not a file");
     }
 }

@@ -101,8 +101,7 @@ impl SettingsView {
                 theme,
                 "mpv executable",
                 "Leave empty to find mpv automatically.",
-                self.path_field(theme, &mpv_path, false, cx)
-                    .into_any_element(),
+                self.path_field(theme, &mpv_path, cx).into_any_element(),
             )
             .stacked(
                 theme,

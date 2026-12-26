@@ -460,9 +460,9 @@ Defaults are normative. Taiga key in parentheses. Passwords are never in this fi
     "client": "builtin",            // "builtin" | "qbittorrent" | "transmission" | "external" (#361)
     "queue_start": "immediately",   // #285 "Start downloads": "immediately" (Right away) | "manual" (When I press Start: new downloads are held, 14.7)
     "start_client": true,           // #285 "Start {client} when a download needs it" (15.1)
-    "use_anime_folder": true,       // (autosetfolder)
-    "fallback_folder": "",          // (downloadpath) "" = the first library folder (D-52)
-    "create_subfolder": true,       // (autocreatefolder) only for a set fallback_folder (D-52)
+    "use_anime_folder": true,       // (autosetfolder) "Download to" (11.2); false = client's default
+    "fallback_folder": "",          // (downloadpath) a library folder or any other; "" = the first library folder (D-52)
+    "create_subfolder": true,       // (autocreatefolder) only for a folder outside the library (D-52)
     "use_magnet": false,            // (downloadusemagnet) advanced
     "subfolder_template": "%romaji%", // P2 (14.3.1); Taiga used the romaji title
     "trackers": [],                 // P2: extra trackers for generated magnets (empty = the fixed list in 5.6)
@@ -1354,7 +1354,7 @@ Always visible:
 2. **New releases feed** (11.1) with **Test** and the line that feeds are third-party sites.
 3. **Filters** > **Edit**: the filter list (11.3) in place of the page, with an arrow back.
 4. **BitTorrent client** (11.4), and below it the connection of a client other than the built-in one.
-5. **Download to anime folder** and **Fallback download folder** (11.2).
+5. **Download to** (11.2).
 
 **Advanced**, grouped under small headings:
 
@@ -1376,11 +1376,14 @@ Notifications follow General > Notifications > Torrents.
 
 **Start downloads** (#285): select `Right away` (default, `queue_start = immediately`) | `Manually` (`manual`): every new download, automatic ones included, is stored on hold and waits in Torrents > Downloads (14.7). Switching back to `Right away` does not start what is already on hold.
 
-**Download location**:
-- **Download to anime folder** (default on; off = the client's default folder for every torrent).
-- **Fallback download folder** (shown when the previous is on): folder field + browse button, default empty. Empty means a new folder per anime in the first library folder (D-52); Taiga's "If no anime folder is set, use this folder instead" checkbox is gone.
-- **Create anime subfolder** (default on; shown only when a fallback folder is set).
-- **Subfolder template** (14.3.1).
+**Download to**: where an anime without a folder downloads (14.3); one that has a folder keeps using it. Options:
+- Every library folder. It always gets a subfolder per anime. The first one is the default.
+- **Other folder…** opens the folder picker; the picked folder is then in the list and selected. **Create anime subfolder** (default on, under Advanced) shows for it only.
+- **Client's default**: the client's own folder for every torrent, also for an anime that has a folder.
+
+The choice is stored in `use_anime_folder` and `fallback_folder` (`download::DownloadTarget`). Removing the picked library folder from the library goes back to the first one. Without library folders only the last two options are there. Taiga's "If no anime folder is set, use this folder instead" checkbox is gone.
+
+**Subfolder template** (14.3.1), under Advanced.
 
 ### 11.3 Filters (`IDD_SETTINGS_TORRENTS_FILTERS`)
 
@@ -1664,10 +1667,11 @@ fn download_path(media: Option<&AnimeView>, parsed_title: &str, s: &DownloadSett
     if !s.use_anime_folder { return None }                          // client default
     // 1. anime folder: set by hand, else the folder the library scan found (LibraryInfo)
     if let Some(f) = media.and_then(|m| m.folder.as_ref()).filter(|f| f.is_dir()) { return Some((f, false)) }
-    // 2. download folder, else 3. the first library folder (always with a subfolder)
-    let (root, subfolder) = match s.fallback_folder.trim() {
-        "" => (library_roots.first()?, true),                        // no library: client default
-        f => (f, s.create_subfolder),
+    // 2. "Download to" (11.2)
+    let (root, subfolder) = match DownloadTarget::of(s, library_roots) {
+        Library(root) => (root, true),                               // the picked one, else the first
+        Folder(root) => (root, s.create_subfolder),
+        ClientDefault => return None,                                // also: nothing picked, no library
     };
     if !subfolder { return Some((root, false)) }
     Some((root.join(subfolder_name(media, parsed_title, &s.subfolder_template)), media.is_some()))  // 14.3.1

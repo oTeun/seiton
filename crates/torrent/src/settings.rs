@@ -143,10 +143,12 @@ impl Default for ExternalSettings {
 #[serde(default)]
 pub struct DownloadSettings {
     pub client: ClientKind,
+    /// "Download to", with `fallback_folder` (see [`crate::download::DownloadTarget`]); off = the
+    /// client's default folder.
     pub use_anime_folder: bool,
     /// Where anime without a folder download to; empty = the first library folder (#172).
     pub fallback_folder: String,
-    /// Put each anime in its own subfolder of `fallback_folder` (always on for the library).
+    /// Put each anime in its own subfolder of `fallback_folder` (always on for a library folder).
     pub create_subfolder: bool,
     /// Advanced: prefer magnets for the external client.
     pub use_magnet: bool,

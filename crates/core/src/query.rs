@@ -78,21 +78,22 @@ pub enum SortKey {
 }
 
 impl SortKey {
+    /// In menu order: the most used first.
     pub const ALL: [SortKey; 15] = [
         SortKey::Relevance,
+        SortKey::Updated,
         SortKey::Title,
-        SortKey::Progress,
-        SortKey::Duration,
-        SortKey::Rewatches,
         SortKey::Score,
-        SortKey::Average,
+        SortKey::Progress,
         SortKey::Popularity,
-        SortKey::Type,
+        SortKey::Average,
         SortKey::Season,
-        SortKey::Episodes,
         SortKey::Started,
         SortKey::Completed,
-        SortKey::Updated,
+        SortKey::Episodes,
+        SortKey::Duration,
+        SortKey::Type,
+        SortKey::Rewatches,
         SortKey::Notes,
     ];
 
@@ -280,15 +281,16 @@ impl Capabilities {
             QueryField::MinScore,
             QueryField::OnDisk,
         ],
+        // No Updated: AniList's is when its database entry was edited.
         sorts: &[
             SortKey::Relevance,
-            SortKey::Title,
-            SortKey::Duration,
-            SortKey::Average,
             SortKey::Popularity,
-            SortKey::Type,
+            SortKey::Average,
             SortKey::Season,
+            SortKey::Title,
             SortKey::Episodes,
+            SortKey::Duration,
+            SortKey::Type,
         ],
     };
 
@@ -1081,8 +1083,8 @@ mod tests {
             [
                 SortKey::Relevance,
                 SortKey::Title,
-                SortKey::Type,
                 SortKey::Season,
+                SortKey::Type,
                 SortKey::Notes
             ]
         );
@@ -1159,8 +1161,12 @@ mod tests {
         assert_eq!(local.sort_options(true).len(), 15);
         assert_eq!(local.sort_options(false).len(), 14);
         assert_eq!(
+            local.sort_options(false)[..2],
+            [SortKey::Updated, SortKey::Title]
+        );
+        assert_eq!(
             anilist.sort_options(true)[..2],
-            [SortKey::Relevance, SortKey::Title]
+            [SortKey::Relevance, SortKey::Popularity]
         );
         assert_eq!(anilist.sort_options(false).len(), 7);
     }

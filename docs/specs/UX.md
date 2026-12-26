@@ -349,7 +349,7 @@ Everything above landed in one PR (with MOTION.md), with these differences:
   launcher while playback (or an Undo / skip-ahead question) is active, and goes back to the page
   before it once nothing remains to show.
 - **Superseded later (menus & pages simplification):** Single-anime context menu slimmed to Play
-  episode N, +1 episode, Status/Score submenus, Find torrents, Open folder, Open on AniList and
+  episode N, Mark episode N watched, Status/Score submenus, Find torrents, Open folder, Open on AniList and
   Remove (Watch trailer, Torrent preferences and Search on live in the anime page's More menu
   only; External links and single-item Copy removed). Empty launcher shows next episodes to
   watch instead of all pages; the one playing opens Now Playing, one on disk plays, the others open the anime page. Anime page

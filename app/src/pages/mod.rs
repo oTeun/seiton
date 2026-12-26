@@ -639,7 +639,7 @@ impl Shell {
                 .child(label)
         };
 
-        // Primary: play next episode on disk, mark +1 episode. MEDIA-01 / LIBR-04.
+        // Primary: play the next episode on disk, mark it watched. MEDIA-01 / LIBR-04.
         let mut primary: Vec<AnyElement> = Vec::new();
         if let Some(n) = shows.play {
             primary.push(
@@ -652,8 +652,10 @@ impl Shell {
             );
         }
         if shows.watched_next {
+            let n = row.as_ref().map_or(1, |r| r.entry.progress + 1);
+            let label = format!("Mark episode {n} watched");
             primary.push(
-                item("inc", Some(Icon::Plus), "+1 episode".into())
+                item("inc", Some(Icon::Check), label.into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.state.update(cx, |s, cx| s.increment(id, 1, cx));

@@ -41,7 +41,7 @@ use appearance::FontPicker;
 use color_picker::ColorPicker;
 use fields::bind;
 use kit::{Section, matches, search_words};
-pub(crate) use kit::{segmented, setting_row, settings_card};
+pub(crate) use kit::{segmented, settings_card};
 use library::LibraryForm;
 use shortcuts::ShortcutsState;
 use torrents::TorSettingsForm;

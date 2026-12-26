@@ -16,6 +16,9 @@ use std::sync::Arc;
 /// and some walk over every number up to the limit.
 const OPEN_FILES: u64 = 65536;
 
+/// Connections per torrent.
+const MAX_PEERS: usize = 100;
+
 /// How to run the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -25,8 +28,6 @@ pub struct EngineConfig {
     /// Tried in order; 0 = any free port.
     pub listen_ports: Vec<u16>,
     pub upnp: bool,
-    /// Per torrent.
-    pub max_peers: usize,
     /// No DHT, trackers or LAN discovery, and only this computer can connect (tests).
     pub local_only: bool,
 }
@@ -124,7 +125,7 @@ fn session_options(config: &EngineConfig, port: u16, ipv4_only: bool) -> Session
         connect: Some(ConnectionOptions::default()),
         // Disk reads and hash checks at the same time. librqbit assumes 8; the app has 2 workers.
         runtime_worker_threads: Some(tokio::runtime::Handle::current().metrics().num_workers()),
-        peer_limit: Some(config.max_peers),
+        peer_limit: Some(MAX_PEERS),
         disable_trackers: config.local_only,
         disable_local_service_discovery: config.local_only,
         ipv4_only,
@@ -145,7 +146,6 @@ pub(super) mod tests {
             state_dir: state_dir.to_path_buf(),
             listen_ports: vec![0],
             upnp: false,
-            max_peers: 100,
             local_only,
         }
     }

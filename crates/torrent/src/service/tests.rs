@@ -123,7 +123,7 @@ async fn nothing_is_contacted_until_a_feed_is_chosen() {
     let mut s = svc.settings();
     s.discovery.source_id = "nyaa".into();
     svc.set_settings(s);
-    assert_eq!(svc.feed_search_source().unwrap().0.id, "nyaa");
+    assert_eq!(svc.feed_search_source().unwrap().id, "nyaa");
     assert!(svc.next_check_at().is_some());
     svc.check_feed(false).await;
     assert!(requests.load(std::sync::atomic::Ordering::SeqCst) > 0);
@@ -881,10 +881,9 @@ fn feed_search_query_follows_the_feed_source() {
         },
         fresh: false,
     };
-    let set = |source: &str, url_override: &str| {
+    let set = |source: &str| {
         let mut s = svc.settings();
         s.discovery.search_source_id = source.into();
-        s.discovery.search_url_override = url_override.into();
         svc.set_settings(s);
     };
 
@@ -898,13 +897,11 @@ fn feed_search_query_follows_the_feed_source() {
     assert_eq!(svc.feed_search_query(&req(false, " Frieren ")), "Frieren");
 
     // AnimeTosho has no OR operator: plain terms.
-    set("animetosho", "");
+    set("animetosho");
     assert_eq!(svc.feed_search_query(&req(true, "")), "sousou frieren 07");
 
-    // A search URL override has an unknown syntax; SubsPlease filters locally.
-    set("nyaa", "https://example.org/rss?q=%title%");
-    assert_eq!(svc.feed_search_query(&req(true, "")), "Sousou no Frieren");
-    set("subsplease", "");
+    // SubsPlease filters locally.
+    set("subsplease");
     assert_eq!(svc.feed_search_query(&req(true, "")), "Sousou no Frieren");
 }
 

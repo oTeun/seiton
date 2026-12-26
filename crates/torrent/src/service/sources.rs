@@ -32,16 +32,11 @@ impl TorrentService {
     }
 
     pub(super) fn torrent_dir(&self, source_id: &str) -> PathBuf {
-        let st = self.state();
-        let custom = st.settings.download.torrent_file_dir.trim().to_string();
-        if custom.is_empty() {
-            st.config
-                .data_dir
-                .join("torrents")
-                .join(crate::util::sanitize_file_name(source_id))
-        } else {
-            PathBuf::from(custom)
-        }
+        self.state()
+            .config
+            .data_dir
+            .join("torrents")
+            .join(crate::util::sanitize_file_name(source_id))
     }
 
     /// Bytes of the cached feeds and searches (11.6).

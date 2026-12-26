@@ -1,6 +1,5 @@
 //! The settings toolkit (SET-GEN-01, #36): rows, cards and the [`Section`] builder each page is
-//! made of, plus the toggle, select and segmented controls bound to a `Settings` field. Other
-//! pages reuse [`setting_row`] and [`settings_card`] for their own key/value cards.
+//! made of, plus the toggle, select and segmented controls bound to a `Settings` field.
 
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -62,24 +61,7 @@ fn separated(el: Div) -> Div {
         .mb(px(-ROW_SEPARATOR_OVERLAP))
 }
 
-/// A settings row: title and hint on the left, control on the right. Compact; used by other
-/// pages' key/value cards. Settings pages use [`Section::row`], which is roomier.
-pub(crate) fn setting_row(theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Div {
-    separated(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(16.0))
-            .px(px(16.0))
-            .py(px(12.0)),
-    )
-    .child(row_label(theme, title, hint))
-    .child(control)
-}
-
-/// The roomy row of the settings pages: control on the right.
+/// A settings row: title and hint on the left, control on the right.
 fn page_row(theme: &Theme, title: &str, hint: &str, control: AnyElement) -> Div {
     separated(
         div()
@@ -225,7 +207,6 @@ struct Fold {
 pub(crate) struct Section {
     title: &'static str,
     keywords: &'static str,
-    description: Option<SharedString>,
     notices: Vec<AnyElement>,
     items: Vec<Item>,
     fold: Option<Fold>,
@@ -237,7 +218,6 @@ impl Section {
         Self {
             title,
             keywords: "",
-            description: None,
             notices: Vec::new(),
             items: Vec::new(),
             fold: None,
@@ -248,12 +228,6 @@ impl Section {
     /// Extra words the section is found by, besides its title and rows.
     pub fn keywords(mut self, keywords: &'static str) -> Self {
         self.keywords = keywords;
-        self
-    }
-
-    /// A short line under the heading.
-    pub fn description(mut self, text: impl Into<SharedString>) -> Self {
-        self.description = Some(text.into());
         self
     }
 
@@ -456,27 +430,12 @@ impl Section {
         } else {
             settings_card(theme).children(items)
         };
-        let heading = section_title(theme, self.title);
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(14.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(heading)
-                        .when_some(self.description, |el, d| {
-                            el.child(
-                                div()
-                                    .text_size(ui_size(layout::TEXT_SMALL))
-                                    .text_color(theme.text_faint)
-                                    .child(d),
-                            )
-                        }),
-                )
+                .child(section_title(theme, self.title))
                 .children(self.notices)
                 .child(body),
         )

@@ -28,7 +28,7 @@ use super::widgets::{
 };
 use super::{TorConfirm, TorrentsPage};
 use crate::date_picker::date_popover;
-use crate::pages::settings::{setting_row, settings_card};
+use crate::pages::settings::settings_card;
 
 /// Horizontal padding of settings rows (matches `settings::kit::ROW_PAD_X`, #348).
 const SETTINGS_ROW_PAD_X: f32 = 20.0;
@@ -322,8 +322,6 @@ impl TorrentsPage {
     /// Settings > Torrents > Filters (11.3).
     pub(crate) fn torrent_filters_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let filters = self.tor_filters_current(cx);
-        let settings = self.state.read(cx).torrent.settings.clone();
-        let enabled = settings.filter.enabled;
         let n = filters.len();
         let (feed, lookup, user) = self.state.update(cx, |s, _| {
             (
@@ -348,7 +346,6 @@ impl TorrentsPage {
                     .border_b_1()
                     .border_color(hairline(0.05))
                     .hover(|s| s.bg(wash(0.03)))
-                    .when(!enabled, |el| el.opacity(0.5))
                     .child(
                         checkbox(theme, on)
                             .id(ElementId::from(SharedString::from(format!("tf-on-{i}"))))
@@ -446,45 +443,7 @@ impl TorrentsPage {
                             cx.notify();
                         })),
                 );
-        let toggle = |key: &'static str,
-                      on: bool,
-                      f: fn(&mut seiton_torrent::TorrentSettings, bool),
-                      cx: &mut Context<Self>| {
-            seiton_ui::toggle::toggle_switch(theme, key, on)
-                .id(ElementId::from(SharedString::from(format!("{key}-sw"))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state
-                        .update(cx, |s, _| s.update_torrent_settings(|t| f(t, !on)));
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
-        settings_card(theme)
-            .child(
-                setting_row(
-                    theme,
-                    "Enable torrent filters",
-                    "",
-                    toggle("tf-enabled", enabled, |t, v| t.filter.enabled = v, cx),
-                )
-                .px(px(SETTINGS_ROW_PAD_X)),
-            )
-            .child(
-                setting_row(
-                    theme,
-                    "Record filter traces",
-                    "Save \"Why?\" details for every feed item (slower).",
-                    toggle(
-                        "tf-trace",
-                        settings.filter.debug_trace,
-                        |t, v| t.filter.debug_trace = v,
-                        cx,
-                    ),
-                )
-                .px(px(SETTINGS_ROW_PAD_X)),
-            )
-            .child(list)
-            .child(toolbar)
+        settings_card(theme).child(list).child(toolbar)
     }
 
     // ---- editor --------------------------------------------------------------------------

@@ -60,18 +60,6 @@ pub(crate) fn http_url(text: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-/// Empty, or an address with `%title%` where the search title goes.
-pub(crate) fn search_url(text: &str) -> Result<String, String> {
-    if text.trim().is_empty() {
-        return Ok(String::new());
-    }
-    let url = http_url(text)?;
-    if !url.contains("%title%") {
-        return Err("Put %title% where the search title goes.".into());
-    }
-    Ok(url)
-}
-
 /// Empty, or the path of an existing file.
 pub(crate) fn optional_file(text: &str) -> Result<String, String> {
     let text = text.trim();
@@ -179,9 +167,6 @@ mod tests {
         assert!(http_url("nyaa.si").is_err());
         assert!(http_url("https://").is_err());
         assert!(http_url("https://a b").is_err());
-        assert_eq!(search_url(""), Ok(String::new()));
-        assert!(search_url("https://nyaa.si/?q=x").is_err());
-        assert!(search_url("https://nyaa.si/?q=%title%").is_ok());
     }
 
     #[test]

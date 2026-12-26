@@ -66,12 +66,7 @@ impl TorrentService {
         source: &FeedSource,
         known: &[TorrentItem],
     ) -> (Vec<TorrentItem>, usize) {
-        let s = self.settings_snapshot();
-        let Some(template) = source
-            .search_url
-            .clone()
-            .filter(|t| s.automatic.group_searches && t.contains("%title%"))
-        else {
+        let Some(template) = source.search_url.clone().filter(|t| t.contains("%title%")) else {
             return (Vec::new(), 0);
         };
         let mut keys: HashSet<String> = known.iter().map(|i| i.key.clone()).collect();

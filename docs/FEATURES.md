@@ -337,11 +337,11 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - SET-REC-06 [SKIP] Streaming page (browsers, providers) — streaming skipped by decision.
 - SET-SHARE-01 [SKIP] Discord and HTTP announce settings — sharing skipped by decision.
 - SET-SHARE-02 [SKIP] mIRC page (service name, channels, /me, multiserver) and Twitter keys.
-- SET-TOR-01 [LATER] [done] Automatic downloads tab (#165: switch, background checks, interval, wait, group searches, "What gets downloaded" in sentences) and Feeds tab (was Discovery: feed picker/presets, search feed, custom feeds).
+- SET-TOR-01 [LATER] [done] Automatic downloads tab (#165: switch, background checks, interval, wait, "What gets downloaded" in sentences) and Feeds tab (was Discovery: feed picker/presets, search feed, custom feeds).
 - SET-TOR-02 [LATER] [done] Downloads: use anime folder, download folder (default: a new folder in the first library folder), subfolder, open client (default/custom), magnet, Start downloads (Right away / When I press Start, #285).
-- SET-TOR-03 [LATER] [done] Filters list: enable, per-filter toggle, add/delete/move/reset (no import or export, #153, #165); action pills, sentences and live match counts in the list and the editor (#165).
+- SET-TOR-03 [LATER] [done] Filters list: per-filter toggle, add/delete/move/reset (no import or export, #153, #165); action pills, sentences and live match counts in the list and the editor (#165).
 - SET-ADV-01 [CORE] [done] Proxy: type (HTTP/SOCKS5), host, port, username, password (masked). The password is kept in the OS keyring, not in settings.json; one written there by an older version moves to the keyring at the next start (#249).
-- SET-ADV-02 [LATER] [done] Advanced list: library file-size threshold, torrent archive limit, download path, use magnet links.
+- SET-ADV-02 [LATER] [done] Advanced list: library file-size threshold, use magnet links. The torrent archive limit (1000) and the `.torrent` files folder (data folder) are fixed.
 - SET-ADV-03 [SKIP] Advanced: certificate-revocation toggle, reuse connections, UI theme, ignored strings, parent-dir lookup, Kitsu partial library, Discord app id.
 - SET-APP-08 [LATER] [done] Startup: autostart, check for updates (SHELL-09/12). The library is always scanned at startup (LIBR-05).
 - SET-MPV-01 [CORE] [done] MPV group: mpv executable path, IPC pipe/socket name, extra args, "Add input-ipc-server to mpv.conf" action (DET-18).

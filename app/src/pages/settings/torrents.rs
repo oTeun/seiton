@@ -34,12 +34,9 @@ pub struct TorSettingsForm {
     interval: Entity<InputState>,
     custom_name: Entity<InputState>,
     custom_url: Entity<InputState>,
-    search_override: Entity<InputState>,
     fallback_folder: Entity<InputState>,
     app_path: Entity<InputState>,
     app_args: Entity<InputState>,
-    archive_limit: Entity<InputState>,
-    torrent_dir: Entity<InputState>,
     subfolder_template: Entity<InputState>,
     qbt_host: Entity<InputState>,
     qbt_port: Entity<InputState>,
@@ -58,7 +55,6 @@ pub struct TorSettingsForm {
     bi_port: Entity<InputState>,
     bi_down: Entity<InputState>,
     bi_up: Entity<InputState>,
-    bi_peers: Entity<InputState>,
     feed_test: Option<String>,
     qbt_test: Option<String>,
     tr_test: Option<String>,
@@ -96,12 +92,9 @@ impl TorSettingsForm {
             interval: text_field(window, cx, "60"),
             custom_name: text_field(window, cx, "Name"),
             custom_url: text_field(window, cx, "https://example.org/rss"),
-            search_override: text_field(window, cx, "https://example.org/?q=%title%"),
             fallback_folder: text_field(window, cx, "Optional"),
             app_path: text_field(window, cx, "Path to executable"),
             app_args: text_field(window, cx, ""),
-            archive_limit: text_field(window, cx, "1000"),
-            torrent_dir: text_field(window, cx, ""),
             subfolder_template: text_field(window, cx, "%romaji%"),
             qbt_host: text_field(window, cx, "127.0.0.1"),
             qbt_port: text_field(window, cx, "8080"),
@@ -118,7 +111,6 @@ impl TorSettingsForm {
             bi_port: text_field(window, cx, "Automatic"),
             bi_down: text_field(window, cx, "No limit"),
             bi_up: text_field(window, cx, "No limit"),
-            bi_peers: text_field(window, cx, "100"),
             feed_test: None,
             qbt_test: None,
             tr_test: None,
@@ -144,14 +136,6 @@ impl TorSettingsForm {
         bind(
             window,
             cx,
-            "Custom search URL",
-            &self.search_override,
-            validate::search_url,
-            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_url_override = v),
-        );
-        bind(
-            window,
-            cx,
             "Fallback download folder",
             &self.fallback_folder,
             validate::optional_folder,
@@ -172,22 +156,6 @@ impl TorSettingsForm {
             &self.app_args,
             validate::trimmed,
             |this, v, _, cx| this.tor_set(cx, |s| s.download.external.extra_args = v),
-        );
-        bind(
-            window,
-            cx,
-            "History limit",
-            &self.archive_limit,
-            |t: &str| validate::number(t, 0, 1_000_000),
-            |this, v, _, cx| this.tor_set(cx, |s| s.filter.archive_limit = v),
-        );
-        bind(
-            window,
-            cx,
-            ".torrent files folder",
-            &self.torrent_dir,
-            validate::optional_folder,
-            |this, v, _, cx| this.tor_set(cx, |s| s.download.torrent_file_dir = v),
         );
         bind(
             window,
@@ -330,14 +298,6 @@ impl TorSettingsForm {
             limit,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.up_limit_kib = v),
         );
-        bind(
-            window,
-            cx,
-            "Peers per torrent",
-            &self.bi_peers,
-            |t: &str| validate::number(t, 1, 1000),
-            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.max_peers = v),
-        );
     }
 }
 
@@ -365,12 +325,9 @@ impl SettingsView {
         let f = &self.tor;
         let pairs = [
             (&f.interval, s.discovery.check_interval_min.to_string()),
-            (&f.search_override, s.discovery.search_url_override.clone()),
             (&f.fallback_folder, s.download.fallback_folder.clone()),
             (&f.app_path, s.download.external.path.clone()),
             (&f.app_args, s.download.external.extra_args.clone()),
-            (&f.archive_limit, s.filter.archive_limit.to_string()),
-            (&f.torrent_dir, s.download.torrent_file_dir.clone()),
             (&f.subfolder_template, s.download.subfolder_template.clone()),
             (&f.qbt_host, s.clients.qbittorrent.host.clone()),
             (&f.qbt_port, s.clients.qbittorrent.port.to_string()),
@@ -387,7 +344,6 @@ impl SettingsView {
             ),
             (&f.bi_down, unless_zero(s.clients.builtin.down_limit_kib)),
             (&f.bi_up, unless_zero(s.clients.builtin.up_limit_kib)),
-            (&f.bi_peers, s.clients.builtin.max_peers.to_string()),
         ];
         let pairs: Vec<_> = pairs.into_iter().map(|(e, v)| (e.clone(), v)).collect();
         for (e, v) in pairs {
@@ -699,10 +655,7 @@ impl SettingsView {
                 )
         };
         let mut section = Section::new("What gets downloaded")
-            .keywords("filters select prefer rank skip discard folder client where")
-            .when(!s.filter.enabled, |sec| {
-                sec.description("Filters are off, so nothing is selected or downloaded.")
-            });
+            .keywords("filters select prefer rank skip discard folder client where");
         for action in [
             FilterAction::Select,
             FilterAction::Prefer,
@@ -832,7 +785,7 @@ impl SettingsView {
         );
         let on = s.automatic.enabled;
         Section::new("Automatic downloads")
-            .keywords("automatic download check interval background wait better release group search notify")
+            .keywords("automatic download check interval background wait better release notify")
             .row(
                 theme,
                 "Download new episodes automatically",
@@ -845,26 +798,7 @@ impl SettingsView {
                     cx,
                 ),
             )
-            .sub(
-                theme,
-                "Wait for a better release",
-                "",
-                wait,
-                on,
-            )
-            .sub(
-                theme,
-                "Also search for groups your filters name",
-                "",
-                self.tor_toggle(
-                    theme,
-                    "st-group-searches",
-                    s.automatic.group_searches,
-                    |s, v| s.automatic.group_searches = v,
-                    cx,
-                ),
-                on,
-            )
+            .sub(theme, "Wait for a better release", "", wait, on)
             .row(
                 theme,
                 "Check for new torrents in the background",
@@ -959,14 +893,7 @@ impl SettingsView {
                     .py(px(6.0))
                     .child(caption(theme, t))
             }))
-            .row(theme, "Search feed", "", search_sel)
-            .row(
-                theme,
-                "Custom search URL",
-                "Overrides the search feed. Use %title% for the query.",
-                self.field(theme, &self.tor.search_override, None)
-                    .into_any_element(),
-            );
+            .row(theme, "Search feed", "", search_sel);
         for src in custom_sources {
             let id = src.id.clone();
             discovery = discovery.row(
@@ -1199,7 +1126,7 @@ impl SettingsView {
             )))
     }
 
-    /// Magnet links, the .torrent folder, the subfolder template and the archive limit (11.5).
+    /// Magnet links and the subfolder template (11.5).
     fn download_advanced_rows(
         &mut self,
         section: Section,
@@ -1224,25 +1151,9 @@ impl SettingsView {
             .advanced()
             .row(
                 theme,
-                ".torrent files folder",
-                "Leave empty to use the data folder.",
-                self.path_field(theme, &self.tor.torrent_dir, true, cx)
-                    .into_any_element(),
-            )
-            .advanced()
-            .row(
-                theme,
                 "Subfolder template",
                 "Variables: %title%, %romaji%, %english%, %native%, %year%.",
                 self.field(theme, &self.tor.subfolder_template, None)
-                    .into_any_element(),
-            )
-            .advanced()
-            .row(
-                theme,
-                "History limit",
-                "Maximum downloaded torrents to remember (0 = this session only).",
-                self.field(theme, &self.tor.archive_limit, Some(100.0))
                     .into_any_element(),
             )
             .advanced()
@@ -1308,7 +1219,7 @@ impl SettingsView {
         );
         let (advanced_open, advanced) = self.fold_trigger("tor-bi-advanced", cx);
         Section::new("Built-in")
-            .keywords("speed bandwidth seed ratio upload port upnp router peers")
+            .keywords("speed bandwidth seed ratio upload port upnp router")
             .row(
                 theme,
                 "Download limit (KiB/s)",
@@ -1352,14 +1263,6 @@ impl SettingsView {
                 "Port",
                 "",
                 self.field(theme, &f.bi_port, Some(110.0))
-                    .into_any_element(),
-            )
-            .advanced()
-            .row(
-                theme,
-                "Peers per torrent",
-                "",
-                self.field(theme, &f.bi_peers, Some(110.0))
                     .into_any_element(),
             )
             .advanced()

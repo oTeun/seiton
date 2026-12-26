@@ -11,6 +11,9 @@ use crate::repo::ArchiveEntry;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Downloaded and discarded titles to remember.
+const ARCHIVE_LIMIT: u32 = 1000;
+
 impl TorrentService {
     // ---- feed page commands ----------------------------------------------------------------
 
@@ -283,14 +286,12 @@ impl TorrentService {
         let lookup = self.anime_lookup();
         let filters = self.report(self.inner.db.filters())?;
         let archive = self.archive_set();
-        let s = self.settings_snapshot();
         let user = self.state().config.username.clone();
         let ident = crate::examine::NoIdentifier;
         let ctx = ExamineContext {
             anime: &lookup,
             identifier: &ident,
             filters: &filters,
-            filters_enabled: s.filter.enabled,
             archive: &archive,
             debug_trace: true,
             user: &user,
@@ -321,35 +322,17 @@ impl TorrentService {
 
     pub fn archive_clear(&self) {
         self.report(self.inner.db.archive_clear());
-        let mut st = self.state();
-        st.memory_archive = ArchiveSet::default();
-        st.pending.reexamine = true;
-        drop(st);
+        self.state().pending.reexamine = true;
         self.emit(TorrentEvent::ArchiveChanged);
         self.wake();
     }
 
     pub(super) fn archive_add(&self, entries: &[ArchiveEntry]) {
-        let limit = self.state().settings.filter.archive_limit;
-        if limit == 0 {
-            let mut st = self.state();
-            for e in entries {
-                st.memory_archive.titles.insert(e.title.clone());
-                if let Some(h) = &e.info_hash {
-                    st.memory_archive.hashes.insert(h.to_ascii_lowercase());
-                }
-            }
-        } else {
-            self.report(self.inner.db.archive_add(entries, limit));
-        }
+        self.report(self.inner.db.archive_add(entries, ARCHIVE_LIMIT));
     }
 
     pub(super) fn archive_set(&self) -> ArchiveSet {
-        let mut s = self.inner.db.archive_set().unwrap_or_default();
-        let st = self.state();
-        s.titles.extend(st.memory_archive.titles.iter().cloned());
-        s.hashes.extend(st.memory_archive.hashes.iter().cloned());
-        s
+        self.inner.db.archive_set().unwrap_or_default()
     }
 }
 

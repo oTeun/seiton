@@ -23,8 +23,6 @@ pub struct DiscoverySettings {
     pub source_id: String,
     /// Search source (`search_url` of this source). Empty: the source above.
     pub search_source_id: String,
-    /// Custom search URL with `%title%`; wins when non-empty.
-    pub search_url_override: String,
     pub auto_check: bool,
     /// Minutes, 10..=3600.
     pub check_interval_min: u32,
@@ -36,7 +34,6 @@ impl Default for DiscoverySettings {
         DiscoverySettings {
             source_id: String::new(),
             search_source_id: String::new(),
-            search_url_override: String::new(),
             auto_check: true,
             check_interval_min: 60,
             new_action: NewAction::Notify,
@@ -153,8 +150,6 @@ pub struct DownloadSettings {
     pub create_subfolder: bool,
     /// Advanced: prefer magnets for the external client.
     pub use_magnet: bool,
-    /// Advanced: where `.torrent` files go; empty = `<data>/torrents/<source>/`.
-    pub torrent_file_dir: String,
     pub subfolder_template: String,
     /// Extra trackers for generated magnets (empty = built-in list).
     pub trackers: Vec<String>,
@@ -174,7 +169,6 @@ impl Default for DownloadSettings {
             fallback_folder: String::new(),
             create_subfolder: true,
             use_magnet: false,
-            torrent_file_dir: String::new(),
             subfolder_template: "%romaji%".into(),
             trackers: Vec::new(),
             external: ExternalSettings::default(),
@@ -184,27 +178,11 @@ impl Default for DownloadSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilterSettings {
-    pub enabled: bool,
-    /// 0 = memory-only archive.
-    pub archive_limit: u32,
     /// D-23: defaults were installed once.
     pub filters_initialized: bool,
-    /// Record decision traces for every item.
-    pub debug_trace: bool,
-}
-
-impl Default for FilterSettings {
-    fn default() -> Self {
-        FilterSettings {
-            enabled: true,
-            archive_limit: 1000,
-            filters_initialized: false,
-            debug_trace: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,8 +270,6 @@ pub struct BuiltinSettings {
     pub seed_ratio_percent: Option<u32>,
     /// Also stop once the episode is watched.
     pub seed_until_watched: bool,
-    /// Per torrent, 1..=1000.
-    pub max_peers: u32,
 }
 
 impl BuiltinSettings {
@@ -311,7 +287,6 @@ impl Default for BuiltinSettings {
             up_limit_kib: 0,
             seed_ratio_percent: Some(100),
             seed_until_watched: false,
-            max_peers: 100,
         }
     }
 }
@@ -345,7 +320,7 @@ impl Default for LegacyAutoDlSettings {
 
 /// Automatic downloads (8.11, #165): the filter path downloads what the filters select, without a
 /// click. Replaces Taiga's `new_action = download` and, later, the Seanime auto-downloader.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutomaticSettings {
     /// Off for new installs; on after migration for `new_action = download`.
@@ -353,24 +328,10 @@ pub struct AutomaticSettings {
     /// Wait this many minutes after an episode's first release, then take the best one found.
     /// 0 = download at once. 0..=1440.
     pub wait_minutes: u32,
-    /// Also search the feed for release groups named in filters (8.11.3).
-    pub group_searches: bool,
     /// `discovery.new_action` was folded into `enabled`.
     pub migrated: bool,
     /// The auto-downloader's rules became Torrent preferences (#165).
     pub rules_migrated: bool,
-}
-
-impl Default for AutomaticSettings {
-    fn default() -> Self {
-        AutomaticSettings {
-            enabled: false,
-            wait_minutes: 0,
-            group_searches: true,
-            migrated: false,
-            rules_migrated: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,9 +359,7 @@ impl TorrentSettings {
         }
         self.automatic.wait_minutes = self.automatic.wait_minutes.min(1440);
         self.discovery.check_interval_min = self.discovery.check_interval_min.clamp(10, 3600);
-        self.filter.archive_limit = self.filter.archive_limit.min(100_000);
         let builtin = &mut self.clients.builtin;
-        builtin.max_peers = builtin.max_peers.clamp(1, 1000);
         for limit in [&mut builtin.down_limit_kib, &mut builtin.up_limit_kib] {
             if *limit > 0 {
                 *limit = (*limit).max(BuiltinSettings::MIN_LIMIT_KIB);
@@ -437,18 +396,37 @@ mod tests {
         assert!(v.discovery.auto_check);
     }
 
-    /// The queue order and the notification switch are gone; settings that have them still load.
+    /// Settings that are gone; a saved file that has them still loads, and loses them.
     #[test]
     fn removed_settings_are_ignored() {
         let old: TorrentSettings = serde_json::from_str(
-            r#"{"download":{"sort_by":"release_date","sort_order":"descending","use_magnet":true},
-                "automatic":{"notify":false,"wait_minutes":30}}"#,
+            r#"{"discovery":{"search_url_override":"https://a.b/?q=%title%","source_id":"nyaa"},
+                "download":{"sort_by":"release_date","sort_order":"descending",
+                    "torrent_file_dir":"/t","use_magnet":true},
+                "filter":{"enabled":false,"archive_limit":0,"debug_trace":true,
+                    "filters_initialized":true},
+                "clients":{"builtin":{"max_peers":5,"upnp":true}},
+                "automatic":{"notify":false,"group_searches":false,"wait_minutes":30}}"#,
         )
         .unwrap();
         assert!(old.download.use_magnet);
         assert_eq!(old.automatic.wait_minutes, 30);
+        assert_eq!(old.discovery.source_id, "nyaa");
+        assert!(old.filter.filters_initialized && old.clients.builtin.upnp);
         let saved = serde_json::to_string(&old).unwrap();
-        assert!(!saved.contains("sort_by") && !saved.contains("\"notify\":"));
+        for gone in [
+            "search_url_override",
+            "sort_by",
+            "sort_order",
+            "torrent_file_dir",
+            "archive_limit",
+            "debug_trace",
+            "max_peers",
+            "\"notify\":",
+            "group_searches",
+        ] {
+            assert!(!saved.contains(gone), "{gone}");
+        }
     }
 
     #[test]
@@ -502,11 +480,9 @@ mod tests {
         let mut s = old;
         s.download.client = ClientKind::Builtin;
         s.clients.builtin.seed_ratio_percent = None;
-        s.clients.builtin.max_peers = 0;
         let back: TorrentSettings =
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
-        assert_eq!(back.validated().clients.builtin.max_peers, 1);
         for (saved, used) in [(0, 0), (1, 16), (15, 16), (16, 16), (1024, 1024)] {
             let mut s = TorrentSettings::default();
             s.clients.builtin.down_limit_kib = saved;
@@ -523,7 +499,6 @@ mod tests {
     fn download_immediately_becomes_automatic_downloads() {
         let fresh = TorrentSettings::default().validated();
         assert!(!fresh.automatic.enabled && fresh.automatic.migrated);
-        assert!(fresh.automatic.group_searches);
         assert_eq!(fresh.automatic.wait_minutes, 0);
 
         let old: TorrentSettings =

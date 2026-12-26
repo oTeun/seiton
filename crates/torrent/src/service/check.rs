@@ -92,13 +92,12 @@ impl TorrentService {
     /// them on to the automatic downloads, so the store is read once per check (#255).
     pub(super) fn examine_with_lookup(&self, data: &FeedData) -> (ExaminedFeed, SnapshotLookup) {
         let snap = self.store_snapshot();
-        let (lang, library, user, s) = {
+        let (lang, library, user) = {
             let st = self.state();
             (
                 st.config.title_language,
                 st.library.clone(),
                 st.config.username.clone(),
-                st.settings.clone(),
             )
         };
         let lookup = snap.lookup(lang, &library);
@@ -109,9 +108,8 @@ impl TorrentService {
             anime: &lookup,
             identifier: ident.as_ref(),
             filters: &filters,
-            filters_enabled: s.filter.enabled,
             archive: &archive,
-            debug_trace: s.filter.debug_trace,
+            debug_trace: false,
             user: &user,
         };
         let mut items = examine(&data.items, &ctx);
@@ -326,31 +324,22 @@ impl TorrentService {
         }
     }
 
-    /// The source feed searches run on, and the search URL override if one is set (it
-    /// replaces the source's own template).
-    pub(super) fn feed_search_source(&self) -> Option<(FeedSource, Option<String>)> {
+    /// The source feed searches run on.
+    pub(super) fn feed_search_source(&self) -> Option<FeedSource> {
         let s = self.settings_snapshot();
         let sources = self.sources();
-        let source = sources
+        sources
             .iter()
             .find(|x| x.id == s.discovery.search_source_id)
             .or_else(|| sources.iter().find(|x| x.id == s.discovery.source_id))
-            .cloned()?;
-        let custom = Some(s.discovery.search_url_override).filter(|t| !t.trim().is_empty());
-        Some((source, custom))
+            .cloned()
     }
 
     pub(super) async fn run_search(&self, title: String) {
-        let Some((mut source, custom)) = self.feed_search_source() else {
+        let Some(source) = self.feed_search_source() else {
             return;
         };
-        let template = match custom {
-            Some(t) => {
-                source.kind = None;
-                t
-            }
-            None => source.search_url.clone().unwrap_or_default(),
-        };
+        let template = source.search_url.clone().unwrap_or_default();
         let query_key = format!("q:{}", title.trim().to_lowercase());
         let result = if template.contains("%title%") {
             let url = search_url(&template, &title);

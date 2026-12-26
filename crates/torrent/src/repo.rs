@@ -495,11 +495,8 @@ impl TorrentDb {
         Ok(s)
     }
 
-    /// Add titles (no-op for present titles) and trim to `limit` (0 = do not persist).
+    /// Add titles (no-op for present titles) and trim to the newest `limit`.
     pub fn archive_add(&self, entries: &[ArchiveEntry], limit: u32) -> Result<()> {
-        if limit == 0 {
-            return Ok(());
-        }
         self.store.write(|tx| {
             for e in entries {
                 tx.execute(

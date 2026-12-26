@@ -25,6 +25,7 @@ use super::{Item, PAGE_X, ROW_PL, column_layout};
 use crate::pages::anime_item::{Collection, ItemHost as _, ItemScope};
 use crate::pages::cards::CardHost as _;
 use crate::pages::list_library::is_next_available;
+use crate::pages::schedule::SOON_SECS;
 use crate::state::{AppState, Row};
 
 const ROW_GAP: f32 = 24.0;
@@ -396,10 +397,11 @@ impl CollectionPage {
             .when_some(
                 anime.next_airing.filter(|n| n.airing_at > now),
                 |el, next| {
+                    let soon = row.is_some() && next.airing_at - now < SOON_SECS;
                     el.child(
                         div()
                             .flex_none()
-                            .text_color(theme.text_muted)
+                            .text_color(if soon { theme.accent } else { theme.text_muted })
                             .child(format!(
                                 "Ep {} {}",
                                 next.episode,

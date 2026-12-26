@@ -61,7 +61,7 @@ const CARD_PAD: f32 = 4.0;
 /// Space between a day's rail and its cards.
 const RAIL_INSET: f32 = 12.0;
 /// Upcoming episodes closer than this get the accent countdown.
-const SOON_SECS: i64 = 6 * 3600;
+pub(super) const SOON_SECS: i64 = 6 * 3600;
 const STATUS_MENU: &str = "schedule-status";
 
 /// One airing episode as the page shows it.

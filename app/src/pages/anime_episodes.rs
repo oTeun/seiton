@@ -542,6 +542,7 @@ impl AnimePage {
             },
             art: episode_art(still, look, i),
             watched,
+            playing: self.state.read(cx).now.is_playing(id, n),
             up_next: facts.next_episode() == Some(n),
             not_downloaded: not_downloaded(facts.in_list, watched, !upcoming, file),
             action: if file {

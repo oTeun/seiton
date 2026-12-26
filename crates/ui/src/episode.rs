@@ -72,6 +72,8 @@ pub struct EpisodeCardModel {
     pub caption: SharedString,
     pub art: EpisodeArt,
     pub watched: bool,
+    /// mpv has it open: the title takes the accent, as an anime's does (LIST-12).
+    pub playing: bool,
     pub up_next: bool,
     /// In the list, aired, not watched and no file: dimmed with the ⤓ ring at rest.
     pub not_downloaded: bool,
@@ -317,7 +319,9 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
                 .overflow_hidden()
                 .line_clamp(2)
                 .text_ellipsis()
-                .text_color(if m.watched {
+                .text_color(if m.playing {
+                    theme.accent
+                } else if m.watched {
                     theme.text_muted
                 } else {
                     theme.text
@@ -482,6 +486,7 @@ mod tests {
             caption: "".into(),
             art: EpisodeArt::Empty,
             watched: false,
+            playing: false,
             up_next: false,
             not_downloaded: false,
             action,

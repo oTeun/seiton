@@ -103,6 +103,15 @@ impl NowPlaying {
         self.recognized.as_ref().filter(|_| self.media.is_some())
     }
 
+    /// Whether mpv has episode `n` of `id` open; a batch file holds several.
+    pub fn is_playing(&self, id: AnimeId, n: u32) -> bool {
+        self.playing().is_some_and(|r| r.anime_id == id)
+            && self
+                .session
+                .episode()
+                .is_some_and(|e| e.numbers.contains(&n) || e.watched_number() == Some(n))
+    }
+
     /// Clear a finished post-close session (undo clicked, confirmation cancelled, or undo
     /// superseded by a newer edit).
     pub(crate) fn clear_finished(&mut self) {
@@ -879,6 +888,26 @@ mod tests {
             outside_library: false,
         };
         now.session.start(ep, decision);
+    }
+
+    #[test]
+    fn every_episode_in_the_open_file_is_playing() {
+        let mut now = NowPlaying::default();
+        playing_episode_2(&mut now, Decision::Allow);
+        now.session.start(
+            PlayingEpisode {
+                anime_id: AnimeId(1),
+                numbers: vec![2, 3],
+                total: Some(12),
+                outside_library: false,
+            },
+            Decision::Allow,
+        );
+        let playing = |now: &NowPlaying| (1..=4).filter(|&n| now.is_playing(AnimeId(1), n)).count();
+        assert_eq!(playing(&now), 2);
+        assert!(now.is_playing(AnimeId(1), 3) && !now.is_playing(AnimeId(2), 3));
+        now.close();
+        assert_eq!(playing(&now), 0);
     }
 
     /// #246: positions within the same shown second and bar step draw nothing new.

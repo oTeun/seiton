@@ -76,9 +76,22 @@ fn card_base(c: Collection, size: u8) -> f32 {
 /// Cards stretch to share a line's width so the grid has no ragged right edge (UX.md D5),
 /// up to a third larger than the `base` width so posters stay sharp.
 fn grid_card_width(width: f32, per_line: usize, base: f32) -> u32 {
+    line_share(width, per_line, CARD_GAP)
+        .clamp(base, base * 1.33)
+        .floor() as u32
+}
+
+/// The width of a details tile: its share of the line, whatever that is.
+fn details_width(width: f32, per_line: usize) -> u32 {
+    line_share(width, per_line, DETAILS_GAP_X)
+        .max(DETAILS_W)
+        .floor() as u32
+}
+
+/// `width` divided over `per_line` items with `gap` between them.
+fn line_share(width: f32, per_line: usize, gap: f32) -> f32 {
     let n = per_line.max(1) as f32;
-    let w = (width - CARD_GAP * (n - 1.0)) / n;
-    w.clamp(base, base * 1.33).floor() as u32
+    (width - gap * (n - 1.0)) / n
 }
 
 /// Ctrl+wheel or pinch travel `travel` (one wheel notch is 1) applied to card size `size`:
@@ -850,14 +863,15 @@ impl CollectionPage {
             default_view(c)
         };
         let per_line = self.per_line(c, view, window, cx);
+        let width = self.content_width(window, cx);
         let layout = Layout {
             view,
             per_line,
-            card_w: grid_card_width(
-                self.content_width(window, cx),
-                per_line,
-                card_base(c, self.card_size(c, cx)),
-            ),
+            card_w: if view == ViewMode::Details {
+                details_width(width, per_line)
+            } else {
+                grid_card_width(width, per_line, card_base(c, self.card_size(c, cx)))
+            },
             // Every collection's header scrolls away with the items (UX.md D1).
             top_scrolls: true,
         };
@@ -1272,7 +1286,7 @@ impl CollectionPage {
                 dim(div().child(row)).into_any_element()
             }
             Line::Details(range) => {
-                dim(self.details_line(c, range, items, &theme, cx)).into_any_element()
+                dim(self.details_line(c, range, items, layout, &theme, cx)).into_any_element()
             }
             Line::Foot => self
                 .collection_footer(c, &theme, cx)
@@ -1341,6 +1355,7 @@ impl CollectionPage {
         c: Collection,
         range: &Range<usize>,
         items: &[Item],
+        layout: Layout,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1352,7 +1367,7 @@ impl CollectionPage {
                 let check = Self::check_slot(theme, id, c, m.state.checked, false, cx);
                 let preview = self.preview_fn(id, cx);
                 Self::item_events(
-                    anime_details(theme, &m, Some(check), Some(preview)),
+                    anime_details(theme, &m, layout.card_w as f32, Some(check), Some(preview)),
                     id,
                     ItemScope::In(c),
                     cx,
@@ -1604,12 +1619,12 @@ impl CollectionPage {
                     .find(|&&s| s <= index)
                     .copied()
                     .unwrap_or(index);
-                let w = if view == ViewMode::Cards {
-                    v.card_w as f32 + CARD_GAP
+                let gap = if view == ViewMode::Cards {
+                    CARD_GAP
                 } else {
-                    DETAILS_W + DETAILS_GAP_X
+                    DETAILS_GAP_X
                 };
-                PAGE_X + (index - first) as f32 * w + 24.0
+                PAGE_X + (index - first) as f32 * (v.card_w as f32 + gap) + 24.0
             }
         };
         Some(point(bounds.left() + px(x), bounds.top() + px(24.0)))
@@ -1920,6 +1935,10 @@ mod tests {
             grid_card_width(2000.0, 1, CARD_W),
             (CARD_W * 1.33).floor() as u32
         );
+        // Details tiles fill the line however wide that makes them.
+        assert_eq!(details_width(1670.0, 4), 402);
+        assert_eq!(details_width(1100.0, 2), 540);
+        assert_eq!(details_width(300.0, 1), DETAILS_W as u32);
         assert_eq!(card_base(Collection::Browse, 2), 180.0);
         assert_eq!(card_base(Collection::Browse, 1), CARD_W);
         // Your own list keeps bigger art at the same size setting.

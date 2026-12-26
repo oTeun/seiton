@@ -35,8 +35,8 @@ pub const CARD_W: f32 = 140.0;
 pub const ROW_THUMB_W: f32 = 30.0;
 /// Height of a table row: the cover, the title and a second line.
 pub const ROW_H: f32 = 60.0;
-/// Width of a details tile and of its cover.
-pub const DETAILS_W: f32 = 420.0;
+/// Least width of a details tile (a line's tiles share its width), and the width of its cover.
+pub const DETAILS_W: f32 = 360.0;
 pub const DETAILS_POSTER_W: f32 = 84.0;
 /// Width of the checkbox column of a row.
 pub const CHECK_W: f32 = 28.0;
@@ -704,6 +704,7 @@ pub fn anime_row(theme: &Theme, m: &AnimeRowModel, slots: RowSlots) -> Stateful<
 pub fn anime_details(
     theme: &Theme,
     m: &AnimeDetailsModel,
+    width: f32,
     check: Option<AnyElement>,
     preview: Option<PreviewFn>,
 ) -> Stateful<Div> {
@@ -821,7 +822,7 @@ pub fn anime_details(
     div()
         .id(item_id(m.key, m.id))
         .group(group)
-        .w(px(DETAILS_W))
+        .w(px(width))
         .flex_none()
         .flex()
         .flex_row()

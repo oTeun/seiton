@@ -339,16 +339,19 @@ impl AppState {
                 };
                 let title = self.display_title(id);
                 match seiton_player::launch::play(&cfg, path, start) {
-                    Ok(()) => match start {
-                        Some(at) => self.flash(
-                            format!(
-                                "Resuming {title} \u{b7} Ep {n} at {}",
-                                seiton_player::resume::clock(at)
+                    Ok(()) => {
+                        self.now.started = Some(path.to_path_buf());
+                        match start {
+                            Some(at) => self.flash(
+                                format!(
+                                    "Resuming {title} \u{b7} Ep {n} at {}",
+                                    seiton_player::resume::clock(at)
+                                ),
+                                false,
                             ),
-                            false,
-                        ),
-                        None => self.flash(format!("Playing {title} \u{b7} Ep {n}"), false),
-                    },
+                            None => self.flash(format!("Playing {title} \u{b7} Ep {n}"), false),
+                        }
+                    }
                     // #291: point at the setup helper, which finds or installs mpv.
                     Err(e) => self.flash_with_action(
                         if e.kind() == std::io::ErrorKind::NotFound {

@@ -10,6 +10,7 @@ use seiton_core::AnimeId;
 use seiton_library::StoreEpisodeData;
 use seiton_matching::{
     FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify, identify_pinned,
+    normalize_path,
 };
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
@@ -18,6 +19,7 @@ use seiton_player::{
 };
 use seiton_store::settings::EpisodeAhead;
 
+use crate::nav::Page;
 use crate::state::{AppState, OrLog, Undo, UndoKind};
 
 /// How long "Updated to episode N" with Undo stays after the player closed.
@@ -55,6 +57,8 @@ pub struct NowPlaying {
     pub commit_undo: Option<Undo>,
     /// Counts player closes, so the expiry timer of one leaves later sessions alone.
     close_generation: u64,
+    /// The file Seiton started last, until mpv has it open.
+    pub(crate) started: Option<PathBuf>,
     /// The single episode playing from a file, whose position is saved for resuming (#146).
     resume: Option<ResumeTrack>,
 }
@@ -80,6 +84,7 @@ impl Default for NowPlaying {
             connected: false,
             commit_undo: None,
             close_generation: 0,
+            started: None,
             resume: None,
         }
     }
@@ -110,6 +115,15 @@ impl NowPlaying {
                 .session
                 .episode()
                 .is_some_and(|e| e.numbers.contains(&n) || e.watched_number() == Some(n))
+    }
+
+    /// Whether Seiton started the file at `path`; true once per start.
+    fn take_started(&mut self, path: Option<&str>) -> bool {
+        let same =
+            |a: &std::path::Path, b| normalize_path(&a.to_string_lossy()) == normalize_path(b);
+        self.started
+            .take_if(|s| path.is_some_and(|p| same(s, p)))
+            .is_some()
     }
 
     /// Clear a finished post-close session (undo clicked, confirmation cancelled, or undo
@@ -260,8 +274,13 @@ impl AppState {
                 self.now.position = None;
                 self.now.paused = false;
                 if self.settings.recognition.detection_enabled {
+                    let started = self.now.take_started(path.as_deref());
                     self.now.media = Some((path.clone(), title.clone()));
                     self.recognize(path, title, cx);
+                    // Files opened outside Seiton, and mpv moving on, leave the page alone.
+                    if started && self.now.playing().is_some() {
+                        self.navigate(Page::NowPlaying, cx);
+                    }
                 }
             }
             PlayerEvent::Position { time_pos, duration } => {
@@ -650,7 +669,7 @@ impl AppState {
         let Some((Some(playing), title)) = self.now.media.clone() else {
             return;
         };
-        if seiton_matching::normalize_path(&playing) == seiton_matching::normalize_path(path) {
+        if normalize_path(&playing) == normalize_path(path) {
             self.recognize(Some(playing), title, cx);
         }
     }
@@ -888,6 +907,18 @@ mod tests {
             outside_library: false,
         };
         now.session.start(ep, decision);
+    }
+
+    #[test]
+    fn only_the_file_seiton_started_opens_now_playing_and_once() {
+        let mut now = NowPlaying::default();
+        assert!(!now.take_started(Some("E:/Anime/Show - 02.mkv")));
+        now.started = Some("E:\\Anime\\Show - 02.mkv".into());
+        // mpv still reports the file from before, or nothing.
+        assert!(!now.take_started(Some("E:/Anime/Show - 01.mkv")));
+        assert!(!now.take_started(None));
+        assert!(now.take_started(Some("E:/Anime/Show - 02.mkv")));
+        assert!(!now.take_started(Some("E:/Anime/Show - 02.mkv")));
     }
 
     #[test]

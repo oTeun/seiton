@@ -82,7 +82,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - NAV-09 [SKIP] Toolbar "Library folders" and "External links" dropdowns — folders open with Alt+1..9 and on the Library page; external links were removed.
 - NAV-10 [CORE] [done] Home page as dashboard (Qt stub "TODO"), see NP-11; promoted by decision.
 - NAV-11 [LATER] [done] "AniList profile" web link in Settings > Account (for logged-in or public username); no titlebar profile button or stats link.
-- NAV-12 [LATER] [done] Now Playing page opened from the bottom bar, Home hero, or launcher while playback (or a post-commit Undo / skip-ahead question) is active; no sidebar row and no idle page.
+- NAV-12 [LATER] [done] Now Playing page: opens by itself for an episode played from Seiton, else from the bottom bar, Home hero, or launcher while playback (or a post-commit Undo / skip-ahead question) is active, and returns to the page before it when nothing is left to show; no sidebar row and no idle page.
 - NAV-13 [SKIP] Drag anime onto status tabs / search box / sidebar Torrents (v1) — context menu covers; drag-drop bloat.
 - NAV-14 [SKIP] Tray menu submenus Folders / Services / External links — redundant clutter.
 - NAV-15 [SKIP] Services menu with MyAnimeList/Kitsu submenus; View radio menu duplicating sidebar; File menu duplicates.

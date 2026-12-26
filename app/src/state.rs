@@ -1137,15 +1137,19 @@ impl AppState {
         }
     }
 
-    /// Leave Now Playing for Home when it has nothing left to show (playback ended, undo
-    /// clicked or superseded, or post-close question cancelled).
+    /// Go back from Now Playing when it has nothing left to show (playback ended, undo clicked
+    /// or superseded, or post-close question cancelled); Home when no page came before it.
     pub(crate) fn leave_empty_now_playing(&mut self, cx: &mut Context<Self>) {
         if self.page() == Page::NowPlaying && !self.now.is_active() {
             self.nav.drop_from_stacks(Page::NowPlaying);
-            self.nav.replace_current(Page::Home);
-            self.nav_dir = seiton_ui::motion::NavDirection::Jump;
-            self.nav_restore = false;
-            cx.notify();
+            if self.can_go_back() {
+                self.go_back(cx);
+            } else {
+                self.nav.replace_current(Page::Home);
+                self.nav_dir = seiton_ui::motion::NavDirection::Jump;
+                self.nav_restore = false;
+                cx.notify();
+            }
         }
     }
 

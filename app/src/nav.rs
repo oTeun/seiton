@@ -242,12 +242,12 @@ mod tests {
         assert_eq!(nav.current(), Page::Browse);
         assert!(!nav.can_go_forward_matching(allow));
 
-        // Replacing an empty NowPlaying lands on Home without leaving NowPlaying in back.
+        // An empty NowPlaying goes back to the page before it and leaves nothing of itself.
         nav.visit(Page::NowPlaying);
         nav.drop_from_stacks(Page::NowPlaying);
-        nav.replace_current(Page::Home);
-        assert_eq!(nav.current(), Page::Home);
-        assert_eq!(nav.back, vec![Page::Browse]);
+        assert!(nav.go_back_matching(allow));
+        assert_eq!(nav.current(), Page::Browse);
+        assert_eq!(nav.back, vec![Page::Home]);
         assert!(!nav.can_go_forward_matching(|_| true));
     }
 }

@@ -160,7 +160,7 @@ impl TorrentsPage {
         .detach();
     }
 
-    /// Header client status pill (14.7): opens Settings > Torrents > Clients when unreachable,
+    /// Header client status pill (14.7): opens Settings > Torrents when unreachable,
     /// otherwise the Downloads tab.
     pub(super) fn client_status_button(
         &mut self,
@@ -226,7 +226,7 @@ impl TorrentsPage {
                 this.release_feed_focus(window, cx);
                 if unreachable {
                     cx.emit(PageEvent::OpenTorrentSettings(
-                        crate::pages::settings::TorrentTab::Clients,
+                        crate::pages::settings::TorrentPlace::Page,
                     ));
                 } else {
                     this.ui.tab = TorTab::Downloads;
@@ -251,7 +251,7 @@ impl TorrentsPage {
         }
     }
 
-    /// "Start qBittorrent" (#285), or the way to Settings > Torrents > Clients when Seiton does
+    /// "Start qBittorrent" (#285), or the way to Settings > Torrents when Seiton does
     /// not know where the client is.
     fn start_client_button(
         &mut self,
@@ -281,7 +281,7 @@ impl TorrentsPage {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.ui.open = None;
                     cx.emit(PageEvent::OpenTorrentSettings(
-                        crate::pages::settings::TorrentTab::Clients,
+                        crate::pages::settings::TorrentPlace::Page,
                     ));
                 }))
                 .into_any_element()

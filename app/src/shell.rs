@@ -134,7 +134,6 @@ pub enum Confirm {
     /// Settings > Reset to defaults for one page (#36).
     ResetSettings {
         page: crate::pages::settings::SettingsPage,
-        tab: crate::pages::settings::TorrentTab,
     },
 }
 
@@ -358,7 +357,7 @@ impl Shell {
         use crate::pages::torrents::PageEvent;
         match ev {
             PageEvent::OpenSettings(page) => self.open_settings_at(page, cx),
-            PageEvent::OpenTorrentSettings(tab) => self.open_torrent_settings_at(tab, cx),
+            PageEvent::OpenTorrentSettings(place) => self.open_torrent_settings_at(place, cx),
             PageEvent::SearchAniList(title) => self.search_for(title, false, window, cx),
             PageEvent::OpenDetails(id) => self.open_details(id, cx),
         }

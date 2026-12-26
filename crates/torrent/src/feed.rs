@@ -29,7 +29,7 @@ pub enum FeedError {
 pub const ANIMETOSHO_FEED: &str = "https://animetosho.org/feed/rss2";
 
 /// Presets that ship disabled: left out of the Torrents page source dropdown unless they are
-/// the current Discovery source, but still selectable in Settings > Torrents > Feeds and
+/// the current Discovery source, but still selectable in Settings > Torrents and
 /// searchable from Find torrents. Checked live on 2026-10-14 (#5): AnimeTosho froze
 /// on 2026-05-09 (no new releases, archive search only) and AniDex answers 502.
 pub const DISABLED_PRESETS: &[&str] = &["animetosho", "anidex"];

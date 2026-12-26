@@ -613,7 +613,7 @@ impl TorrentService {
             if rules.iter().any(|r| !r.destination.trim().is_empty()) {
                 notes.push(
                     "Downloads go to the anime's folder, else your download folder or library \
-                     (Settings > Torrents > Downloads), not to a folder per rule."
+                     (Settings > Torrents), not to a folder per rule."
                         .into(),
                 );
             }

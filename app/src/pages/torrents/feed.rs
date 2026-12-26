@@ -881,7 +881,7 @@ impl TorrentsPage {
                 .id("tor-intro-client")
                 .on_click(cx.listener(|_, _, _, cx| {
                     cx.emit(PageEvent::OpenTorrentSettings(
-                        crate::pages::settings::TorrentTab::Clients,
+                        crate::pages::settings::TorrentPlace::Page,
                     ));
                 }))
         });
@@ -900,7 +900,7 @@ impl TorrentsPage {
             .id("tor-intro-filters")
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(PageEvent::OpenTorrentSettings(
-                    crate::pages::settings::TorrentTab::Filters,
+                    crate::pages::settings::TorrentPlace::Filters,
                 ));
             }));
         let dismiss = btn_ghost(theme, "Not now")

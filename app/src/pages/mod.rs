@@ -874,29 +874,23 @@ impl Shell {
                 .into(),
                 "Discard and log in".into(),
             ),
-            Confirm::ResetSettings { page, tab } => (
-                format!("Reset {} to defaults?", settings::reset_title(*page, *tab)).into(),
-                match (page, tab) {
-                    (settings::SettingsPage::Library, _) => {
+            Confirm::ResetSettings { page } => (
+                format!("Reset {} to defaults?", page.label()).into(),
+                match page {
+                    settings::SettingsPage::Library => {
                         "Restores default settings for this page. Library folders and matching \
                          rules are kept."
                     }
-                    (settings::SettingsPage::Account, _) => {
+                    settings::SettingsPage::Account => {
                         "Restores default settings for this page. Your AniList login is kept."
                     }
-                    (settings::SettingsPage::Network, _) => {
+                    settings::SettingsPage::Network => {
                         "Restores default settings for this page. Cached data and history are \
                          kept; your proxy password is cleared."
                     }
-                    (settings::SettingsPage::Torrents, settings::TorrentTab::Discovery) => {
-                        "Restores default settings for this tab. Custom feeds are kept."
-                    }
-                    (settings::SettingsPage::Torrents, settings::TorrentTab::Clients) => {
-                        "Restores default settings for this tab. Saved client passwords are kept."
-                    }
-                    (settings::SettingsPage::Torrents, _) => {
-                        "Restores default settings for this tab. Feeds, filters, and passwords \
-                         are kept."
+                    settings::SettingsPage::Torrents => {
+                        "Restores default settings for this page. Custom feeds, filters, and \
+                         passwords are kept."
                     }
                     _ => "Restores default settings for this page.",
                 }
@@ -960,7 +954,7 @@ impl Shell {
 
     fn run_confirm(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match confirm {
-            Confirm::ResetSettings { page, tab } => self.reset_settings_page(page, tab, window, cx),
+            Confirm::ResetSettings { page } => self.reset_settings_page(page, window, cx),
             Confirm::SwitchAccount { .. } => self.switch_account(cx),
             Confirm::Remove { ids } => {
                 self.state.update(cx, |s, cx| s.remove_many(&ids, cx));

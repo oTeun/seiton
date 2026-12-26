@@ -157,7 +157,7 @@ pub struct DownloadSettings {
     /// "Start downloads" (#285): right away, or only when the user presses Start.
     pub queue_start: QueueStart,
     /// Start the API client when a download finds it closed (#285), with the executable from
-    /// Settings > Torrents > Clients or the one found on this computer.
+    /// Settings > Torrents or the one found on this computer.
     pub start_client: bool,
 }
 

@@ -37,7 +37,6 @@ use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
-pub(crate) use filters::action_pill;
 pub(crate) use widgets::{SelectHost, caption, read_input, select_box, set_input};
 use widgets::{clock_time, select_box_placeholder};
 
@@ -173,8 +172,8 @@ impl TorrentsUi {
 pub enum PageEvent {
     /// Open Settings at this page (the Torrents header's Settings button).
     OpenSettings(super::settings::SettingsPage),
-    /// Open Settings > Torrents at this tab (the automatic downloads card).
-    OpenTorrentSettings(super::settings::TorrentTab),
+    /// Open Settings > Torrents at this place (the automatic downloads card).
+    OpenTorrentSettings(super::settings::TorrentPlace),
     /// Search AniList for this title (feed row menu).
     SearchAniList(String),
     /// Open the anime page (feed row menu).
@@ -437,7 +436,7 @@ impl TorrentsPage {
             .id("tor-rules-notice-settings")
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(PageEvent::OpenTorrentSettings(
-                    super::settings::TorrentTab::Automatic,
+                    super::settings::TorrentPlace::Page,
                 ));
             }));
         Some(
@@ -668,7 +667,7 @@ impl TorrentsPage {
                     .child("Background checks off \u{2014} click to enable")
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(PageEvent::OpenTorrentSettings(
-                            super::settings::TorrentTab::Automatic,
+                            super::settings::TorrentPlace::Advanced,
                         ));
                     }))
                     .into_any_element(),
@@ -845,7 +844,7 @@ impl TorrentsPage {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ui.open = None;
                                 cx.emit(PageEvent::OpenTorrentSettings(
-                                    super::settings::TorrentTab::Automatic,
+                                    super::settings::TorrentPlace::Page,
                                 ));
                             })),
                     ),

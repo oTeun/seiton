@@ -3,7 +3,7 @@
 //! missing or why Seiton does not see them, and fixes what it can: points Settings at an installed copy, adds or corrects
 //! `input-ipc-server` in `mpv.conf`, turns on qBittorrent's Web UI, starts qBittorrent.
 //!
-//! Opened from Settings > Playback, Settings > Torrents > Clients, the command palette, the
+//! Opened from Settings > Playback, Settings > Torrents, the command palette, the
 //! toast when mpv does not start and the Torrents page's Downloads popover when the client
 //! does not answer.
 //!
@@ -606,7 +606,7 @@ fn connection_check(
         Some(Err(ClientError::Auth)) => Check::new(
             Status::Problem,
             "Login rejected",
-            "Check the Web UI username and password in Settings > Torrents > Clients.",
+            "Check the Web UI username and password in Settings > Torrents.",
         )
         .fix("Enter login", Fix::OpenClientSettings)
         .fix_if(local, "Skip login", Fix::SkipLocalLogin),
@@ -889,7 +889,7 @@ impl Shell {
             ),
             Fix::OpenClientSettings => {
                 self.setup.open = false;
-                self.open_torrent_settings_at(crate::pages::settings::TorrentTab::Clients, cx);
+                self.open_torrent_settings_at(crate::pages::settings::TorrentPlace::Page, cx);
             }
         }
         cx.notify();

@@ -214,6 +214,7 @@ pub(crate) struct Section {
 }
 
 impl Section {
+    /// An empty `title` draws no heading: the page has just this block.
     pub fn new(title: &'static str) -> Self {
         Self {
             title,
@@ -223,6 +224,20 @@ impl Section {
             fold: None,
             bare: false,
         }
+    }
+
+    /// A small heading between rows; not shown among search results.
+    pub fn heading(self, theme: &Theme, title: &'static str) -> Self {
+        self.child(
+            div()
+                .px(px(ROW_PAD_X))
+                .pt(px(layout::SPACE_XL))
+                .pb(px(layout::SPACE_XS))
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child(title),
+        )
     }
 
     /// Extra words the section is found by, besides its title and rows.
@@ -272,6 +287,15 @@ impl Section {
         self
     }
 
+    /// Extra words the row added last is found by.
+    pub fn found_by(mut self, words: &str) -> Self {
+        if let Some(Item::Row { text, .. }) = self.items.last_mut() {
+            text.push(' ');
+            text.push_str(words);
+        }
+        self
+    }
+
     /// A non-row child of the card.
     pub fn child(mut self, el: impl IntoElement) -> Self {
         self.items.push(Item::Other {
@@ -295,6 +319,19 @@ impl Section {
             item.set_advanced();
         }
         self
+    }
+
+    /// Add the items of `rows` to the Advanced fold.
+    pub fn advanced_rows(mut self, rows: Section) -> Self {
+        self.items.extend(rows.all_advanced().items);
+        self
+    }
+
+    /// A search shows a row in the Advanced fold (`advanced`) or one above it.
+    pub fn finds(&self, words: &[String], advanced: bool) -> bool {
+        self.items.iter().any(|i| {
+            i.advanced() == advanced && matches!(i, Item::Row { text, .. } if matches(words, text))
+        })
     }
 
     /// Move every item added so far into the fold (a section that is folded as a whole).
@@ -435,7 +472,9 @@ impl Section {
                 .flex()
                 .flex_col()
                 .gap(px(14.0))
-                .child(section_title(theme, self.title))
+                .when(!self.title.is_empty(), |el| {
+                    el.child(section_title(theme, self.title))
+                })
                 .children(self.notices)
                 .child(body),
         )
@@ -635,5 +674,20 @@ mod tests {
         assert!(matches(&words, "Proxy server: host and port"));
         assert!(!matches(&words, "Proxy type"));
         assert!(matches(&[], "anything"));
+    }
+
+    #[test]
+    fn a_search_knows_whether_its_rows_are_folded() {
+        let more = Section::new("")
+            .row_el("Category", div())
+            .found_by("qbittorrent");
+        let page = Section::new("")
+            .row_el("Filters", div())
+            .child(div())
+            .advanced_rows(more);
+        let finds = |query, advanced| page.finds(&search_words(query), advanced);
+        assert!(finds("filters", false) && !finds("filters", true));
+        assert!(finds("QBittorrent cat", true) && !finds("category", false));
+        assert!(!finds("nothing", true) && !finds("nothing", false));
     }
 }

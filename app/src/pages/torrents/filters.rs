@@ -65,7 +65,7 @@ struct FilterEditor {
 
 /// "Skip", "Select", "Prefer" or "Rank" as a pill (the list, the editor and Automatic
 /// downloads, #165, #194).
-pub(crate) fn action_pill(theme: &Theme, a: FilterAction) -> Div {
+fn action_pill(theme: &Theme, a: FilterAction) -> Div {
     let color = match a {
         FilterAction::Discard => None,
         FilterAction::Select => Some(theme.success),
@@ -371,7 +371,7 @@ impl TorrentsPage {
                             .flex()
                             .flex_col()
                             .child(div().truncate().child(SharedString::from(f.name.clone())))
-                            .child(caption(theme, filter_sentence(f, names.as_ref())).truncate()),
+                            .child(caption(theme, filter_sentence(f, names.as_ref()))),
                     )
                     .child(
                         caption(theme, matches_text(f, &feed, lookup.as_deref(), &user))

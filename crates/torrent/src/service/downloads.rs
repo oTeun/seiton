@@ -615,7 +615,7 @@ impl TorrentService {
         }
     }
 
-    /// The executable to start `kind` with: the path from Settings > Torrents > Clients, else
+    /// The executable to start `kind` with: the path from Settings > Torrents, else
     /// the one found on this computer (#285, TOR-13).
     fn client_executable(&self, kind: ClientKind) -> Option<String> {
         let configured = {
@@ -634,7 +634,7 @@ impl TorrentService {
     }
 
     /// The client's executable found on this computer, whatever is configured (#285): the
-    /// Clients tab shows it when no path is typed.
+    /// settings show it when no path is typed.
     pub fn found_client(&self, kind: ClientKind) -> Option<PathBuf> {
         if matches!(kind, ClientKind::Builtin | ClientKind::External) {
             return None;
@@ -987,7 +987,7 @@ fn client_job_error(e: ClientError) -> JobError {
     }
 }
 
-/// The executable path typed in Settings > Torrents > Clients, as one program path: trimmed
+/// The executable path typed in Settings > Torrents, as one program path: trimmed
 /// and without the quotes Windows' "Copy as path" puts around it (#285). It is spawned as is,
 /// never through a shell.
 fn executable_path(typed: &str) -> String {

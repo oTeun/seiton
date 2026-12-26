@@ -30,10 +30,10 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
-use seiton_ui::button::btn_ghost;
+use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
-use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -126,51 +126,22 @@ impl SettingsPage {
     }
 }
 
-/// "General", or "Torrents > Clients" for a torrent tab (the reset dialog).
-pub(crate) fn reset_title(page: SettingsPage, tab: TorrentTab) -> String {
-    if page == SettingsPage::Torrents {
-        format!("{} \u{203a} {}", page.label(), tab.label())
-    } else {
-        page.label().to_string()
-    }
-}
-
-/// The tabs of Settings > Torrents.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TorrentTab {
-    /// Automatic downloads first (#165): the switch most people look for.
-    #[default]
-    Automatic,
-    Discovery,
-    Downloads,
-    Clients,
+/// Where a link into Settings > Torrents goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TorrentPlace {
+    /// The usual settings, with the client and its connection.
+    Page,
+    /// The Advanced fold, opened.
+    Advanced,
+    /// The filter list.
     Filters,
-}
-
-impl TorrentTab {
-    pub const ALL: [TorrentTab; 5] = [
-        TorrentTab::Automatic,
-        TorrentTab::Discovery,
-        TorrentTab::Downloads,
-        TorrentTab::Clients,
-        TorrentTab::Filters,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            TorrentTab::Automatic => "Automatic downloads",
-            TorrentTab::Discovery => "Feeds",
-            TorrentTab::Downloads => "Downloads",
-            TorrentTab::Clients => "Clients",
-            TorrentTab::Filters => "Filters",
-        }
-    }
 }
 
 /// The settings page's own state: which page is open, account fields and login progress.
 pub struct SettingsForm {
     pub page: SettingsPage,
-    pub torrent_tab: TorrentTab,
+    /// Settings > Torrents shows its filter list.
+    torrent_filters: bool,
     /// Filters rows across every page while not empty.
     pub search: Entity<InputState>,
     pub username: Entity<InputState>,
@@ -212,7 +183,7 @@ impl SettingsForm {
         .detach();
         Self {
             page: SettingsPage::default(),
-            torrent_tab: TorrentTab::default(),
+            torrent_filters: false,
             search,
             username,
             token: super::text_field(window, cx, "Paste an access token"),
@@ -295,7 +266,7 @@ pub struct SettingsView {
     select_open: Option<&'static str>,
     /// The Shell's page scroll, so Back and Forward put Settings back where it was (UX.md N3).
     scroll: ScrollHandle,
-    /// Settings > Torrents > Filters draws the Torrents page's filter editor.
+    /// Settings > Torrents > Filters draws the Torrents page's filter list.
     torrents: Entity<TorrentsPage>,
 }
 
@@ -311,11 +282,9 @@ impl SettingsView {
     ) -> Self {
         // Settings, the account, the queue and the caches live in `AppState`.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        // The filter editor is the Torrents page's: draw again when it changes, while shown.
+        // The filter list is the Torrents page's: draw again when it changes, while shown.
         cx.observe(&torrents, |this, _, cx| {
-            let shown = this.form.page == SettingsPage::Torrents
-                && this.form.torrent_tab == TorrentTab::Filters;
-            if shown || !this.form.search.read(cx).value().is_empty() {
+            if this.torrent_filters_shown() {
                 cx.notify();
             }
         })
@@ -333,6 +302,10 @@ impl SettingsView {
             scroll,
             torrents,
         }
+    }
+
+    fn torrent_filters_shown(&self) -> bool {
+        self.form.page == SettingsPage::Torrents && self.form.torrent_filters
     }
 
     /// Outside-press handler for a floated select: closes whichever is open.
@@ -390,6 +363,7 @@ impl SettingsView {
         // Main menu > About Seiton can get here while already on Settings, where neither the page
         // change nor `show_settings_page` runs: stop a shortcut recording here too (#240).
         self.close_settings_overlays(cx);
+        self.form.torrent_filters = false;
         // Not on the settings yet (or about to reload them): no text is pending.
         if self.form.page != page {
             self.form.page = page;
@@ -406,6 +380,9 @@ impl SettingsView {
     ) {
         self.clear_settings_search(window, cx);
         self.close_settings_overlays(cx);
+        if self.torrent_filters_shown() {
+            self.show_torrent_filters(false, cx);
+        }
         if self.form.page != page {
             self.commit_settings_fields(window, cx);
             self.form.page = page;
@@ -433,22 +410,12 @@ impl SettingsView {
         }
     }
 
-    /// Open a page (and torrent tab) from a search result.
-    fn open_search_result(
-        &mut self,
-        page: SettingsPage,
-        tab: Option<TorrentTab>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(tab) = tab
-            && self.form.torrent_tab != tab
-        {
-            self.form.torrent_tab = tab;
-            self.tor.clear_transient();
-        }
-        self.show_settings_page(page, window, cx);
+    /// Show the filter list in place of the torrent settings, or go back to them.
+    fn show_torrent_filters(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.form.torrent_filters = show;
+        self.tor.clear_transient();
         self.scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
     }
 
     /// Search results: the matching rows of every page, under a heading that opens the page.
@@ -459,32 +426,22 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut groups: Vec<(SettingsPage, Option<TorrentTab>, Vec<Section>)> = Vec::new();
-        for page in SettingsPage::ALL {
-            if page == SettingsPage::Torrents {
-                let mut by_tab: Vec<(TorrentTab, Vec<Section>)> =
-                    TorrentTab::ALL.map(|t| (t, Vec::new())).into();
-                for (tab, section) in self.settings_torrents(theme, cx) {
-                    if let Some((_, list)) = by_tab.iter_mut().find(|(t, _)| *t == tab) {
-                        list.push(section);
-                    }
-                }
-                groups.extend(by_tab.into_iter().map(|(t, list)| (page, Some(t), list)));
-            } else {
-                let sections = self.settings_sections(page, theme, window, cx);
-                groups.push((page, None, sections));
-            }
-        }
         let accent = theme.accent;
         let mut results = div().flex().flex_col().gap(px(20.0));
         let mut found = false;
-        for (page, tab, sections) in groups {
-            let title = match tab {
-                Some(t) => format!("{} \u{203a} {}", page.label(), t.label()),
-                None => page.label().to_string(),
+        for page in SettingsPage::ALL {
+            let title = page.label();
+            let sections = if page == SettingsPage::Torrents {
+                vec![self.torrents_page(theme, cx)]
+            } else {
+                self.settings_sections(page, theme, window, cx)
             };
+            // The torrent settings fold most rows away: open the fold for a hit inside, and
+            // scroll to it when nothing above it matches.
+            let finds = |advanced| sections.iter().any(|s| s.finds(words, advanced));
+            let fold = (page == SettingsPage::Torrents && finds(true)).then(|| !finds(false));
             // A matching page name shows the whole page.
-            let all: &[String] = if matches(words, &title) { &[] } else { words };
+            let all: &[String] = if matches(words, title) { &[] } else { words };
             let shown: Vec<Div> = sections
                 .into_iter()
                 .filter_map(|s| s.render(theme, all))
@@ -495,7 +452,7 @@ impl SettingsView {
             found = true;
             let heading = div()
                 .id(ElementId::from(SharedString::from(format!(
-                    "settings-result-{page:?}-{tab:?}"
+                    "settings-result-{page:?}"
                 ))))
                 .flex()
                 .flex_row()
@@ -508,7 +465,11 @@ impl SettingsView {
                 .child(title)
                 .child(icon(Icon::ArrowRight).size(px(14.0)))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_search_result(page, tab, window, cx)
+                    this.show_settings_page(page, window, cx);
+                    this.scroll.set_offset(point(px(0.0), px(0.0)));
+                    if let Some(reveal) = fold {
+                        this.open_torrent_advanced(reveal);
+                    }
                 }));
             results = results.child(
                 div()
@@ -531,11 +492,10 @@ impl SettingsView {
         results
     }
 
-    /// Put one page (or torrent tab) back to its defaults (after the confirmation).
+    /// Put one page back to its defaults (after the confirmation).
     pub(crate) fn reset_settings_page(
         &mut self,
         page: SettingsPage,
-        tab: TorrentTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -545,9 +505,9 @@ impl SettingsView {
             SettingsPage::Appearance => {
                 crate::appearance::update(&self.state, cx, |a| *a = Default::default())
             }
-            SettingsPage::Torrents => self.state.update(cx, |s, _| {
-                s.update_torrent_settings(|t| reset::reset_torrents(tab, t))
-            }),
+            SettingsPage::Torrents => self
+                .state
+                .update(cx, |s, _| s.update_torrent_settings(reset::reset_torrents)),
             _ => {
                 let before = self.state.read(cx).settings.clone();
                 self.update_settings(cx, |s| reset::reset_settings(page, s));
@@ -578,10 +538,7 @@ impl SettingsView {
             }
         }
         self.state.update(cx, |s, cx| {
-            s.flash(
-                format!("{} reset to defaults.", reset_title(page, tab)),
-                false,
-            );
+            s.flash(format!("{} reset to defaults.", page.label()), false);
             cx.notify();
         });
         self.load_settings_fields(window, cx);
@@ -616,43 +573,19 @@ impl SettingsView {
             SettingsPage::Library => self.settings_library(theme, cx),
             SettingsPage::Playback => self.settings_playback(theme, cx),
             SettingsPage::Torrents => {
-                let tab = self.form.torrent_tab;
-                self.settings_torrents(theme, cx)
-                    .into_iter()
-                    .filter(|(t, _)| *t == tab)
-                    .map(|(_, s)| s)
-                    .collect()
+                if self.form.torrent_filters {
+                    let list = self
+                        .torrents
+                        .update(cx, |t, cx| t.torrent_filters_section(theme, cx));
+                    vec![Section::new("").bare().child(list)]
+                } else {
+                    vec![self.torrents_page(theme, cx)]
+                }
             }
             SettingsPage::Network => self.settings_network(theme, cx),
             SettingsPage::Shortcuts => self.settings_shortcuts(theme, cx),
             SettingsPage::About => self.settings_about(theme, cx),
         }
-    }
-
-    fn torrent_tabs(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let current = self.form.torrent_tab;
-        underline_bar(theme, "settings-tor-tabs").children(
-            TorrentTab::ALL.into_iter().enumerate().map(|(ix, t)| {
-                underline_tab(
-                    theme,
-                    "settings-tor-tabs",
-                    ix,
-                    t.label(),
-                    None,
-                    t == current,
-                )
-                .id(ElementId::from(SharedString::from(format!(
-                    "settings-tor-tab-{t:?}"
-                ))))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.commit_settings_fields(window, cx);
-                    this.form.torrent_tab = t;
-                    this.select_open = None;
-                    this.tor.clear_transient();
-                    cx.notify();
-                }))
-            }),
-        )
     }
 
     /// The page list: search, then the pages in their groups.
@@ -723,35 +656,40 @@ impl SettingsView {
             .child(groups)
     }
 
-    /// Title and "Reset to defaults…" of the open page.
+    /// Title and "Reset to defaults…" of the open page, or the way back from the filters.
     fn settings_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (page, tab) = (self.form.page, self.form.torrent_tab);
+        let page = self.form.page;
+        let filters = self.torrent_filters_shown();
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(12.0))
+            .when(filters, |el| {
+                el.child(
+                    icon_button(theme, Icon::ArrowLeft, true)
+                        .id("settings-filters-back")
+                        .tooltip(text_tooltip(page.label()))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.show_torrent_filters(false, cx)),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(ui_size(layout::TEXT_PAGE_TITLE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(page.label()),
-                    ),
+                    .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(if filters { "Filters" } else { page.label() }),
             )
-            .when(reset::resettable(page, tab), |el| {
+            .when(reset::resettable(page) && !filters, |el| {
                 el.child(
                     btn_ghost(theme, "Reset to defaults\u{2026}")
                         .id("settings-reset-page")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_open = None;
-                            cx.emit(SettingsEvent::Confirm(Confirm::ResetSettings { page, tab }));
+                            cx.emit(SettingsEvent::Confirm(Confirm::ResetSettings { page }));
                             cx.notify();
                         })),
                 )
@@ -765,14 +703,11 @@ impl SettingsView {
         let nav = self.settings_nav(theme, &search, !words.is_empty(), cx);
 
         let content = if words.is_empty() {
-            let mut content = div()
+            let content = div()
                 .flex()
                 .flex_col()
                 .gap(px(40.0))
                 .child(self.settings_header(theme, cx));
-            if page == SettingsPage::Torrents {
-                content = content.child(self.torrent_tabs(theme, cx));
-            }
             let sections = self.settings_sections(page, theme, window, cx);
             content.children(sections.into_iter().filter_map(|s| s.render(theme, &[])))
         } else {
@@ -825,13 +760,16 @@ impl Shell {
             .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx));
     }
 
-    /// Open Settings > Torrents at `tab`.
-    pub(crate) fn open_torrent_settings_at(&mut self, tab: TorrentTab, cx: &mut Context<Self>) {
-        self.settings.update(cx, |v, _| {
-            v.form.torrent_tab = tab;
-            v.tor.clear_transient();
-        });
+    /// Open Settings > Torrents at `place`.
+    pub(crate) fn open_torrent_settings_at(&mut self, place: TorrentPlace, cx: &mut Context<Self>) {
         self.open_settings_at(SettingsPage::Torrents, cx);
+        self.settings.update(cx, |v, _| {
+            v.form.torrent_filters = place == TorrentPlace::Filters;
+            v.tor.clear_transient();
+            if place == TorrentPlace::Advanced {
+                v.open_torrent_advanced(true);
+            }
+        });
     }
 
     /// Any page change: stop a recording, close the pickers and selects (#240).
@@ -881,12 +819,11 @@ impl Shell {
     pub(crate) fn reset_settings_page(
         &mut self,
         page: SettingsPage,
-        tab: TorrentTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.settings
-            .update(cx, |v, cx| v.reset_settings_page(page, tab, window, cx));
+            .update(cx, |v, cx| v.reset_settings_page(page, window, cx));
     }
 
     /// `Confirm::SwitchAccount` was confirmed (#243): log in, discarding the queued edits.

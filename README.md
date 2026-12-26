@@ -94,7 +94,7 @@ source: no ads, no tracking.
 For automatic progress updates, install [mpv](https://mpv.io/installation/) — Seiton includes a
 built-in setup helper (**Settings > Playback > Check setup…**) that detects mpv, checks its config,
 and fixes common setup issues for you. Downloads need nothing else installed; to use qBittorrent
-instead, choose it in **Settings > Torrents > Clients**, and the helper checks it too. To sync, sign
+instead, choose it in **Settings > Torrents**, and the helper checks it too. To sync, sign
 in with AniList in Settings > Account & Sync. Seiton works without an account too: your list is kept
 locally.
 

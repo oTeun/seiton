@@ -53,8 +53,7 @@ visit "Now Playing" 02-now-playing
 visit "Watching" 03-list-watching
 visit "Completed" 04-list-completed
 visit "Schedule" 05-schedule
-visit "Search" 06-search
-visit "Seasons" 07-seasons
+visit "Browse" 06-browse
 visit "History" 08-history
 visit "Statistics" 09-statistics
 visit "Library" 10-library

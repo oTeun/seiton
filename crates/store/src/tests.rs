@@ -802,8 +802,8 @@ fn removed_settings_are_ignored_in_old_files() {
     }
 }
 
-/// Browse took over from the Search and Seasons pages: an old file keeps loading, Browse shows
-/// what Seasons did without its season and filters, and the old keys go at the next save.
+/// Browse took over from the Search and Seasons pages: an old file keeps loading, Browse starts
+/// with its own defaults, and the old keys go at the next save.
 #[test]
 fn search_and_seasons_become_browse_in_old_sessions() {
     let dir = tempfile::tempdir().unwrap();
@@ -813,7 +813,7 @@ fn search_and_seasons_become_browse_in_old_sessions() {
         r#"{
             "last_page": "seasons",
             "seasons": {
-                "season": "FALL 2024", "group_by": "", "sort_by": "score", "view": "images",
+                "season": "FALL 2024", "group_by": "type", "sort_by": "score", "view": "details",
                 "query": {"year": 2024, "season": "FALL", "genres": ["Drama"]},
                 "columns": [{"id": "score", "width": 80, "visible": true}]
             },
@@ -824,9 +824,7 @@ fn search_and_seasons_become_browse_in_old_sessions() {
     )
     .unwrap();
     let s = Session::load(&path).unwrap();
-    assert_eq!(s.browse.view, ViewMode::Cards);
-    assert_eq!(s.browse.group_by, "");
-    assert_eq!(s.browse.columns[0].id, "score");
+    assert_eq!(s.browse, BrowseViewState::default());
     assert_eq!(
         s.card_sizes,
         [("browse".into(), 2), ("list".into(), 0)].into()

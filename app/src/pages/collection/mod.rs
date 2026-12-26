@@ -607,7 +607,6 @@ impl CollectionPage {
         f: impl FnOnce(&mut AnimeQuery),
     ) {
         self.load_collection(c, cx);
-        let caps = self.caps(c);
         let v = self.views.get_mut(c);
         let before = v.query.clone();
         f(&mut v.query);
@@ -615,12 +614,10 @@ impl CollectionPage {
             cx.notify();
             return;
         }
-        let last_filter_gone =
-            !before.removable(&caps).is_empty() && v.query.removable(&caps).is_empty();
         self.items.selection_mut(c).clear();
         self.save_collection(c, cx);
         if c == Collection::Browse {
-            self.browse_query_changed(last_filter_gone, cx);
+            self.load_browse(cx);
         }
         cx.notify();
     }
@@ -1999,12 +1996,12 @@ mod tests {
         assert_eq!(q.sort, Sort::new(SortKey::Score, false));
         assert_eq!(view, ViewMode::Table);
 
-        // Browse: popularity, grouped by type, posters (SEAS-03 defaults).
+        // Browse: popularity, posters, not grouped (SEAS-03 defaults).
         let (q, view, group) = saved_view(Collection::Browse, &s);
         assert_eq!(q.sort, fallback_sort(Collection::Browse));
         assert!(!q.has_filters());
         assert_eq!(view, ViewMode::Cards);
-        assert_eq!(group, Some(GroupBy::Type));
+        assert_eq!(group, None);
     }
 
     #[test]

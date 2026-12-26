@@ -54,17 +54,6 @@ fn shown_season(picked: Option<Season>, text: &str) -> Option<Season> {
     picked.filter(|_| text.trim().is_empty())
 }
 
-/// The season picked once the filters changed: All seasons without text or filters left goes
-/// back to `today`'s.
-fn season_after_filters(
-    picked: Option<Season>,
-    text: &str,
-    last_filter_gone: bool,
-    today: Season,
-) -> Option<Season> {
-    picked.or((last_filter_gone && text.trim().is_empty()).then_some(today))
-}
-
 /// How long typing pauses before `text` is searched. One or two letters wait for Enter.
 fn typing_pause(text: &str) -> Option<Duration> {
     match text.trim().chars().count() {
@@ -135,13 +124,6 @@ pub struct BrowseState {
 }
 
 impl BrowseState {
-    pub fn new() -> Self {
-        Self {
-            season: Some(current_season()),
-            ..Default::default()
-        }
-    }
-
     /// Whether something follows the search results: more pages, or why there are none.
     pub fn has_footer(&self) -> bool {
         self.has_next || self.loading_more || self.more_offline
@@ -263,16 +245,9 @@ impl CollectionPage {
         cx.notify();
     }
 
-    /// The filters or the sort changed (`last_filter_gone`: to none).
-    pub(crate) fn browse_query_changed(&mut self, last_filter_gone: bool, cx: &mut Context<Self>) {
-        let st = &mut self.browse;
-        st.season = season_after_filters(st.season, &st.text, last_filter_gone, current_season());
-        self.load_browse(cx);
-    }
-
     /// Load what the season, the text and the filters ask for, unless Browse has it already or
     /// is waiting for it.
-    fn load_browse(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_browse(&mut self, cx: &mut Context<Self>) {
         let params = Some(self.browse_params(cx));
         let failed = self.browse.error.is_some() && !self.browse.answered;
         if self.browse.asked != params || failed {
@@ -560,12 +535,11 @@ impl CollectionPage {
             })
     }
 
-    /// SEAS-02: the season between its arrows; clicking it opens the picker.
+    /// SEAS-02: the season between its arrows, or "All seasons"; clicking it opens the picker.
     pub(crate) fn season_control(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         const KEY: &str = "c-season";
         let shown = self.browse_season();
         let open = self.select_open == Some(KEY);
-        let from = shown.unwrap_or_else(current_season);
         let step = |id: &'static str, glyph, tip, to: Season, cx: &mut Context<Self>| {
             icon_button(theme, glyph, true)
                 .size(ui_size(layout::CONTROL_H))
@@ -582,46 +556,34 @@ impl CollectionPage {
                 CollectionPage::dismiss_select(cx),
             )
         });
+        let trigger = bar_button(theme, open)
+            .id("season-trigger")
+            .child(
+                div()
+                    .text_color(theme.text)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(label),
+            )
+            .child(
+                icon(Icon::ChevronDown)
+                    .size(px(12.0))
+                    .text_color(theme.text_faint),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_select(KEY, cx)));
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(layout::SPACE_2XS))
-            .child(step(
-                "season-prev",
-                Icon::ChevronLeft,
-                "Previous season",
-                from.prev(),
-                cx,
-            ))
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        bar_button(theme, open)
-                            .id("season-trigger")
-                            .child(
-                                div()
-                                    .text_color(theme.text)
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(label),
-                            )
-                            .child(
-                                icon(Icon::ChevronDown)
-                                    .size(px(12.0))
-                                    .text_color(theme.text_faint),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_select(KEY, cx))),
-                    )
-                    .children(picker),
-            )
-            .child(step(
-                "season-next",
-                Icon::ChevronRight,
-                "Next season",
-                from.next(),
-                cx,
-            ))
+            .children(shown.map(|s| {
+                let (glyph, tip) = (Icon::ChevronLeft, "Previous season");
+                step("season-prev", glyph, tip, s.prev(), cx)
+            }))
+            .child(div().relative().child(trigger).children(picker))
+            .children(shown.map(|s| {
+                let (glyph, tip) = (Icon::ChevronRight, "Next season");
+                step("season-next", glyph, tip, s.next(), cx)
+            }))
     }
 
     /// All seasons, the latest seasons, per-year rows back to 2010, then decades.
@@ -883,17 +845,6 @@ mod tests {
         assert_eq!(shown_season(Some(fall), "  "), Some(fall));
         assert_eq!(shown_season(None, ""), None);
         assert_eq!(shown_season(None, "frieren"), None);
-    }
-
-    #[test]
-    fn losing_the_last_filter_leaves_all_seasons() {
-        let today = Season::new(SeasonName::Fall, 2026);
-        let picked = Some(Season::new(SeasonName::Spring, 2020));
-        assert_eq!(season_after_filters(None, "", true, today), Some(today));
-        // All seasons picked by hand, a filter left, or text to search for.
-        assert_eq!(season_after_filters(None, "", false, today), None);
-        assert_eq!(season_after_filters(None, "frieren", true, today), None);
-        assert_eq!(season_after_filters(picked, "", true, today), picked);
     }
 
     #[test]

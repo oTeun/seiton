@@ -558,8 +558,6 @@ pub struct MappingSettings {
 pub enum ViewMode {
     #[default]
     Table,
-    /// "images" in files from before Browse.
-    #[serde(alias = "images")]
     Cards,
     /// The wide tile with the synopsis (Browse only, FEATURES.md Decisions 15).
     Details,
@@ -639,7 +637,7 @@ impl Default for BrowseViewState {
     fn default() -> Self {
         Self {
             view: ViewMode::Cards,
-            group_by: "type".into(),
+            group_by: String::new(),
             sort: Sort::by(SortKey::Popularity),
             columns: Vec::new(),
         }
@@ -656,8 +654,7 @@ pub struct Session {
     /// Sidebar width dragged by the user (G4); 0 is the default width.
     #[serde(default)]
     pub sidebar_width: f32,
-    /// The Seasons page's in files from before Browse.
-    #[serde(default, alias = "seasons")]
+    #[serde(default)]
     pub browse: BrowseViewState,
     #[serde(default)]
     pub torrents: TorrentsViewState,

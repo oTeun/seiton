@@ -97,7 +97,7 @@ impl CollectionPage {
         Self {
             state,
             search_box,
-            browse: BrowseState::new(),
+            browse: BrowseState::default(),
             score_open: None,
             column_menu: None,
             column_target: None,

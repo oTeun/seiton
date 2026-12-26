@@ -32,20 +32,20 @@ use std::collections::HashSet;
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
 use seiton_core::AnimeId;
 use seiton_ui::button::{btn_danger, btn_ghost, btn_primary};
 use seiton_ui::dialog::{dialog_body, dialog_card, dialog_title};
-use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::{menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{menu_row, menu_separator};
 use seiton_ui::page::page_header;
 use seiton_ui::theme::{Theme, ink, layout};
 use seiton_ui::typography::ui_size;
 
 use crate::nav::Page;
+use crate::pages::list_actions::MenuSub;
 use crate::shell::{Confirm, ContextMenu, Shell};
 use crate::state::OrLog;
 
@@ -584,7 +584,7 @@ impl Shell {
     pub(crate) fn open_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
         self.selected = Some(menu.anime);
         self.menu = Some(menu);
-        self.pages.list.menu_sub = None;
+        self.pages.list.cards = Default::default();
         cx.notify();
     }
 
@@ -599,11 +599,14 @@ impl Shell {
             window.request_animation_frame();
         }
         let (menu, phase) = shown?;
-        if let Some(el) = self.list_menu_override(&menu, cx) {
-            return (!phase.is_closing()).then_some(el);
+        if phase.is_closing() {
+            self.pages.list.cards.close_submenus();
         }
         let theme = Theme::of(cx).clone();
         let id = menu.anime;
+        if let Some(card) = self.list_menu_root(&theme, id, window, cx) {
+            return (!phase.is_closing()).then(|| self.mount_menu(menu.position, card, phase, cx));
+        }
         let anime = self.shell_anime(id, cx);
         let state = self.state.read(cx);
         let row = state.row(id).cloned();
@@ -662,30 +665,35 @@ impl Shell {
         // List entry: Status and Score submenus.
         let mut entry_section: Vec<AnyElement> = Vec::new();
         if shows.status {
-            entry_section.push(
-                Self::menu_sub_row(
-                    &theme,
-                    "menu-status",
-                    Icon::List,
-                    "Status",
-                    list_actions::MenuSub::Status,
-                    cx,
-                )
-                .into_any_element(),
-            );
+            let (glyph, label) = if in_list {
+                (Icon::List, "Status")
+            } else {
+                (Icon::Plus, "Add to list")
+            };
+            entry_section.push(self.submenu_row(
+                &theme,
+                0,
+                "menu-status",
+                Some(glyph),
+                label,
+                MenuSub::Status,
+                id,
+                window,
+                cx,
+            ));
         }
         if shows.score {
-            entry_section.push(
-                Self::menu_sub_row(
-                    &theme,
-                    "menu-score",
-                    Icon::Star,
-                    "Score",
-                    list_actions::MenuSub::Score,
-                    cx,
-                )
-                .into_any_element(),
-            );
+            entry_section.push(self.submenu_row(
+                &theme,
+                0,
+                "menu-score",
+                Some(Icon::Star),
+                "Score",
+                MenuSub::Score,
+                id,
+                window,
+                cx,
+            ));
         }
 
         // Torrents, files, now playing; Torrent preferences and trailer stay in the anime page's
@@ -751,7 +759,7 @@ impl Shell {
             );
         }
 
-        let links = self.menu_extra_rows(&theme, id, anime.is_some(), on_anime_page, cx);
+        let links = self.menu_extra_rows(&theme, id, anime.is_some(), on_anime_page, window, cx);
         let mut remove: Vec<AnyElement> = Vec::new();
         if shows.remove {
             remove.push(
@@ -764,35 +772,14 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let card = popover_card(&theme)
+        let card = self
+            .menu_card(&theme, 0, cx)
             .w(px(220.0))
             .children(menu_items::join_sections(
                 vec![primary, entry_section, files, links, remove],
                 || menu_separator().into_any_element(),
             ));
-        Some(
-            deferred(
-                anchored()
-                    .position(menu.position)
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(
-                        div()
-                            .id("anime-menu")
-                            .occlude()
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.menu = None;
-                                cx.notify();
-                            }))
-                            .child(seiton_ui::motion::overlay(
-                                "anime-menu-in",
-                                div().child(frosted(layout::CARD_RADIUS, card)),
-                                phase,
-                            )),
-                    ),
-            )
-            .priority(1)
-            .into_any_element(),
-        )
+        Some(self.mount_menu(menu.position, card, phase, cx))
     }
 
     /// Confirmation dialogs and the details dialog, above everything.

@@ -1557,7 +1557,7 @@ impl CollectionPage {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    // Straight into this submenu of the Shell's context menu.
+                    // The Shell's context menu, as just this list.
                     this.open_menu_at(
                         ContextMenu {
                             anime: first,

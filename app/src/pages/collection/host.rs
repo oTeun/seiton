@@ -72,8 +72,7 @@ impl Shell {
             CollectionEvent::OpenDetails(id) => self.open_details(id, cx),
             CollectionEvent::OpenMenu { menu, sub } => {
                 self.open_menu(menu, cx);
-                // `open_menu` resets the submenu; open straight into this one.
-                self.pages.list.menu_sub = sub;
+                self.pages.list.cards.list = sub;
             }
             CollectionEvent::OpenBatchInput(kind, ids) => {
                 self.open_batch_input(kind, ids, window, cx)

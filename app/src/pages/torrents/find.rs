@@ -627,6 +627,7 @@ impl TorrentsPage {
         let theme = Theme::of(cx).clone();
         let d = self.ui.find.as_ref()?;
         let sources = self.search_sources(cx);
+        let on_disk = self.state.read(cx).available_episodes(d.media_id);
         let open = self.ui.open.as_deref();
         let viewport = window.viewport_size();
         // Sections split by hairlines (design: header, search, footer), not boxes in boxes.
@@ -645,7 +646,7 @@ impl TorrentsPage {
                     .py(px(layout::SPACE_LG))
                     .child(query_row(&theme, d, &sources, open, cx))
                     .child(filter_row(&theme, d, &sources, cx))
-                    .child(results_well(&theme, d, &sources, cx)),
+                    .child(results_well(&theme, d, &sources, &on_disk, cx)),
             )
             .child(
                 section(&theme)
@@ -1001,6 +1002,7 @@ fn results_well(
     theme: &Theme,
     d: &FindDrawer,
     sources: &[SearchSource],
+    on_disk: &[u32],
     cx: &mut Context<TorrentsPage>,
 ) -> gpui::Div {
     let selected_keys: Vec<String> = d
@@ -1013,7 +1015,7 @@ fn results_well(
         .flex_col()
         .children(d.results.iter().enumerate().map(|(i, p)| {
             let on = selected_keys.contains(&selection_key(&p.torrent));
-            result_row(theme, i, p, on, cx)
+            result_row(theme, i, p, on, p.all_in(on_disk), cx)
         }));
     let empty = (!d.loading && d.error.is_none() && d.results.is_empty())
         .then(|| no_results(theme, d, sources, cx));
@@ -1099,12 +1101,14 @@ fn search_status(theme: &Theme, d: &FindDrawer, provider_name: &str) -> AnyEleme
     }
 }
 
-/// One result: checkbox, name, group, size and date, badges and seeders.
+/// One result: checkbox, name, group, size and date, badges and seeders. `have`: every episode
+/// in it is on disk already, so it is dimmed.
 fn result_row(
     theme: &Theme,
     i: usize,
     p: &TorrentPreview,
     on: bool,
+    have: bool,
     cx: &mut Context<TorrentsPage>,
 ) -> gpui::Stateful<gpui::Div> {
     let t = &p.torrent;
@@ -1130,6 +1134,7 @@ fn result_row(
                 .min_w_0()
                 .flex()
                 .flex_col()
+                .when(have, |el| el.opacity(0.5))
                 .child(
                     div()
                         .truncate()
@@ -1149,8 +1154,8 @@ fn result_row(
                     .join(" · "),
                 )),
         )
-        .child(result_badges(theme, i, p))
-        .child(seeders_badge(theme, t.seeders))
+        .child(result_badges(theme, i, p).when(have, |el| el.opacity(0.5)))
+        .child(seeders_badge(theme, t.seeders).when(have, |el| el.opacity(0.5)))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(d) = this.ui.find.as_mut() {
                 toggle_selected(&mut d.selected, &pick);
@@ -1708,6 +1713,7 @@ mod tests {
         TorrentPreview {
             torrent: t,
             episode: None,
+            range: None,
         }
     }
 

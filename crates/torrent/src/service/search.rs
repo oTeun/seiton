@@ -227,19 +227,23 @@ impl TorrentService {
             .into_iter()
             .map(|mut t| {
                 let parsed = crate::model::ParsedRelease::parse(&t.name);
+                let mut range = None;
                 if let Some(i) = ident.identify(&parsed, &t.name)
                     && i.media_id == anime.id
                 {
                     t.confirmed = wanted == 0 || i.episode.is_some_and(|e| e.1 == wanted);
+                    range = i.episode;
                 }
-                if req.smart {
+                let p = if req.smart {
                     preview(t, media, wanted, media.absolute_season_offset > 0)
                 } else {
                     TorrentPreview {
                         torrent: t,
                         episode: None,
+                        range: None,
                     }
-                }
+                };
+                TorrentPreview { range, ..p }
             })
             .collect()
     }

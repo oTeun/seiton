@@ -20,6 +20,7 @@ use seiton_mapping::AnimeMapping;
 use seiton_player::{DenyReason, Phase};
 use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::frost::faded_out;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
@@ -571,7 +572,7 @@ impl NowPlayingPage {
                                                 .truncate()
                                                 .text_size(ui_size(layout::TEXT_SMALL))
                                                 .text_color(theme.text_faint)
-                                                .child(next_caption),
+                                                .child(cut_text(next_caption)),
                                         ),
                                 )
                                 // LIBR-04: the same as Play next on the list.
@@ -723,14 +724,14 @@ impl NowPlayingPage {
                                     .truncate()
                                     .text_size(ui_size(layout::TEXT_BODY))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(title),
+                                    .child(cut_text(title)),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_size(ui_size(layout::TEXT_SMALL))
                                     .text_color(theme.text_faint)
-                                    .child(caption),
+                                    .child(cut_text(caption)),
                             ),
                     )
                     .child(

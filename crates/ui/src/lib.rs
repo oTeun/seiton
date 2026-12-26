@@ -10,6 +10,7 @@ pub mod badge;
 pub mod button;
 pub mod calendar;
 pub mod clip;
+pub mod cut_text;
 pub mod dialog;
 pub mod eased;
 pub mod episode;

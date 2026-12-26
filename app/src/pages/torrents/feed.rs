@@ -19,6 +19,7 @@ use seiton_torrent::model::SeriesStatus;
 use seiton_torrent::{ItemState, TorrentCategory};
 use seiton_ui::badge::{badge_accent, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
@@ -1074,7 +1075,7 @@ impl TorrentsPage {
                     |el, tip| el.tooltip(text_tooltip(tip)),
                 )
                 .hover(|s| s.text_color(theme.text))
-                .child(SharedString::from(format!("{}{caret}", col.label())))
+                .child(cut_text(format!("{}{caret}", col.label())))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let ui = &mut this.ui;
                     ui.sort = match ui.sort {
@@ -1385,7 +1386,9 @@ impl TorrentsPage {
             ItemState::DiscardedInactive | ItemState::DiscardedHidden
         );
         let is_selected = selected == Some(key.as_str());
-        let cell = |text: SharedString, w: f32| div().w(px(w)).flex_none().truncate().child(text);
+        let cell = |text: SharedString, w: f32| {
+            div().w(px(w)).flex_none().truncate().child(cut_text(text))
+        };
         // Figures line up down the column: tabular and right-aligned (Style DNA rule 6).
         let figure = |text: SharedString, w: f32| {
             cell(text, w)

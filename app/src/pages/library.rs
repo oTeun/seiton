@@ -18,6 +18,7 @@ use seiton_library::{FolderStats, LibraryIndex};
 use seiton_store::{FileAction, LocalFileRow};
 use seiton_ui::anime::{AnimeRowModel, ROW_H, RowSlots, anime_row};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::page::page_header;
@@ -607,7 +608,7 @@ impl Shell {
                 .text_size(ui_size(layout::TEXT_BODY))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(if faint { theme.text_muted } else { theme.text })
-                .child(label)
+                .child(cut_text(label))
         };
         let sub = || {
             div()
@@ -989,7 +990,7 @@ impl Shell {
                         .truncate()
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_faint)
-                        .child(episode_summary(eps, total)),
+                        .child(cut_text(episode_summary(eps, total))),
                 )
                 .into_any_element(),
             div()
@@ -1138,7 +1139,7 @@ impl Shell {
                     .truncate()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(name)
+                    .child(cut_text(name))
                     .into_any_element(),
             };
             let (matching, ignore, rename, reveal) =
@@ -1193,6 +1194,7 @@ impl Shell {
                 );
             list = list.child(
                 div()
+                    .id(("library-unrec", i))
                     .group("library-unrec")
                     .flex()
                     .flex_row()
@@ -1218,8 +1220,14 @@ impl Shell {
                                     .gap_x(px(10.0))
                                     .text_size(ui_size(layout::TEXT_SMALL))
                                     .text_color(theme.text_faint)
-                                    .child(div().flex_none().child(parsed))
-                                    .child(div().flex_1().min_w_0().truncate().child(dir)),
+                                    .child(div().min_w_0().truncate().child(cut_text(parsed)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(120.0))
+                                            .truncate()
+                                            .child(cut_text(dir)),
+                                    ),
                             ),
                     )
                     .child(actions),

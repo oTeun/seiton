@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use seiton_ui::button::{btn_ghost_danger, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::Icon;
 use seiton_ui::input::search_field;
@@ -52,7 +53,7 @@ impl TorrentsPage {
         let mut list = list_card(theme);
         let mut last_day = String::new();
         let mut none_shown = true;
-        for row in shown {
+        for (i, row) in shown.into_iter().enumerate() {
             none_shown = false;
             let e = &row.entry;
             let id = e.id;
@@ -81,6 +82,7 @@ impl TorrentsPage {
             let (label, color) = archive_reason_label(theme, &e.reason);
             list = list.child(
                 div()
+                    .id(("arch-row", i))
                     .group("arch-row")
                     .flex()
                     .flex_row()
@@ -95,7 +97,7 @@ impl TorrentsPage {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(SharedString::from(e.title.clone())),
+                            .child(cut_text(e.title.clone())),
                     )
                     .child(
                         div()

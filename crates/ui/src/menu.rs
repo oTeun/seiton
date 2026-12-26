@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::cut_text::cut_text;
 use crate::typography::ui_size;
 use gpui::{
     Anchor, AnyElement, App, Bounds, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
@@ -280,7 +281,13 @@ pub fn menu_separator() -> Div {
 /// The closed state of a select: label, chevron, field chrome. `open` brightens
 /// the border. The caller wires `.id(..)`, click, and mounts [`float`] as a
 /// child of a `relative` wrapper when open.
-pub fn select_trigger(theme: &Theme, label: impl IntoElement, open: bool) -> Div {
+pub fn select_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
+    field_trigger(theme, cut_text(label), open, Icon::ChevronDown)
+}
+
+/// [`select_trigger`] for a score, whose smileys are icons.
+pub fn score_trigger(theme: &Theme, score: impl Into<SharedString>, open: bool) -> Div {
+    let label = crate::score::score_text(theme, score);
     field_trigger(theme, label, open, Icon::ChevronDown)
 }
 
@@ -310,7 +317,7 @@ pub fn colour_trigger(
 
 /// A date picker field: like [`select_trigger`] with a calendar glyph.
 pub fn date_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
-    field_trigger(theme, label.into(), open, Icon::Calendar)
+    field_trigger(theme, cut_text(label), open, Icon::Calendar)
 }
 
 fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon) -> Div {

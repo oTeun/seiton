@@ -30,6 +30,7 @@ use gpui::{
 };
 use gpui_base::input::InputState;
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::popover_card;
@@ -664,7 +665,7 @@ impl TorrentsPage {
                     .cursor_pointer()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.warning)
-                    .child("Background checks off \u{2014} click to enable")
+                    .child(cut_text("Background checks off \u{2014} click to enable"))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(PageEvent::OpenTorrentSettings(
                             super::settings::TorrentPlace::Advanced,
@@ -690,7 +691,7 @@ impl TorrentsPage {
             .min_w_0()
             .truncate()
             .text_size(ui_size(layout::TEXT_SMALL))
-            .child(SharedString::from(outcome.join(" \u{b7} ")));
+            .child(cut_text(outcome.join(" \u{b7} ")));
         let outcome_el = match last.clone() {
             Some(c) => {
                 let text_color = theme.text;
@@ -773,7 +774,7 @@ impl TorrentsPage {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(SharedString::from(left)),
+                        .child(cut_text(left).in_menu()),
                 )
                 .child(caption(theme, right))
         };

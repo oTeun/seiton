@@ -16,6 +16,7 @@ use seiton_torrent::filter::{
 use seiton_torrent::model::{Decision, MyStatus, SeriesStatus, SeriesType};
 use seiton_ui::badge::{badge, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::{dialog_card, dialog_title, modal};
 use seiton_ui::icons::Icon;
 use seiton_ui::input::{search_field, text_input};
@@ -370,7 +371,7 @@ impl TorrentsPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().child(SharedString::from(f.name.clone())))
+                            .child(div().truncate().child(cut_text(f.name.clone())))
                             .child(caption(theme, filter_sentence(f, names.as_ref()))),
                     )
                     .child(
@@ -876,7 +877,7 @@ impl TorrentsPage {
                         .hover(|s| s.bg(wash(0.03)))
                         .child(checkbox(theme, on))
                         .child(div().size(px(7.0)).flex_none().rounded_full().bg(dot))
-                        .child(div().flex_1().truncate().child(title.clone()))
+                        .child(div().flex_1().truncate().child(cut_text(title.clone())))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(ed) = this.ui.filters.editor.as_mut() {
                                 if let Some(p) = ed.filter.anime_ids.iter().position(|x| *x == id) {

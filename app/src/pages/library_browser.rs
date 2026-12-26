@@ -21,6 +21,7 @@ use seiton_library::LibraryIndex;
 use seiton_library::files::{DirEntryInfo, is_executable, list_dir};
 use seiton_store::{FileAction, LocalFileRow};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_ghost_danger, btn_primary};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
@@ -743,7 +744,7 @@ impl Shell {
                             .truncate()
                             .text_color(if dim { theme.text_muted } else { theme.text })
                             .when(is_dir, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                            .child(r.entry.name.clone()),
+                            .child(cut_text(r.entry.name.clone())),
                     )
                     .when(offline, |el| {
                         el.child(seiton_ui::badge::badge(theme, "Not connected"))
@@ -805,7 +806,7 @@ impl Shell {
                         div()
                             .truncate()
                             .when(dim, |el| el.italic())
-                            .child(anime_label),
+                            .child(cut_text(anime_label)),
                     )
                     .when(locked, |el| {
                         el.child(seiton_ui::badge::badge(theme, "Locked"))
@@ -1113,7 +1114,7 @@ impl Shell {
                                             .truncate()
                                             .text_size(ui_size(layout::TEXT_BODY))
                                             .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(title),
+                                            .child(cut_text(title)),
                                     )
                                     .child(
                                         div()

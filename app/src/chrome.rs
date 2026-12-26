@@ -7,6 +7,7 @@ use gpui::{
     WindowButtonLayout, WindowControlArea, div, prelude::FluentBuilder as _, px,
 };
 use seiton_ui::button::icon_button_faded;
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::hover::{blend, fade_wash, hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
@@ -92,7 +93,7 @@ impl Shell {
                     .truncate()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_faint)
-                    .child("Search or jump"),
+                    .child(cut_text("Search or jump")),
             )
             .child(seiton_ui::palette::key_combo(theme, &keys))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -619,7 +620,7 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(SharedString::from(label.to_string()))
+                    .child(cut_text(label.to_string()).in_menu())
             };
             let row = |id: &'static str, glyph: Icon, label: &str, hint: Option<String>| {
                 menu_row(theme, false)

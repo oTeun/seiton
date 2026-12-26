@@ -16,6 +16,7 @@ use seiton_core::query::{AnimeQuery, GENRES, GroupBy, ListScope, QueryField, Sor
 use seiton_core::{AiringStatus, ListGroup, MediaFormat, SeasonName};
 use seiton_store::settings::ViewMode;
 use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::{menu_tooltip, text_tooltip};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{
@@ -314,7 +315,7 @@ fn genre_tile(theme: &Theme, name: &'static str, selected: bool) -> Div {
         .justify_between()
         .gap(px(6.0))
         .text_size(ui_size(layout::TEXT_BODY))
-        .child(div().min_w_0().truncate().child(name))
+        .child(div().min_w_0().truncate().child(cut_text(name).in_menu()))
         .when(selected, |el| {
             el.child(icon(Icon::Check).size(px(13.0)).text_color(theme.accent))
         })

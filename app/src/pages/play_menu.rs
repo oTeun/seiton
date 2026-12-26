@@ -8,6 +8,7 @@ use gpui::{
 use seiton_core::AnimeId;
 use seiton_matching::THRESHOLD_MATCH;
 use seiton_ui::button::btn_ghost;
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -140,7 +141,7 @@ impl Shell {
                             .min_w_0()
                             .truncate()
                             .text_size(ui_size(layout::TEXT_BODY))
-                            .child(title),
+                            .child(cut_text(title)),
                     )
                     .child(confidence_meter(theme, score))
                     .child(

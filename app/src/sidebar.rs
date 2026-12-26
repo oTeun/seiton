@@ -8,6 +8,7 @@ use gpui::{
     canvas, div, prelude::FluentBuilder as _, px,
 };
 use seiton_ui::badge::{badge, badge_accent};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
 use seiton_ui::typography::ui_size;
@@ -144,7 +145,7 @@ fn nav_row(
             // Children align their labels with the parent's label column.
             None => div().w(px(16.0)).flex_none().into_any_element(),
         })
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(div().flex_1().min_w_0().truncate().child(cut_text(label)))
 }
 
 impl Shell {

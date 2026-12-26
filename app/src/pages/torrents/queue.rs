@@ -10,6 +10,7 @@ use seiton_torrent::download::DownloadState;
 use seiton_torrent::service::TransferAction;
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::btn_ghost;
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, hairline, ink, layout};
@@ -342,7 +343,7 @@ impl TorrentsPage {
                         div()
                             .truncate()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(SharedString::from(client_wait_text(w))),
+                            .child(cut_text(client_wait_text(w))),
                     )
                     .child(caption(theme, hint)),
             )
@@ -356,7 +357,7 @@ impl TorrentsPage {
         d: seiton_torrent::download::DownloadRequest,
         now: i64,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         let id = d.id;
         let (offline, wait) = {
             let s = self.state.read(cx);
@@ -450,6 +451,7 @@ impl TorrentsPage {
             ));
         }
         div()
+            .id(eid("row"))
             .flex()
             .flex_row()
             .items_center()
@@ -465,7 +467,7 @@ impl TorrentsPage {
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
-                    .child(div().truncate().child(SharedString::from(d.title.clone())))
+                    .child(div().truncate().child(cut_text(d.title.clone())))
                     .child(caption(theme, details.join(" · ")).truncate())
                     .children(
                         d.last_error
@@ -633,6 +635,7 @@ impl TorrentsPage {
                 );
             list = list.child(
                 div()
+                    .id(eid("row"))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -648,7 +651,7 @@ impl TorrentsPage {
                             .flex()
                             .flex_col()
                             .gap(px(1.0))
-                            .child(div().truncate().child(SharedString::from(title)))
+                            .child(div().truncate().child(cut_text(title)))
                             .child(caption(theme, details.join(" · ")).truncate()),
                     )
                     .child(actions)
@@ -828,6 +831,7 @@ impl TorrentsPage {
                     list =
                         list.child(
                             div()
+                                .id(eid("row"))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -843,7 +847,7 @@ impl TorrentsPage {
                                         .flex()
                                         .flex_col()
                                         .gap(px(2.0))
-                                        .child(div().truncate().child(SharedString::from(t.name)))
+                                        .child(div().truncate().child(cut_text(t.name)))
                                         .child(caption(theme, details.join(" · ")).truncate())
                                         .child(
                                             div()

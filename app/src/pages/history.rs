@@ -21,6 +21,7 @@ use seiton_core::{AnimeId, EntryPatch, ScoreFormat};
 use seiton_store::{HistoryKind, HistoryRow, QueueAction, QueueItem};
 use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::button::{btn_ghost, btn_ghost_danger, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
@@ -1031,7 +1032,7 @@ impl HistoryPage {
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.8))
-                            .child(shown.title)
+                            .child(cut_text(shown.title))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(HistoryEvent::OpenDetails(anime_id))
                             })),
@@ -1043,7 +1044,7 @@ impl HistoryPage {
                                 .text_size(ui_size(layout::TEXT_SMALL))
                                 .text_color(theme.warning)
                                 .truncate()
-                                .child(format!("AniList: {e}")),
+                                .child(cut_text(format!("AniList: {e}"))),
                         )
                     }),
             )
@@ -1151,7 +1152,7 @@ impl HistoryPage {
                             .truncate()
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.8))
-                            .child(shown.title)
+                            .child(cut_text(shown.title))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(HistoryEvent::OpenDetails(anime_id))
                             })),

@@ -24,6 +24,7 @@ use seiton_torrent::search::{
 use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, btn_primary_enabled, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable, text_tooltip};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
@@ -142,7 +143,7 @@ fn provider_segment(theme: &Theme, label: SharedString, open: bool) -> gpui::Div
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .cursor_pointer()
-        .child(div().min_w_0().truncate().child(label))
+        .child(div().min_w_0().truncate().child(cut_text(label)))
         .child(
             icon(Icon::ChevronDown)
                 .size(px(14.0))
@@ -724,11 +725,13 @@ fn drawer_header(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>) 
                 .gap(px(6.0))
                 .child(dialog_title(theme, "Find torrents").flex_none())
                 .child(
-                    dialog_title(theme, format!("· {}", d.title))
+                    div()
                         .min_w_0()
                         .truncate()
+                        .text_size(ui_size(layout::TEXT_TITLE))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_muted),
+                        .text_color(theme.text_muted)
+                        .child(cut_text(format!("· {}", d.title)).tip(d.title.clone())),
                 ),
         )
         .child(
@@ -1139,7 +1142,7 @@ fn result_row(
                     div()
                         .truncate()
                         .text_size(ui_size(layout::TEXT_SMALL))
-                        .child(SharedString::from(t.name.clone())),
+                        .child(cut_text(t.name.clone())),
                 )
                 .child(caption(
                     theme,
@@ -1405,7 +1408,7 @@ fn file_row(
                 .min_w_0()
                 .truncate()
                 .text_size(ui_size(layout::TEXT_SMALL))
-                .child(SharedString::from(file.path.clone())),
+                .child(cut_text(file.path.clone())),
         )
         .child(caption(theme, seiton_torrent::util::format_size(file.size)))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1515,10 +1518,11 @@ fn selected_row(
     i: usize,
     p: &TorrentPreview,
     cx: &mut Context<TorrentsPage>,
-) -> gpui::Div {
+) -> gpui::Stateful<gpui::Div> {
     let t = &p.torrent;
     let pick = p.clone();
     div()
+        .id(("find-sel", i))
         .flex()
         .flex_row()
         .items_center()
@@ -1531,7 +1535,7 @@ fn selected_row(
                 .min_w_0()
                 .truncate()
                 .text_size(ui_size(layout::TEXT_SMALL))
-                .child(SharedString::from(t.name.clone())),
+                .child(cut_text(t.name.clone())),
         )
         .child(caption(theme, t.formatted_size.clone()))
         .child(

@@ -8,6 +8,7 @@ use gpui::{
 };
 use seiton_sync::{Activity, AuthState, Connectivity};
 use seiton_ui::badge::badge_accent;
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::Theme;
 use seiton_ui::typography::ui_size;
@@ -106,7 +107,13 @@ pub fn status_strip(theme: &Theme, s: &AppState) -> impl IntoElement {
                 .items_center()
                 .gap(px(6.0))
                 .child(icon(glyph).flex_none().size(px(12.0)).text_color(color))
-                .child(div().flex_1().min_w_0().truncate().child(text.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(cut_text(text.clone())),
+                )
                 .with_animation(
                     gpui::ElementId::NamedInteger("status-msg".into(), message_key(&text)),
                     seiton_ui::motion::FAST.animation(),

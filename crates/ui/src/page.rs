@@ -15,6 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crate::cut_text::cut_text;
 use crate::theme::{Theme, layout};
 use crate::typography::ui_size;
 
@@ -93,7 +94,7 @@ impl RenderOnce for PageHeader {
                 .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.text)
-                .child(t)
+                .child(cut_text(t))
                 .into_any_element(),
             (None, None) => div().into_any_element(),
         };

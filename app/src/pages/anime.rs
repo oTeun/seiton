@@ -29,10 +29,11 @@ use seiton_mapping::AnimeMapping;
 use seiton_store::QueueItem;
 use seiton_ui::anime::status_dot;
 use seiton_ui::button::{btn_ghost, btn_ghost_danger, btn_primary, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::frost::faded_out;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{float, menu_list, popover_card, select_row, select_trigger};
+use seiton_ui::menu::{float, menu_list, popover_card, score_trigger, select_row, select_trigger};
 use seiton_ui::poster::poster;
 use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, ink, layout, wash, wash_level};
@@ -672,7 +673,7 @@ impl AnimePage {
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(secondary)
                         .truncate()
-                        .child(alt.join("  /  ")),
+                        .child(cut_text(alt.join("  /  "))),
                 )
             })
             .when(!anime.genres.is_empty(), |el| {
@@ -970,13 +971,9 @@ impl AnimePage {
             // Wide enough for "No score" and the chevron.
             .w(px(118.0))
             .child(
-                select_trigger(
-                    theme,
-                    score_text(theme, fmt.format_or(current, "No score")),
-                    open,
-                )
-                .id("anime-score")
-                .on_click(cx.listener(Self::toggle_select("anime-score"))),
+                score_trigger(theme, fmt.format_or(current, "No score"), open)
+                    .id("anime-score")
+                    .on_click(cx.listener(Self::toggle_select("anime-score"))),
             )
             .when(open, |el| {
                 // At least the trigger's 118 px width so "No score" stays on one line (#348).
@@ -1775,7 +1772,7 @@ impl AnimePage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().child(title.clone()))
+                            .child(div().truncate().child(cut_text(title.clone())))
                             .child(
                                 div()
                                     .text_size(ui_size(layout::TEXT_SMALL))
@@ -1916,7 +1913,7 @@ impl AnimePage {
                                 .text_size(ui_size(layout::TEXT_SMALL))
                                 .text_color(theme.text_faint)
                                 .truncate()
-                                .child(s),
+                                .child(cut_text(s)),
                         )
                     }),
             )

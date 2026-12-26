@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputState};
 use seiton_core::AnimeId;
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::frost::frosted;
 use seiton_ui::fuzzy::fuzzy_match;
 use seiton_ui::icons::{Icon, icon};
@@ -651,7 +652,7 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(item.label.clone()),
+                        .child(cut_text(item.label.clone())),
                 )
                 .child(
                     div()

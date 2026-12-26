@@ -1,6 +1,6 @@
 //! Modal dialogs and tooltips.
 
-use crate::typography::ui_size;
+use crate::typography::{Typography, ui_size};
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, Empty,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
@@ -154,6 +154,8 @@ impl Render for TextTooltip {
             .border_color(theme.float_border())
             .bg(theme.float_bg())
             .shadow(theme.float_shadow())
+            // Tooltips are drawn outside the root view, which sets the font.
+            .font_family(Typography::of(cx).family)
             .text_size(ui_size(layout::TEXT_TINY))
             .text_color(theme.text_muted)
             .child(self.text.clone());

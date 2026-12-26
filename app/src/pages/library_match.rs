@@ -15,6 +15,7 @@ use gpui_base::input::{InputEvent, InputState};
 use seiton_core::{Anime, AnimeId};
 use seiton_matching::{LocalFile, Matcher};
 use seiton_ui::button::{btn_ghost, btn_primary_enabled};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable};
 use seiton_ui::input::{search_field, text_input};
 use seiton_ui::menu::{menu_list, menu_row};
@@ -364,7 +365,13 @@ impl Shell {
             list = list.child(
                 menu_row(&theme, chosen.is_some_and(|x| x.id == c.id))
                     .id(("match-row", row))
-                    .child(div().flex_1().min_w_0().truncate().child(c.title.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(cut_text(c.title.clone())),
+                    )
                     .child(match score {
                         Some(s) => confidence_meter(&theme, s).into_any_element(),
                         None => div()
@@ -410,7 +417,7 @@ impl Shell {
                     .truncate()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .text_color(theme.text_muted)
-                    .child(m.name.clone()),
+                    .child(cut_text(m.name.clone())),
             )
             .child(search_field(&theme, &m.query))
             .child(list)
@@ -429,9 +436,13 @@ impl Shell {
                             .flex_none()
                             .child(text_input(&theme, &m.episode)),
                     )
-                    .children(
-                        chosen.map(|c| div().flex_1().min_w_0().truncate().child(c.title.clone())),
-                    ),
+                    .children(chosen.map(|c| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(cut_text(c.title.clone()))
+                    })),
             )
             .children(m.error.clone().map(|e| {
                 div()

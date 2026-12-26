@@ -16,6 +16,7 @@ use seiton_core::query::{Sort, SortKey};
 use seiton_core::score::format_average;
 use seiton_core::{Anime, ListEntry, ListGroup, ScoreFormat};
 use seiton_ui::anime::{CHECK_W, RowSlots, anime_row, checkbox, status_dot};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_heading, menu_list, popover_card, select_row};
@@ -161,7 +162,7 @@ fn list_cell(theme: &Theme, row: Option<&Row>, episodes: Option<u32>) -> Div {
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text)
                 .child(status_dot(theme, g, false))
-                .child(div().truncate().child(text))
+                .child(div().truncate().child(cut_text(text)))
         }
         None => div()
             .text_size(ui_size(layout::TEXT_SMALL))
@@ -320,7 +321,7 @@ impl CollectionPage {
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .child(div().truncate().child(label.clone())),
+                .child(div().truncate().child(cut_text(label.clone()))),
             k,
             sort,
             theme,
@@ -429,7 +430,12 @@ impl CollectionPage {
             .overflow_hidden()
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint)
-            .child(div().flex_none().child(what.join(" \u{b7} ")))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(cut_text(what.join(" \u{b7} "))),
+            )
             .when(row.is_some_and(|r| r.entry.status.is_rewatching()), |el| {
                 el.child(seiton_ui::badge::badge_accent(theme, "Rewatching"))
             })
@@ -550,8 +556,10 @@ impl CollectionPage {
                 .flex_none()
                 .truncate()
                 .text_color(theme.text_muted)
-                .child(t)
-                .when_some(tip, |el, tip| el.tooltip(text_tooltip(tip)))
+                .map(|el| match tip {
+                    Some(tip) => el.child(t).tooltip(text_tooltip(tip)),
+                    None => el.child(cut_text(t)),
+                })
                 .into_any_element()
         };
         let entry = row.map(|r| &r.entry);

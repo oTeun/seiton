@@ -16,6 +16,7 @@ use seiton_store::QueueAction;
 use seiton_sync::{AuthState, QueuedEdits, SyncError};
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, hairline, layout};
@@ -627,7 +628,8 @@ fn sync_status(
         .children(
             pending
                 .into_iter()
-                .map(|change| pending_row(theme, change, sum.offline)),
+                .enumerate()
+                .map(|(i, change)| pending_row(theme, change, sum.offline).id(("pending", i))),
         )
 }
 
@@ -658,7 +660,7 @@ fn pending_row(
                     .max_w(gpui::relative(0.45))
                     .truncate()
                     .text_color(theme.warning)
-                    .child(e),
+                    .child(cut_text(e)),
             )
         })
 }

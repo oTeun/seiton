@@ -7,6 +7,7 @@
 //! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
 //! the context menu, the login) through [`HomeEvent`]s.
 
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::typography::ui_size;
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -878,7 +879,8 @@ impl HomePage {
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
-                    .child(d.sub.clone())
+                    .truncate()
+                    .child(cut_text(d.sub.clone()))
                     .into_any_element()
             }),
             trailing: (!d.trailing.is_empty()).then(|| {

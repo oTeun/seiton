@@ -31,6 +31,7 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
 use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
@@ -223,7 +224,13 @@ fn nav_row(theme: &Theme, page: SettingsPage, active: bool) -> Stateful<Div> {
             el.hover(move |s| s.bg(wash(0.06)).text_color(text))
         })
         .child(icon(page.glyph()).size(px(14.0)))
-        .child(div().flex_1().min_w_0().truncate().child(page.label()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(cut_text(page.label())),
+        )
 }
 
 /// What the Settings page asks of the [`Shell`] (#300), like the Torrents page's

@@ -8,6 +8,7 @@ use gpui::{
 };
 use seiton_player::{DenyReason, Phase};
 use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, layout};
@@ -47,7 +48,7 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(format!("Not recognized: {name}")),
+                        .child(cut_text(format!("Not recognized: {name}"))),
                 )
                 .child(
                     btn_primary(&theme, if open { "Hide" } else { "Choose anime" })
@@ -208,7 +209,7 @@ impl Shell {
                             div()
                                 .truncate()
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(rec.title.clone()),
+                                .child(cut_text(rec.title.clone())),
                         )
                         .when(!subtitle.is_empty(), |el| {
                             el.child(
@@ -220,7 +221,7 @@ impl Shell {
                                         theme.text_muted
                                     })
                                     .truncate()
-                                    .child(subtitle),
+                                    .child(cut_text(subtitle)),
                             )
                         }),
                 )

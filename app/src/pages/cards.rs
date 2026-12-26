@@ -26,9 +26,6 @@ use super::list_library::{is_next_available, is_next_new, is_playing, progress_s
 use crate::shell::Shell;
 use crate::state::{AppState, Row};
 
-/// Longest synopsis on a details tile, in bytes.
-const SYNOPSIS_MAX: usize = 300;
-
 /// What the foot of a card's cover shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Foot {
@@ -89,20 +86,6 @@ pub(crate) fn next_episode_day(a: &Anime, now: i64) -> Option<String> {
         .single()
         .map(|d| d.format("%a").to_string())?;
     Some(format!("Ep {} \u{b7} {day}", next.episode))
-}
-
-/// The synopsis of a details tile: plain text cut to [`SYNOPSIS_MAX`].
-fn synopsis(a: &Anime) -> String {
-    let mut text = strip_html(&a.description);
-    if text.len() > SYNOPSIS_MAX {
-        let cut = (0..=SYNOPSIS_MAX)
-            .rev()
-            .find(|i| text.is_char_boundary(*i))
-            .unwrap_or(0);
-        text.truncate(cut);
-        text.push('\u{2026}');
-    }
-    text
 }
 
 impl Shell {
@@ -408,7 +391,7 @@ pub(crate) trait CardHost: ItemHost {
             poster,
             score,
             meta: meta.into(),
-            synopsis: synopsis(a).into(),
+            synopsis: strip_html(&a.description).into(),
             foot: foot.into(),
             list: row.map(|r| r.entry.status.group()),
             state,
@@ -417,17 +400,3 @@ pub(crate) trait CardHost: ItemHost {
 }
 
 impl<V: ItemHost> CardHost for V {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn synopsis_is_cut_on_a_char_boundary() {
-        let mut a = Anime::new(AnimeId(1));
-        a.description = "é".repeat(400);
-        let s = synopsis(&a);
-        assert!(s.ends_with('\u{2026}'));
-        assert!(s.len() <= SYNOPSIS_MAX + '\u{2026}'.len_utf8());
-    }
-}

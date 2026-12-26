@@ -20,6 +20,7 @@ use seiton_core::stats::{
 use seiton_core::{ListGroup, MediaFormat, ScoreFormat};
 use seiton_ui::anime::{group_color, status_dot};
 use seiton_ui::clip;
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::score::score_text;
@@ -121,7 +122,7 @@ fn card(theme: &Theme, title: &str, meta: Option<AnyElement>) -> Div {
                         .text_size(ui_size(layout::TEXT_BODY))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.text)
-                        .child(SharedString::from(title.to_string())),
+                        .child(cut_text(title.to_string())),
                 )
                 .children(meta),
         )
@@ -189,7 +190,7 @@ fn kpi(theme: &Theme, label: &str, value: String, full: Option<String>, sub: Str
                 .truncate()
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
-                .child(SharedString::from(label.to_string())),
+                .child(cut_text(label.to_string())),
         )
         .child(
             div()
@@ -208,7 +209,7 @@ fn kpi(theme: &Theme, label: &str, value: String, full: Option<String>, sub: Str
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .font_features(tabular())
                 .text_color(theme.text_faint)
-                .child(sub),
+                .child(cut_text(sub)),
         )
 }
 
@@ -322,7 +323,7 @@ fn status_card(theme: &Theme, s: &ListStats, cx: &Context<StatisticsPage>) -> Di
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_muted)
                     .child(status_dot(theme, g, false))
-                    .child(div().truncate().child(g.name())),
+                    .child(div().truncate().child(cut_text(g.name()))),
             )
             .child(
                 div()
@@ -633,7 +634,7 @@ fn ranked_row(
                 .truncate()
                 .text_size(ui_size(layout::TEXT_BODY))
                 .text_color(theme.text)
-                .child(name),
+                .child(cut_text(name)),
         )
         .child(
             div()

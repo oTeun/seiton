@@ -7,10 +7,14 @@ use gpui::{
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use seiton_core::format::{format_date_range, format_name, format_relative_time, format_season};
+use seiton_core::format::{
+    format_date_range, format_duration_minutes, format_name, format_number, format_relative_time,
+    format_season,
+};
 use seiton_core::preview::compact_count;
 use seiton_core::query::{Sort, SortKey};
-use seiton_core::{Anime, ListGroup, ScoreFormat};
+use seiton_core::score::format_average;
+use seiton_core::{Anime, ListEntry, ListGroup, ScoreFormat};
 use seiton_ui::anime::{CHECK_W, RowSlots, anime_row, checkbox, status_dot};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -97,6 +101,41 @@ fn title_tooltip(title: &str, anime: &Anime, row: Option<&Row>) -> String {
         lines.push(format!("Notes: {}", r.entry.notes.trim()));
     }
     lines.join("\n")
+}
+
+/// The value of `key` as its column writes it, empty when unknown. Progress and score have
+/// cells of their own.
+pub(super) fn sort_text(
+    key: SortKey,
+    anime: &Anime,
+    entry: Option<&ListEntry>,
+    now: i64,
+) -> String {
+    match key {
+        SortKey::Relevance | SortKey::Title | SortKey::Progress | SortKey::Score => String::new(),
+        SortKey::Duration => format_duration_minutes(anime.duration.unwrap_or(0), ""),
+        SortKey::Rewatches => {
+            entry.map_or_else(String::new, |e| format_number(e.repeat as i64, ""))
+        }
+        SortKey::Average => format_average(anime.average_score, ""),
+        SortKey::Popularity => anime
+            .popularity
+            .filter(|p| *p > 0)
+            .map_or_else(String::new, compact_count),
+        SortKey::Type => anime
+            .format
+            .map_or_else(String::new, |f| format_name(Some(f)).to_string()),
+        SortKey::Season => format_season(&anime.season_info(), ""),
+        SortKey::Episodes => anime
+            .total_episodes()
+            .map_or_else(String::new, |n| n.to_string()),
+        SortKey::Started => entry.map_or_else(String::new, |e| e.started_at.display("")),
+        SortKey::Completed => entry.map_or_else(String::new, |e| e.completed_at.display("")),
+        SortKey::Updated => {
+            entry.map_or_else(String::new, |e| format_relative_time(e.updated_at, now, ""))
+        }
+        SortKey::Notes => entry.map_or_else(String::new, |e| e.notes.trim().to_string()),
+    }
 }
 
 /// The list status cell: a coloured dot, the status and progress where it counts.
@@ -525,41 +564,26 @@ impl CollectionPage {
                 Some(r) => self.score_cell(theme, w, r, cx),
                 None => text("\u{2013}".into(), None),
             },
-            Column::Duration => text(
-                seiton_core::format::format_duration_minutes(
-                    anime.duration.unwrap_or(0),
-                    "\u{2013}",
-                ),
-                None,
-            ),
-            Column::Rewatches => text(
-                entry.map_or("\u{2013}".into(), |e| {
-                    seiton_core::format::format_number(e.repeat as i64, "\u{2013}")
-                }),
-                None,
-            ),
-            Column::Average => text(
-                seiton_core::score::format_average(anime.average_score, "\u{2013}"),
-                None,
-            ),
-            Column::Type => text(
-                anime
-                    .format
-                    .map_or("\u{2013}".into(), |f| format_name(Some(f)).to_string()),
-                None,
-            ),
+            Column::Duration
+            | Column::Rewatches
+            | Column::Average
+            | Column::Type
+            | Column::Started
+            | Column::Completed
+            | Column::Episodes
+            | Column::Popularity => {
+                let value = col.sort_key().map(|k| sort_text(k, anime, entry, now));
+                text(
+                    value
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| "\u{2013}".into()),
+                    None,
+                )
+            }
             Column::Season => text(
                 format_season(&anime.season_info(), "\u{2013}"),
                 (!anime.start_date.is_empty())
                     .then(|| format_date_range(&anime.start_date, &anime.end_date, "?")),
-            ),
-            Column::Started => text(
-                entry.map_or("\u{2013}".into(), |e| e.started_at.display("\u{2013}")),
-                None,
-            ),
-            Column::Completed => text(
-                entry.map_or("\u{2013}".into(), |e| e.completed_at.display("\u{2013}")),
-                None,
             ),
             Column::Updated => match entry {
                 Some(e) => {
@@ -592,19 +616,6 @@ impl CollectionPage {
                     tip,
                 )
             }
-            Column::Episodes => text(
-                anime
-                    .total_episodes()
-                    .map_or("\u{2013}".into(), |n| n.to_string()),
-                None,
-            ),
-            Column::Popularity => text(
-                anime
-                    .popularity
-                    .filter(|p| *p > 0)
-                    .map_or("\u{2013}".into(), compact_count),
-                None,
-            ),
             Column::MyList => div()
                 .w(px(w))
                 .flex_none()

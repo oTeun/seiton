@@ -30,7 +30,7 @@ use seiton_core::preview::episodes_label;
 use seiton_core::query::{
     AnimeQuery, Capabilities, GroupBy, QueryField, QueryItem, Sort, SortKey, group_items,
 };
-use seiton_core::{Anime, AnimeId, FuzzyDate, ScoreFormat, Season, TitleLanguage};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListEntry, ScoreFormat, Season, TitleLanguage};
 use seiton_store::settings::{ColumnState, Session, ViewMode};
 use seiton_ui::anime::{CARD_W, DETAILS_W, anime_details, card_height};
 use seiton_ui::button::btn_ghost;
@@ -447,12 +447,45 @@ pub(crate) fn column_layout(state: &AppState, c: Collection) -> Vec<ColumnLayout
     columns::resolve(column_set(c), saved_columns(state, c))
 }
 
-/// "TV · 84%" under a card's title.
-fn caption(c: Collection, anime: &Anime, row: Option<&Row>, state: &AppState, now: i64) -> String {
+/// What a card says about the order it stands in ("2 days ago", "Fall 2023"), empty when the
+/// card shows it anyway or it is unknown.
+fn sorted_by(
+    c: Collection,
+    sort: SortKey,
+    anime: &Anime,
+    entry: Option<&ListEntry>,
+    now: i64,
+) -> String {
+    let value = table::sort_text(sort, anime, entry, now);
+    match (sort, value.as_str()) {
+        (_, "") | (SortKey::Type, _) => String::new(),
+        // In "3 / 12" on the cover.
+        (SortKey::Episodes, _) if c == Collection::List => String::new(),
+        (SortKey::Episodes, _) => episodes_label(anime),
+        (SortKey::Popularity, "1") => "1 user".into(),
+        (SortKey::Popularity, _) => format!("{value} users"),
+        (SortKey::Rewatches, "1") => "1 rewatch".into(),
+        (SortKey::Rewatches, _) => format!("{value} rewatches"),
+        _ => value,
+    }
+}
+
+/// "TV · 84%" under a card's title: its format and what the cards are sorted by, else its
+/// score (the list) or next episode.
+fn caption(
+    c: Collection,
+    sort: SortKey,
+    anime: &Anime,
+    row: Option<&Row>,
+    state: &AppState,
+    now: i64,
+) -> String {
     let format = anime
         .format
         .map_or(String::new(), |f| format_name(Some(f)).to_string());
+    let sorted = sorted_by(c, sort, anime, row.map(|r| &r.entry), now);
     let parts: Vec<String> = match c {
+        _ if !sorted.is_empty() => vec![format, sorted],
         Collection::List => {
             let score = match row {
                 // On the cover already.
@@ -1302,6 +1335,7 @@ impl CollectionPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let now = AppState::now();
+        let sort = self.sort_in_force(c).key;
         let entrance = self.first_load(c.surface());
         let start = range.start;
         let cards: Vec<AnyElement> = items[range.clone()]
@@ -1314,7 +1348,7 @@ impl CollectionPage {
                         Item::Listed(r) => Some(r.clone()),
                         Item::Remote(a) => state.row(a.id).cloned(),
                     };
-                    caption(c, it.anime(), row.as_deref(), state, now)
+                    caption(c, sort, it.anime(), row.as_deref(), state, now)
                 };
                 let spec = CardSpec {
                     key: "card",
@@ -1798,6 +1832,39 @@ pub(crate) fn effective_group_by(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_name_the_value_they_are_sorted_by() {
+        let now = 1_700_000_000;
+        let mut a = Anime::new(AnimeId(1));
+        a.popularity = Some(912_000);
+        a.episodes = Some(12);
+        a.duration = Some(24);
+        let mut e = ListEntry::new(AnimeId(1));
+        e.updated_at = now - 2 * 86_400;
+        e.repeat = 1;
+        let list = |k| sorted_by(Collection::List, k, &a, Some(&e), now);
+        assert_eq!(list(SortKey::Updated), "2 days ago");
+        assert_eq!(list(SortKey::Popularity), "912k users");
+        assert_eq!(list(SortKey::Rewatches), "1 rewatch");
+        assert_eq!(list(SortKey::Duration), "24 min");
+        // On the card already, or unknown: the usual caption.
+        for k in [
+            SortKey::Relevance,
+            SortKey::Title,
+            SortKey::Progress,
+            SortKey::Score,
+            SortKey::Type,
+            SortKey::Episodes,
+            SortKey::Started,
+            SortKey::Average,
+        ] {
+            assert_eq!(list(k), "", "{k:?}");
+        }
+        let browse = |k| sorted_by(Collection::Browse, k, &a, None, now);
+        assert_eq!(browse(SortKey::Episodes), "12 eps");
+        assert_eq!(browse(SortKey::Updated), "");
+    }
 
     #[test]
     fn the_all_tab_groups_by_status_and_status_tabs_never_do() {

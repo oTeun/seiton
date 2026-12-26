@@ -68,7 +68,8 @@ pub struct EpisodeCardModel {
     pub number: u32,
     /// The AniZip title, or "Episode N".
     pub title: SharedString,
-    /// The air date, or "Airs in 2 days" / "Not aired yet". No runtime.
+    /// The air date, or "Airs in 2 days" / "Not aired yet". No runtime, but what is left of an
+    /// episode you started.
     pub caption: SharedString,
     pub art: EpisodeArt,
     pub watched: bool,

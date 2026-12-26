@@ -176,20 +176,18 @@ pub(crate) trait CardHost: ItemHost {
         })
     }
 
-    /// "Play N" (LIST-12): plays the next episode without opening the item.
+    /// "Play N" (LIST-12): plays the next episode without opening the item. `tip` is its
+    /// tooltip.
     fn play_slot(
         button: gpui::Div,
         key: &'static str,
         id: AnimeId,
-        next: u32,
-        tip: bool,
+        tip: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         button
             .id(ElementId::NamedInteger(key.into(), id.0 as u64))
-            .when(tip, |el| {
-                el.tooltip(text_tooltip(format!("Play episode {next}")))
-            })
+            .when_some(tip, |el, tip| el.tooltip(text_tooltip(tip)))
             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                 cx.stop_propagation();
                 this.app_state().update(cx, |s, cx| s.play_next(id, cx));
@@ -318,7 +316,8 @@ pub(crate) trait CardHost: ItemHost {
                 } else {
                     play_pill(theme, ep)
                 };
-                Self::play_slot(button, "card-play", id, ep, always_show_play, cx)
+                let tip = always_show_play.then(|| self.app_state().read(cx).play_label(id, ep));
+                Self::play_slot(button, "card-play", id, tip, cx)
             }),
             check: match scope {
                 ItemScope::In(c) => Some(Self::check_slot(theme, id, c, m.state.checked, true, cx)),

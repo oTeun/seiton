@@ -1028,9 +1028,9 @@ impl Shell {
                         .border_color(theme.border_strong)
                         .text_color(muted)
                         .hover(move |s| s.bg(solid).border_color(solid).text_color(on_solid))
-                        .tooltip(seiton_ui::dialog::text_tooltip(format!(
-                            "Play episode {next}"
-                        )))
+                        .tooltip(seiton_ui::dialog::text_tooltip(
+                            self.state.read(cx).play_label(id, next),
+                        ))
                         .child(
                             icon(Icon::Play)
                                 .size(px(11.0))

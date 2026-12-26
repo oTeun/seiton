@@ -585,11 +585,15 @@ impl HomePage {
             )
         } else if w.next_on_disk {
             actions.child(
-                hero_button(format!("Play episode {}", w.next), Some(Icon::Play), true)
-                    .id("home-play-next")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.update(cx, |s, cx| s.play_next(id, cx));
-                    })),
+                hero_button(
+                    self.state.read(cx).play_label(id, w.next),
+                    Some(Icon::Play),
+                    true,
+                )
+                .id("home-play-next")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.play_next(id, cx));
+                })),
             )
         } else if !w.finished() {
             // TOR-*: the next episode is not on disk yet.

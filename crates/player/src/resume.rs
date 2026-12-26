@@ -78,6 +78,13 @@ pub fn start_at(position_secs: f64, saved_size: u64, file_size: u64) -> Option<f
         .then(|| (position_secs - REWIND_SECS).max(0.0))
 }
 
+/// Whole minutes left of an episode stopped at `position_secs`, rounded up; `None` when the
+/// length is unknown.
+pub fn minutes_left(position_secs: f64, duration_secs: f64) -> Option<u32> {
+    let left = duration_secs - position_secs;
+    (left.is_finite() && duration_secs > 0.0 && left > 0.0).then(|| (left / 60.0).ceil() as u32)
+}
+
 /// "12:34" or "1:02:03", for "Resume at" labels.
 pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
@@ -122,6 +129,15 @@ mod tests {
         let mut t = ResumeTracker::default();
         assert_eq!(t.update(f64::NAN, 1440.0, true, 80), Save::Keep);
         assert_eq!(t.update(100.0, 0.0, true, 80), Save::Keep);
+    }
+
+    #[test]
+    fn minutes_left_round_up() {
+        assert_eq!(minutes_left(800.0, 1440.0), Some(11));
+        assert_eq!(minutes_left(1439.0, 1440.0), Some(1));
+        assert_eq!(minutes_left(800.0, 0.0), None);
+        assert_eq!(minutes_left(1500.0, 1440.0), None);
+        assert_eq!(minutes_left(f64::NAN, 1440.0), None);
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub(crate) struct AnimeMenuFacts<'a> {
 /// The items of the shared anime context menu that apply.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AnimeMenuItems {
-    /// "Play episode N": the next episode, shown only when it is in the library.
+    /// "Play episode N" (or "Resume"): the next episode, shown only when it is in the library.
     pub play: Option<u32>,
     pub watched_next: bool,
     pub status: bool,

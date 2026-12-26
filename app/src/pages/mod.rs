@@ -643,7 +643,7 @@ impl Shell {
         let mut primary: Vec<AnyElement> = Vec::new();
         if let Some(n) = shows.play {
             primary.push(
-                item("play", Some(Icon::Play), format!("Play episode {n}").into())
+                item("play", Some(Icon::Play), state.play_label(id, n).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.state.update(cx, |s, cx| s.play_episode(id, n, cx));

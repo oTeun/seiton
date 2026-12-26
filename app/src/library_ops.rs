@@ -382,6 +382,36 @@ impl AppState {
             .copied()
     }
 
+    /// Where playing episode `n` from the library would resume; `None` when it starts from the
+    /// beginning.
+    pub fn resumes_at(&self, id: AnimeId, n: u32) -> Option<f64> {
+        self.resume_position(id, n)?;
+        let index = self.library()?;
+        let path = index.find_episode(id, n)?;
+        self.resume_start(id, n, index.row(path).map_or(0, |r| r.size))
+    }
+
+    /// "Resume episode 9" where playing it would resume, else "Play episode 9".
+    pub fn play_label(&self, id: AnimeId, n: u32) -> String {
+        let verb = if self.resumes_at(id, n).is_some() {
+            "Resume"
+        } else {
+            "Play"
+        };
+        format!("{verb} episode {n}")
+    }
+
+    /// "11 min left" of episode `n` where playing it would resume.
+    pub fn time_left(&self, id: AnimeId, n: u32) -> Option<String> {
+        self.resumes_at(id, n)?;
+        let p = self.resume_position(id, n)?;
+        let left = seiton_player::resume::minutes_left(p.position_secs, p.duration_secs)?;
+        Some(format!(
+            "{} left",
+            seiton_core::format::format_duration_minutes(left, "")
+        ))
+    }
+
     /// Where to start episode `n`, a file of `size` bytes (0 = unknown), to resume it.
     fn resume_start(&self, id: AnimeId, n: u32, size: u64) -> Option<f64> {
         let p = self.resume_position(id, n)?;

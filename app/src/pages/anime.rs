@@ -785,7 +785,7 @@ impl AnimePage {
         // Not on the list, the list panel offers the add buttons instead.
         if let Some(n) = next {
             actions = actions.child(
-                btn_primary(theme, format!("Play episode {n}"))
+                btn_primary(theme, self.state.read(cx).play_label(id, n))
                     .id("anime-play-next")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.state.update(cx, |s, cx| s.play_next(id, cx));

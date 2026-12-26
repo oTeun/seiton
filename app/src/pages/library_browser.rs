@@ -874,12 +874,15 @@ impl Shell {
         if let Some(id) = menu.anime {
             if let Some(ep) = menu.episode {
                 card = card.child(
-                    item("lib-menu-play", Icon::Play, format!("Play episode {ep}")).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            close(this);
-                            this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
-                        }),
-                    ),
+                    item(
+                        "lib-menu-play",
+                        Icon::Play,
+                        self.state.read(cx).play_label(id, ep),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
+                    })),
                 );
             }
             card = card
@@ -1123,7 +1126,7 @@ impl Shell {
                     );
                     if let ("main", Some(ep)) = (row.kind.as_str(), row.episode) {
                         panel = panel.child(
-                            btn_primary(theme, format!("Play episode {ep}"))
+                            btn_primary(theme, self.state.read(cx).play_label(id, ep))
                                 .id("lib-play")
                                 .w_full()
                                 .on_click(cx.listener(move |this, _, _, cx| {

@@ -447,7 +447,7 @@ impl AnimePage {
             overlay: self.flash_overlay(theme, n, look.reduced),
         };
         let has_menu = has_card_menu(file, facts.in_list, !upcoming, facts.has_folder);
-        let resume_at = resume.filter(|_| file).and_then(resume_from);
+        let resume_at = self.state.read(cx).resumes_at(id, n);
         let tip = card_tip(facts, n, resume_at);
         let card = div()
             .id(("anime-ep-card", n as usize))
@@ -530,12 +530,15 @@ impl AnimePage {
             title: title
                 .map_or_else(|| format!("Episode {n}"), str::to_owned)
                 .into(),
-            // The same words as Home's shelves: which episodes you could play right now.
+            // The same words as Home's shelves: which episodes you could play right now. One
+            // you started says what is left instead.
             caption: if file {
-                if caption.is_empty() {
-                    "On disk".into()
-                } else {
-                    format!("{caption} \u{b7} on disk").into()
+                let left = self.state.read(cx).time_left(id, n);
+                match (caption.is_empty(), left) {
+                    (true, None) => "On disk".into(),
+                    (false, None) => format!("{caption} \u{b7} on disk").into(),
+                    (true, Some(left)) => left.into(),
+                    (false, Some(left)) => format!("{caption} \u{b7} {left}").into(),
                 }
             } else {
                 caption.into()
@@ -647,11 +650,7 @@ impl AnimePage {
             has_file: facts.has_file(n),
             aired: !matches!(facts.aired_at(n), Airing::Upcoming { .. }),
             has_folder: facts.has_folder,
-            resume_at: self
-                .state
-                .read(cx)
-                .resume_position(id, n)
-                .and_then(resume_from),
+            resume_at: self.state.read(cx).resumes_at(id, n),
         };
         self.episode_menu(theme, spec, position, cx)
     }
@@ -1296,11 +1295,6 @@ fn episode_art(still: Option<gpui::ImageSource>, look: &GridLook, i: usize) -> E
         },
         (None, None) => EpisodeArt::Empty,
     }
-}
-
-/// Where a click resumes a saved position (the file check happens when it plays).
-fn resume_from(p: seiton_store::EpisodePosition) -> Option<f64> {
-    seiton_player::resume::start_at(p.position_secs, 0, 0)
 }
 
 /// "Episodes 1105–1128" and its counts, for a chip or minimap segment.

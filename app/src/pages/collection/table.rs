@@ -476,8 +476,7 @@ impl CollectionPage {
                             seiton_ui::anime::play_pill(theme, next),
                             "row-play",
                             id,
-                            next,
-                            false,
+                            None,
                             cx,
                         )
                     }))

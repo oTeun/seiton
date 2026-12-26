@@ -466,6 +466,8 @@ fn sorted_by(
         (SortKey::Popularity, _) => format!("{value} users"),
         (SortKey::Rewatches, "1") => "1 rewatch".into(),
         (SortKey::Rewatches, _) => format!("{value} rewatches"),
+        // A note can have line breaks; the caption is one line.
+        (SortKey::Notes, _) => value.split_whitespace().collect::<Vec<_>>().join(" "),
         _ => value,
     }
 }
@@ -1843,10 +1845,12 @@ mod tests {
         let mut e = ListEntry::new(AnimeId(1));
         e.updated_at = now - 2 * 86_400;
         e.repeat = 1;
+        e.notes = "Great\n\nwatch  again".into();
         let list = |k| sorted_by(Collection::List, k, &a, Some(&e), now);
         assert_eq!(list(SortKey::Updated), "2 days ago");
         assert_eq!(list(SortKey::Popularity), "912k users");
         assert_eq!(list(SortKey::Rewatches), "1 rewatch");
+        assert_eq!(list(SortKey::Notes), "Great watch again");
         assert_eq!(list(SortKey::Duration), "24 min");
         // On the card already, or unknown: the usual caption.
         for k in [

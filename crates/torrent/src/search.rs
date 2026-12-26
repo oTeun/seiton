@@ -482,17 +482,13 @@ pub struct TorrentPreview {
 }
 
 impl TorrentPreview {
-    /// Every episode inside is in `available`. False while that is unknown.
+    /// Every episode inside is in `available`. False while that is unknown: `episode` can be the
+    /// number of another season, so only `range` counts.
     pub fn all_in(&self, available: &[u32]) -> bool {
-        let range = self
-            .range
+        self.range
             // A batch with one number: the rest of what it holds is unknown.
-            .filter(|(first, last)| !self.torrent.is_batch || first < last);
-        match (self.episode, range) {
-            (Some(n), _) => available.contains(&n),
-            (None, Some((first, last))) => (first..=last).all(|n| available.contains(&n)),
-            (None, None) => false,
-        }
+            .filter(|(first, last)| !self.torrent.is_batch || first < last)
+            .is_some_and(|(first, last)| (first..=last).all(|n| available.contains(&n)))
     }
 }
 
@@ -873,10 +869,12 @@ mod tests {
             range,
         };
         let disk = [1, 2, 3];
-        assert!(p(false, Some(3), None).all_in(&disk));
-        assert!(!p(false, Some(4), None).all_in(&disk));
-        // A plain search has no preview; the identified episode counts.
         assert!(p(false, None, Some((2, 2))).all_in(&disk));
+        assert!(!p(false, None, Some((4, 4))).all_in(&disk));
+        // Season 1's "- 03" in a search for season 2: not identified as this anime.
+        assert!(!p(false, Some(3), None).all_in(&disk));
+        // Season 2's "- 15", which is its episode 3.
+        assert!(p(false, Some(15), Some((3, 3))).all_in(&disk));
         assert!(p(true, None, Some((1, 3))).all_in(&disk));
         assert!(!p(true, None, Some((1, 4))).all_in(&disk));
         // Unknown contents.

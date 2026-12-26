@@ -448,7 +448,7 @@ pub(crate) fn column_layout(state: &AppState, c: Collection) -> Vec<ColumnLayout
 }
 
 /// What a card says about the order it stands in ("2 days ago", "Fall 2023"), empty when the
-/// card shows it anyway or it is unknown.
+/// card shows it anyway or it is unknown. Cards do not show popularity.
 fn sorted_by(
     c: Collection,
     sort: SortKey,
@@ -458,12 +458,10 @@ fn sorted_by(
 ) -> String {
     let value = table::sort_text(sort, anime, entry, now);
     match (sort, value.as_str()) {
-        (_, "") | (SortKey::Type, _) => String::new(),
+        (_, "") | (SortKey::Type | SortKey::Popularity, _) => String::new(),
         // In "3 / 12" on the cover.
         (SortKey::Episodes, _) if c == Collection::List => String::new(),
         (SortKey::Episodes, _) => episodes_label(anime),
-        (SortKey::Popularity, "1") => "1 user".into(),
-        (SortKey::Popularity, _) => format!("{value} users"),
         (SortKey::Rewatches, "1") => "1 rewatch".into(),
         (SortKey::Rewatches, _) => format!("{value} rewatches"),
         // A note can have line breaks; the caption is one line.
@@ -1848,14 +1846,14 @@ mod tests {
         e.notes = "Great\n\nwatch  again".into();
         let list = |k| sorted_by(Collection::List, k, &a, Some(&e), now);
         assert_eq!(list(SortKey::Updated), "2 days ago");
-        assert_eq!(list(SortKey::Popularity), "912k users");
         assert_eq!(list(SortKey::Rewatches), "1 rewatch");
         assert_eq!(list(SortKey::Notes), "Great watch again");
         assert_eq!(list(SortKey::Duration), "24 min");
-        // On the card already, or unknown: the usual caption.
+        // On the card already, unknown, or popularity: the usual caption.
         for k in [
             SortKey::Relevance,
             SortKey::Title,
+            SortKey::Popularity,
             SortKey::Progress,
             SortKey::Score,
             SortKey::Type,

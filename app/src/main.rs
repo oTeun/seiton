@@ -120,9 +120,20 @@ fn main() {
     startup_mark("instance claimed");
     // #362: clean up a leftover `seiton.exe.old` from a previous portable self-update.
     seiton_platform::update::cleanup_old_binary();
+    // #372: the first save replaces a file that cannot be read, so keep a copy and say so.
+    let mut unreadable = None;
     let mut settings = seiton_store::Settings::load(&dirs.settings_path()).unwrap_or_else(|e| {
         tracing::warn!("settings.json unreadable, using defaults: {e}");
-        seiton_store::Settings::default()
+        let backup = seiton_store::settings::back_up(&dirs.settings_path());
+        unreadable = Some(backup.unwrap_or_else(|e| {
+            tracing::warn!("could not back up settings.json: {e}");
+            dirs.settings_path()
+        }));
+        seiton_store::Settings {
+            // Not a new install: no first-run steps (#155).
+            onboarded: true,
+            ..Default::default()
+        }
     });
     // #249: the proxy password lives in the keyring; one left in settings.json moves there.
     if services::restore_proxy_password(&mut settings.proxy)
@@ -209,6 +220,21 @@ fn main() {
         })
         .detach();
 
+        if unreadable.is_some() {
+            // Without library folders the first scan would clear the stored files, with what was
+            // matched by hand, and restoring the backup does not bring those back.
+            match services.store.local_file_roots() {
+                Ok(roots) => settings.library.folders = roots.into_iter().map(Into::into).collect(),
+                Err(e) => tracing::warn!("could not restore the library folders: {e}"),
+            }
+            // The backup was a rename: without a file the next start would be a new install.
+            let path = dirs.settings_path();
+            if !path.exists()
+                && let Err(e) = settings.save(&path)
+            {
+                tracing::warn!("could not save settings: {e}");
+            }
+        }
         let crash_log = crash::path(dirs.root());
         let state = cx.new(|_| {
             let mut state = AppState::new(services, settings, session, list);
@@ -218,6 +244,9 @@ fn main() {
                     "Open crash log",
                     crash_log,
                 );
+            }
+            if let Some(file) = unreadable {
+                state.flash_with_open("Could not read settings", "Open backup", file);
             }
             state
         });

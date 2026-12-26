@@ -710,6 +710,20 @@ async fn server_trouble_still_blocks_the_pull() {
     .await;
 }
 
+/// #370: AniList suspends its API with a 403 and a GraphQL message. The edit survives that.
+#[tokio::test(start_paused = true)]
+async fn suspended_api_still_blocks_the_pull() {
+    let info = seiton_anilist::ResponseInfo {
+        status: 403,
+        ..Default::default()
+    };
+    let body = r#"{"errors":[{"message":"The AniList API has been temporarily disabled"}]}"#;
+    retryable_failure_holds_the_pull(
+        seiton_anilist::classify_response(&info, body, 0).unwrap_err(),
+    )
+    .await;
+}
+
 // A reply that is not AniList's (a captive portal's login page) is no verdict on the change:
 // the edit is kept and retried, not reverted by the next pull (#55).
 #[tokio::test(start_paused = true)]

@@ -372,7 +372,8 @@ pub(crate) fn is_device_name(name: &str) -> bool {
     })
 }
 
-/// Taiga `ValidateFileName` + Windows reserved names (14.3.1).
+/// Taiga `ValidateFileName` + Windows reserved names (14.3.1). Without leading dots: the library
+/// scan skips hidden folders, so `.hack//SIGN` would never show up in it (#389).
 pub fn sanitize_file_name(s: &str) -> String {
     let removed: String = s
         .chars()
@@ -380,7 +381,7 @@ pub fn sanitize_file_name(s: &str) -> String {
         .filter(|c| !c.is_control())
         .collect();
     let t = removed
-        .trim_start()
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '.')
         .trim_end_matches([' ', '.'])
         .to_string();
     let mut out = String::with_capacity(t.len());
@@ -516,6 +517,10 @@ mod tests {
         );
         assert_eq!(decode_entities("&记忆管理局;", true), "&记忆管理局;");
         assert_eq!(sanitize_file_name("  a:b??  c.. "), "ab c");
+        assert_eq!(sanitize_file_name(".hack//SIGN"), "hackSIGN");
+        assert_eq!(sanitize_file_name(" . ..a.b"), "a.b");
+        assert_eq!(sanitize_file_name(".con"), "con_");
+        assert_eq!(sanitize_file_name("..."), "");
         assert_eq!(sanitize_file_name("con"), "con_");
         assert_eq!(sanitize_file_name("Nul.Show 1. "), "Nul_.Show 1");
         assert_eq!(sanitize_file_name("COM².x"), "COM²_.x");

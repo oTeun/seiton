@@ -1,7 +1,6 @@
 //! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part): one
 //! page with the usual settings and a block for the chosen client (#437), each with an Advanced
-//! fold for the rest (11). Its Filters row opens the filter list (11.3, `torrents/filters.rs`)
-//! in place of the page. The torrent caches (11.6) are cleared under Network & Storage.
+//! fold for the rest (11). The torrent caches (11.6) are cleared under Network & Storage.
 //! Everything saves as it changes; text fields when Enter is pressed or they lose focus (#36).
 
 use std::cell::Cell;
@@ -33,8 +32,6 @@ use crate::pages::text_field;
 use crate::pages::torrents::{caption, read_input, select_box, set_input};
 use crate::torrent_service::{QBT_SECRET, TRANSMISSION_SECRET};
 
-/// Horizontal padding of settings rows (matches `settings::kit::ROW_PAD_X`, #348).
-const SETTINGS_ROW_PAD_X: f32 = 20.0;
 /// The Advanced folds of the page's blocks, in page order (see `SettingsView::fold_trigger`):
 /// the general settings, then the client's own.
 pub(super) const ADVANCED: [&str; 2] = [GENERAL_ADVANCED, CLIENT_ADVANCED];
@@ -66,7 +63,6 @@ pub struct TorSettingsForm {
     bi_port: Entity<InputState>,
     bi_down: Entity<InputState>,
     bi_up: Entity<InputState>,
-    feed_test: Option<String>,
     qbt_test: Option<String>,
     tr_test: Option<String>,
     message: Option<String>,
@@ -159,7 +155,6 @@ impl TorSettingsForm {
             bi_port: text_field(window, cx, "Automatic"),
             bi_down: text_field(window, cx, "No limit"),
             bi_up: text_field(window, cx, "No limit"),
-            feed_test: None,
             qbt_test: None,
             tr_test: None,
             message: None,
@@ -337,11 +332,8 @@ impl TorSettingsForm {
 impl SettingsView {
     /// Load the torrent settings into the fields (Settings page opened).
     pub(crate) fn sync_torrent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |st, _| {
-            st.refresh_torrent_settings();
-            st.torrent.filters = st.services.torrents.filters();
-        });
         let (s, qbt_found, tr_found) = self.state.update(cx, |st, _| {
+            st.refresh_torrent_settings();
             let svc = &st.services.torrents;
             let found = |kind| {
                 svc.found_client(kind)
@@ -579,47 +571,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn test_current_feed(&mut self, cx: &mut Context<Self>) {
-        let (svc, url) = {
-            let t = &self.state.read(cx).torrent;
-            let url = t
-                .sources
-                .iter()
-                .find(|s| s.id == t.settings.discovery.source_id)
-                .map(|s| s.latest_url.clone())
-                .unwrap_or_default();
-            (self.state.read(cx).services.torrents.clone(), url)
-        };
-        if url.is_empty() {
-            return;
-        }
-        self.tor.feed_test = Some("Testing\u{2026}".into());
-        let task = gpui_tokio::Tokio::spawn(cx, async move { svc.test_feed(&url).await });
-        cx.spawn(async move |this, cx| {
-            let r = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.tor.feed_test = Some(match r {
-                    Ok(Ok(t)) => {
-                        let word = if t.item_count == 1 { "item" } else { "items" };
-                        match t.first_title {
-                            Some(first) if !first.is_empty() => format!(
-                                "{} {word} ({}), first: {first}",
-                                t.item_count,
-                                t.kind.label(),
-                            ),
-                            _ => format!("{} {word} ({})", t.item_count, t.kind.label()),
-                        }
-                    }
-                    Ok(Err(e)) => e,
-                    Err(e) => e.to_string(),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn clear_client_password(&mut self, account: &'static str, cx: &mut Context<Self>) {
         let msg = match seiton_platform::secrets::save_secret(account, "") {
             Ok(()) => "Password removed from the keyring.".to_string(),
@@ -689,14 +640,13 @@ impl SettingsView {
             )
             .found_by("automatic downloads schedule");
         let page = self.wishes_rows(page, theme, &s, cx);
-        let page = self.releases_feed_row(page, theme, &s, &sources, cx);
+        let page = self.search_on_row(page, theme, &s, &sources, cx);
         let page = self.download_to_row(page, theme, &s, cx);
         // Last: the block below is about the client picked here.
         let page = self.client_row(page, theme, &s, cx);
 
-        let more = Section::new("").heading(theme, "Feeds");
-        let more = self.feed_rows(more, theme, &s, &sources, cx);
-        let more = self.download_rows(more.heading(theme, "Downloads"), theme, &s, cx);
+        let more = self.download_rows(Section::new(""), theme, &s, cx);
+        let more = self.custom_feed_rows(more, theme, &sources, cx);
         let (open, trigger) = self.fold_trigger(GENERAL_ADVANCED, cx);
         let trigger = trigger.relative().child(self.scroll_here(GENERAL_ADVANCED));
         let page = page
@@ -763,8 +713,8 @@ impl SettingsView {
             .set(folds.first().copied().filter(|_| reveal));
     }
 
-    /// The feed for new releases with its Test button and result (11.1).
-    fn releases_feed_row(
+    /// Where releases are searched for (11.1). None until it is chosen (Decisions 21).
+    fn search_on_row(
         &mut self,
         section: Section,
         theme: &Theme,
@@ -775,41 +725,31 @@ impl SettingsView {
         let source_sel = select_box(
             theme,
             self.tor.open.as_deref(),
-            "st-source",
-            220.0,
-            &s.discovery.source_id,
+            "st-search-source",
+            260.0,
+            &s.discovery.search_source_id,
             sources
                 .iter()
+                .filter(|s| s.search_url.is_some() || s.id == "subsplease")
                 .map(|s| (s.id.clone(), s.name.clone().into()))
                 .collect(),
-            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.source_id = v),
+            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_source_id = v),
             cx,
         );
         section
             .row(
                 theme,
-                "New releases feed",
-                "Feeds are third-party sites not hosted or verified by Seiton.",
+                "Search on",
+                "",
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(layout::SPACE_SM))
+                    .id("st-search-on")
+                    .tooltip(text_tooltip(
+                        "Third-party sites, not hosted or verified by Seiton.",
+                    ))
                     .child(source_sel)
-                    .child(
-                        btn_ghost(theme, "Test")
-                            .id("st-test-feed")
-                            .on_click(cx.listener(|this, _, _, cx| this.test_current_feed(cx))),
-                    )
                     .into_any_element(),
             )
-            .found_by("rss source nyaa")
-            .children(self.tor.feed_test.clone().map(|t| {
-                div()
-                    .px(px(SETTINGS_ROW_PAD_X))
-                    .py(px(6.0))
-                    .child(caption(theme, t))
-            }))
+            .found_by("feed rss source site nyaa animetosho subsplease")
     }
 
     /// Which client downloads (11.4).
@@ -877,65 +817,14 @@ impl SettingsView {
             .found_by("skip words hevc exclude")
     }
 
-    /// The search feed and custom feeds (11.1).
-    fn feed_rows(
+    /// Feeds the user added themselves (11.1).
+    fn custom_feed_rows(
         &mut self,
-        section: Section,
+        mut section: Section,
         theme: &Theme,
-        s: &TorrentSettings,
         sources: &[FeedSource],
         cx: &mut Context<Self>,
     ) -> Section {
-        let search_sel = select_box(
-            theme,
-            self.tor.open.as_deref(),
-            "st-search-source",
-            220.0,
-            &s.discovery.search_source_id,
-            sources
-                .iter()
-                .filter(|s| s.search_url.is_some() || s.id == "subsplease")
-                .map(|s| (s.id.clone(), s.name.clone().into()))
-                .collect(),
-            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_source_id = v),
-            cx,
-        );
-        let open = self.tor.open.clone();
-        let d = &s.discovery;
-        let check = select_box(
-            theme,
-            open.as_deref(),
-            "st-auto-check",
-            160.0,
-            &d.auto_check.then_some(d.check_interval_min),
-            check_choices(d.check_interval_min),
-            |this, v: Option<u32>, _, cx| {
-                this.tor_set(cx, |s| {
-                    s.discovery.auto_check = v.is_some();
-                    if let Some(minutes) = v {
-                        s.discovery.check_interval_min = minutes;
-                    }
-                })
-            },
-            cx,
-        );
-        let mut section = section
-            .row(theme, "Search feed", "", search_sel)
-            .row(theme, "Check for new torrents", "", check)
-            .found_by("background interval minutes")
-            .row(
-                theme,
-                "Filters",
-                "",
-                btn_ghost(theme, "Edit")
-                    .id("st-edit-filters")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.commit_settings_fields(window, cx);
-                        this.show_torrent_filters(true, cx);
-                    }))
-                    .into_any_element(),
-            )
-            .found_by("select prefer rank skip discard");
         for src in sources.iter().filter(|s| !s.builtin) {
             let id = src.id.clone();
             section = section.row(
@@ -1528,14 +1417,6 @@ fn with_saved(usual: &[u32], saved: u32) -> Vec<u32> {
     all
 }
 
-fn minutes_label(m: u32) -> SharedString {
-    match m {
-        60 => "1 hour".into(),
-        m if m.is_multiple_of(60) => format!("{} hours", m / 60).into(),
-        m => format!("{m} minutes").into(),
-    }
-}
-
 /// The choices for "Quality", with the saved one when it is none of them.
 fn quality_choices(saved: &str) -> Vec<(String, SharedString)> {
     let mut all = vec![(String::new(), "Highest".into())];
@@ -1544,14 +1425,6 @@ fn quality_choices(saved: &str) -> Vec<(String, SharedString)> {
     let some = usual.into_iter().chain(other);
     all.extend(some.map(|q| (q.to_owned(), SharedString::from(q.to_owned()))));
     all
-}
-
-/// The choices for "Check for new torrents": `None` is off.
-fn check_choices(saved: u32) -> Vec<(Option<u32>, SharedString)> {
-    let minutes = with_saved(&[15, 30, 60, 120, 360], saved);
-    std::iter::once((None, "Off".into()))
-        .chain(minutes.into_iter().map(|m| (Some(m), minutes_label(m))))
-        .collect()
 }
 
 /// The choices for "Stop seeding at", with the saved one when it is none of them.
@@ -1585,27 +1458,6 @@ impl crate::pages::torrents::SelectHost for SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn interval_choices_keep_a_saved_value() {
-        let labels = |saved| {
-            check_choices(saved)
-                .into_iter()
-                .map(|(_, l)| l.to_string())
-                .collect::<Vec<_>>()
-        };
-        let usual = [
-            "Off",
-            "15 minutes",
-            "30 minutes",
-            "1 hour",
-            "2 hours",
-            "6 hours",
-        ];
-        assert_eq!(labels(60), usual);
-        assert_eq!(labels(45)[3], "45 minutes");
-        assert_eq!(labels(45).len(), usual.len() + 1);
-    }
 
     #[test]
     fn quality_choices_keep_a_saved_value() {

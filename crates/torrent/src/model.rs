@@ -1,4 +1,4 @@
-//! Domain model (spec section 3): feed items, examined items, anime views and enums.
+//! Domain model (spec section 3): feed items, parsed releases, anime views and enums.
 //! Plain data, serde derives, no IO. Times are unix seconds (UTC) like the rest of Seiton.
 
 use seiton_core::{AiringStatus, FuzzyDate, ListStatus, MediaFormat};
@@ -117,25 +117,6 @@ pub struct RawFeed {
     pub items: Vec<RawItem>,
 }
 
-/// Torrent category; also the UI group order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum TorrentCategory {
-    Anime,
-    Batch,
-    Other,
-}
-
-impl TorrentCategory {
-    /// `"Anime"`, `"Batch"`, `"Other"` (filter element value and UI label).
-    pub fn label(self) -> &'static str {
-        match self {
-            TorrentCategory::Anime => "Anime",
-            TorrentCategory::Batch => "Batch",
-            TorrentCategory::Other => "Other",
-        }
-    }
-}
-
 /// An item after source extraction (what the UI shows).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TorrentItem {
@@ -160,7 +141,6 @@ pub struct TorrentItem {
     /// Tidied description (5.5).
     pub description: String,
     pub feed_category: String,
-    pub hint_category: Option<TorrentCategory>,
     pub extra: BTreeMap<String, String>,
     pub guid: Option<RssGuid>,
 }
@@ -187,36 +167,6 @@ impl TorrentItem {
     /// Payload for a client: the magnet when present, else the link.
     pub fn magnet_or_link(&self) -> &str {
         self.magnet.as_deref().unwrap_or(&self.link)
-    }
-}
-
-/// Selection state of an examined item.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ItemState {
-    #[default]
-    Blank,
-    DiscardedNormal,
-    DiscardedInactive,
-    DiscardedHidden,
-    Selected,
-}
-
-impl ItemState {
-    pub fn is_discarded(self) -> bool {
-        matches!(
-            self,
-            ItemState::DiscardedNormal | ItemState::DiscardedInactive | ItemState::DiscardedHidden
-        )
-    }
-    /// Sort priority, lower first.
-    pub fn priority(self) -> u8 {
-        match self {
-            ItemState::Selected => 0,
-            ItemState::Blank => 1,
-            ItemState::DiscardedNormal => 2,
-            ItemState::DiscardedInactive => 3,
-            ItemState::DiscardedHidden => 4,
-        }
     }
 }
 
@@ -295,112 +245,12 @@ impl ParsedRelease {
             _ => (0, 0),
         }
     }
-    pub fn episode_low(&self) -> u32 {
-        self.episode_range().0
-    }
     pub fn episode_high(&self) -> u32 {
         self.episode_range().1
     }
     pub fn is_episode_range(&self) -> bool {
         let (a, b) = self.episode_range();
         self.episode_numbers.len() >= 2 && b > a
-    }
-    /// Video terms joined with single spaces.
-    pub fn video_terms_text(&self) -> String {
-        self.video_terms.join(" ")
-    }
-    /// File name with extension.
-    pub fn file_name_with_extension(&self) -> String {
-        if self.file_extension.is_empty() {
-            self.file_name.clone()
-        } else {
-            format!("{}.{}", self.file_name, self.file_extension)
-        }
-    }
-}
-
-/// One step of the filter decision trace (8.9).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FilterTrace {
-    pub filter_id: i64,
-    pub filter_name: String,
-    pub matched: bool,
-    pub resulting_state: ItemState,
-    pub note: String,
-}
-
-/// What last decided an item's state (#165): kept for every item, unlike the optional trace, so
-/// the Feed and the automatic downloads can say why without re-running the filters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Decision {
-    /// The filter that last changed the state (`id` 0 = not stored).
-    Filter { id: i64, name: String },
-    /// Already downloaded or discarded (7.7).
-    Archived,
-    /// Another release of this episode is selected (7.7a).
-    OtherRelease,
-    /// Another release of this episode is selected because this Rank filter put it higher
-    /// (#194).
-    RankedLower { id: i64, name: String },
-    /// Checked or unchecked by hand in this session (7.8).
-    Marked,
-}
-
-/// An item after examination (7).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExaminedItem {
-    pub item: TorrentItem,
-    pub parsed: ParsedRelease,
-    pub media_id: Option<MediaId>,
-    /// Relative episode range after identification/redirect.
-    pub episode: Option<(u32, u32)>,
-    pub category: TorrentCategory,
-    pub new_episode: bool,
-    pub state: ItemState,
-    pub trace: Vec<FilterTrace>,
-    /// `None` = no filter matched (Blank) or filters are off.
-    #[serde(default)]
-    pub decision: Option<Decision>,
-}
-
-impl ExaminedItem {
-    pub fn discard(&mut self, option: crate::filter::DiscardOption) {
-        use crate::filter::DiscardOption::*;
-        self.state = match option {
-            Default => ItemState::DiscardedNormal,
-            Deactivate => ItemState::DiscardedInactive,
-            Hide => ItemState::DiscardedHidden,
-        };
-    }
-    /// Episode range used by filters and the UI: identified range, else parsed.
-    pub fn episode_range(&self) -> (u32, u32) {
-        self.episode.unwrap_or_else(|| self.parsed.episode_range())
-    }
-    pub fn key(&self) -> &str {
-        &self.item.key
-    }
-}
-
-/// A feed or search result as shown on the Torrents page.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExaminedFeed {
-    pub source_id: String,
-    /// Search query (None = latest feed).
-    pub query: Option<String>,
-    pub channel_title: String,
-    pub fetched_at: Option<i64>,
-    pub from_cache: bool,
-    /// Error of the last attempt (the cached list stays visible).
-    pub error: Option<String>,
-    pub items: Vec<ExaminedItem>,
-}
-
-impl ExaminedFeed {
-    pub fn marked(&self) -> impl Iterator<Item = &ExaminedItem> {
-        self.items.iter().filter(|i| i.state == ItemState::Selected)
-    }
-    pub fn find(&self, key: &str) -> Option<&ExaminedItem> {
-        self.items.iter().find(|i| i.item.key == key)
     }
 }
 
@@ -660,27 +510,5 @@ impl AnimeLookup for SnapshotLookup {
             .unwrap_or_default();
         v.sort_unstable();
         v
-    }
-}
-
-/// Archive membership for the examine step (7.7).
-pub trait ArchiveLookup {
-    fn contains(&self, title: &str) -> bool;
-    fn contains_hash(&self, hash: &str) -> bool;
-}
-
-/// In-memory archive set.
-#[derive(Clone, Debug, Default)]
-pub struct ArchiveSet {
-    pub titles: HashSet<String>,
-    pub hashes: HashSet<String>,
-}
-
-impl ArchiveLookup for ArchiveSet {
-    fn contains(&self, title: &str) -> bool {
-        self.titles.contains(title)
-    }
-    fn contains_hash(&self, hash: &str) -> bool {
-        self.hashes.contains(&hash.to_ascii_lowercase())
     }
 }

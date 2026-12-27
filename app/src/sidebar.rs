@@ -228,7 +228,7 @@ impl Shell {
         let counts = state.list_counts;
         let queue_len = state.queue_len;
         let choices = state.torrent.choices.len();
-        let torrent_badge = state.torrent.pending_downloads();
+        let torrent_badge = state.stuck_downloads();
         let in_list = matches!(page, Page::AnimeList(_));
         let list_expanded = state.list_expanded;
         let measure = self.sidebar_measure.clone();
@@ -398,7 +398,7 @@ impl Shell {
         let page = state.page();
         let queue_len = state.queue_len;
         let choices = state.torrent.choices.len();
-        let torrent_badge = state.torrent.pending_downloads();
+        let torrent_badge = state.stuck_downloads();
         let rail_row = |id: &'static str,
                         glyph: Icon,
                         label: &'static str,

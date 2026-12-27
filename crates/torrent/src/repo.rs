@@ -8,14 +8,14 @@ use crate::filter::{
     Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator, RankBy, RankOrder,
 };
 use crate::follow::{EpisodeState, Show, Tracked};
-use crate::model::{ArchiveSet, FeedSource, MediaId, RawItem, SourceKind};
+use crate::model::{FeedSource, MediaId, RawItem, SourceKind};
 use crate::prefs::{LegacyProfile, LegacyRule};
 use crate::settings::{ClientKind, TorrentSettings};
 use rusqlite::{OptionalExtension, Row, params};
 use seiton_store::migrations::{Migration, MigrationSet};
 use seiton_store::{Result, Store};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub const MIGRATION_SCOPE: &str = "torrent";
@@ -67,8 +67,8 @@ const BUILTIN_PORT_KEY: &str = "torrent.builtin_port";
 const RULES_NOTICE_KEY: &str = "torrent.rules_notice";
 /// Most search snapshots kept (LRU by fetch time).
 pub const MAX_QUERY_SNAPSHOTS: usize = 30;
-/// Notified-set cap (D-14).
-pub const MAX_NOTIFIED: usize = 2000;
+/// How long a download that is done with stays listed at least.
+const KEEP_SECS: i64 = 30 * 86_400;
 
 /// A stored raw feed result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,20 +82,6 @@ pub struct Snapshot {
     pub channel_title: String,
     pub channel_link: String,
     pub items: Vec<RawItem>,
-}
-
-/// An archive row (16).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArchiveEntry {
-    pub id: i64,
-    pub title: String,
-    pub info_hash: Option<String>,
-    pub media_id: Option<MediaId>,
-    pub episode: Option<u32>,
-    pub source_id: Option<String>,
-    /// `downloaded`, `discarded`, `discard_all`, `rule`.
-    pub reason: String,
-    pub created_at: i64,
 }
 
 /// What happened to the auto-downloader's rules (#165), for the one-time notice.
@@ -339,17 +325,6 @@ impl TorrentDb {
     }
 
     /// Mark a snapshot as checked (304) without replacing its items.
-    pub fn touch_snapshot(&self, source_id: &str, query_key: &str, at: i64) -> Result<()> {
-        self.store.write(|tx| {
-            tx.execute(
-                "UPDATE torrent_feed_snapshot SET fetched_at = ?3 WHERE source_id = ?1 AND query_key = ?2",
-                params![source_id, query_key, at],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// Bytes of the stored feed and search snapshots.
     pub fn snapshot_bytes(&self) -> Result<u64> {
         self.store.read(|c| {
             Ok(c.query_row(
@@ -392,7 +367,6 @@ impl TorrentDb {
                         conditions: Vec::new(),
                         rank: RankBy {
                             element: Element::from_shortcode(&rank_el)
-                                .filter(|e| Element::RANKABLE.contains(e))
                                 .unwrap_or(default.element),
                             order: RankOrder::from_shortcode(&rank_order).unwrap_or(default.order),
                         },
@@ -464,103 +438,6 @@ impl TorrentDb {
             Ok(())
         })?;
         self.filters()
-    }
-
-    // ---- archive ------------------------------------------------------------------------
-
-    pub fn archive(&self) -> Result<Vec<ArchiveEntry>> {
-        self.store.read(|c| {
-            let mut st = c.prepare(
-                "SELECT id, title, info_hash, media_id, episode, source_id, reason, created_at
-                 FROM torrent_archive ORDER BY id DESC",
-            )?;
-            let rows = st.query_map([], |r| {
-                Ok(ArchiveEntry {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    info_hash: r.get(2)?,
-                    media_id: r.get::<_, Option<u32>>(3)?.map(MediaId),
-                    episode: r.get(4)?,
-                    source_id: r.get(5)?,
-                    reason: r.get(6)?,
-                    created_at: r.get(7)?,
-                })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
-    }
-
-    pub fn archive_set(&self) -> Result<ArchiveSet> {
-        let mut s = ArchiveSet::default();
-        for e in self.archive()? {
-            if let Some(h) = e.info_hash {
-                s.hashes.insert(h.to_ascii_lowercase());
-            }
-            s.titles.insert(e.title);
-        }
-        Ok(s)
-    }
-
-    /// Add titles (no-op for present titles) and trim to the newest `limit`.
-    pub fn archive_add(&self, entries: &[ArchiveEntry], limit: u32) -> Result<()> {
-        self.store.write(|tx| {
-            for e in entries {
-                tx.execute(
-                    "INSERT OR IGNORE INTO torrent_archive(title, info_hash, media_id, episode, source_id, reason, created_at)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                    params![
-                        e.title,
-                        e.info_hash.as_ref().map(|h| h.to_ascii_lowercase()),
-                        e.media_id.map(|m| m.0),
-                        e.episode,
-                        e.source_id,
-                        e.reason,
-                        e.created_at
-                    ],
-                )?;
-            }
-            tx.execute(
-                "DELETE FROM torrent_archive WHERE id NOT IN (SELECT id FROM torrent_archive ORDER BY id DESC LIMIT ?1)",
-                [i64::from(limit)],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn archive_remove(&self, ids: &[i64]) -> Result<()> {
-        self.store.write(|tx| {
-            for id in ids {
-                tx.execute("DELETE FROM torrent_archive WHERE id = ?1", [id])?;
-            }
-            Ok(())
-        })
-    }
-
-    /// Clear the archive and the notified set.
-    pub fn archive_clear(&self) -> Result<usize> {
-        self.store.write(|tx| {
-            tx.execute("DELETE FROM torrent_notified", [])?;
-            Ok(tx.execute("DELETE FROM torrent_archive", [])?)
-        })
-    }
-
-    // ---- notified set (D-14) ------------------------------------------------------------
-
-    /// Insert keys; returns the ones that were new.
-    pub fn notify_new(&self, keys: &[String], now: i64) -> Result<Vec<String>> {
-        self.store.write(|tx| {
-            let mut fresh = Vec::new();
-            for k in keys {
-                if tx.execute("INSERT OR IGNORE INTO torrent_notified(key, at) VALUES (?1, ?2)", params![k, now])? > 0 {
-                    fresh.push(k.clone());
-                }
-            }
-            tx.execute(
-                "DELETE FROM torrent_notified WHERE key NOT IN (SELECT key FROM torrent_notified ORDER BY at DESC LIMIT ?1)",
-                [MAX_NOTIFIED as i64],
-            )?;
-            Ok(fresh)
-        })
     }
 
     // ---- downloads ----------------------------------------------------------------------
@@ -811,22 +688,55 @@ impl TorrentDb {
         })
     }
 
-    /// Retention: handed-off/cancelled rows older than 30 days.
+    /// Retention: after 30 days a download goes when it was cancelled, when another application
+    /// has it, or when the built-in client no longer does. [`Self::prune_client_downloads`]
+    /// covers the other clients.
     pub fn prune_downloads(&self, now: i64) -> Result<usize> {
         self.store.write(|tx| {
             Ok(tx.execute(
-                "DELETE FROM torrent_download WHERE state IN ('handed_off','done','cancelled') AND updated_at < ?1",
-                [now - 30 * 86_400],
+                "DELETE FROM torrent_download WHERE updated_at < ?1 AND (state = 'cancelled'
+                   OR (state IN ('handed_off','done') AND (client = 'external'
+                     OR (client = 'builtin' AND (info_hash IS NULL
+                       OR lower(info_hash) NOT IN (SELECT hash FROM builtin_torrent))))))",
+                [now - KEEP_SECS],
             )?)
         })
     }
 
-    pub fn handed_off_hashes(&self) -> Result<Vec<String>> {
-        self.store.read(|c| {
+    /// Retention for a client that said which torrents it has: the other downloads it once got
+    /// go after 30 days.
+    pub fn prune_client_downloads(
+        &self,
+        client: ClientKind,
+        has: &[&str],
+        now: i64,
+    ) -> Result<usize> {
+        let has: HashSet<String> = has.iter().map(|h| h.to_lowercase()).collect();
+        let old = self.store.read(|c| {
             let mut st = c.prepare(
-                "SELECT info_hash FROM torrent_download WHERE state IN ('handed_off','done') AND info_hash IS NOT NULL",
+                "SELECT id, info_hash FROM torrent_download
+                 WHERE client = ?1 AND state IN ('handed_off','done') AND updated_at < ?2",
             )?;
-            Ok(st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).collect())
+            let row = |r: &Row<'_>| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?));
+            let rows = st.query_map(params![client.as_str(), now - KEEP_SECS], row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        let gone: Vec<i64> = old
+            .into_iter()
+            .filter(|(_, hash)| {
+                let hash = hash.as_ref().map(|h| h.to_lowercase());
+                !hash.is_some_and(|h| has.contains(&h))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        self.store.write(|tx| {
+            for id in &gone {
+                tx.execute("DELETE FROM torrent_download WHERE id = ?1", [id])?;
+            }
+            Ok(gone.len())
         })
     }
 
@@ -1334,6 +1244,58 @@ mod tests {
         assert_eq!(orphans, 0);
     }
 
+    /// After 30 days a download goes once nothing has its torrent any more; one that failed or
+    /// waits stays.
+    #[test]
+    fn downloads_whose_torrent_is_gone_are_pruned() {
+        use ClientKind::{Builtin, External, QBittorrent};
+        use DownloadState::{Cancelled, Failed, HandedOff, Held};
+        let db = db();
+        let add = |n: u32, client, state| {
+            let req = DownloadRequest {
+                title: format!("t{n}"),
+                link: format!("https://x/{n}"),
+                info_hash: Some(format!("H{n}")),
+                client,
+                ..Default::default()
+            };
+            let id = db.enqueue_download(&req, 0).unwrap().unwrap();
+            let mut d = db.download(id).unwrap().unwrap();
+            d.state = state;
+            db.update_download(&d, 0).unwrap();
+        };
+        for (n, client, state) in [
+            (1, External, HandedOff),
+            (2, Builtin, HandedOff),
+            (3, QBittorrent, HandedOff),
+            (4, QBittorrent, HandedOff),
+            (5, QBittorrent, Cancelled),
+            (6, QBittorrent, Failed),
+            (7, QBittorrent, Held),
+        ] {
+            add(n, client, state);
+        }
+        let left = || -> Vec<String> {
+            db.downloads()
+                .unwrap()
+                .into_iter()
+                .map(|d| d.title)
+                .collect()
+        };
+        assert_eq!(db.prune_downloads(KEEP_SECS).unwrap(), 0);
+        assert_eq!(
+            db.prune_client_downloads(QBittorrent, &[], KEEP_SECS)
+                .unwrap(),
+            0
+        );
+        let later = KEEP_SECS + 1;
+        db.prune_downloads(later).unwrap();
+        assert_eq!(left(), ["t3", "t4", "t6", "t7"]);
+        db.prune_client_downloads(QBittorrent, &["h3"], later)
+            .unwrap();
+        assert_eq!(left(), ["t3", "t6", "t7"]);
+    }
+
     /// #285: held jobs are stored held, block duplicates, are never due and survive a restart;
     /// jobs waiting for their client are deferred and woken together.
     #[test]
@@ -1397,22 +1359,6 @@ mod tests {
                 .all(|(a, b)| a.conditions == b.conditions && a.anime_ids == b.anime_ids)
         );
 
-        let e = |t: &str| ArchiveEntry {
-            id: 0,
-            title: t.into(),
-            info_hash: Some("ABC".into()),
-            media_id: None,
-            episode: None,
-            source_id: None,
-            reason: "downloaded".into(),
-            created_at: 1,
-        };
-        db.archive_add(&[e("a"), e("b"), e("c"), e("a")], 2)
-            .unwrap();
-        let titles: Vec<String> = db.archive().unwrap().into_iter().map(|e| e.title).collect();
-        assert_eq!(titles, ["c", "b"]);
-        assert!(db.archive_set().unwrap().hashes.contains("abc"));
-
         let req = DownloadRequest {
             title: "t".into(),
             link: "https://x/1".into(),
@@ -1470,9 +1416,6 @@ mod tests {
         assert_eq!(db.rules_notice(), Some(notice));
         db.set_rules_notice(None).unwrap();
         assert!(db.rules_notice().is_none());
-
-        assert_eq!(db.notify_new(&["k".into()], 1).unwrap(), ["k"]);
-        assert!(db.notify_new(&["k".into()], 2).unwrap().is_empty());
 
         let mut s = db.settings();
         s.automatic.enabled = true;

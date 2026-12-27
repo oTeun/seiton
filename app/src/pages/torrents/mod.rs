@@ -1,244 +1,144 @@
-//! Torrents page (TOR-05..07): the [`TorrentsPage`] entity, [`PageEvent`], the header and tab
-//! dispatch.
+//! Torrents page (TOR-05): Seiton's own torrents and what happens to them (#438).
 //!
 //! Split into submodules by concern:
-//! - [`feed`]: feed table, marking, grouping, sorting
-//! - [`queue`]: download queue and active client transfers
-//! - [`archive`]: archived torrents tab
-//! - [`overlays`]: menus, the "Why?" dialog and confirmations
+//! - [`rows`]: which downloads are shown, in which group and order
+//! - [`table`]: the page itself
+//! - [`overlays`]: the row menu and the confirmation
 //! - [`widgets`]: shared widgets and formatting helpers
 //! - [`find`]: "Find torrents" drawer
-//! - [`filters`]: torrent filters list and editor
 
-mod archive;
-mod feed;
-mod filters;
 mod find;
 mod overlays;
-mod queue;
+mod rows;
+mod table;
 mod widgets;
 
-use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Context, Div, Entity, InteractiveElement as _, ParentElement as _, Pixels, Point, Render,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_base::input::InputState;
-use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
-use seiton_ui::dialog::text_tooltip;
+use gpui_base::input::{InputEvent, InputState};
+use seiton_core::AnimeId;
+use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, layout};
-use seiton_ui::typography::ui_size;
 
-use widgets::select_box_placeholder;
 pub(crate) use widgets::{SelectHost, caption, read_input, select_box, set_input};
 
-use feed::Col;
-use overlays::Explain;
-use widgets::feed_search_field;
-
 use super::text_field;
-use crate::nav::Page;
 use crate::state::AppState;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum TorTab {
-    #[default]
-    Feed,
-    Downloads,
-    Archive,
-}
-
-/// Pending torrent confirmations.
-#[derive(Clone, Debug)]
-enum TorConfirm {
-    ClearArchive,
-    ResetFilters,
-    /// Remove a transfer from its client (files are kept).
-    RemoveTransfer(seiton_torrent::ClientKind, String),
-}
-
 pub(crate) struct TorrentsUi {
-    tab: TorTab,
-    /// Open select popover.
+    /// The open select or More menu.
     open: Option<String>,
-    selected: Option<String>,
-    last_checked: Option<String>,
-    collapsed: [bool; 3],
-    sort: Option<(Col, bool)>,
-    menu: Option<(String, Point<Pixels>)>,
-    /// Header context menu (column show/hide).
-    col_menu: Option<Point<Pixels>>,
-    /// Keyboard focus of the feed table (Enter, Shift+F10, arrow keys; #7).
-    focus: FocusHandle,
-    /// Focus the feed table the next time it is drawn (page or Feed tab opened, #7).
-    focus_on_show: bool,
-    /// The time the Feed tab was last drawn at, read once per draw (#253).
-    now: i64,
-    /// Scroll the selected row into view on the next draw (keyboard navigation, #7).
-    reveal: bool,
-    /// Height of the last drawn selected row, for the PageUp/PageDown step (#7).
-    row_h: Rc<Cell<f32>>,
-    /// Cached filtered, counted and sorted Feed groups for the current feed/verdicts/view/sort.
-    feed_cache: Option<Rc<feed::PreparedFeed>>,
-    /// The "Why?" dialog: raw title, filter trace, the row's verdict (8.11.4) and its anime.
-    explain: Option<Explain>,
-    /// Bumped each time the "Why?" dialog opens so an older trace never overwrites a newer one.
-    explain_seq: u64,
-    confirm: Option<TorConfirm>,
-    archive_filter: Entity<InputState>,
-    /// The Feed tab's search field (9.6, #103 item 6): shows the active feed search; Enter
-    /// searches, clearing it goes back to the latest feed.
-    feed_search: Entity<InputState>,
-    /// Archive reason filter (redesign): None = all.
-    archive_reason: Option<&'static str>,
-    filters: filters::FilterUi,
     find: Option<find::FindDrawer>,
+    /// The right-click menu: the downloads it is for, and where.
+    menu: Option<(Vec<i64>, Point<Pixels>)>,
+    /// Asked before the files of these downloads go.
+    confirm: Option<Vec<i64>>,
+    selected: HashSet<i64>,
+    /// Where a Shift+click starts.
+    anchor: Option<i64>,
+    sort: (rows::Column, bool),
+    filter: Entity<InputState>,
+    /// The rows as last drawn, and what they were made from.
+    views: Option<(table::ViewsKey, Rc<Vec<table::View>>)>,
 }
 
 impl TorrentsUi {
     fn new(window: &mut Window, cx: &mut Context<TorrentsPage>) -> Self {
+        let filter = text_field(window, cx, "Filter torrents");
+        cx.subscribe(&filter, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
-            tab: TorTab::Feed,
             open: None,
-            selected: None,
-            last_checked: None,
-            collapsed: [false; 3],
-            sort: None,
-            menu: None,
-            col_menu: None,
-            focus: cx.focus_handle(),
-            focus_on_show: false,
-            now: 0,
-            reveal: false,
-            row_h: Rc::default(),
-            feed_cache: None,
-            explain: None,
-            explain_seq: 0,
-            confirm: None,
-            archive_filter: text_field(window, cx, "Filter archive"),
-            feed_search: feed_search_field(window, cx),
-            archive_reason: None,
-            filters: Default::default(),
             find: None,
+            menu: None,
+            confirm: None,
+            selected: HashSet::new(),
+            anchor: None,
+            sort: (rows::Column::Title, true),
+            filter,
+            views: None,
         }
     }
-    /// Esc on the Torrents page (#14): the open select or menu first, then the explain and
-    /// confirm dialogs. The filter editor keeps its Cancel button so Esc
-    /// cannot drop typed edits; `ClearSearch` closes the Find drawer.
+
+    /// Esc on the Torrents page (#14): an open menu or the confirmation first, then the
+    /// selection.
     fn close_on_escape(&mut self) -> bool {
         self.open.take().is_some()
             || self.menu.take().is_some()
-            || self.col_menu.take().is_some()
-            || self.explain.take().is_some()
             || self.confirm.take().is_some()
+            || !std::mem::take(&mut self.selected).is_empty()
     }
+
     /// Leaving the page: drop the overlays that `close_on_escape` would close, so Esc on
     /// the next page does not act on one that is no longer drawn.
     pub(crate) fn close_overlays(&mut self) {
-        self.open = None;
-        self.menu = None;
-        self.col_menu = None;
-        self.explain = None;
-        self.confirm = None;
-    }
-    /// A menu, dialog or the Find drawer is open over the feed. The table then ignores the
-    /// keyboard, so Enter or an arrow cannot act on the row behind it (#7).
-    fn overlay_open(&self) -> bool {
-        self.menu.is_some()
-            || self.col_menu.is_some()
-            || self.explain.is_some()
-            || self.confirm.is_some()
-            || self.find.is_some()
+        while self.close_on_escape() {}
     }
 }
 
-/// What the Torrents page asks of the [`Shell`] (#126). Emitted rather than called, so the
-/// page never updates the Shell while the Shell is updating it.
+/// What the Torrents page asks of the [`Shell`](crate::shell::Shell) (#126). Emitted rather than
+/// called, so the page never updates the Shell while the Shell is updating it.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
-    /// Open Settings at this page (the Torrents header's Settings button).
-    OpenSettings(super::settings::SettingsPage),
-    /// Open Settings > Torrents at this place.
-    OpenTorrentSettings(super::settings::TorrentPlace),
-    /// Search AniList for this title (feed row menu).
-    SearchAniList(String),
-    /// Open the anime page (feed row menu).
-    OpenDetails(seiton_core::AnimeId),
+    /// Open Settings > Torrents.
+    OpenTorrentSettings,
+    /// Open the anime page (row menu).
+    OpenDetails(AnimeId),
+    /// Load anime that are not on the list, for their titles and covers.
+    WantAnime(Vec<AnimeId>),
 }
 
-/// The Torrents page as its own view (#126). Its state, timers and overlays live here, so
-/// the countdown and the transfers poll notify this entity, not the [`Shell`]. The Shell
-/// draws it as a cached view and draws its overlays above every page (`render_overlays`),
-/// because the Find drawer opens from other pages too.
+/// The Torrents page as its own view (#126). Its state and overlays live here, so the transfers
+/// poll notifies this entity, not the [`Shell`](crate::shell::Shell). The Shell draws it as a
+/// cached view and draws its overlays above every page (`render_torrent_overlays`), because the
+/// Find drawer opens from other pages too.
 pub struct TorrentsPage {
     state: Entity<AppState>,
     pub(crate) ui: TorrentsUi,
     scroll: ScrollHandle,
-    /// The filter editor's date pickers.
-    dates: crate::date_picker::DatePickers,
-    /// The Shell's focus, given back when the feed table goes away (#7).
-    shell_focus: FocusHandle,
     /// Snapshot of `AppState` fields this page reads, so unrelated notifies skip redraws.
-    seen_state: (u64, u64, u64, u64, seiton_sync::Connectivity, bool, u32),
+    seen_state: Seen,
+}
+
+type Seen = (u64, u64, u64, u64, bool, u32);
+
+fn seen(s: &AppState) -> Seen {
+    (
+        s.torrent.version,
+        s.list_version(),
+        s.data_version,
+        s.titles_version,
+        s.sidebar_collapsed,
+        s.sidebar_width.to_bits(),
+    )
 }
 
 impl gpui::EventEmitter<PageEvent> for TorrentsPage {}
 
 impl Render for TorrentsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        let theme = Theme::of(cx).clone();
-        let body = self.torrents_body(&theme, window, cx);
-        super::page_frame(
-            &theme,
-            Page::Torrents.title(),
-            "",
-            seiton_ui::scroll::scroll_column(
-                "page-scroll",
-                &self.scroll,
-                div().px(px(layout::PAGE_GUTTER)).pb(px(24.0)).child(body),
-            ),
-        )
+        self.page(window, cx)
     }
 }
 
 impl TorrentsPage {
-    pub fn new(
-        state: Entity<AppState>,
-        shell_focus: FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let initial = {
-            let s = state.read(cx);
-            (
-                s.torrent.version,
-                s.list_version(),
-                s.data_version,
-                s.titles_version,
-                s.connectivity,
-                s.sidebar_collapsed,
-                s.sidebar_width.to_bits(),
-            )
-        };
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let seen_state = seen(state.read(cx));
         // The torrent caches, settings and list live in `AppState`.
         cx.observe(&state, |this, state, cx| {
-            let s = state.read(cx);
-            let sig = (
-                s.torrent.version,
-                s.list_version(),
-                s.data_version,
-                s.titles_version,
-                s.connectivity,
-                s.sidebar_collapsed,
-                s.sidebar_width.to_bits(),
-            );
-            if sig != this.seen_state {
-                this.seen_state = sig;
+            let now = seen(state.read(cx));
+            if now != this.seen_state {
+                this.seen_state = now;
                 cx.notify();
             }
         })
@@ -247,15 +147,13 @@ impl TorrentsPage {
             state,
             ui: TorrentsUi::new(window, cx),
             scroll: ScrollHandle::new(),
-            dates: Default::default(),
-            shell_focus,
-            seen_state: initial,
+            seen_state,
         }
     }
 
-    /// Esc (#14): the page's date picker, then what [`TorrentsUi::close_on_escape`] closes.
+    /// Esc (#14), see [`TorrentsUi::close_on_escape`].
     pub(crate) fn close_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = self.dates.close() || self.ui.close_on_escape();
+        let closed = self.ui.close_on_escape();
         if closed {
             cx.notify();
         }
@@ -275,127 +173,32 @@ impl TorrentsPage {
         true
     }
 
-    fn focus_shell(&self, window: &mut Window, cx: &mut gpui::App) {
-        window.focus(&self.shell_focus, cx);
-    }
-
-    fn segmented<T: Copy + PartialEq + 'static>(
-        &mut self,
-        theme: &Theme,
-        key: &'static str,
-        options: &[(T, &'static str)],
-        current: T,
-        pick: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        super::settings::segmented(theme, key, options, current, pick, cx)
-    }
-
     pub(crate) fn torrents_page_opened(&mut self, cx: &mut Context<Self>) {
         // Like the Shell's page scroll, the page opens at the top.
         self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
-        self.ui.menu = None;
-        self.ui.col_menu = None;
-        // Enter, Shift+F10 and the arrow keys work without clicking a row first (#7).
-        self.ui.focus_on_show = self.ui.tab == TorTab::Feed;
-        // Notified, so the sidebar's download badge follows too.
+        self.refresh(cx);
+    }
+
+    /// Read everything again (the page opens, F5), and ask the client too.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.refresh_torrents();
+            s.ask_client(cx);
             cx.notify();
         });
     }
 
-    /// The feed table is going away (another page or tab): hand keyboard focus back to the
-    /// shell so its shortcuts keep working (#7).
-    pub(crate) fn release_feed_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ui.focus_on_show = false;
-        if self.ui.focus.is_focused(window) {
-            self.focus_shell(window, cx);
+    /// When the queue starts on a button (#285), say where the new downloads went.
+    fn flash_held(&mut self, n: usize, cx: &mut Context<Self>) {
+        if n > 0 && self.tor_svc(cx).queue_held() {
+            self.state.update(cx, |s, _| {
+                s.flash(crate::torrent_service::queued_text(n), false)
+            });
         }
-    }
-
-    /// Run a feed search for `query` and show it in the Feed tab's search field.
-    fn search_feed(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let field = self.ui.feed_search.clone();
-        set_input(&field, query.to_string(), window, cx);
-        self.ui.tab = TorTab::Feed;
-        self.tor_svc(cx).search(query);
-        cx.notify();
-    }
-
-    /// Clear the search field and go back to the latest feed.
-    fn end_feed_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = self.ui.feed_search.clone();
-        set_input(&field, "", window, cx);
-        self.tor_svc(cx).clear_search();
-        cx.notify();
     }
 
     fn tor_svc(&self, cx: &gpui::App) -> seiton_torrent::TorrentService {
         self.state.read(cx).services.torrents.clone()
-    }
-
-    fn torrents_body(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let current = self.ui.tab;
-        let pending = self.state.read(cx).torrent.pending_downloads();
-        let some = |n: usize| (n > 0).then_some(n);
-        let tabs = underline_bar(theme, "tor-tabs")
-            .child(
-                underline_tab(theme, "tor-tabs", 0, "Feed", None, current == TorTab::Feed)
-                    .id("tor-tab-feed")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ui.tab = TorTab::Feed;
-                        this.ui.focus_on_show = true;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                underline_tab(
-                    theme,
-                    "tor-tabs",
-                    1,
-                    "Downloads",
-                    some(pending),
-                    current == TorTab::Downloads,
-                )
-                .id("tor-tab-downloads")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.ui.tab = TorTab::Downloads;
-                    this.release_feed_focus(window, cx);
-                    cx.notify();
-                })),
-            )
-            .child(
-                underline_tab(
-                    theme,
-                    "tor-tabs",
-                    2,
-                    "Archive",
-                    None,
-                    current == TorTab::Archive,
-                )
-                .id("tor-tab-archive")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.ui.tab = TorTab::Archive;
-                    this.release_feed_focus(window, cx);
-                    cx.notify();
-                })),
-            );
-        let body: AnyElement = match current {
-            TorTab::Feed => self.feed_tab(theme, window, cx).into_any_element(),
-            TorTab::Downloads => self.downloads_tab(theme, cx).into_any_element(),
-            TorTab::Archive => self.archive_tab(theme, cx).into_any_element(),
-        };
-        let header = self.torrents_header(theme, cx);
-        let notice = self.rules_notice_card(theme, cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(header)
-            .children(notice)
-            .child(tabs)
-            .child(div().pt(px(4.0)).child(body))
     }
 
     /// Once after updating: automatic downloads follow the Schedule (#438). Lists the filters that
@@ -421,12 +224,12 @@ impl TorrentsPage {
         let settings = btn_ghost(theme, "Open settings")
             .id("tor-rules-notice-settings")
             .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(PageEvent::OpenTorrentSettings(
-                    super::settings::TorrentPlace::Page,
-                ));
+                cx.emit(PageEvent::OpenTorrentSettings);
             }));
         Some(
             div()
+                .mx(px(layout::PAGE_GUTTER))
+                .mb(px(layout::SPACE_LG))
                 .flex()
                 .flex_col()
                 .gap(px(layout::SPACE_SM))
@@ -464,84 +267,5 @@ impl TorrentsPage {
                         .child(settings),
                 ),
         )
-    }
-
-    /// One line above the tabs: the client, the source and Check now.
-    fn torrents_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        // Only what the header shows is copied out (#253), not the settings and every source.
-        let (checking, source_id, source_options) = {
-            let t = &self.state.read(cx).torrent;
-            let source_id = t.settings.discovery.source_id.clone();
-            let options: Vec<(String, SharedString)> = t
-                .sources
-                .iter()
-                .filter(|s| s.enabled || s.id == source_id)
-                .map(|s| (s.id.clone(), s.name.clone().into()))
-                .collect();
-            (t.checking, source_id, options)
-        };
-        self.probe_client(cx);
-
-        let check_label = if checking {
-            "Checking\u{2026}"
-        } else {
-            "Check now"
-        };
-        let check = btn_primary(theme, check_label)
-            .id("tor-check")
-            .tooltip(text_tooltip("Ctrl+click to reload cached feed"))
-            .when(checking, |el| el.opacity(0.6))
-            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                let svc = this.tor_svc(cx);
-                if ev.modifiers().secondary() {
-                    svc.reload_cached();
-                } else {
-                    svc.check_now();
-                }
-                this.ui.selected = None;
-                this.ui.tab = TorTab::Feed;
-                this.state.update(cx, |s, _| s.torrent.new_results = false);
-                // Both end a feed search: the field goes back to empty.
-                let field = this.ui.feed_search.clone();
-                set_input(&field, "", window, cx);
-                cx.notify();
-            }));
-        let source = select_box_placeholder(
-            theme,
-            self.ui.open.as_deref(),
-            "tor-source",
-            120.0,
-            &source_id,
-            source_options,
-            "Choose feed\u{2026}",
-            |this, id, _, cx| {
-                this.state.update(cx, |s, _| {
-                    s.update_torrent_settings(|t| t.discovery.source_id = id);
-                    s.services.torrents.check_now();
-                });
-            },
-            cx,
-        );
-        let settings_btn = icon_button(theme, Icon::Settings, true)
-            .id("tor-settings")
-            .size(ui_size(layout::CONTROL_H))
-            .tooltip(text_tooltip("Torrent settings"))
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(PageEvent::OpenSettings(
-                    super::settings::SettingsPage::Torrents,
-                ));
-            }));
-        let client = self.client_status_button(theme, cx);
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_end()
-            .min_h(ui_size(layout::CONTROL_H))
-            .gap(px(layout::SPACE_SM))
-            .child(client)
-            .child(source)
-            .child(check)
-            .child(settings_btn)
     }
 }

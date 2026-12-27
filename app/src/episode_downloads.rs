@@ -25,7 +25,7 @@ pub struct ReleaseNotFound {
 impl EventEmitter<ReleaseNotFound> for AppState {}
 
 /// How long after a hand-off a transfer the client does not list is still on its way.
-const HANDOFF_SECS: i64 = 20;
+pub(crate) const HANDOFF_SECS: i64 = 20;
 const POLL: Duration = Duration::from_secs(5);
 
 /// The download of an episode that has no file yet.
@@ -52,9 +52,8 @@ impl EpisodeDownload {
         match self {
             Self::Searching => EpisodeAction::Searching,
             Self::Waiting | Self::Complete => EpisodeAction::Wait,
-            Self::Held(_) => EpisodeAction::Download,
             Self::Failed(_) => EpisodeAction::Retry,
-            Self::Running { paused: true, .. } => EpisodeAction::Resume,
+            Self::Held(_) | Self::Running { paused: true, .. } => EpisodeAction::Resume,
             Self::Running { .. } => EpisodeAction::Pause,
         }
     }
@@ -62,8 +61,8 @@ impl EpisodeDownload {
     /// For the bar along the picture; `None`: no bar.
     pub fn progress(&self) -> Option<f32> {
         match self {
-            Self::Searching | Self::Held(_) | Self::Failed(_) => None,
-            Self::Waiting => Some(0.0),
+            Self::Searching | Self::Failed(_) => None,
+            Self::Waiting | Self::Held(_) => Some(0.0),
             Self::Running { progress, .. } => Some(*progress),
             Self::Complete => Some(1.0),
         }
@@ -83,7 +82,7 @@ impl EpisodeDownload {
 }
 
 /// What a client does now: `None` while that is not known.
-type Transfers<'a> = Option<&'a [ClientTorrent]>;
+pub(crate) type Transfers<'a> = Option<&'a [ClientTorrent]>;
 
 /// The download of episode `n` of `id`, of the newest job that has it.
 fn episode_download<'a>(
@@ -127,7 +126,7 @@ fn episode_download<'a>(
 }
 
 /// What the client of a job that was handed to it says about it.
-fn transfer<'a>(
+pub(crate) fn transfer<'a>(
     job: &DownloadRequest,
     transfers: &impl Fn(ClientKind) -> Transfers<'a>,
 ) -> Option<&'a ClientTorrent> {
@@ -138,13 +137,14 @@ fn transfer<'a>(
 }
 
 impl AppState {
-    fn transfers_of(&self, client: ClientKind) -> Transfers<'_> {
+    /// What `client` said last, `None` when it was not asked.
+    pub(crate) fn transfers_of(&self, client: ClientKind) -> Transfers<'_> {
         let t = &self.torrent;
         if client == ClientKind::Builtin {
             return Some(&t.builtin_transfers);
         }
         // Only the selected client is asked.
-        let known = t.transfers.as_ref().and_then(|r| r.as_deref().ok());
+        let known = t.transfers.as_deref();
         known.filter(|_| client == t.settings.download.client)
     }
 
@@ -181,28 +181,47 @@ impl AppState {
                 } else {
                     TransferAction::Pause
                 };
-                let svc = self.services.torrents.clone();
-                let task = gpui_tokio::Tokio::spawn(cx, async move {
-                    svc.transfer_action(client, hash, action).await?;
-                    svc.transfers(client).await
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = task.await;
-                    let _ = this.update(cx, |s, cx| match result {
-                        Ok(Ok(Some(list))) => s.set_transfers(client, Ok(list), cx),
-                        Ok(Err(e)) => {
-                            s.flash(e, true);
-                            cx.notify();
-                        }
-                        _ => {}
-                    });
-                })
-                .detach();
+                self.act_on_transfers(client, vec![hash], action, Vec::new(), cx);
             }
             Some(
                 EpisodeDownload::Searching | EpisodeDownload::Waiting | EpisodeDownload::Complete,
             ) => {}
         }
+    }
+
+    /// Do `action` with transfers of `client`, and ask it at once what came of it. The downloads
+    /// `forget` go once it did.
+    pub fn act_on_transfers(
+        &mut self,
+        client: ClientKind,
+        hashes: Vec<String>,
+        action: TransferAction,
+        forget: Vec<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        let svc = self.services.torrents.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            svc.transfer_action(client, hashes, action).await?;
+            forget.into_iter().for_each(|id| svc.remove_download(id));
+            svc.transfers(client).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                match result {
+                    Ok(Ok(Some(list))) => s.set_transfers(client, Ok(list), cx),
+                    Ok(Err(e)) => {
+                        s.flash(e, true);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+                if action == TransferAction::RemoveWithFiles {
+                    s.scan_library(false, false, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn start_episode_download(
@@ -258,10 +277,16 @@ impl AppState {
         if client != self.torrent.settings.download.client || !polls_transfers(client) {
             return;
         }
-        let list = Some(list);
-        if self.torrent.transfers != list {
-            self.torrent.transfers = list;
-            self.torrent.version += 1;
+        // Out of reach: what it said last stays on screen.
+        let (list, out_of_reach) = match list {
+            Ok(list) => (Some(list), None),
+            Err(e) => (self.torrent.transfers.clone(), Some(e)),
+        };
+        let t = &mut self.torrent;
+        if t.transfers != list || t.out_of_reach != out_of_reach {
+            t.transfers = list;
+            t.out_of_reach = out_of_reach;
+            t.version += 1;
             cx.notify();
         }
     }
@@ -329,18 +354,56 @@ impl AppState {
         .detach();
     }
 
+    /// Ask the selected client now, not at the next round of the poll.
+    pub fn ask_client(&mut self, cx: &mut Context<Self>) {
+        let client = self.torrent.settings.download.client;
+        if !polls_transfers(client) {
+            return;
+        }
+        let svc = self.services.torrents.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, async move { svc.transfers(client).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(list) = task.await {
+                let list = list.map(Option::unwrap_or_default);
+                let _ = this.update(cx, |s, cx| s.set_transfers(client, list, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Whether the selected client got downloads, but has not said yet what became of them.
+    pub fn waits_for_transfers(&self) -> bool {
+        let t = &self.torrent;
+        let client = t.settings.download.client;
+        let sent = |d: &DownloadRequest| {
+            d.client == client && matches!(d.state, DownloadState::HandedOff | DownloadState::Done)
+        };
+        polls_transfers(client)
+            && t.transfers.is_none()
+            && t.out_of_reach.is_none()
+            && t.downloads.iter().any(sent)
+    }
+
     /// Read again what shows have of their own, and which episodes need a choice.
     pub fn refresh_automatic(&mut self, cx: &mut Context<Self>) {
-        let shows = self.torrent_job(|svc| (svc.shows(), svc.needs_choice()));
+        let shows = self.torrent_job(|svc| {
+            (
+                svc.shows(),
+                svc.needs_choice(),
+                svc.released_episode_hints(),
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let Ok((shows, choices)) = shows.recv().await else {
+            let Ok((shows, choices, released)) = shows.recv().await else {
                 return;
             };
             let _ = this.update(cx, |s, cx| {
                 let choices = choices.into_iter().collect();
-                if s.torrent.shows != shows || s.torrent.choices != choices {
+                let t = &s.torrent;
+                if t.shows != shows || t.choices != choices || t.released != released {
                     s.torrent.shows = shows;
                     s.torrent.choices = choices;
+                    s.torrent.released = released;
                     s.torrent.version += 1;
                     cx.notify();
                 }
@@ -424,6 +487,12 @@ mod tests {
         assert_eq!(
             of(&[job(1, (1, 1), Held)], None, 1),
             Some(EpisodeDownload::Held(1))
+        );
+        // Like a paused download that has nothing yet.
+        let held = EpisodeDownload::Held(1);
+        assert_eq!(
+            (held.action(), held.progress()),
+            (EpisodeAction::Resume, Some(0.0))
         );
         assert_eq!(of(&[job(1, (1, 1), Cancelled)], None, 1), None);
 

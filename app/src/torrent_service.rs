@@ -3,25 +3,22 @@
 //! notifications, mirrors library availability and stores client passwords in the OS
 //! keyring.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Entity, SharedString};
+use gpui::{App, Context, Entity};
 use seiton_core::{AnimeId, TitleLanguage};
-use seiton_torrent::automatic::{Verdict, verdicts};
+use seiton_torrent::clients::ClientTorrent;
 use seiton_torrent::download::{DownloadRequest, DownloadState};
-use seiton_torrent::examine::{display_group, display_title, episode_text, video_text};
-use seiton_torrent::filter::Filter;
 use seiton_torrent::follow::Show;
-use seiton_torrent::repo::{ArchiveEntry, RulesNotice};
-use seiton_torrent::util::format_size;
+use seiton_torrent::repo::RulesNotice;
 use seiton_torrent::{
-    AnimeLookup as _, ClientSecrets, ExaminedFeed, FeedSource, ItemState, NotificationKind,
-    ServiceConfig, SnapshotLookup, TorrentCategory, TorrentEvent, TorrentService, TorrentSettings,
+    ClientSecrets, FeedSource, NotificationKind, ServiceConfig, TorrentEvent, TorrentService,
+    TorrentSettings,
 };
 
+use crate::episode_downloads::transfer;
 use crate::nav::Page;
 use crate::state::{AppState, OrLog};
 
@@ -89,197 +86,26 @@ pub fn load_secrets() -> ClientSecrets {
     }
 }
 
-/// One row of the feed table, precomputed when the feed changes (9.3).
-#[derive(Clone, Debug)]
-pub struct FeedRow {
-    pub key: String,
-    pub group: TorrentCategory,
-    pub state: ItemState,
-    pub title: SharedString,
-    pub raw_title: SharedString,
-    pub parsed_title: String,
-    pub episode: SharedString,
-    /// Sort key: (first, last) episode numbers.
-    pub episode_range: (u32, u32),
-    pub release_group: SharedString,
-    pub resolution: String,
-    pub size: SharedString,
-    pub size_bytes: u64,
-    pub video: SharedString,
-    pub seeders: Option<u32>,
-    pub leechers: Option<u32>,
-    pub downloads: Option<u32>,
-    pub date: SharedString,
-    pub pub_date: Option<i64>,
-    pub description: SharedString,
-    /// `file_name.ext` of the parsed release (9.3 column 9).
-    pub filename: SharedString,
-    pub new_episode: bool,
-    pub media_id: Option<AnimeId>,
-    /// The matched anime is on the user's list (Feed's default "My list" view).
-    pub in_list: bool,
-    pub airing: seiton_torrent::model::SeriesStatus,
-    pub info_link: Option<String>,
-    pub link: String,
-    pub magnet: Option<String>,
+/// The jobs' channel. Both of its ends live in [`TorrentRuntime`]: `start` takes a copy of the
+/// receiver, and anything sent before that waits for it.
+struct Jobs {
+    tx: async_channel::Sender<TorrentJob>,
+    rx: async_channel::Receiver<TorrentJob>,
 }
 
-/// An archive entry with what its row shows and filters on, worked out once when the archive
-/// changes instead of on every render (#253).
-pub struct ArchiveRow {
-    pub entry: ArchiveEntry,
-    /// For the filter field.
-    pub title_lower: String,
-    /// Local "YYYY-MM-DD" and "HH:MM" of `entry.created_at`, at UTC offset `offset`.
-    day: String,
-    time: String,
-    offset: i32,
-}
-
-impl ArchiveRow {
-    /// Local day and time of the entry at `offset`, the current UTC offset: the cached pair
-    /// while the offset is the one it was worked out at, else worked out again, so a daylight
-    /// saving change or a new time zone does not leave old times on screen.
-    pub fn day_time(&self, offset: i32) -> (Cow<'_, str>, Cow<'_, str>) {
-        if offset == self.offset {
-            return (Cow::Borrowed(&self.day), Cow::Borrowed(&self.time));
-        }
-        let (day, time) = local_day_time(self.entry.created_at, offset);
-        (Cow::Owned(day), Cow::Owned(time))
-    }
-}
-
-/// The archive as the Archive tab shows it.
-pub fn archive_rows(entries: Vec<ArchiveEntry>) -> Arc<Vec<ArchiveRow>> {
-    let offset = chrono::Local::now().offset().local_minus_utc();
-    Arc::new(
-        entries
-            .into_iter()
-            .map(|entry| archive_row(entry, offset))
-            .collect(),
-    )
-}
-
-fn archive_row(entry: ArchiveEntry, offset: i32) -> ArchiveRow {
-    let (day, time) = local_day_time(entry.created_at, offset);
-    ArchiveRow {
-        title_lower: entry.title.to_lowercase(),
-        day,
-        time,
-        offset,
-        entry,
-    }
-}
-
-/// "YYYY-MM-DD" and "HH:MM" of `at` at UTC offset `offset`.
-fn local_day_time(at: i64, offset: i32) -> (String, String) {
-    // `format_local` is "YYYY-MM-DD HH:MM".
-    let stamp = seiton_torrent::util::format_local(at, offset);
-    match stamp.split_once(' ') {
-        Some((day, time)) => (day.to_string(), time.to_string()),
-        None => (stamp, String::new()),
-    }
-}
-
-/// An unbounded channel both of whose ends live in [`TorrentRuntime`]: `start` takes a copy of
-/// the receiver, and anything sent before that waits for it.
-struct Channel<T> {
-    tx: async_channel::Sender<T>,
-    rx: async_channel::Receiver<T>,
-}
-
-impl<T> Channel<T> {
-    fn bounded(cap: usize) -> Self {
-        let (tx, rx) = async_channel::bounded(cap);
-        Channel { tx, rx }
-    }
-}
-
-impl<T> Default for Channel<T> {
+impl Default for Jobs {
     fn default() -> Self {
         let (tx, rx) = async_channel::unbounded();
-        Channel { tx, rx }
+        Jobs { tx, rx }
     }
 }
 
 type TorrentJob = Box<dyn FnOnce(&TorrentService) + Send>;
 
-/// The anime views the torrent pages draw with, read off the UI thread (#254). Outdated views
-/// stay in use until newer ones arrive, so titles do not disappear after a list edit.
-struct LookupCache {
-    views: Option<Arc<SnapshotLookup>>,
-    /// Bumped whenever the list, the titles or the library folders change.
-    version: u64,
-    /// The `version` the views were read at.
-    read_at: u64,
-    /// Something drew with the views: without torrent pages or a feed they are never read.
-    wanted: bool,
-    /// Wakes the reader in `start`. Bounded to 1 so rapid invalidations coalesce.
-    wake: Channel<()>,
-}
-
-impl Default for LookupCache {
-    fn default() -> Self {
-        Self {
-            views: None,
-            version: 0,
-            read_at: 0,
-            wanted: false,
-            wake: Channel::bounded(1),
-        }
-    }
-}
-
-impl LookupCache {
-    fn is_current(&self) -> bool {
-        self.views.is_some() && self.read_at == self.version
-    }
-
-    /// The version to read now, `None` when nothing is missing.
-    fn due(&self) -> Option<u64> {
-        (self.wanted && !self.is_current()).then_some(self.version)
-    }
-
-    fn want(&mut self) {
-        if !std::mem::replace(&mut self.wanted, true) {
-            self.wake_reader();
-        }
-    }
-
-    fn invalidate(&mut self) {
-        self.version += 1;
-        if self.wanted {
-            self.wake_reader();
-        }
-    }
-
-    fn wake_reader(&self) {
-        let _ = self.wake.tx.try_send(());
-    }
-
-    /// Take views whose read began at `version`. `false`: the same or newer ones are already here.
-    fn store(&mut self, version: u64, views: Arc<SnapshotLookup>) -> bool {
-        if self.views.is_some() && version <= self.read_at {
-            return false;
-        }
-        self.views = Some(views);
-        self.read_at = version;
-        true
-    }
-}
-
 /// UI caches of the torrent service, refreshed on its events.
 #[derive(Default)]
 pub struct TorrentRuntime {
-    pub feed: Arc<ExaminedFeed>,
-    /// Shared, so a render takes a reference instead of copying every row (#253).
-    pub rows: Arc<Vec<FeedRow>>,
-    pub status: Option<SharedString>,
-    pub checking: bool,
-    pub new_results: bool,
     pub downloads: Vec<DownloadRequest>,
-    pub filters: Vec<Filter>,
-    pub archive: Arc<Vec<ArchiveRow>>,
     pub sources: Vec<FeedSource>,
     pub settings: TorrentSettings,
     /// The one-time notice after the auto-downloader's rules became Torrent preferences.
@@ -292,42 +118,25 @@ pub struct TorrentRuntime {
     pub searching: HashSet<(AnimeId, u32)>,
     /// The selected client is being asked for its transfers.
     pub polling: bool,
-    /// Feed verdicts by item key (8.11.4), refreshed when the feed, filters or settings change.
-    pub verdicts: Arc<HashMap<String, Verdict>>,
-    /// Last "is the API client reachable" probe: (ok, version or error, checked at).
-    pub client_status: Option<(bool, String, i64)>,
-    pub client_probe_running: bool,
     /// Downloads waiting for a closed API client, or for one being started (#285).
     pub client_wait: Option<seiton_torrent::ClientWait>,
-    /// Transfers of the selected API client (15.4), polled while the Downloads tab is visible.
-    pub transfers: Option<Result<Vec<seiton_torrent::clients::ClientTorrent>, String>>,
+    /// What the selected API client said last about its transfers (15.4), `None` until it did.
+    pub transfers: Option<Vec<ClientTorrent>>,
+    /// Why it does not answer now.
+    pub out_of_reach: Option<String>,
     /// Transfers of the built-in client, which sends them when they change. Kept whichever
     /// client is selected: they go on after a switch.
-    pub builtin_transfers: Vec<seiton_torrent::clients::ClientTorrent>,
-    /// Released-episode hints (TORRENTS 7.6): highest episode seen in a feed per anime,
-    /// raising the list's airing estimate (LIST-11). Re-read whenever the feed changes.
+    pub builtin_transfers: Vec<ClientTorrent>,
+    /// Released-episode hints (TORRENTS 7.6): highest episode a search found per
+    /// anime, raising the list's airing estimate (LIST-11).
     pub released: HashMap<AnimeId, u32>,
     /// Bumped whenever a cache changes.
     pub version: u64,
-    lookup: LookupCache,
     /// Service calls too slow for the UI thread, run one after another (#254).
-    jobs: Channel<TorrentJob>,
+    jobs: Jobs,
 }
 
 impl TorrentRuntime {
-    /// Downloads not handed off yet (toolbar badge).
-    pub fn pending_downloads(&self) -> usize {
-        self.downloads
-            .iter()
-            .filter(|d| {
-                !matches!(
-                    d.state,
-                    DownloadState::HandedOff | DownloadState::Done | DownloadState::Cancelled
-                )
-            })
-            .count()
-    }
-
     /// Episodes whose newest download failed.
     pub fn failed_episodes(&self) -> HashSet<(AnimeId, u32)> {
         let mut newest: HashMap<(AnimeId, u32), (i64, bool)> = HashMap::new();
@@ -342,30 +151,15 @@ impl TorrentRuntime {
         let failed = newest.into_iter().filter(|(_, (_, failed))| *failed);
         failed.map(|(key, _)| key).collect()
     }
-
-    /// Downloads on hold, waiting for Start (#285).
-    pub fn held_downloads(&self) -> usize {
-        self.downloads
-            .iter()
-            .filter(|d| d.state == DownloadState::Held)
-            .count()
-    }
 }
 
-/// "Added 2 torrents to the queue. Start them in Torrents > Downloads." when the queue starts
-/// on a button (#285), else "Queued 2 torrents.".
-pub fn queued_text(n: usize, held: bool) -> String {
-    let torrents = if n == 1 {
-        "1 torrent".to_string()
-    } else {
-        format!("{n} torrents")
+/// For a queue that starts on a button (#285).
+pub fn queued_text(n: usize) -> String {
+    let (torrents, them) = match n {
+        1 => ("1 torrent".to_string(), "it"),
+        n => (format!("{n} torrents"), "them"),
     };
-    if held {
-        let them = if n == 1 { "it" } else { "them" };
-        format!("Added {torrents} to queue \u{2014} start {them} in Torrents \u{203a} Downloads")
-    } else {
-        format!("Queued {torrents}")
-    }
+    format!("Added {torrents} to queue \u{2014} start {them} in Torrents")
 }
 
 impl AppState {
@@ -383,16 +177,8 @@ impl AppState {
         )
     }
 
-    /// Anime views for torrent rows, as last read. `None` until the first read, which the first
-    /// call starts; `AppState` notifies when it is done. Never reads the store itself (#254).
-    pub fn torrent_lookup(&mut self) -> Option<Arc<SnapshotLookup>> {
-        self.torrent.lookup.want();
-        self.torrent.lookup.views.clone()
-    }
-
-    /// The list or titles changed: re-identify torrents and read the views again.
+    /// The list or titles changed: identify releases anew.
     pub fn torrent_list_changed(&mut self) {
-        self.torrent.lookup.invalidate();
         self.services.torrents.list_changed();
     }
 
@@ -410,107 +196,15 @@ impl AppState {
         rx
     }
 
-    /// The feed changed. With outdated anime views this waits for the new ones, which are on
-    /// their way (#254). Returns whether the rows and verdicts are rebuilt.
-    fn refresh_feed_rows(&mut self) -> bool {
-        self.torrent.lookup.want();
-        let current = self.torrent.lookup.is_current();
-        if current {
-            self.rebuild_feed_rows();
-        }
-        current
-    }
-
-    fn rebuild_feed_rows(&mut self) {
-        let Some(lookup) = self.torrent.lookup.views.clone() else {
-            return;
-        };
-        let feed = self.services.torrents.feed();
-        let offset = chrono::Local::now().offset().local_minus_utc();
-        // Hidden items are kept for "Show hidden (N)"; the page filters them out.
-        let rows: Vec<FeedRow> = feed
-            .items
-            .iter()
-            .map(|it| {
-                let anime = it.media_id.and_then(|id| lookup.anime(id));
-                FeedRow {
-                    key: it.item.key.clone(),
-                    group: display_group(it),
-                    state: it.state,
-                    title: display_title(it, lookup.as_ref()).into(),
-                    raw_title: it.item.title.clone().into(),
-                    parsed_title: it.parsed.title.clone(),
-                    episode: episode_text(it).into(),
-                    episode_range: it.episode_range(),
-                    release_group: it.parsed.release_group.clone().into(),
-                    resolution: it.parsed.video_resolution.clone(),
-                    size: if it.item.size > 0 {
-                        format_size(it.item.size).into()
-                    } else {
-                        SharedString::default()
-                    },
-                    size_bytes: it.item.size,
-                    video: video_text(&it.parsed).into(),
-                    seeders: it.item.seeders,
-                    leechers: it.item.leechers,
-                    downloads: it.item.downloads,
-                    date: match it.item.pub_date {
-                        Some(t) => seiton_torrent::util::format_local(t, offset).into(),
-                        None => it.item.pub_date_raw.clone().into(),
-                    },
-                    pub_date: it.item.pub_date,
-                    description: it
-                        .item
-                        .description
-                        .chars()
-                        .take(255)
-                        .collect::<String>()
-                        .into(),
-                    filename: if it.parsed.file_extension.is_empty() {
-                        it.parsed.file_name.clone().into()
-                    } else {
-                        format!("{}.{}", it.parsed.file_name, it.parsed.file_extension).into()
-                    },
-                    new_episode: it.new_episode,
-                    media_id: it.media_id,
-                    in_list: anime.is_some_and(|a| a.in_list()),
-                    airing: anime.map(|a| a.airing_status).unwrap_or_default(),
-                    info_link: it.item.info_link.clone(),
-                    link: it.item.link.clone(),
-                    magnet: it.item.magnet.clone(),
-                }
-            })
-            .collect();
-        self.torrent.rows = Arc::new(rows);
-        self.torrent.feed = feed;
-        self.refresh_verdicts();
-        // Examining the feed may have raised the hints.
-        self.torrent.released = self.services.torrents.released_episode_hints();
-    }
-
-    /// Recompute the Feed verdicts from the caches (8.11.4). Before the first anime views there
-    /// are no feed rows to judge either.
-    fn refresh_verdicts(&mut self) {
-        let t = &self.torrent;
-        let verdicts = verdicts(&t.feed.items, &t.filters);
-        let keys = t.feed.items.iter().map(|i| i.item.key.clone());
-        self.torrent.verdicts = Arc::new(keys.zip(verdicts).collect());
-    }
-
     /// Re-read every cache from the service.
     pub fn refresh_torrents(&mut self) {
         let svc = self.services.torrents.clone();
         self.torrent.settings = svc.settings();
         self.torrent.downloads = svc.downloads();
         self.torrent.client_wait = svc.client_wait();
-        self.torrent.filters = svc.filters();
         self.torrent.rules_notice = svc.rules_notice();
-        self.torrent.archive = archive_rows(svc.archive());
         self.torrent.sources = svc.sources();
         self.torrent.builtin_transfers = svc.builtin_transfers().or_log("the transfers");
-        if !self.refresh_feed_rows() {
-            self.refresh_verdicts();
-        }
         self.torrent.version += 1;
     }
 
@@ -518,13 +212,12 @@ impl AppState {
         let client = self.torrent.settings.download.client;
         self.torrent.settings = self.services.torrents.settings();
         if self.torrent.settings.download.client != client {
-            // Another client's list and status.
+            // Another client's list.
             self.torrent.transfers = None;
-            self.torrent.client_status = None;
+            self.torrent.out_of_reach = None;
         }
         self.torrent.sources = self.services.torrents.sources();
         self.torrent.rules_notice = self.services.torrents.rules_notice();
-        self.refresh_verdicts();
         self.torrent.version += 1;
     }
 
@@ -539,7 +232,30 @@ impl AppState {
         }
     }
 
-    /// "Start qBittorrent" (#285) from the Downloads tab, the popover or the notification. Flashes what happened; `false` when it could not start.
+    /// Downloads that need the user, for the sidebar: failed or on hold. Not those of adult shows
+    /// while these are hidden.
+    pub fn stuck_downloads(&self) -> usize {
+        let t = &self.torrent;
+        let stuck = |d: &&DownloadRequest| match d.state {
+            DownloadState::Failed | DownloadState::Held => true,
+            s if s.is_active() => false,
+            DownloadState::Cancelled => false,
+            _ => transfer(d, &|c| self.transfers_of(c)).is_some_and(|t| t.error.is_some()),
+        };
+        let shown = |d: &&DownloadRequest| !self.hides_adult(d.media_id);
+        t.downloads.iter().filter(stuck).filter(shown).count()
+    }
+
+    /// Whether what belongs to this anime is hidden because it is for adults.
+    pub fn hides_adult(&self, id: Option<AnimeId>) -> bool {
+        !self.settings.content.show_adult
+            && id
+                .and_then(|id| self.anime(id))
+                .is_some_and(|a| a.is_nsfw())
+    }
+
+    /// "Start qBittorrent" (#285) from the Torrents page or the notification. Flashes what
+    /// happened; `false` when it could not start.
     pub fn start_torrent_client(&mut self, kind: seiton_torrent::ClientKind) -> bool {
         let svc = self.services.torrents.clone();
         let started = match svc.start_client(kind) {
@@ -557,36 +273,13 @@ impl AppState {
         started
     }
 
-    fn torrent_status(&mut self, text: String, flash: bool) {
-        if flash && self.page() == Page::Torrents {
-            self.flash(text.clone(), false);
-        }
-        self.torrent.status = Some(text.into());
-    }
-
     pub fn on_torrent_event(&mut self, ev: TorrentEvent, cx: &mut Context<Self>) {
         let svc = self.services.torrents.clone();
         match ev {
-            TorrentEvent::FeedChanged => {
-                self.refresh_feed_rows();
-            }
-            TorrentEvent::NewResultsAvailable => self.torrent.new_results = true,
-            TorrentEvent::Status(s) => self.torrent_status(s, true),
-            TorrentEvent::CheckStarted { host, manual } => {
-                self.torrent.checking = true;
-                self.torrent_status(format!("Checking {host}\u{2026}"), manual);
-            }
-            TorrentEvent::CheckFinished { ok: _, message } => {
-                self.torrent.checking = false;
-                self.torrent.status = (!message.is_empty()).then(|| message.into());
-                if self.torrent.feed.query.is_none() {
-                    self.torrent.new_results = false;
-                }
-            }
             // The app's notification switch covers every torrent notification.
             TorrentEvent::Notify(_) if !self.settings.notifications.torrents => {}
             TorrentEvent::Notify(n) => match n.kind {
-                NotificationKind::NewTorrents => seiton_platform::shell::notify_with_action(
+                NotificationKind::NewEpisodes => seiton_platform::shell::notify_with_action(
                     &n.title,
                     &n.body,
                     "Show",
@@ -621,7 +314,6 @@ impl AppState {
             } => {
                 self.torrent.downloads = svc.downloads();
                 self.torrent.client_wait = svc.client_wait();
-                self.torrent.archive = archive_rows(svc.archive());
                 // 14.6: "Add to my list (Planning)" applies after a successful download; the
                 // job carries the choice, so it survives a restart (#8).
                 if let Some(id) = add_to_list
@@ -630,18 +322,10 @@ impl AppState {
                 {
                     self.add_to_list(&anime, seiton_core::ListStatus::Planning, cx);
                 }
-                if ok {
-                    self.torrent_status(message, true);
-                } else {
-                    self.flash(message.clone(), true);
-                    self.torrent.status = Some(message.into());
+                if !ok {
+                    self.flash(message, true);
                 }
             }
-            TorrentEvent::FiltersChanged => {
-                self.torrent.filters = svc.filters();
-                self.refresh_verdicts();
-            }
-            TorrentEvent::ArchiveChanged => self.torrent.archive = archive_rows(svc.archive()),
             TorrentEvent::SettingsChanged => self.refresh_torrent_settings(),
             TorrentEvent::AutomaticChanged => {
                 self.refresh_automatic(cx);
@@ -703,37 +387,6 @@ pub fn start(
         }
     });
 
-    // The only reader of the anime views: one read at a time, repeated while the list changed
-    // during it (#254).
-    let wake = state.read(cx).torrent.lookup.wake.rx.clone();
-    let weak = state.downgrade();
-    cx.spawn(async move |cx| {
-        while wake.recv().await.is_ok() {
-            let Ok(due) = weak.read_with(cx, |s, _| {
-                let version = s.torrent.lookup.due()?;
-                Some((version, s.services.torrents.clone()))
-            }) else {
-                break;
-            };
-            let Some((version, svc)) = due else { continue };
-            let views = cx
-                .background_spawn(async move { Arc::new(svc.anime_lookup()) })
-                .await;
-            let stored = weak.update(cx, |s, cx| {
-                if s.torrent.lookup.store(version, views) {
-                    // Titles, series status and verdicts come from the views.
-                    s.rebuild_feed_rows();
-                    s.torrent.version += 1;
-                    cx.notify();
-                }
-            });
-            if stored.is_err() {
-                break;
-            }
-        }
-    })
-    .detach();
-
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = events.recv().await {
@@ -769,77 +422,6 @@ pub fn start(
         }
         seen = Some(key);
         s.services.torrents.set_library(library);
-        // The cached views carry the anime folders.
-        state.update(cx, |s, _| s.torrent.lookup.invalidate());
     })
     .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// #254: views read before a list edit do not pass for current, and never replace newer ones.
-    #[test]
-    fn lookup_reads_are_versioned() {
-        let mut c = LookupCache::default();
-        let views = || Arc::new(SnapshotLookup::default());
-        // Nobody asked: a list edit reads nothing.
-        c.invalidate();
-        assert!(c.due().is_none() && c.wake.rx.is_empty());
-
-        c.want();
-        c.want();
-        assert_eq!(c.wake.rx.len(), 1, "one wake for the first want");
-        let first = c.due().unwrap();
-        // The list changes while the first read runs: its views show, but another read is due.
-        c.invalidate();
-        let old = views();
-        assert!(c.store(first, old.clone()));
-        assert!(!c.is_current());
-        let second = c.due().unwrap();
-        assert!(second > first);
-        assert!(Arc::ptr_eq(c.views.as_ref().unwrap(), &old));
-
-        let new = views();
-        assert!(c.store(second, new.clone()));
-        assert!(c.is_current() && c.due().is_none());
-        // A late or duplicate result changes nothing.
-        assert!(!c.store(first, old.clone()));
-        assert!(!c.store(second, old));
-        assert!(Arc::ptr_eq(c.views.as_ref().unwrap(), &new));
-        // Outdated views stay on screen until the next read, and rapid invalidations coalesce.
-        c.invalidate();
-        c.invalidate();
-        assert_eq!(c.wake.rx.len(), 1);
-        assert!(c.views.is_some() && !c.is_current());
-    }
-
-    /// #253: what the Archive tab filters on and shows is worked out once per entry.
-    #[test]
-    fn archive_rows_carry_their_filter_text_and_local_time() {
-        let entry = ArchiveEntry {
-            id: 1,
-            title: "[Group] Sousou no FRIEREN - 12".into(),
-            info_hash: None,
-            media_id: None,
-            episode: Some(12),
-            source_id: None,
-            reason: "downloaded".into(),
-            // 2024-03-29 16:35 UTC.
-            created_at: 1_711_730_100,
-        };
-        let row = archive_row(entry, 3600);
-        assert_eq!(row.title_lower, "[group] sousou no frieren - 12");
-        let (day, time) = row.day_time(3600);
-        assert!(matches!(
-            (&day, &time),
-            (Cow::Borrowed(_), Cow::Borrowed(_))
-        ));
-        assert_eq!((day.as_ref(), time.as_ref()), ("2024-03-29", "17:35"));
-        assert_eq!(row.entry.id, 1);
-        // A new UTC offset (daylight saving, another time zone) is not served the cached time.
-        let (day, time) = row.day_time(9 * 3600);
-        assert_eq!((day.as_ref(), time.as_ref()), ("2024-03-30", "01:35"));
-    }
 }

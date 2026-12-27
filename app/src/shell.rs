@@ -220,11 +220,11 @@ impl Shell {
         .detach();
         let focus = cx.focus_handle();
         let torrents = {
-            let (state, focus) = (state.clone(), focus.clone());
-            cx.new(|cx| crate::pages::torrents::TorrentsPage::new(state, focus, window, cx))
+            let state = state.clone();
+            cx.new(|cx| crate::pages::torrents::TorrentsPage::new(state, window, cx))
         };
-        cx.subscribe_in(&torrents, window, |this, _, ev, window, cx| {
-            this.on_page_event(ev.clone(), window, cx)
+        cx.subscribe_in(&torrents, window, |this, _, ev, _, cx| {
+            this.on_page_event(ev.clone(), cx)
         })
         .detach();
         cx.subscribe_in(
@@ -248,10 +248,8 @@ impl Shell {
         })
         .detach();
         let settings = {
-            let (state, torrents, scroll) = (state.clone(), torrents.clone(), scroll.clone());
-            cx.new(|cx| {
-                crate::pages::settings::SettingsView::new(state, torrents, scroll, window, cx)
-            })
+            let (state, scroll) = (state.clone(), scroll.clone());
+            cx.new(|cx| crate::pages::settings::SettingsView::new(state, scroll, window, cx))
         };
         cx.subscribe(&settings, |this, _, ev, cx| this.on_settings_event(ev, cx))
             .detach();
@@ -361,18 +359,12 @@ impl Shell {
     }
 
     /// Requests from a page entity (#126).
-    fn on_page_event(
-        &mut self,
-        ev: crate::pages::torrents::PageEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_page_event(&mut self, ev: crate::pages::torrents::PageEvent, cx: &mut Context<Self>) {
         use crate::pages::torrents::PageEvent;
         match ev {
-            PageEvent::OpenSettings(page) => self.open_settings_at(page, cx),
-            PageEvent::OpenTorrentSettings(place) => self.open_torrent_settings_at(place, cx),
-            PageEvent::SearchAniList(title) => self.search_for(title, false, window, cx),
+            PageEvent::OpenTorrentSettings => self.open_torrent_settings(cx),
             PageEvent::OpenDetails(id) => self.open_details(id, cx),
+            PageEvent::WantAnime(ids) => self.want_anime(ids, cx),
         }
         cx.notify();
     }

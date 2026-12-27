@@ -3,7 +3,7 @@
 
 use crate::format::{FieldMap, replace};
 use crate::magnet::{TorrentMeta, parse_torrent};
-use crate::model::{AnimeView, ExaminedItem, MediaId, TorrentItem};
+use crate::model::{AnimeView, MediaId, TorrentItem};
 use crate::settings::{DownloadSettings, ExternalMode};
 use crate::util::sanitize_file_name;
 use serde::{Deserialize, Serialize};
@@ -161,11 +161,6 @@ impl DownloadRequest {
             ..Default::default()
         }
     }
-}
-
-/// Download order for `Download(marked)` (14.1, D-35 stable): per anime, lowest episode first.
-pub fn sort_for_download(items: &mut [&ExaminedItem]) {
-    items.sort_by_key(|i| (i.media_id.map_or(0, |m| m.0), i.parsed.episode_low()));
 }
 
 /// Magnet or `.torrent` for the external client (14.2).

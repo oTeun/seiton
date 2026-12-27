@@ -3,16 +3,17 @@
 //! taken in [`crate::pick`].
 
 use super::{SearchRequest, SearchResponse, TorrentEvent, TorrentService};
-use crate::carry::carry_over;
-use crate::download::{DownloadOrigin, DownloadRequest, DownloadState};
+use crate::carry::{CarryOver, carry_over};
+use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, download_path};
 use crate::follow::{self, EpisodeState, Show, Tracked, Wanted};
-use crate::model::{AnimeLookup, ExaminedFeed, MediaId, MyStatus, SnapshotLookup};
+use crate::model::{AnimeLookup, AnimeView, MediaId, MyStatus};
 use crate::notify;
 use crate::pick::{Pick, Want, Wishes, best_first, pick};
 use crate::search::{SmartSearchOptions, TorrentPreview, provider_settings};
 use crate::settings::TorrentSettings;
 use seiton_core::schedule::on_schedule;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
 const DAY: i64 = 86_400;
@@ -59,6 +60,15 @@ impl TorrentService {
         self.report(self.inner.db.search_again(Some(id), self.now()));
         self.follow_again();
         self.emit(TorrentEvent::AutomaticChanged);
+    }
+
+    /// Take this group and quality for a show from now on (the star).
+    pub fn prefer_release(&self, id: MediaId, group: &str, quality: &str) {
+        self.edit_show(id, |show| {
+            show.wishes.groups = vec![group.trim().to_string()];
+            show.wishes.groups.retain(|g| !g.is_empty());
+            show.wishes.quality = quality.trim().to_string();
+        });
     }
 
     /// The releases a show takes: its own wishes, then those of Settings > Torrents.
@@ -130,7 +140,7 @@ impl TorrentService {
     /// The episodes to search for, the soonest first.
     pub(super) fn followed(&self) -> Vec<Wanted> {
         let shows = self.sync_shows();
-        if self.feed_search_source().is_none() || shows.values().all(|s| s.since.is_none()) {
+        if self.search_source().is_none() || shows.values().all(|s| s.since.is_none()) {
             return Vec::new();
         }
         let now = self.now();
@@ -168,8 +178,8 @@ impl TorrentService {
             .collect()
     }
 
-    /// Search for every episode that is due and queue what is found. User work goes first: the
-    /// rest stays due.
+    /// Search for every episode that is due and queue what is found. The app closing leaves the
+    /// rest due.
     pub(super) async fn run_followed(&self) {
         let now = self.now();
         let due: Vec<Wanted> = self
@@ -185,7 +195,7 @@ impl TorrentService {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             let search = self.find_release(w.id, w.want, true);
-            let Some(found) = self.preemptable(search).await else {
+            let Some(found) = self.unless_closing(search).await else {
                 interrupted = true;
                 break;
             };
@@ -267,7 +277,7 @@ impl TorrentService {
         fresh: bool,
     ) -> Result<SearchResponse, String> {
         let source = self
-            .feed_search_source()
+            .search_source()
             .ok_or("Choose where to search in Settings \u{203a} Torrents.")?;
         let smart = provider_settings(&source.id, source.search_url.is_some()).can_smart_search;
         self.search_torrents(SearchRequest {
@@ -312,7 +322,7 @@ impl TorrentService {
     /// A click on an episode without a file: download the release an automatic download would
     /// take. `false`: there is none, or nowhere to search, so the user has to look.
     pub async fn download_episode(&self, id: MediaId, want: Want) -> Result<bool, String> {
-        if self.feed_search_source().is_none() {
+        if self.search_source().is_none() {
             return Ok(false);
         }
         let Found::Take(t) = self.find_release(id, want, false).await? else {
@@ -339,6 +349,12 @@ impl TorrentService {
         self.report(self.inner.db.track(id, episode, track, now));
         self.follow_again();
         self.emit(TorrentEvent::AutomaticChanged);
+    }
+
+    /// Where a download of `anime` goes (14.3, [`download_path`]); the drawer shows the same.
+    pub fn destination(&self, anime: Option<&AnimeView>, title: &str) -> Option<(PathBuf, bool)> {
+        let st = self.state();
+        download_path(anime, title, &st.settings.download, &st.library.roots)
     }
 
     fn enqueue_release(&self, id: MediaId, want: Want, t: &TorrentPreview, origin: DownloadOrigin) {
@@ -369,14 +385,19 @@ impl TorrentService {
 
     /// The filters decided what downloaded; now the Schedule does. What they said about
     /// releases comes along, and nothing downloads that did not before.
-    pub(super) fn carry_filters(&self, mut s: TorrentSettings) -> TorrentSettings {
+    pub(super) fn carry_filters(&self, mut s: TorrentSettings) {
         let db = &self.inner.db;
         let (Some(filters), Some(mut shows)) = (self.report(db.filters()), self.report(db.shows()))
         else {
-            return s; // The next start tries again.
+            return; // The next start tries again.
         };
         let lookup = self.anime_lookup();
-        let carried = carry_over(&filters, &lookup);
+        // A new install has no filters and nothing to take along.
+        let carried = if filters.is_empty() && !s.filter.filters_initialized {
+            CarryOver::default()
+        } else {
+            carry_over(&filters, &lookup)
+        };
         s.automatic.wishes = carried.wishes;
         for (id, show) in carried.shows {
             let since = shows.get(&id).and_then(|s| s.since);
@@ -400,38 +421,11 @@ impl TorrentService {
             }
         }
         if self.report(db.save_shows(&shows)).is_none() {
-            return s;
+            return;
         }
         s.automatic.filters_migrated = true;
         self.report(db.save_settings(&s));
-        self.state().settings = s.clone();
+        self.state().settings = s;
         self.emit(TorrentEvent::SettingsChanged);
-        s
-    }
-
-    // ---- the feed ---------------------------------------------------------------------------------
-
-    /// After an automatic check, while nothing downloads by itself: 18.1 "New torrents
-    /// available" for selected items not notified before (D-14).
-    pub(super) fn after_check(&self, feed: &ExaminedFeed, lookup: &SnapshotLookup, manual: bool) {
-        if manual || self.settings_snapshot().automatic.enabled {
-            return;
-        }
-        let keys: Vec<String> = feed.marked().map(|i| i.item.key.clone()).collect();
-        if keys.is_empty() {
-            return;
-        }
-        let fresh: HashSet<String> = self
-            .report(self.inner.db.notify_new(&keys, self.now()))
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let items: Vec<_> = feed
-            .marked()
-            .filter(|i| fresh.contains(&i.item.key))
-            .collect();
-        if let Some(n) = notify::new_torrents(&items, lookup) {
-            self.emit(TorrentEvent::Notify(n));
-        }
     }
 }

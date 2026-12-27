@@ -1,6 +1,6 @@
 //! Settings > Reset page (#36): put one page's settings back to their defaults. Data that is
 //! not a preference stays: library folders, matching rules, the AniList username, feed
-//! sources, filters (they have their own reset) and keyring passwords.
+//! sources and keyring passwords.
 
 use seiton_store::Settings;
 use seiton_store::settings::{LibrarySettings, RecognitionSettings};
@@ -61,7 +61,7 @@ pub(crate) fn automatic_defaults(
     }
 }
 
-/// Reset Settings > Torrents; the filters have their own reset.
+/// Reset Settings > Torrents.
 pub(crate) fn reset_torrents(t: &mut TorrentSettings) {
     *t = TorrentSettings {
         automatic: automatic_defaults(&t.automatic),
@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn torrent_reset_keeps_the_filters_and_the_migration() {
+    fn torrent_reset_keeps_the_migration() {
         let mut t = TorrentSettings::default();
         t.automatic.enabled = true;
         t.automatic.wishes.quality = "720p".into();
@@ -137,8 +137,7 @@ mod tests {
         t.automatic.rules_migrated = true;
         t.automatic.filters_migrated = true;
         t.filter.filters_initialized = true;
-        t.discovery.source_id = "animetosho".into();
-        t.discovery.check_interval_min = 15;
+        t.discovery.search_source_id = "animetosho".into();
         t.clients.qbittorrent.port = 1;
         t.download.client = seiton_torrent::ClientKind::Transmission;
         t.download.fallback_folder = "/x".into();

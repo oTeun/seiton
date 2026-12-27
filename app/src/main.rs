@@ -12,6 +12,7 @@ mod chrome;
 mod crash;
 mod date_picker;
 mod desktop;
+mod episode_downloads;
 mod geometry;
 mod glow;
 mod keymap;

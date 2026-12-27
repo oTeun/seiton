@@ -237,7 +237,9 @@ fn airs(store: &Store, rows: &[(u32, i64)]) {
             airing_at,
         })
         .collect();
-    store.airing_replace(&rows, NOW).unwrap();
+    store
+        .airing_refresh(&rows, &[FRIEREN], NOW - 7 * 86_400, NOW)
+        .unwrap();
 }
 
 /// Automatic downloads on, with Frieren on the Schedule since a day ago.
@@ -361,6 +363,40 @@ async fn only_what_is_on_the_schedule_downloads() {
     assert!(web.requests().is_empty() && svc.downloads().is_empty());
 }
 
+/// #435, #438: the Schedule shows what a finished show aired, and days long ago. Neither
+/// downloads.
+#[tokio::test(start_paused = true)]
+async fn the_schedules_past_downloads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    let week = 7 * 86_400;
+    airs(&st, &[(12, NOW - 60)]);
+    let old = |episode, airing_at| seiton_store::AiringRow {
+        anime_id: FRIEREN,
+        episode,
+        airing_at,
+    };
+    let rows = [old(10, NOW - 3 * week), old(11, NOW - 2 * week)];
+    st.airing_add_past(&rows, &[FRIEREN], 0, NOW - 4 * week, NOW - week)
+        .unwrap();
+    let mut e = ListEntry::new(FRIEREN);
+    e.status = ListStatus::Completed;
+    st.replace_list_from_server(&[e.clone()]).unwrap();
+    let web = http();
+    let (svc, _rx) = following(&st, web.clone(), dir.path());
+    svc.run_followed().await;
+    assert_eq!(svc.shows()[&FRIEREN].since, None, "a finished show");
+
+    // On the Schedule for months: still only what the refresh covers.
+    e.status = ListStatus::Current;
+    e.progress = 12;
+    st.replace_list_from_server(&[e]).unwrap();
+    svc.edit_show(FRIEREN, |show| show.since = Some(NOW - 10 * week));
+    svc.run_followed().await;
+    assert!(svc.shows()[&FRIEREN].since.is_some());
+    assert!(web.requests().is_empty() && svc.downloads().is_empty());
+}
+
 /// #438: out, but not from the wanted group. It is looked for again, and after a while the
 /// user is asked; choosing the group downloads it.
 #[tokio::test(start_paused = true)]
@@ -377,6 +413,7 @@ async fn a_release_that_does_not_fit_waits_for_the_user() {
     assert_eq!(svc.state().followed_at, Some(NOW + 900), "it may be slower");
     assert!(svc.needs_choice().is_empty());
     tokio::time::advance(Duration::from_secs(6 * 3600)).await;
+    svc.run_followed().await;
     assert_eq!(svc.needs_choice(), [(FRIEREN, 12)]);
 
     svc.edit_show(FRIEREN, |s| s.wishes.groups = vec!["Erai-raws".into()]);
@@ -577,7 +614,7 @@ async fn auto_downloader_rules_become_preferences() {
         })
         .unwrap();
     svc.startup();
-    let found = svc.torrent_prefs(AnimeId(154587));
+    let found = crate::prefs::find(&svc.filters(), FRIEREN);
     assert_eq!(found.prefs.group, "Erai-raws");
     assert_eq!(found.prefs.resolution, "1080p");
     assert_eq!(found.prefs.new_episodes, crate::prefs::NewEpisodes::Always);
@@ -595,10 +632,14 @@ async fn auto_downloader_rules_become_preferences() {
     assert!(svc.rules_notice().is_none());
 
     // Once only: a restart does not convert again.
-    svc.set_torrent_prefs(AnimeId(154587), &crate::prefs::TorrentPrefs::default());
+    svc.set_filters(Vec::new());
     let (again, _rx) = service(store, http(), Arc::new(FakeLauncher::default()), dir.path());
     again.startup();
-    assert!(again.torrent_prefs(AnimeId(154587)).index.is_none());
+    assert!(
+        crate::prefs::find(&again.filters(), FRIEREN)
+            .index
+            .is_none()
+    );
     assert!(again.rules_notice().is_none());
 }
 
@@ -618,8 +659,12 @@ async fn quick_filters_and_marks() {
     assert_eq!(svc.feed().items[0].state, ItemState::DiscardedNormal);
     let id = AnimeId(154587);
     let resolution = svc.feed().items[0].parsed.video_resolution.clone();
-    svc.select_fansub(id, "Erai-raws", &resolution);
-    assert_eq!(svc.torrent_prefs(AnimeId(154587)).prefs.group, "Erai-raws");
+    svc.prefer_release(id, "Erai-raws", &resolution);
+    let wishes = svc.wishes(id);
+    assert_eq!(
+        (wishes.groups, wishes.quality),
+        (vec!["Erai-raws".to_string()], resolution)
+    );
     svc.discard_all_for_anime(id);
     assert!(
         svc.filters()
@@ -627,8 +672,6 @@ async fn quick_filters_and_marks() {
             .any(|f| f.name == "Skip \"Sousou no Frieren\"")
     );
     assert!(!svc.explain(&svc.feed(), &key).unwrap().is_empty());
-    // The preferences saved first are still there (#254: one edit at a time).
-    assert_eq!(svc.torrent_prefs(id).prefs.group, "Erai-raws");
 }
 
 /// #254: the views read by id, for clicks on the UI thread, are those of the full lookup.
@@ -671,19 +714,22 @@ fn views_read_by_id_match_the_full_lookup() {
 #[test]
 fn filter_edits_from_two_threads_are_all_kept() {
     let dir = tempfile::tempdir().unwrap();
-    let (svc, _rx) = service(
-        store(),
-        http(),
-        Arc::new(FakeLauncher::default()),
-        dir.path(),
-    );
+    let store = store();
+    for id in (1..=20).chain(101..=120) {
+        let anime = Anime {
+            id: AnimeId(id),
+            ..Default::default()
+        };
+        store.upsert_anime(&anime, 0).unwrap();
+    }
+    let (svc, _rx) = service(store, http(), Arc::new(FakeLauncher::default()), dir.path());
     svc.set_filters(Vec::new());
     std::thread::scope(|s| {
         for t in 0..2 {
             let svc = &svc;
             s.spawn(move || {
                 for i in 0..20 {
-                    svc.select_fansub(AnimeId(t * 100 + i + 1), "Group", "1080p");
+                    svc.discard_all_for_anime(AnimeId(t * 100 + i + 1));
                 }
             });
         }
@@ -729,12 +775,8 @@ async fn unreadable_filters_are_not_overwritten() {
             .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM torrent_filter", [], |r| r.get(0))?))
             .unwrap()
     };
-    let prefs = crate::prefs::TorrentPrefs {
-        group: "Erai-raws".into(),
-        ..Default::default()
-    };
     drain(&rx);
-    assert!(!svc.set_torrent_prefs(AnimeId(154587), &prefs));
+    svc.discard_all_for_anime(FRIEREN);
     assert!(matches!(drain(&rx)[..], [TorrentEvent::Error(_)]));
     assert!(svc.explain(&feed, key).is_none());
     svc.startup();

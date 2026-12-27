@@ -244,6 +244,8 @@ struct State {
     next_feed_check: Option<i64>,
     /// When the next episode on the Schedule is searched for (#438); 0 = look again what is due.
     followed_at: Option<i64>,
+    /// Episodes the user has to choose a release for (#438).
+    choices: Vec<(MediaId, u32)>,
     pending: Pending,
     /// A manual check is running: further manual checks coalesce into it (2.3).
     manual_running: bool,
@@ -335,6 +337,7 @@ impl TorrentService {
                     identifier: None,
                     next_feed_check: None,
                     followed_at: None,
+                    choices: Vec::new(),
                     pending: Pending::default(),
                     manual_running: false,
                     client_down: HashMap::new(),

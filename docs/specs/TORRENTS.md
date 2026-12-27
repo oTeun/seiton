@@ -26,11 +26,11 @@ Conventions: "MUST/SHOULD/MAY" are normative. `T1:file:function` cites Taiga, `S
 ### 1.1 Goals
 
 1. Reproduce Taiga's feed/filter workflow completely: fetch an RSS feed, identify each release against the user's anime, classify (Anime/Batch/Other), pre-select what the user wants via ordered filters (discard/select/prefer, all/any, options, per-anime scope), let the user tick/untick, then download selected items. Every filter element, operator, action, option, preset, column, menu item, setting and default in `T1` is specified (sections 7-11).
-2. ~~Add Seanime's auto-downloader as a second, independent automation path~~ (removed in #165: automatic downloads on the filter path, 8.11, with per-anime Torrent preferences, 8.12, replace it; section 13). Originally: per-anime rules (title comparison contains/likely, season check, episode type recent/selected, resolutions, release groups, additional terms, excluded terms, constraints, destination, providers, profiles with scoring and delay) with Seanime's exact matching logic (section 13).
+2. ~~Add Seanime's auto-downloader as a second, independent automation path~~ (removed in #165; since #438 automatic downloads follow the Schedule, 8.11). Originally: per-anime rules (title comparison contains/likely, season check, episode type recent/selected, resolutions, release groups, additional terms, excluded terms, constraints, destination, providers, profiles with scoring and delay) with Seanime's exact matching logic (section 13).
 3. Match torrent names to episodes with Seiton's port of Seanime matching (habari parser + matcher + hydrator + episode mapping provider), not with Taiga's Anitomy/trigram code (sections 7 and 12).
 4. Download through: OS default handler or a custom application (magnet or `.torrent`), the built-in client (15.6), qBittorrent Web API v2, Transmission RPC (sections 14, 15).
 5. Feeds supported: Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex, plus user-defined generic RSS URLs (section 5).
-6. Offline-first (DATA-09): last feed results, filters, archive, download queue and waiting releases are persisted in SQLite and render without network; nothing is lost across restarts; queued downloads resume when the network or the client returns (section 19).
+6. Offline-first (DATA-09): last feed results, filters, archive, download queue and the state of each followed episode are persisted in SQLite and render without network; nothing is lost across restarts; queued downloads resume when the network or the client returns (section 19).
 7. Pure-core testability: parsing, examine, filter engine, rule matching, query building and format variables are pure Rust with no IO or gpui (architecture principle 3). Ported fixtures from Taiga and Seanime tests run headless (section 22).
 8. Lightweight: zero background work when the feature is disabled; one timer task per enabled scheduler; no polling while the Torrents page is hidden except explicit P2 monitors.
 
@@ -62,7 +62,8 @@ seiton-torrent/src/
     element.rs operator.rs eval.rs prefer.rs preset.rs xml.rs json.rs helpers.rs translate.rs
   format/           // pure: section 20 (format variables/functions)
   search/           // pure: section 12 (query builders, batch logic, previews)
-  automatic.rs prefs.rs  // pure: 8.11 automatic downloads, 8.12 Torrent preferences (#165)
+  follow.rs pick.rs carry.rs  // pure: 8.11 automatic downloads (#438)
+  automatic.rs prefs.rs  // pure: the feed's verdicts; the old per-anime filters (8.12)
   service/          // IO (feature "net"): fetch, cache, scheduler, downloads, clients
     http.rs feed_service.rs download_service.rs scheduler.rs
     client/{mod.rs, external.rs, qbittorrent.rs, transmission.rs}
@@ -131,9 +132,9 @@ pub trait MappingProvider { /* seiton-mapping: offset(media) -> u32, episodes ma
                                  v
                     ExaminedFeed  --event--> UI (Torrents page)
                                  |
-              selected items & automatic downloads on (8.11: plan, wait, group searches)
                                  v
- UI "Download marked" ---> DownloadService (persistent queue) --> ClientBackend {Built-in|qBittorrent|Transmission|External}
+ Schedule (8.11: due, search, pick) --+
+ UI "Download marked" ----------------+--> DownloadService (persistent queue) --> ClientBackend {Built-in|qBittorrent|Transmission|External}
 ```
 
 Rules:
@@ -428,13 +429,23 @@ CREATE TABLE torrent_notified (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
 
 -- P2 availability monitor cache is in memory only (12.7). No table.
 
--- 003_automatic_waiting.sql (#165, 8.11.2): releases waiting for a better one.
-CREATE TABLE auto_waiting (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  media_id INTEGER NOT NULL, episode_low INTEGER NOT NULL, episode_high INTEGER NOT NULL,
-  item_json TEXT NOT NULL, rank_prefer INTEGER NOT NULL DEFAULT 0, rank_seeders INTEGER,
-  created_at INTEGER NOT NULL, due_at INTEGER NOT NULL,
-  UNIQUE(media_id, episode_low, episode_high)
+-- 007_schedule_downloads.sql (#438, 8.11; it drops auto_waiting of 003). Downloads follow the Schedule: what one show has of its own.
+CREATE TABLE torrent_show (
+  media_id INTEGER PRIMARY KEY,
+  -- On the Schedule with automatic downloads on since then (unix); NULL = not now. Episodes that
+  -- aired before do not download by themselves.
+  since INTEGER,
+  -- The releases it takes, as JSON (`pick::Wishes`); '{}' = like every other show.
+  wishes TEXT NOT NULL DEFAULT '{}',
+  downloads INTEGER NOT NULL DEFAULT 1,
+  -- Hours after the air time the search starts; negative = before.
+  offset_hours INTEGER NOT NULL DEFAULT 0
+);
+-- How far an episode is: 'searching', 'choose' (out, but nothing fits) or 'taken'.
+CREATE TABLE torrent_episode (
+  media_id INTEGER NOT NULL, episode INTEGER NOT NULL,
+  state TEXT NOT NULL, next_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (media_id, episode)
 );
 ```
 
@@ -485,18 +496,20 @@ Defaults are normative. Taiga key in parentheses. Passwords are never in this fi
     "enabled": false,               // (13.2), never written back
     "download_automatically": true
   },
-  "automatic": {                   // 8.11 (#165): the filter path downloads by itself
-    "enabled": false,               // "Download automatically"; on after migration for new_action == "download"
-    "wait_minutes": 0,              // "Wait for a better release", 0..=1440, 0 = download at once
+  "automatic": {                   // 8.11 (#438): the episodes on the Schedule download by themselves
+    "enabled": false,               // on after migration for new_action == "download"
+    "wishes": { "groups": [], "quality": "", "never": [], "require": [] },
+    "hidden_statuses": [],          // switched off in the Schedule's status filter
     "migrated": false,              // new_action was folded in
-    "rules_migrated": false         // the auto-downloader's rules became Torrent preferences (13.2)
+    "rules_migrated": false,        // the auto-downloader's rules were read (13.2)
+    "filters_migrated": false       // the filters were read (8.11.4)
   },
   "monitor": { "availability_enabled": true },   // P2
   "transfers": { "show_active_count": false }    // P2 (15.4)
 }
 ```
 
-Validation on load: unknown/invalid enum strings fall back to defaults; `automatic.wait_minutes` clamped to 0..1440; `check_interval_min` clamped to 10..3600. Keys that are gone (`search_url_override`, `torrent_file_dir`, `filter.enabled`, `archive_limit`, `debug_trace`, `max_peers`, `group_searches`) are ignored and dropped at the next save.
+Validation on load: unknown/invalid enum strings fall back to defaults; `check_interval_min` clamped to 10..3600. Keys that are gone (`search_url_override`, `torrent_file_dir`, `filter.enabled`, `archive_limit`, `debug_trace`, `max_peers`, `group_searches`, `automatic.wait_minutes`) are ignored and dropped at the next save.
 
 Migration from Taiga settings.xml (optional importer): `rss/torrent/*` keys map 1:1 as noted in parentheses; `rss/torrent/filter/item` elements import through the filter XML importer (8.8) with `anime` ids dropped unless the file is a Seiton export.
 
@@ -1005,7 +1018,7 @@ A Prefer filter is a yes/no test, so no Prefer filter says "the higher this numb
 - `rank.element` is one of `Element::RANKABLE`: `EpisodeVideoResolution` (`video_height`: `resolution_height` of the parsed resolution, else 2160 when the video terms include "4K", which the parser files as a video term; resolution conditions compare the same height), `EpisodeVersion`, `Seeders`, `FileSize` (bytes). `rank.order` Higher (default) or Lower first.
 - `rank_value(element, item)`: the number, `None` when unknown (0 counts as unknown; unknown seeders).
 - `rank_values(filters, item)`: one entry per enabled Rank filter in list order. `None` when the filter's scope (`anime_ids`) or its conditions leave the item out (conditions are optional; an empty list applies to every item) or the value is unknown; Lower negates the value. `None` sorts below every value.
-- It never selects or skips: `apply_filter` returns at once for Rank in both passes, and group searches (8.11.3) ignore it. Its only effect is the comparison in 7.7a and 8.11.2: prefer count first, then the Rank values in list order (moving a Rank filter up gives it priority), then seeders.
+- It never selects or skips: `apply_filter` returns at once for Rank in both passes. Its only effect is the comparison in 7.7a: prefer count first, then the Rank values in list order (moving a Rank filter up gives it priority), then seeders.
 - Filter list count: "Decides N episodes now" = distinct episodes with a `RankedLower` decision naming the filter; an unsaved filter reads "Ranks once saved". Sentence: "Rank torrents by {element label lowercased}, highest|lowest first[ when {conditions}]". Pill colour: `theme.warning`.
 - Editor: with action Rank, a **Rank by** row (element select over `RANKABLE`, order select "Higher first" / "Lower first") and the caption "Higher first: the release with the highest value wins." (or lowest); the option select is hidden; conditions are "Conditions (optional)" and the editor accepts none.
 
@@ -1058,7 +1071,7 @@ Enum labels (`ui/translate`): `MyStatus`: Not in list / Currently watching / Com
 | # | Name | Description (shown in wizard) | Action | Match | Option | Default? | Conditions (element, operator, value) |
 |---|---|---|---|---|---|---|---|
 | 1 | `(Custom)` | Lets you create a custom filter from scratch | Discard | All | Default | no | none |
-| 2 | `[Show] Anime` (Taiga: `[Fansub] Anime`) | Lets you choose the release group of an anime (Torrent preferences do the same) (Taiga: "Lets you choose a fansub group for one or more anime") | Prefer | All | Default | no | `episode_group` `equals` `SubsPlease (change this)` (Taiga: `TaigaSubs (change this)`) |
+| 2 | `[Show] Anime` (Taiga: `[Fansub] Anime`) | Lets you choose the release group of an anime (Taiga: "Lets you choose a fansub group for one or more anime") | Prefer | All | Default | no | `episode_group` `equals` `SubsPlease (change this)` (Taiga: `TaigaSubs (change this)`) |
 | 3 | `Discard bad video keywords` | Discards everything that is AVI, DIVX, LQ, RMVB, SD, WMV or XVID | Discard | Any | Default | no | `episode_video_type` `contains` `AVI`; `...` `DIVX`; `...` `LQ`; `...` `RMVB`; `...` `SD`; `...` `WMV`; `...` `XVID` |
 | 4 | `Prefer new versions` | Prefers v2 files and above when there are earlier releases of the same episode as well | Prefer | Any | Default | no | `episode_version` `gt` `1` |
 | 5 | `Select currently watching` | Selects files that belong to anime that you're currently watching | Select | Any | Default | **yes** | `user_status` `equals` `1` |
@@ -1113,79 +1126,47 @@ Multiple "[Fansub]" filters: `GetFansubFilter` returns all groups; UI shows "Fan
 
 **Settings-page default name:** when the add-filter wizard finishes with an empty name, the name becomes `"New Filter"` (`CreateNameFromConditions` is a TODO returning that literal).
 
-### 8.11 Automatic downloads (Seiton, #165)
+### 8.11 Automatic downloads (Seiton, #438)
 
-The filter list is the one place that says what the user wants. **Automatic downloads** (`settings.automatic.enabled`, off for new installs) downloads what it selects without a click. It replaces Taiga's "When there are new torrents: Download immediately" (`new_action`, folded in on load, 4.2) and the Seanime auto-downloader (13, removed in #165; per-anime choices are Torrent preferences, 8.12). Pure logic: `crates/torrent/src/automatic.rs`; service: `service/automatic.rs`.
+What is on the Schedule downloads. **Download new episodes automatically** (`settings.automatic.enabled`, off for new installs) downloads the episodes of the Schedule's **My list** once they are out. It replaced the feed and filter driven automatic downloads of #165. Pure logic: `seiton_core::schedule` (which shows), `follow.rs` (which episodes, when), `pick.rs` (which release), `carry.rs` (the update); service: `service/automatic.rs`.
 
-#### 8.11.1 After every check
+#### 8.11.1 Which shows
 
-After every successful latest check, manual ("Check now") or automatic (17), the examined feed with the session marks applied (7.8) goes through `automatic::plan`. A checked item is a selected one. With automatic downloads off, nothing is downloaded: automatic checks notify as before (18.1) and a summary is still stored (8.11.4).
+`seiton_core::schedule::on_schedule` is the one answer for the page and the downloads: the list status is Watching, Planning or Rewatching, it is not switched off in the Schedule's status filter (saved: `automatic.hidden_statuses`), and it is not an adult show while those are hidden. "All airing", the search field and finished shows on past days only change the view.
 
-For each `Selected` item, in feed order:
+A show that comes on the Schedule is noted with the time (`torrent_show.since`); episodes that aired before do not download by themselves. Leaving the Schedule clears it. A show can have its downloads switched off; it stays on the Schedule.
 
-1. **Held** (`held_reason`), and stays in the feed as it is, when:
-   - the torrent client already has its info hash (the client's list, read once per check; an unreachable client gives an empty set) -> "Already in your torrent client";
-   - it is identified with an episode range `(lo, hi)`, `hi > 0`, and `hi <= progress` -> "Already watched" (also when the user turned off "Discard watched and available episodes": automatic downloads never fetch watched episodes);
-   - every episode `max(lo,1)..=hi` is in the library (ranges up to 500 episodes) -> "Already in your library";
-   - a download that is queued, being added or handed off (any origin, manual ones included, #37) covers the whole range -> "Already downloading";
-   - another selected item of the same `(anime, range)` or the same info hash was picked earlier in this check -> "Another release picked".
-2. Otherwise, with `wait_minutes == 0`, or when the item is unidentified or has no episode number: **download** it now (origin `filter_auto`, destination from the download location settings, 14.3; queue order 14.1).
-3. Otherwise **wait** (8.11.2).
+#### 8.11.2 Which episodes, and when
 
-Unidentified items only reach this point when a user filter selects them (the default "Discard and deactivate not-in-list anime" skips them); they are deduplicated by hash and by the archive (7.7), which holds them once handed off.
+`follow::wanted` takes the cached air times. An episode is searched for from its **air time plus the show's offset** (-128 to 128 hours, 0 by default) until 7 days later, unless it is watched, in the library, or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
 
-#### 8.11.2 Wait for a better release
+A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours; before the air time every hour. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
 
-`wait_minutes > 0` (Settings: "Don't wait", 15 min, 30 min, 1, 2 or 6 hours): the first selected release of an `(anime, range)` is stored in `auto_waiting` with `due_at = now + wait_minutes * 60` instead of being downloaded. Later checks compare each selected release of that episode by **rank** (`automatic::Rank`, as in 7.7a: prefer filters it matches, then the Rank filter values in list order, then seeders, unknown lowest): a higher rank replaces the stored release (`Upgrade`), keeping `due_at`. Only the prefer count and seeders are stored (`rank_prefer`, `rank_seeders`); every check recomputes the waiting releases' rank from their stored item and the current filters, so editing the filters takes effect at once. The same release, or a worse one, changes nothing.
+When all episodes of a show air at one moment, they are one thing to search for (`Want::Show`): the only time a batch is taken.
 
-Due releases (`due_at <= now`, or every waiting release once `wait_minutes` is set back to 0) are handled after each check and, between checks, by the service loop at their due time (`next_wake` includes the earliest `due_at` while automatic downloads are on; no fetch). Each is checked again with `held_reason` (the user may have watched it or downloaded another copy meanwhile): held releases are dropped, the others downloaded. The stored item is downloaded even when it has left the feed. Waiting releases stay while automatic downloads are off and are handled once they are on again.
+#### 8.11.3 Which release
 
-User actions (Downloads tab): **Download now** (drop the row, download the stored release) and **Skip** (drop the row and archive the release as `discarded`, so the next check skips it).
+`pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number) and has seeders. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then: group order, resolution, version, seeders.
 
-This replaces the auto-downloader's profile delay and skip-delay score (13). It is deliberately simpler: one global wait, always taken, and the best release by the user's own prefer filters.
+Out but nothing fits, 6 hours after the search started: the user has to choose (`needs_choice`). The Schedule marks the episode and its sidebar entry counts them. The search goes on: the wanted group may be slower.
 
-#### 8.11.3 Group searches
+A folder on a drive that is not connected waits for the drive (14.3).
 
-With a source whose `search_url` contains `%title%`, each check also searches that source for the release groups named in filters (`group_queries`): for every enabled select or prefer filter, each `EpisodeGroup equals X` condition gives `"X {resolution}"` when the same filter also has `EpisodeVideoResolution equals {resolution}`, else `"X"`; Torrent preferences filters (8.12, also the Skip-shaped ones) give `"{group} {resolution}"` from their preferences. Values with `%` and the preset placeholder "(change this)" are left out; duplicates are compared case-insensitively; at most 8 searches, 0.5 s apart (the auto-downloader's rate). Results not already in the latest feed (by item key) are appended to it with `extra["seiton:via_search"] = query`, so they are examined, filtered, shown in the Feed and planned like the rest. A failed search is logged and skipped. This brings over the auto-downloader's per-group searches without its rules: releases of a followed group that have already left the newest page are still found.
+#### 8.11.4 Update from filters (once)
 
-#### 8.11.4 Check summary
-
-Every successful check stores a `CheckSummary` (kv `torrent.last_check`): time, whether automatic downloads were on, items looked at, searches run, downloaded episodes ("Title · 19"), waiting episodes with their due time, and skipped items counted by reason (8.9 `reason_label` for unselected items, the 8.11.1 held reasons for selected ones), most first. Due releases downloaded later are moved from waiting to downloaded in the stored summary. The Torrents page status card reads it (`last_check()`, `waiting()`, event `AutomaticChanged`).
+`carry::carry_over` reads the enabled filters: group, quality and skipped words for every anime become the settings, per-anime ones (the "[Show]" filters of #165 and Taiga's fansub filters) become the show's own. A show on the Schedule whose new episodes the filters did not select gets its downloads switched off, so an update starts none. Filters that cannot be said this way are named once in a notice on the Torrents page. Releases that waited for a better one are searched for again. `automatic.filters_migrated` marks it as done.
 
 #### 8.11.5 Where the user sees it
 
-Every place shows times as clock times ("14:05", "Mon 14:05", "Oct 21 14:05"), never a ticking countdown, so nothing redraws on a timer (D-49).
-
-- **Torrents header, status card** (above the source/Check now row): the **Automatic downloads** switch (turning it on here or with the setup card's **Turn on** also runs Check now, so what the Feed said would download does) with one line on what it means ("On: episodes your filters select download on their own." / "Off: episodes your filters select are only checked in the feed."); on the right the last check ("Last check 14:00 · 2 downloading · 1 waiting · 48 skipped", or "nothing new", "Checking now...", "Not checked yet"), then one line, first that applies: offline "Waiting for a connection"; on with background checks off "Background checks are off: only Check now downloads" (opens Settings > Torrents > Automatic downloads); on while Seiton starts the client "Starting {client}..."; on with the API client unreachable "{client} is not reachable: downloads wait for it" with **Start {client}** (or **Set up {client}**, 15.1, #285); else "Next check {time}". With the queue set to start on a button (14.7) "2 downloading" reads "2 added to the queue". **Details** opens the stored summary item by item (Downloading or Added to the queue, Waiting for a better release with times, Skipped by reason with counts, group searches run) with a link to the settings.
-- **Feed setup card** ("Download new episodes automatically"), at the top of the Feed while automatic downloads are off and the card was not closed: what happens by default, the client state, "N torrents in the feed right now would download" (the verdicts computed as if on), and **Turn on**, **Review filters** (the filter list, 11.3), **Not now** (session `automatic_intro_dismissed`; turning the switch either way also closes it).
-- **Feed verdict column** "Status" (168 px, before the row actions; `automatic::verdicts`, recomputed in the app when the feed, downloads, waiting releases, filters or settings change): **Will download** (on) / **Selected** (off), **Waiting until {time}** (the stored release of an episode), a held reason in muted text (8.11.1, without the client check: the UI does not ask the client), or the skip reason (`reason_label`) in faint text. Selected releases of an episode that is already waiting read "Another release picked".
-- **Feed quick views** next to the search field: **All**, **Will download (N)** / **Selected (N)**, **Skipped (N)** (everything that does not download); kept in the session (`feed_view`). Empty views say why ("Nothing to download: no new episode in this feed passes your filters. Skipped shows why.").
-- **"Why?" dialog** (row menu; the item reads "Why will this download?", "Why is this selected?", "Why is this waiting?", "Why won't this download?" or "Why was this skipped?"): the verdict in one plain sentence, then the filter trace under "Filters, top to bottom".
-- **Downloads tab**: a **Waiting for a better release** group first (title "Title · 19", "Best so far: {torrent} · N seeders", **Download now**, **Skip**, pill "Until {time}"); every download names who started it: **Automatic**, **You, from the feed**, **You, from search**, **Auto-downloader rule**.
+- **Schedule**: a downloading episode has the progress along the foot of its cover; one that needs a choice a dot, a show with downloads off an icon. A click on an aired episode without a file downloads the release `pick` takes; without one the Find torrents drawer (9.7) opens for that episode.
+- **Anime page**: the same click on an episode card.
+- **Releases** (magnet button on hover, or the context menu): the releases of one episode, the one Seiton would take first. A click downloads it, the title opens its page. The **star** makes its group and quality the show's own. With automatic downloads on and the show on the Schedule, also the show's switch and its **offset slider** (logarithmic on both sides of 0; whole hours to 24, steps of 4 to 48, of 8 to 128).
+- **Find torrents drawer**: the star on the selected result.
 - **Settings > Torrents** (11.0).
 
-### 8.12 Torrent preferences (Seiton, #165)
+### 8.12 Torrent preferences: removed in #438
 
-One anime's choices for automatic downloads: **release group**, **resolution** (Any, 2160p, 1080p, 720p, 480p; compared by height), **words to leave out** and **words that must appear** (comma-separated, looked for in the torrent name, case-insensitive), and **Download new episodes**: *Like my other anime* (default), *Always* or *Never*. Pure logic: `crates/torrent/src/prefs.rs`; service `torrent_prefs(id)` / `set_torrent_prefs(id, prefs)`.
-
-They are stored as **one filter scoped to the anime**, named `[Show] {preferred title}` (`TorrentPrefs::to_filter`), so the filter list stays the one place that decides and the "Why?" trace names it:
-
-| Download new episodes | Filter | Effect |
-|---|---|---|
-| Like my other anime | **Skip**, match **Any**: `episode_group notequals G`, `episode_video_resolution notequals R`, `file_title notcontains W` per required word, `file_title contains W` per excluded word | Releases that are not the preferred one are skipped; nothing is selected, so the other filters still decide whether the anime downloads (an on-hold anime stays unselected). |
-| Always | **Prefer**, match **All**, the same conditions with `equals` / `contains` / `notcontains` | Taiga's strong preference (8.6 point 4): releases that fit are Selected even when no Select filter picks the anime, the others are skipped. Skip filters of pass 1 (dropped, watched, not in list) still win, and the planner (8.11.1) never downloads watched, available or downloading episodes. |
-| Never | **Skip**, match All, no conditions | Every release of the anime is skipped. The release fields are cleared. |
-
-Only fields that are set become conditions; with nothing set and *Like my other anime* there is no filter (saving removes it). `TorrentPrefs::from_filter` reads these three shapes back, and also a Taiga `[Fansub] …` filter scoped to only this anime (read as *Always* with its group and resolution). Any other filter, including a hand-edited "[Show]" filter the dialog cannot show, is left alone and listed under "Other filters also decide for this anime" (enabled filters scoped to the anime or naming its id, `prefs::find`).
-
-`prefs::save` replaces the first preferences filter of the anime in place (keeping its id and position), removes further ones, appends a new one at the end, and takes the anime out of multi-anime Prefer filters with a group condition (Taiga `SetFansubFilter`), which would otherwise fight it. Group searches (8.11.3) also search the preferences' group. The verdict reason for a release the filter skipped reads "Not your preferred release" (*Never*: "Never download this anime").
-
-**Dialog** ("Torrent preferences", 600 px): the anime title; **Download new episodes** (segmented, with one sentence on the choice); when not *Never*: **Release group** (text, "Empty = any group"), **Resolution** (segmented), **Words to leave out**, **Words that must appear**; a preview "Saved as the filter "[Show] Title": {filter sentence}." and "{n} of {m} releases of this anime in the feed fit now."; the other filters with **Edit filters** (Settings > Torrents > Filters); **Cancel** / **Save**. Esc does not close it (typed edits, like the filter editor). Opened from:
-
-- the **anime page's More menu**: **Torrent preferences...**;
-- the **Feed row menu**: **Torrent preferences...** (filled in with the row's group and resolution) and **Prefer this group for this anime** (`select_fansub`: sets the preferences' group and resolution, keeping the rest; *Never* becomes *Like my other anime*);
-- the **"Why?" dialog**: **Torrent preferences...** next to Close for identified items;
-- the **Find torrents drawer**: **Get future episodes like this** (footer, with a selected result): the result's group and resolution and *Always*.
+The per-anime "[Show]" filters of #165 and their dialog. What a show has of its own is now in `torrent_show` (8.11). `prefs.rs` still reads the old filters, for the update (8.11.4) and the auto-downloader's rules (13.2).
 
 ---
 
@@ -1215,7 +1196,7 @@ Ports `T1:ui/dlg/dlg_torrent.cpp` (+ `resource.rc` IDD_TORRENT), restyled per Ze
 - Input enable/disable: while a feed check or torrent download HTTP request is in flight, buttons 100 and 102 and the list are disabled (`EnableInput(false)`); button 101 (Download) stays enabled but queued.
 - The header chip shows the active source name, the snapshot age ("checked 3 min ago" or "cached, checked 2 h ago") and, when the last attempt failed, a warning icon with the error text in a tooltip. Offline chip per DATA-09.
 - Column header: click to sort; a small caret shows direction. Header context menu (P2): show/hide columns. Column widths persist in `session.json`.
-- Seiton (#165): the automatic downloads status card sits above the toolbar, the Feed has quick views and a verdict column "Status", and the header shows "feed from 14:00" instead of a countdown (8.11.5). Discard reads **Skip** everywhere in the UI (D-48).
+- Seiton (#165): the Feed has quick views and a verdict column "Status", and the header shows "feed from 14:00" instead of a countdown. Discard reads **Skip** everywhere in the UI (D-48).
 
 ### 9.2 Grouping and ordering
 
@@ -1273,7 +1254,7 @@ Shown on right-click or the context-menu key for the selected row (first selecte
 | Search for more torrents with this title | `MoreTorrents` | always | `Search(search_url, parsed.title)` (parsed title string, not the anime title), 9.6 |
 | Search for anime with this title | `SearchService` | always | go to Browse with `parsed.title` (AniList search) |
 
-Seiton additions (P1/P2, listed so nothing is ambiguous): **Copy magnet link** / **Copy torrent link** (P1), **Why is this item selected?** (opens the trace, 8.9, P1), **Torrent preferences...** (#165, identified rows; opens the dialog of 8.12 filled in with the row's release group and resolution; was "Create auto-download rule..."), "Select this fansub group for this anime" reads **Prefer this group for this anime** and sets the Torrent preferences' group and resolution (8.12), **Open download page** = `info_link` alias (no). Context menu also opens on Shift+F10 and the Menu key.
+Seiton additions (P1/P2, listed so nothing is ambiguous): **Copy magnet link** / **Copy torrent link** (P1), **Why is this item selected?** (opens the trace, 8.9, P1), "Select this fansub group for this anime" reads **Prefer this group for this anime** and is the star of 8.11.5, **Open download page** = `info_link` alias (no). Context menu also opens on Shift+F10 and the Menu key.
 
 ### 9.6 Search (feed search) and status strings
 
@@ -1350,16 +1331,15 @@ Zeron settings pattern (`settings/widgets.rs`: section cards with `card_row`, `t
 
 Always visible:
 
-1. **Download new episodes automatically** (`automatic.enabled`, 8.11).
-2. **New releases feed** (11.1) with **Test** and the line that feeds are third-party sites.
-3. **Filters** > **Edit**: the filter list (11.3) in place of the page, with an arrow back.
+1. **Download new episodes automatically** (`automatic.enabled`, 8.11): the only place for this switch.
+2. **Groups** (chips, in order), **Quality** and **Never** (chips): `automatic.wishes`, 8.11.3.
+3. **New releases feed** (11.1) with **Test** and the line that feeds are third-party sites.
 4. **BitTorrent client** (11.4), and below it the connection of a client other than the built-in one.
 5. **Download to** (11.2).
 
 **Advanced**, grouped under small headings:
 
-- **Automatic downloads**: **Wait for a better release** (`automatic.wait_minutes`) and **Check for new torrents** (Off, 15 or 30 minutes, 1, 2 or 6 hours). The second is `discovery.auto_check` and `check_interval_min` in one select: an interval saved earlier that is not in the list stays in it, and Off keeps the interval.
-- **Feeds**: **Search feed**, the custom feeds, **Add custom feed** (11.1).
+- **Feeds**: **Check for new torrents** (Off, 15 or 30 minutes, 1, 2 or 6 hours: `discovery.auto_check` and `check_interval_min` in one select; an interval saved earlier that is not in the list stays in it, and Off keeps the interval), **Filters** > **Edit** (11.3, what the Feed selects), **Search feed**, the custom feeds, **Add custom feed** (11.1).
 - **Downloads**: **Start downloads**, **Create anime subfolder**, **Subfolder template** (11.2).
 - The picked client's other settings (11.4).
 
@@ -1410,11 +1390,11 @@ Taiga's **Use magnet links if available** is in 11.4. Its archive limit and down
 
 ### 11.6 Cache page (DATA-07, STAT-03)
 
-Seiton: the cached feeds and searches (snapshots) count in the one **Clear cache** row of Settings > Network & Storage (DATA-07). It leaves the archive, the download queue, the waiting releases and the stored `.torrent` files: a retry reads those. The archive is cleared from the Torrents page.
+Seiton: the cached feeds and searches (snapshots) count in the one **Clear cache** row of Settings > Network & Storage (DATA-07). It leaves the archive, the download queue, what the shows have of their own (8.11) and the stored `.torrent` files: a retry reads those. The archive is cleared from the Torrents page.
 
 ### 11.7 Per-anime settings (MEDIA-13)
 
-In the anime details dialog **Settings** tab (group Titles): "Torrent search" line edit (`torrent_search_title` override; empty = default), checkbox "Use the first alternative title to search for torrents" (`torrent_use_first_synonym`), and the line `Fansub group preference: "A" or "B" (Change)` / `None (Change)` (8.10). Seiton (#165): the **Torrent preferences** dialog (8.12), in the anime page's More menu, takes the place of the fansub line and the old "Auto-download" button.
+In the anime details dialog **Settings** tab (group Titles): "Torrent search" line edit (`torrent_search_title` override; empty = default), checkbox "Use the first alternative title to search for torrents" (`torrent_use_first_synonym`), and the line `Fansub group preference: "A" or "B" (Change)` / `None (Change)` (8.10). Seiton (#438): the star on a release (8.11.5) takes the place of the fansub line.
 
 ---
 
@@ -1593,31 +1573,26 @@ Purpose: mark recently aired episodes in the schedule/dashboard with `available 
 
 Seiton first ported Seanime's auto-downloader: per-anime **rules** (title comparison, season check, episode type, groups, resolutions, terms, size and seeder limits, a folder), reusable **profiles** with scores and a delay, a queue of items with a manual-approval state, simulation, and its own timer. It ran beside Taiga's filters with different words and different matching, so the same intent had to be set up twice and the two could disagree (a dropped show could still be downloaded by a rule).
 
-Since #165 the filter list is the only source of truth: **Automatic downloads** (8.11) download what the filters select, and per-anime choices are **Torrent preferences** (8.12), stored as one "[Show]" filter. The auto-downloader's tab, service, pure engine, settings and notification are gone.
+#165 folded it into the filters, and #438 made the Schedule decide what downloads (8.11). The auto-downloader's tab, service, pure engine, settings and notification are gone.
 
 ### 13.1 What replaced what
 
 | Auto-downloader | Now |
 |---|---|
-| A rule for an anime | Torrent preferences of the anime, "Download new episodes: Always" (8.12) |
-| Release groups, resolutions | Preferences group and resolution (one each) |
-| Additional terms / exclude terms; profile Require / Block conditions | "Words that must appear" / "Words to leave out" |
-| Profile delay and skip-delay score | "Wait for a better release" (8.11.2), one global wait; the best release is the one the user's Prefer filters rank highest |
-| Per-group searches (13.4 d of the old spec) | Group searches (8.11.3) for groups named in filters and preferences |
-| Minimum seeders | The Seeders filter element (8.3) |
+| A rule for an anime | The show is on the Schedule and its downloads are on (8.11.1) |
+| Release groups, resolutions; terms, Require and Block conditions | The show's own group, quality and words, else those of Settings > Torrents (8.11.3) |
+| Delay | The show's offset (8.11.2) |
 | Rule folder | Download location settings (14.3) |
-| Its own interval and "Check RSS feed" | The feed check interval (17) and Check now |
-| Queue of items | Downloads tab, with the Waiting for a better release group (8.11.5) |
 | "Auto Downloader" notification | "New episode downloading" (18.4) |
 
 Given up (the issue's decision): score points and minimum score, a per-rule folder that differs from the anime folder, the manual-approval queue, title comparison and episode offsets (identification, 7.3, decides the anime and episode), fixed episode lists, per-rule sources, simulation.
 
 ### 13.2 Migration (once, at service start)
 
-When `automatic.rules_migrated` is false, the service reads `autodl_rule` and `autodl_profile` (`TorrentDb::legacy_rules`, `legacy_profiles`) and runs `prefs::migrate_rules`:
+Before the filters are read (8.11.4), when `automatic.rules_migrated` is false, the service reads `autodl_rule` and `autodl_profile` (`TorrentDb::legacy_rules`, `legacy_profiles`) and runs `prefs::migrate_rules`:
 
 1. Each **enabled** rule becomes "Always" preferences for its anime (`prefs::save`, so an existing "[Show]" or Taiga "[Fansub]" filter of the anime is replaced in place). Group = the rule's first release group, else the first group of its profiles (global ones and its own); resolution likewise. Single-word additional terms and profile Require terms (not regex) become words that must appear; every exclude-term alternative and profile Block term (not regex) becomes a word to leave out. A paused rule and a second rule for the same anime are not carried over.
-2. `automatic.enabled` turns on when the auto-downloader was on with "download automatically" (not the approval queue) and at least one rule was converted. `wait_minutes`, when 0, becomes the shortest option (15, 30, 60, 120, 360 min) that waits at least the longest delay of the converted rules' profiles.
+2. `automatic.enabled` turns on when the auto-downloader was on with "download automatically" (not the approval queue) and at least one rule was converted. The rules' delay is not carried over.
 3. A **notice** (kv `torrent.rules_notice`: converted titles, notes, whether the switch was turned on) is stored when there were rules. The Torrents page shows it above the tabs ("Auto-downloader rules are now filters", one line per note: dropped extra groups or resolutions, terms that could not become words, paused or duplicate rules, fixed episode lists, offsets, scores, seeder and size limits, per-rule sources, per-rule folders, the approval queue) until **Got it** (`dismiss_rules_notice`).
 4. `automatic.rules_migrated = true`; the `autodl` settings section is read but no longer written. Resetting the torrent settings keeps the mark.
 
@@ -1636,7 +1611,7 @@ One `DownloadService` serves manual downloads (Torrents page, search drawer, con
 1. `media_id` ascending (unidentified = 0 sorts first; Taiga compared `anime_id`),
 2. then by the first parsed episode number, lowest first, so episodes are queued in watch order (stable sort, D-35; Taiga's sort settings are dropped, FEATURES.md Decisions 23).
 
-Every download enters the queue in one place (`TorrentService::enqueue`, #285), whoever asked: Download in the Feed and the Find torrents drawer, Download now on a waiting release, and automatic downloads. It stores the row as `Queued`, or as `Held` when `download.queue_start == manual` (14.7).
+Every download enters the queue in one place (`TorrentService::enqueue`, #285), whoever asked: Download in the Feed and the Find torrents drawer, a click on an episode or a release (8.11.5), and automatic downloads. It stores the row as `Queued`, or as `Held` when `download.queue_start == manual` (14.7).
 
 Deduplicate: an item whose `ItemKey`/hash already has an active (`Queued|Held|Fetching|Adding|AwaitingFiles`) row is not enqueued twice; held rows also count as "already downloading" for the automatic planner (8.11). Each row stores the resolved `destination` (14.3) and `client` so a later change of settings does not retarget queued items.
 
@@ -1741,7 +1716,7 @@ flowchart TD
 
 (`retry_queued` belonged to the auto-downloader and went with it in #165.)
 
-Queue UI: Torrents > Downloads, and the "Downloads" popover from the Torrents header. A banner on top while jobs wait for the client: "qBittorrent is not running · 3 downloads wait" with **Start qBittorrent** (or **Set up qBittorrent** -> Settings > Torrents when no executable is known), "Starting qBittorrent..." while it starts. Sections: Waiting for a better release (8.11.2), **On hold (n)** with **Start all**, Sending to {client}, client transfers (15.4), Finished. Rows:
+Queue UI: Torrents > Downloads, and the "Downloads" popover from the Torrents header. A banner on top while jobs wait for the client: "qBittorrent is not running · 3 downloads wait" with **Start qBittorrent** (or **Set up qBittorrent** -> Settings > Torrents when no executable is known), "Starting qBittorrent..." while it starts. Sections: **On hold (n)** with **Start all**, Sending to {client}, client transfers (15.4), Finished. Rows:
 
 | Row shows | Meaning | Actions |
 |---|---|---|
@@ -1933,7 +1908,7 @@ Torrent download failures: status bar text (9.6) and, when the app is in the bac
 
 ### 18.4 Automatic downloads (#165)
 
-When a check (or a waiting release coming due, 8.11.2) downloads episodes: title "New episode downloading" (one) or "{n} new episodes downloading" (with `queue_start == manual`, #285: "New episode added to the queue" / "{n} new episodes added to the queue", and the check summary says "added to the queue"); body the episodes as "Title · 19", one per line, limited to 255 characters. Kind `NewTorrents`: clicking opens the Torrents page. Waiting releases produce no toast until they download.
+When episodes download by themselves (8.11): title "New episode downloading" (one) or "{n} new episodes downloading" (with `queue_start == manual`, #285: "New episode added to the queue" / "{n} new episodes added to the queue"); body the episodes as "Title · 19", one per line, limited to 255 characters. Kind `NewTorrents`: clicking opens the Torrents page.
 
 ---
 
@@ -1949,10 +1924,10 @@ Offline is a normal state, not an error. Connectivity comes from the app-level `
 | Archive, discard, marks | Local. |
 | Downloads | Enqueue always works (persisted). Magnets to a local client or the OS handler run offline (no network needed by Seiton). `.torrent` fetches need the source host: the job stays `Queued` (`next_attempt_at` per 14.7) and resumes on reconnect. External handler open needs nothing. API client reachable but internet down: allowed. |
 | Feed search / smart search | Uses cached result for the same key regardless of TTL (12.3) with an "offline" banner; otherwise "You're offline. Search results need a connection." |
-| Waiting releases (8.11.2) | Due releases are still handed to the download queue, which waits for the connection like every download. |
+| Automatic downloads (8.11) | A search that fails keeps the episode due and is tried again; nothing counts as missing while offline. |
 | Availability monitor | Uses cached feeds only; never network. |
 | Notifications | None generated while offline (no new data). |
-| Queue durability | `torrent_download` and `auto_waiting` survive restarts and crashes (SQLite WAL); nothing is cleared silently; killed-in-flight jobs restart from `Queued`. |
+| Queue durability | `torrent_download` and `torrent_episode` survive restarts and crashes (SQLite WAL); nothing is cleared silently; killed-in-flight jobs restart from `Queued`. |
 | Metadata (titles, progress) | From the anime cache (DATA-10); identification works fully offline against cached anime; mapping-based absolute redirects work when the mapping is cached, otherwise fall back to the raw parsed number (and `allow_sequels` redirect is skipped). |
 
 Connectivity flips MUST NOT fire duplicate work: coalesce triggers (feed check, queue drain) into single runs with 5 s debounce.
@@ -2048,7 +2023,7 @@ Folder-only extras (P2): `%romaji%`, `%english%`, `%native%`, `%year%` (14.3.1).
 18. **Cloudflare challenge pages**: detected by status/`Server` header or HTML body; message per 6.2; never retried more than once per interval.
 19. **Filter list edited while a check is in flight**: the examine step uses a snapshot of filters taken when the response is processed; settings apply on OK only.
 20. **Very long titles/descriptions**: UI truncates (255 description chars, ellipsis in UI cells); storage untouched.
-21. **Automatic and manual download race**: the planner's "Already downloading" and "Already in your torrent client" checks (8.11.1) plus `enqueue_download`'s active-duplicate check prevent double adds; duplicate adds are harmless at the client.
+21. **Automatic and manual download race**: an episode with a download is not searched for (8.11.2), and `enqueue_download`'s active-duplicate check prevents double adds; duplicate adds are harmless at the client.
 22. (Removed with the auto-downloader, #165.)
 23. **Season 0 / specials via rules**: `season_numbers = [0]` is not > 1, treated as no season; ep numbering as given.
 24. **Two feeds produce the same torrent (hash)**: merged (first source wins); UI shows the first source's name.
@@ -2158,7 +2133,7 @@ Identification acceptance (against the matching crate, fixtures with hand-built 
 
 ### 22.4 Auto-downloader matching: removed (#165)
 
-The auto-downloader and its ported Seanime tests went in #165 (13). Its replacements are tested in `automatic.rs` (planner, waiting, group queries, reasons), `prefs.rs` (preferences round trip, the three "Download new episodes" choices against the default filters, Taiga "[Fansub]" filters, the rule migration) and the service test `auto_downloader_rules_become_preferences`.
+The auto-downloader and its ported Seanime tests went in #165 (13). Automatic downloads are tested in `follow.rs` (which episodes, when), `pick.rs` (which release), `carry.rs` (the update) and the service tests; `prefs.rs` tests the reading of old filters and rules.
 
 ### 22.5 Search (`search.rs`) - ported from Seanime
 

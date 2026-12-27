@@ -81,7 +81,7 @@ everything. No crate below `app` depends on gpui.
   anime views (`AppState::torrent_lookup`) are a snapshot of the whole cache: one background
   reader in `app/src/torrent_service.rs` reads them again when the list, titles or library folders
   change, and the pages draw with the old ones until then. Clicks that need more than a few
-  rows (the "Why?" trace, quick filters, saving Torrent preferences) go through
+  rows (the "Why?" trace, quick filters) go through
   `AppState::torrent_job`, which runs them in order off the UI thread (#254).
   `AppState` notifies for small things too (a toast, navigation, the playback clock), so what
   is built from it is kept until its own inputs change, never dropped on every notify (#246): the collection
@@ -130,7 +130,7 @@ everything. No crate below `app` depends on gpui.
   field mask, merged values, attempts, last_error), `history`, `search_cache` (query key ->
   ids, `fetched_at`), `airing` (schedule rows), `mapping` (AniZip JSON by AniList id),
   `image_meta` (url, etag/last-modified, path, size), `local_file` (path, parsed data, media id,
-  episode, locked/ignored). The torrent tables (`torrent_*`, `autodl_*`, `auto_waiting`) keep
+  episode, locked/ignored). The torrent tables (`torrent_*`, `autodl_*`) keep
   their SQL in `seiton-torrent` (`crates/torrent/src/sql/`) and run through `seiton-store`'s
   shared migration runner under the `torrent` scope in `schema_version` (also keeping the legacy
   `kv` key `torrent.schema_version` in step so older builds do not re-run migrations).

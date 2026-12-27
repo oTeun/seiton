@@ -167,6 +167,14 @@ pub fn pick(found: &[TorrentPreview], want: Want, wishes: &Wishes) -> Pick {
     }
 }
 
+/// Those of `found` that are `want`: the ones that fit first, best to worst, then the rest by
+/// seeders.
+pub fn best_first(found: Vec<TorrentPreview>, want: Want, wishes: &Wishes) -> Vec<TorrentPreview> {
+    let mut found: Vec<_> = found.into_iter().filter(|t| want.is(t)).collect();
+    found.sort_by_cached_key(|t| Reverse((wishes.rank(t), t.torrent.seeders)));
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +226,22 @@ mod tests {
         assert_eq!(best(wishes(&["SubsPlease"], "720p", &[])), Pick::Take(1));
         assert_eq!(best(wishes(&[], "", &[])), Pick::Take(4));
         assert_eq!(best(wishes(&[], "1080p", &["Erai-raws"])), Pick::Take(3));
+    }
+
+    #[test]
+    fn the_list_starts_with_the_one_that_is_taken() {
+        let one = Some((5, 5));
+        let found = vec![
+            release("[Big] Show - 05 [1080p]", one, 900),
+            release("[SubsPlease] Show - 05 (720p)", one, 5),
+            release("[SubsPlease] Show - 05 (1080p)", one, 3),
+            release("[SubsPlease] Show - 06 (1080p)", Some((6, 6)), 3000),
+            release("[Small] Show - 05 [1080p]", one, 90),
+        ];
+        let wishes = wishes(&["SubsPlease"], "", &[]);
+        let list = best_first(found, Want::Episode(5), &wishes);
+        let seeders: Vec<i64> = list.iter().map(|t| t.torrent.seeders).collect();
+        assert_eq!(seeders, [3, 5, 900, 90]);
     }
 
     #[test]
@@ -287,7 +311,10 @@ mod tests {
         let hevc = release("[Judas] Show - 05 [1080p][HEVC]", one, 99);
         let plain = release("[Judas] Show - 05 [1080p]", one, 1);
         // Everything Judas has is HEVC: take it, but not when there is another one.
-        assert_eq!(pick(&[hevc.clone()], Want::Episode(5), &own), Pick::Take(0));
+        assert_eq!(
+            pick(std::slice::from_ref(&hevc), Want::Episode(5), &own),
+            Pick::Take(0)
+        );
         assert_eq!(pick(&[hevc, plain], Want::Episode(5), &own), Pick::Take(1));
     }
 

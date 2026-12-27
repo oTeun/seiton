@@ -26,8 +26,8 @@ use seiton_ui::input::search_field;
 use seiton_ui::theme::{Theme, hairline, ink, layout, wash};
 use seiton_ui::typography::{tabular, ui_size};
 
+use super::TorrentsPage;
 use super::widgets::{caption, checkbox, clock_time, read_input, state_pill};
-use super::{PageEvent, TorrentsPage};
 use crate::pages::{empty_state, quiet_label};
 use crate::state::AppState;
 use crate::torrent_service::FeedRow;
@@ -38,9 +38,9 @@ enum FeedView {
     /// Anime on the user's list (default view).
     MyList,
     All,
-    /// "Will download" (automatic downloads on) or "Selected" (off).
+    /// "Selected": by a filter or the user.
     Download,
-    /// Everything that does not download, with the reason in the verdict column.
+    /// Everything that is not selected, with the reason in the verdict column.
     Skipped,
 }
 
@@ -347,7 +347,9 @@ impl PreparedFeed {
                 marked.push(r.key.clone());
             }
             let is_hidden = r.state == ItemState::DiscardedHidden;
-            let download = verdicts.get(&r.key).is_some_and(|v| v.is_download());
+            let download = verdicts
+                .get(&r.key)
+                .is_some_and(|v| *v == Verdict::Selected);
             if show_hidden || !is_hidden {
                 if r.in_list {
                     list_count += 1;
@@ -429,25 +431,13 @@ const VERDICT_W: f32 = 152.0;
 
 /// The Feed's verdict cell (8.11.4): what happens to the item, in a few words; the tooltip
 /// has the whole text when it is cut.
-fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>, now: i64) -> gpui::Stateful<Div> {
+fn verdict_cell(theme: &Theme, key: &str, v: Option<&Verdict>) -> gpui::Stateful<Div> {
     let (text, el) = match v {
         None => (String::new(), div()),
-        Some(Verdict::WillDownload) => (
-            String::new(),
-            state_pill(theme, "Will download", Some(theme.accent)),
-        ),
         Some(Verdict::Selected) => (
             String::new(),
             state_pill(theme, "Selected", Some(theme.success)),
         ),
-        Some(Verdict::Waiting(at)) => {
-            let when = clock_time(*at, now);
-            (
-                format!("Waiting for a better release until {when}"),
-                state_pill(theme, format!("Waiting \u{b7} {when}"), Some(theme.accent)),
-            )
-        }
-        Some(Verdict::Held(h)) => (String::new(), caption(theme, h.label())),
         // The common case stays blank; the column shows only exceptions.
         Some(Verdict::Skipped(reason)) if reason == seiton_torrent::automatic::NOT_MATCHED => {
             (String::new(), div())
@@ -624,15 +614,12 @@ impl TorrentsPage {
                 s.session.torrents.show_hidden,
             )
         };
-        let (verdicts, view, automatic, intro, would_download) = {
+        let (verdicts, view) = {
             let s = self.state.read(cx);
             let t = &s.torrent;
             (
                 t.verdicts.clone(),
                 FeedView::parse(&s.session.torrents.feed_view),
-                t.settings.automatic.enabled,
-                !t.settings.automatic.enabled && !s.session.torrents.automatic_intro_dismissed,
-                t.would_download,
             )
         };
         let sort = self.ui.sort;
@@ -721,15 +708,7 @@ impl TorrentsPage {
             .child(view_chip(FeedView::All, "All".into(), cx))
             .child(view_chip(
                 FeedView::Download,
-                format!(
-                    "{} ({})",
-                    if automatic {
-                        "Will download"
-                    } else {
-                        "Selected"
-                    },
-                    counts.1
-                ),
+                format!("Selected ({})", counts.1),
                 cx,
             ))
             .child(view_chip(
@@ -781,9 +760,6 @@ impl TorrentsPage {
                     "Choose a feed above, or add one in Settings \u{203a} Torrents.",
                 ),
                 _ if checking => ("Checking\u{2026}", ""),
-                FeedView::Download if automatic => {
-                    ("Nothing to download", "No torrents match your filters.")
-                }
                 FeedView::Download => ("Nothing selected", "No torrents match your filters."),
                 FeedView::Skipped => ("Nothing skipped", ""),
                 FeedView::MyList if !prepared.rows.is_empty() => (
@@ -831,13 +807,11 @@ impl TorrentsPage {
                 }))
         });
         let mark_bar = (!marked.is_empty()).then(|| self.marked_bar(theme, marked, checking, cx));
-        let intro = intro.then(|| self.automatic_intro(theme, would_download, cx));
 
         div()
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .children(intro)
             .child(chips)
             .child(table)
             .child(
@@ -852,101 +826,6 @@ impl TorrentsPage {
                     .children(hidden_link),
             )
             .children(mark_bar)
-    }
-
-    /// "Download new episodes automatically": the Feed's setup card while automatic downloads
-    /// are off and the card was not closed (8.11.4). Says what would happen before anything
-    /// does.
-    fn automatic_intro(&mut self, theme: &Theme, would: usize, cx: &mut Context<Self>) -> Div {
-        let (client, client_status) = {
-            let t = &self.state.read(cx).torrent;
-            (t.settings.download.client, t.client_status.clone())
-        };
-        let client_down = matches!(
-            (client, &client_status),
-            (c, Some((false, _, _))) if c != seiton_torrent::ClientKind::External
-        );
-        let would_line = match would {
-            0 => "Nothing in the feed matches now.".to_string(),
-            1 => "1 match in the feed now.".to_string(),
-            n => format!("{n} matches in the feed now."),
-        };
-        let detail = if client_down {
-            format!("{} is not reachable.", client.label())
-        } else {
-            would_line
-        };
-        // One plate of light per view: with the client down, reaching it is the only next step.
-        let setup = client_down.then(|| {
-            btn_primary(theme, format!("Set up {}", client.label()))
-                .id("tor-intro-client")
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(PageEvent::OpenTorrentSettings(
-                        crate::pages::settings::TorrentPlace::Page,
-                    ));
-                }))
-        });
-        let turn_on = btn_primary(theme, "Turn on")
-            .id("tor-intro-on")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.update(cx, |s, _| {
-                    s.update_torrent_settings(|t| t.automatic.enabled = true);
-                    s.session.torrents.automatic_intro_dismissed = true;
-                    s.save_session();
-                    s.services.torrents.check_now();
-                });
-                cx.notify();
-            }));
-        let review = btn_ghost(theme, "Review filters")
-            .id("tor-intro-filters")
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(PageEvent::OpenTorrentSettings(
-                    crate::pages::settings::TorrentPlace::Filters,
-                ));
-            }));
-        let dismiss = btn_ghost(theme, "Not now")
-            .id("tor-intro-dismiss")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.update(cx, |s, _| {
-                    s.session.torrents.automatic_intro_dismissed = true;
-                    s.save_session();
-                });
-                cx.notify();
-            }));
-        // A slim strip, not a card: it must not push the feed off the screen.
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(layout::SPACE_SM))
-            .px(px(layout::SPACE_LG))
-            .py(px(10.0))
-            .rounded(px(layout::CARD_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card)
-            .when(client_down, |el| {
-                el.child(icon(Icon::Warning).size(px(14.0)).text_color(theme.warning))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(260.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Download new episodes automatically"),
-                    )
-                    .child(caption(theme, detail)),
-            )
-            .children(setup)
-            .when(!client_down, |el| el.child(turn_on))
-            .child(review)
-            .child(dismiss)
     }
 
     /// Shown only while rows are marked, by the user or by filters (9.1, redesign).
@@ -1021,7 +900,6 @@ impl TorrentsPage {
         let collapsed = self.ui.collapsed;
         let focus = self.ui.focus.clone();
         let today = SharedString::from(today_prefix(self.ui.now));
-        let now = self.ui.now;
         let columns: Rc<[(Col, f32)]> = {
             let s = self.state.read(cx);
             let viewport = f32::from(window.viewport_size().width);
@@ -1285,7 +1163,6 @@ impl TorrentsPage {
                                 &cols,
                                 sel.as_deref(),
                                 &today_c,
-                                now,
                                 row_h,
                                 cx,
                             )
@@ -1375,7 +1252,6 @@ impl TorrentsPage {
         columns: &[(Col, f32)],
         selected: Option<&str>,
         today: &str,
-        now: i64,
         row_h: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
@@ -1523,7 +1399,6 @@ impl TorrentsPage {
             theme,
             &key,
             self.state.read(cx).torrent.verdicts.get(&r.key),
-            now,
         );
         row = row.child(verdict);
         row.child(actions)
@@ -1699,7 +1574,7 @@ mod tests {
         ]);
         let mut verdicts = HashMap::new();
         verdicts.insert("k1".to_string(), Verdict::Selected);
-        verdicts.insert("k4".to_string(), Verdict::WillDownload);
+        verdicts.insert("k4".to_string(), Verdict::Selected);
         let verdicts = Arc::new(verdicts);
 
         let prepared = PreparedFeed::build(

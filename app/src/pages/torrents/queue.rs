@@ -1,7 +1,5 @@
 //! Download queue (14.7) and active API client transfers.
 
-use std::time::Duration;
-
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
@@ -16,11 +14,9 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
 
-use super::widgets::{
-    caption, client_short, clock_time, countdown, list_card, section_head, state_pill,
-};
+use super::widgets::{caption, client_short, countdown, list_card, section_head, state_pill};
 use super::{PageEvent, TorConfirm, TorTab, TorrentsPage};
-use crate::nav::Page;
+use crate::episode_downloads::polls_transfers;
 use crate::pages::empty_state;
 use crate::state::AppState;
 
@@ -95,12 +91,6 @@ fn client_wait_text(w: &seiton_torrent::ClientWait) -> String {
         return format!("Starting {name}\u{2026}");
     }
     format!("{name} is not reachable \u{b7} {} waiting", w.jobs)
-}
-
-/// Whether the Downloads tab has to ask this client for its transfers (15.4).
-fn polls_transfers(client: seiton_torrent::ClientKind) -> bool {
-    use seiton_torrent::ClientKind;
-    matches!(client, ClientKind::QBittorrent | ClientKind::Transmission)
 }
 
 /// Who started a download, for the Downloads tab (8.11.4).
@@ -497,8 +487,7 @@ impl TorrentsPage {
         };
         let now = AppState::now();
         let transfers = self.transfers_sections(theme, cx);
-        let waiting = self.waiting_section(theme, now, cx);
-        if downloads.is_empty() && waiting.is_none() {
+        if downloads.is_empty() {
             return div()
                 .flex()
                 .flex_col()
@@ -514,12 +503,7 @@ impl TorrentsPage {
         let (active, done): (Vec<_>, Vec<_>) =
             downloads.into_iter().partition(|d| d.state.is_active());
         let finished: Vec<i64> = done.iter().map(|d| d.id).collect();
-        let mut out = div()
-            .flex()
-            .flex_col()
-            .gap(px(28.0))
-            .children(banner)
-            .children(waiting);
+        let mut out = div().flex().flex_col().gap(px(28.0)).children(banner);
         if !held.is_empty() {
             let count = held.len();
             let mut list = list_card(theme);
@@ -588,144 +572,6 @@ impl TorrentsPage {
         out
     }
 
-    /// "Waiting for a better release" (8.11.2): the best release so far of each episode, with
-    /// Download now and Skip. `None` when nothing waits.
-    fn waiting_section(&mut self, theme: &Theme, now: i64, cx: &mut Context<Self>) -> Option<Div> {
-        let (waiting, lookup) = self
-            .state
-            .update(cx, |s, _| (s.torrent.waiting.clone(), s.torrent_lookup()));
-        if waiting.is_empty() {
-            return None;
-        }
-        // Until the anime views are read the releases' own titles show.
-        let lookup = lookup.unwrap_or_default();
-        let mut list = list_card(theme);
-        for w in waiting {
-            let id = w.id;
-            let eid = |what: &str| ElementId::from(SharedString::from(format!("wait-{what}-{id}")));
-            let title = seiton_torrent::automatic::episode_title(&w.item, lookup.as_ref());
-            let mut details = vec![format!("Best so far: {}", w.item.item.title)];
-            if let Some(n) = w.item.item.seeders {
-                details.push(if n == 1 {
-                    "1 seed".to_string()
-                } else {
-                    format!("{n} seeds")
-                });
-            }
-            let actions = div()
-                .flex()
-                .flex_row()
-                .gap(px(layout::SPACE_XS))
-                .flex_none()
-                .child(
-                    btn_ghost(theme, "Download now")
-                        .id(eid("now"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tor_svc(cx).download_waiting_now(id);
-                            this.flash_held(1, cx);
-                        })),
-                )
-                .child(
-                    btn_ghost(theme, "Skip")
-                        .id(eid("skip"))
-                        .tooltip(text_tooltip("Archive as skipped"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tor_svc(cx).skip_waiting(id);
-                        })),
-                );
-            list = list.child(
-                div()
-                    .id(eid("row"))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(layout::SPACE_MD))
-                    .px(px(layout::SPACE_LG))
-                    .py(px(layout::SPACE_MD))
-                    .border_b_1()
-                    .border_color(hairline(0.05))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.0))
-                            .child(div().truncate().child(cut_text(title)))
-                            .child(caption(theme, details.join(" · ")).truncate()),
-                    )
-                    .child(actions)
-                    .child(state_pill(
-                        theme,
-                        format!("Until {}", clock_time(w.due_at, now)),
-                        Some(theme.accent),
-                    )),
-            );
-        }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(section_head(theme, "Waiting for a better release", None))
-                .child(list),
-        )
-    }
-
-    /// Poll the selected client's transfers every 5 s while the Downloads tab is visible (15.4).
-    /// Not for an external application, which has none, nor the built-in client, which sends its
-    /// own.
-    fn poll_transfers(&mut self, cx: &mut Context<Self>) {
-        if self.ui.transfers_polling {
-            return;
-        }
-        self.ui.transfers_polling = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                let started = this.update(cx, |this, cx| {
-                    let client = this.state.read(cx).torrent.settings.download.client;
-                    if !polls_transfers(client) {
-                        this.ui.transfers_polling = false;
-                        return None;
-                    }
-                    let svc = this.tor_svc(cx);
-                    let task =
-                        gpui_tokio::Tokio::spawn(cx, async move { svc.transfers(client).await });
-                    Some((client, task))
-                });
-                let Ok(Some((client, task))) = started else {
-                    return;
-                };
-                let r = task.await;
-                let visible = this.update(cx, |this, cx| {
-                    this.state.update(cx, |s, _| {
-                        if s.torrent.settings.download.client != client {
-                            return; // Another client was selected meanwhile.
-                        }
-                        s.torrent.transfers = match r {
-                            Ok(Ok(Some(list))) => Some(Ok(list)),
-                            Ok(Ok(None)) => None,
-                            Ok(Err(e)) => Some(Err(e)),
-                            Err(e) => Some(Err(e.to_string())),
-                        };
-                    });
-                    cx.notify();
-                    let visible = this.ui.tab == TorTab::Downloads
-                        && this.state.read(cx).page() == Page::Torrents;
-                    if !visible {
-                        this.ui.transfers_polling = false;
-                    }
-                    visible
-                });
-                if !matches!(visible, Ok(true)) {
-                    return;
-                }
-                cx.background_executor().timer(Duration::from_secs(5)).await;
-            }
-        })
-        .detach();
-    }
-
     /// What the selected client is doing (15.4), then what the built-in client still does after
     /// another one was selected.
     fn transfers_sections(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
@@ -740,7 +586,7 @@ impl TorrentsPage {
         };
         let mut out = Vec::new();
         if polls_transfers(client) {
-            self.poll_transfers(cx);
+            self.state.update(cx, |s, cx| s.poll_transfers(cx));
             let title = format!("In {}", client_short(client));
             out.push(self.transfers_section(theme, client, &title, transfers, cx));
         }

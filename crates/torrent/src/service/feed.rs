@@ -126,21 +126,12 @@ impl TorrentService {
         self.edit_filters(|filters| filter::add_discard_filter(filters, id, &lookup));
     }
 
-    /// Quick filter "Select this fansub group for this anime": its Torrent preferences take the
-    /// clicked release's group and resolution (8.12).
-    pub fn select_fansub(&self, id: MediaId, group: &str, resolution: &str) {
-        if group.is_empty() {
-            return;
-        }
-        let lookup = self.anime_views(&[id]);
-        self.edit_filters(|filters| {
-            let mut p = crate::prefs::find(filters, id).prefs;
-            p.group = group.to_string();
-            p.resolution = resolution.to_string();
-            if p.new_episodes == crate::prefs::NewEpisodes::Never {
-                p.new_episodes = crate::prefs::NewEpisodes::LikeOthers;
-            }
-            crate::prefs::save(filters, id, &p, &lookup)
+    /// Take this group and quality for a show from now on (the star, #438).
+    pub fn prefer_release(&self, id: MediaId, group: &str, quality: &str) {
+        self.edit_show(id, |show| {
+            show.wishes.groups = vec![group.trim().to_string()];
+            show.wishes.groups.retain(|g| !g.is_empty());
+            show.wishes.quality = quality.trim().to_string();
         });
     }
 
@@ -258,18 +249,6 @@ impl TorrentService {
     /// "Reset filters": the six defaults.
     pub fn reset_filters(&self) {
         self.set_filters(filter::default_filters());
-    }
-
-    /// An anime's Torrent preferences (8.12) and the other filters that name it.
-    pub fn torrent_prefs(&self, id: MediaId) -> crate::prefs::PrefsInFilters {
-        crate::prefs::find(&self.filters(), id)
-    }
-
-    /// Save an anime's Torrent preferences as its "[Show]" filter. Returns whether the filter
-    /// list changed.
-    pub fn set_torrent_prefs(&self, id: MediaId, prefs: &crate::prefs::TorrentPrefs) -> bool {
-        let lookup = self.anime_views(&[id]);
-        self.edit_filters(|filters| crate::prefs::save(filters, id, prefs, &lookup))
     }
 
     /// Decision trace for one item of `feed` ("Why is this item selected?"). Reads the store

@@ -8,7 +8,6 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::input::text_input;
 use seiton_ui::menu::{popover_card, select_row, select_trigger};
 use seiton_ui::theme::{Theme, hairline, ink, layout};
 use seiton_ui::typography::ui_size;
@@ -112,14 +111,6 @@ pub(super) fn countdown(secs: i64) -> String {
     } else {
         format!("{m:02}:{s:02}")
     }
-}
-
-/// Comma-separated list -> trimmed non-empty entries.
-pub(super) fn split_list(s: &str, sep: char) -> Vec<String> {
-    s.split(sep)
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .collect()
 }
 
 /// The Feed tab's search field; Enter runs the feed search (an empty field ends it).
@@ -443,11 +434,6 @@ pub(super) fn list_card(theme: &Theme) -> Div {
         .border_color(theme.border)
         .bg(theme.surface_card)
         .overflow_hidden()
-}
-
-/// A text input with a label (dialog forms).
-pub(super) fn input_field(theme: &Theme, label: &str, e: &Entity<InputState>) -> Div {
-    labeled(theme, label, text_input(theme, e))
 }
 
 #[cfg(test)]

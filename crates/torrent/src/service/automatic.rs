@@ -2,13 +2,13 @@
 //! themselves or by a click. What is due is decided in [`crate::follow`], which release is
 //! taken in [`crate::pick`].
 
-use super::{SearchRequest, TorrentEvent, TorrentService};
+use super::{SearchRequest, SearchResponse, TorrentEvent, TorrentService};
 use crate::carry::carry_over;
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState};
 use crate::follow::{self, EpisodeState, Show, Tracked, Wanted};
 use crate::model::{AnimeLookup, ExaminedFeed, MediaId, MyStatus, SnapshotLookup};
 use crate::notify;
-use crate::pick::{Pick, Want, Wishes, pick};
+use crate::pick::{Pick, Want, Wishes, best_first, pick};
 use crate::search::{SmartSearchOptions, TorrentPreview, provider_settings};
 use crate::settings::TorrentSettings;
 use seiton_core::schedule::on_schedule;
@@ -229,10 +229,19 @@ impl TorrentService {
             self.followed().first().map(|w| w.at)
         };
         self.state().followed_at = next;
+        let choices = self.find_choices();
+        if std::mem::replace(&mut self.state().choices, choices.clone()) != choices {
+            self.emit(TorrentEvent::AutomaticChanged);
+        }
     }
 
     /// Episodes that are out, but only in releases that do not fit: the user has to choose.
+    /// As the last search left it.
     pub fn needs_choice(&self) -> Vec<(MediaId, u32)> {
+        self.state().choices.clone()
+    }
+
+    fn find_choices(&self) -> Vec<(MediaId, u32)> {
         let tracked = self.inner.db.tracked().unwrap_or_default();
         if !tracked.values().any(|t| t.state == EpisodeState::Choose) {
             return Vec::new();
@@ -251,25 +260,33 @@ impl TorrentService {
 
     // ---- one release ----------------------------------------------------------------------------
 
-    /// Search for `want` and choose: the only way a release downloads without being picked.
-    async fn find_release(&self, id: MediaId, want: Want, fresh: bool) -> Result<Found, String> {
+    async fn search_for(
+        &self,
+        id: MediaId,
+        want: Want,
+        fresh: bool,
+    ) -> Result<SearchResponse, String> {
         let source = self
             .feed_search_source()
             .ok_or("Choose where to search in Settings \u{203a} Torrents.")?;
         let smart = provider_settings(&source.id, source.search_url.is_some()).can_smart_search;
-        let mut r = self
-            .search_torrents(SearchRequest {
-                media_id: id,
-                providers: vec![source.id],
-                smart,
-                options: SmartSearchOptions {
-                    batch: matches!(want, Want::Show(_)),
-                    episode_number: want.search_episode(),
-                    ..Default::default()
-                },
-                fresh,
-            })
-            .await?;
+        self.search_torrents(SearchRequest {
+            media_id: id,
+            providers: vec![source.id],
+            smart,
+            options: SmartSearchOptions {
+                batch: matches!(want, Want::Show(_)),
+                episode_number: want.search_episode(),
+                ..Default::default()
+            },
+            fresh,
+        })
+        .await
+    }
+
+    /// Search for `want` and choose: the only way a release downloads without being picked.
+    async fn find_release(&self, id: MediaId, want: Want, fresh: bool) -> Result<Found, String> {
+        let mut r = self.search_for(id, want, fresh).await?;
         if r.stale {
             return Err("You are offline.".into());
         }
@@ -280,16 +297,36 @@ impl TorrentService {
         })
     }
 
+    /// Every release that certainly is `want`, the one Seiton would take first.
+    pub async fn releases(&self, id: MediaId, want: Want) -> Result<Vec<TorrentPreview>, String> {
+        let r = self.search_for(id, want, false).await?;
+        Ok(best_first(r.torrents, want, &self.wishes(id)))
+    }
+
+    /// What a click on episode `n` looks for: the film, or the episode.
+    pub fn want_episode(&self, id: MediaId, n: u32) -> Want {
+        self.anime_view(id)
+            .map_or(Want::Episode(n), |a| follow::want_of(&a, n))
+    }
+
     /// A click on an episode without a file: download the release an automatic download would
-    /// take. `false`: there is none, so the user has to look.
+    /// take. `false`: there is none, or nowhere to search, so the user has to look.
     pub async fn download_episode(&self, id: MediaId, want: Want) -> Result<bool, String> {
+        if self.feed_search_source().is_none() {
+            return Ok(false);
+        }
         let Found::Take(t) = self.find_release(id, want, false).await? else {
             return Ok(false);
         };
-        self.enqueue_release(id, want, &t, DownloadOrigin::Search);
+        self.download_release(id, want, &t);
+        Ok(true)
+    }
+
+    /// Download a release the user picked for `want`.
+    pub fn download_release(&self, id: MediaId, want: Want, t: &TorrentPreview) {
+        self.enqueue_release(id, want, t, DownloadOrigin::Search);
         self.taken(id, want.range().0);
         self.emit(TorrentEvent::DownloadsChanged);
-        Ok(true)
     }
 
     /// The user chose or queued a release: the episode is not searched for any more.
@@ -347,17 +384,13 @@ impl TorrentService {
         }
         if s.automatic.enabled {
             // An episode of the last day may not have been checked for before the update.
-            let since = Some(self.now() - DAY);
+            let since = self.now() - DAY;
             for id in lookup.list_ids() {
                 if lookup
                     .anime(id)
                     .is_some_and(|a| a.my_status == MyStatus::Watching)
                 {
-                    shows
-                        .entry(id)
-                        .or_default()
-                        .since
-                        .get_or_insert(since.unwrap_or(0));
+                    shows.entry(id).or_default().since.get_or_insert(since);
                 }
             }
             if !carried.dropped.is_empty() {

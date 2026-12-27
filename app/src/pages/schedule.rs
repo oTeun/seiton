@@ -23,37 +23,36 @@ use gpui::{
     prelude::FluentBuilder as _, px, relative, size,
 };
 use gpui_base::input::InputState;
+use seiton_core::schedule::{STATUSES, on_schedule};
 use seiton_core::{Anime, AnimeId, FuzzyDate, ListStatus};
 use seiton_sync::Connectivity;
+use seiton_torrent::follow::whole_show;
 use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::clip;
 use seiton_ui::dialog::text_tooltip;
+use seiton_ui::episode::{EpisodeAction, action_ring, foot_bar};
 use seiton_ui::frost::strip_faded;
+use seiton_ui::hover::{hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row};
 use seiton_ui::notice::{Severity, notice};
 use seiton_ui::page::page_header;
-use seiton_ui::poster::{ASPECT, poster};
+use seiton_ui::poster::{self, ASPECT, poster};
 use seiton_ui::tabs::{segment, segment_icon, segment_track};
-use seiton_ui::theme::{Theme, ink, layout, wash};
+use seiton_ui::theme::{Theme, grey, ink, layout, wash};
 use seiton_ui::typography::{tabular, ui_size};
 
 use seiton_ui::anime::{PreviewFn, with_preview};
 
 use self::strip::Strip;
-use super::anime_item::{Collections, ItemHost, ItemScope, Step};
+use super::anime_item::{Collections, ItemHost, Step};
 use super::cards::CardHost as _;
 use super::empty_state;
+use super::releases::{EpisodeRef, Place, episode_label, releases_button, track};
 use crate::date_picker::{DatePickers, date_popover};
+use crate::episode_downloads::EpisodeDownload;
 use crate::shell::{ContextMenu, Shell};
-use crate::state::AppState;
-
-/// Statuses the schedule cache keeps airing times for (`SyncEngine::refresh_schedule`):
-/// the status filter offers exactly these.
-const STATUSES: [(ListStatus, &str); 3] = [
-    (ListStatus::Current, "Watching"),
-    (ListStatus::Planning, "Planning"),
-    (ListStatus::Repeating, "Rewatching"),
-];
+use crate::state::{AppState, Row};
 
 /// How far ahead the header's "Next" looks; the cache holds three weeks.
 const UP_NEXT_SECS: i64 = 14 * 86_400;
@@ -95,6 +94,10 @@ const BESIDE_TEXT_H: f32 = 85.0;
 const META_CHAR_W: f32 = 7.0;
 /// Space between the parts of a card's meta line, and beside the text in its badge.
 const META_GAP: f32 = 6.0;
+/// What a card's meta line has beside its text: a dot, a small icon, the releases button.
+const META_DOT: f32 = 6.0;
+const META_ICON: f32 = 11.0;
+const META_BUTTON: f32 = 18.0;
 /// Inset of an airing card, inside the hover wash.
 const CARD_PAD: f32 = 4.0;
 /// Space between a day's rail and its cards.
@@ -108,11 +111,53 @@ const STATUS_MENU: &str = "schedule-status";
 struct Slot {
     id: AnimeId,
     title: SharedString,
+    /// The episode, or the first one of a show that comes out at once.
     episode: u32,
+    /// The last episode of such a show.
+    last: Option<u32>,
+    /// "Ep 5", "Ep 1–10" or "Movie".
+    label: SharedString,
     at: i64,
     /// Progress and status when the anime is on the list.
     entry: Option<(u32, ListStatus)>,
     cover: Option<String>,
+}
+
+impl Slot {
+    fn end(&self) -> u32 {
+        self.last.unwrap_or(self.episode)
+    }
+
+    /// The episode a click on the cover plays: of a whole show the next one to watch.
+    fn play(&self) -> u32 {
+        let next = self.entry.map_or(1, |(progress, _)| progress + 1);
+        self.last.map_or(self.episode, |last| next.min(last))
+    }
+}
+
+/// `slots` with the episodes of a show that all come out at one moment as one. `count` is how
+/// many episodes a show has.
+fn join_whole_shows(slots: Vec<Slot>, count: impl Fn(AnimeId) -> Option<u32>) -> Vec<Slot> {
+    let mut at_once: HashMap<(AnimeId, i64), Vec<u32>> = HashMap::new();
+    for s in &slots {
+        at_once.entry((s.id, s.at)).or_default().push(s.episode);
+    }
+    slots
+        .into_iter()
+        .filter_map(|mut s| {
+            let episodes = &at_once[&(s.id, s.at)];
+            if episodes.len() > 1
+                && let Some(last) = whole_show(episodes, count(s.id))
+            {
+                if s.episode != 1 {
+                    return None;
+                }
+                s.last = Some(last);
+                s.label = episode_label(None, 1, s.last);
+            }
+            Some(s)
+        })
+        .collect()
 }
 
 /// How an airing card arranges its cover at the width of its day column.
@@ -185,8 +230,9 @@ impl DayLayout {
         if self.cover_w > COVER_W { 14.0 } else { 10.0 }
     }
 
-    /// Whether these texts fit on a card's one meta line, `badge` with its padding.
-    fn meta_fits(self, texts: &[&str], badge: Option<&str>) -> bool {
+    /// Whether these texts fit on a card's one meta line, `badge` with its padding, beside
+    /// `icons` pixels of other things.
+    fn meta_fits(self, texts: &[&str], badge: Option<&str>, icons: f32) -> bool {
         let cover = match self.fit {
             CardFit::Beside => self.cover_w + self.cover_gap(),
             CardFit::Above | CardFit::Bare => 0.0,
@@ -194,7 +240,7 @@ impl DayLayout {
         let all = || texts.iter().chain(badge.iter());
         let chars: usize = all().map(|t| t.chars().count()).sum();
         let gaps = all().count() - 1 + badge.map_or(0, |_| 2);
-        chars as f32 * self.meta_char_w + gaps as f32 * META_GAP
+        chars as f32 * self.meta_char_w + gaps as f32 * META_GAP + icons
             <= self.card_w() - 2.0 * CARD_PAD - cover
     }
 
@@ -242,7 +288,7 @@ fn day_layout(content: f32, rem_size: f32, days: i32) -> DayLayout {
         meta_char_w: f32::from(ui_size(META_CHAR_W).to_pixels(px(rem_size))),
     };
     // Large text needs the width of the whole card for the episode and its state.
-    if layout.fit == CardFit::Beside && !layout.meta_fits(&["Ep 25"], Some("20")) {
+    if layout.fit == CardFit::Beside && !layout.meta_fits(&["Ep 25"], Some("20"), 0.0) {
         layout.fit = CardFit::Above;
     }
     layout
@@ -254,7 +300,8 @@ struct DaysKey {
     today: chrono::NaiveDate,
     all: bool,
     filter: SharedString,
-    hidden: [bool; 3],
+    hidden: Vec<ListStatus>,
+    show_adult: bool,
     list_version: u64,
     data_version: u64,
     titles_version: u64,
@@ -617,26 +664,92 @@ fn days_title(first: chrono::NaiveDate, last: chrono::NaiveDate) -> String {
 
 /// Whether an episode of a list entry with `status` passes the status filter. On the days before
 /// today a finished show is one that was watched: it stays where it aired.
-fn status_shown(hidden: &[bool; 3], status: ListStatus, past: bool) -> bool {
+fn status_shown(hidden: &[ListStatus], status: ListStatus, past: bool, adult_hidden: bool) -> bool {
     let status = match status {
         ListStatus::Completed if past => ListStatus::Current,
         s => s,
     };
-    STATUSES
-        .iter()
-        .position(|(s, _)| *s == status)
-        .is_some_and(|i| !hidden[i])
+    on_schedule(status, hidden, adult_hidden)
 }
 
-/// The shared click rules (#104: click opens the anime, AIR-05; right click its menu,
-/// MEDIA-01) and the hover preview (#110). Airing cards keep their compact layout.
+/// Which list entries My list shows.
+struct Shown<'a> {
+    hidden: &'a [ListStatus],
+    show_adult: bool,
+}
+
+impl<'a> Shown<'a> {
+    fn of(state: &'a AppState) -> Self {
+        Self {
+            hidden: &state.torrent.settings.automatic.hidden_statuses,
+            show_adult: state.settings.content.show_adult,
+        }
+    }
+
+    fn has(&self, row: &Row, past: bool) -> bool {
+        let adult_hidden = !self.show_adult && row.anime.is_nsfw();
+        status_shown(self.hidden, row.entry.status, past, adult_hidden)
+    }
+}
+
+/// How far the episode of a card is, and what its cover does.
+struct SlotEpisode {
+    of: EpisodeRef,
+    /// `None`: nothing yet, it has to air first.
+    action: Option<EpisodeAction>,
+    /// The ring shows without hovering: it is out and still to be watched, without a file.
+    at_rest: bool,
+    download: Option<EpisodeDownload>,
+    /// It is out, but not in a release that fits: the user has to pick.
+    choose: bool,
+    /// The show is on My list, but its automatic downloads are off.
+    off: bool,
+}
+
+impl SlotEpisode {
+    /// The dot before the episode number: it needs the user.
+    fn dot(&self, theme: &Theme) -> Option<gpui::Hsla> {
+        match self.download {
+            Some(EpisodeDownload::Failed(_)) => Some(theme.danger),
+            _ => self.choose.then_some(theme.warning),
+        }
+    }
+}
+
+fn slot_action(
+    file: bool,
+    download: Option<&EpisodeDownload>,
+    aired: bool,
+) -> Option<EpisodeAction> {
+    match download {
+        _ if file => Some(EpisodeAction::Play),
+        Some(d) => Some(d.action()),
+        None => aired.then_some(EpisodeAction::Download),
+    }
+}
+
+/// Click opens the anime (AIR-05), right click its menu with the episode's own items (MEDIA-01,
+/// #438), hovering shows the preview (#110).
 fn opens(
     el: Stateful<Div>,
-    id: AnimeId,
+    of: EpisodeRef,
     preview: PreviewFn,
     cx: &mut Context<SchedulePage>,
 ) -> Stateful<Div> {
-    SchedulePage::item_events(with_preview(el, Some(preview)), id, ItemScope::Plain, cx)
+    let id = of.id;
+    with_preview(el, Some(preview))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| this.open_item(id, cx)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                cx.emit(ScheduleEvent::OpenMenu(ContextMenu {
+                    anime: id,
+                    episode: Some(of.clone()),
+                    position: ev.position,
+                }));
+            }),
+        )
 }
 
 /// A quiet dot-separated line of small text.
@@ -666,6 +779,8 @@ pub enum ScheduleEvent {
     OpenDetails(AnimeId),
     /// Open the anime context menu.
     OpenMenu(ContextMenu),
+    /// Open the releases of an episode beside it.
+    Releases(EpisodeRef, Bounds<Pixels>),
     /// Empty the global search box and put the caret back in it (the field's x).
     ClearSearchBox,
 }
@@ -718,8 +833,6 @@ pub struct SchedulePage {
     past_loaded: HashMap<i64, bool>,
     /// Why the schedule of the list could not load; the page says so (UX.md C4).
     error: Option<String>,
-    /// Statuses switched off: Watching, Planning, Rewatching (AIR-01).
-    hidden: [bool; 3],
     /// The days built so far (headers and sorted time groups), and what they were built from.
     days: HashMap<i32, Rc<CachedDay>>,
     days_key: Option<DaysKey>,
@@ -733,6 +846,7 @@ pub struct SchedulePage {
         bool,
         u32,
         seiton_core::TitleLanguage,
+        u64,
     ),
 }
 
@@ -755,6 +869,7 @@ impl SchedulePage {
                 s.sidebar_collapsed,
                 s.sidebar_width.to_bits(),
                 s.settings.app.title_language,
+                s.torrent.version,
             )
         };
         let initial = state_sig(state.read(cx));
@@ -790,7 +905,6 @@ impl SchedulePage {
             past_failed: HashMap::new(),
             past_loaded: HashMap::new(),
             error: None,
-            hidden: [false; 3],
             days: HashMap::new(),
             days_key: None,
             seen_state: initial,
@@ -1070,18 +1184,21 @@ impl SchedulePage {
         let (from, to) = (day_start(now, day), day_start(now, day + 1));
         let state = self.state.read(cx);
         let filter = self.filter.clone();
-        let hidden = self.hidden;
+        let my_list = Shown::of(state);
         let matches = |title: &SharedString| {
             filter.is_empty() || title.to_lowercase().contains(filter.as_ref())
         };
-        let mut slots: Vec<Slot> = if all {
-            self.all_airing
-                .get(&Self::week_start(now, day))
-                .into_iter()
-                .flatten()
+        let week = self.all_airing.get(&Self::week_start(now, day));
+        let week: &[_] = week.filter(|_| all).map_or(&[], |w| w);
+        let slots: Vec<Slot> = if all {
+            week.iter()
                 .filter(|e| e.airing_at >= from && e.airing_at < to)
                 .filter_map(|e| {
                     let row = state.row(e.media_id);
+                    let anime = row.map(|r| &r.anime).or(e.anime.as_ref());
+                    if !my_list.show_adult && anime.is_some_and(|a| a.is_nsfw()) {
+                        return None;
+                    }
                     let title = row
                         .map(|r| r.title.clone())
                         .or_else(|| e.anime.as_ref().map(|a| state.title_of(a)))?;
@@ -1092,6 +1209,8 @@ impl SchedulePage {
                         id: e.media_id,
                         title,
                         episode: e.episode,
+                        last: None,
+                        label: episode_label(anime, e.episode, None),
                         at: e.airing_at,
                         entry: row.map(|r| (r.entry.progress, r.entry.status)),
                         cover,
@@ -1103,19 +1222,24 @@ impl SchedulePage {
                 .iter()
                 .filter_map(|a| {
                     let r = state.row(a.anime_id)?;
-                    (status_shown(&hidden, r.entry.status, day < 0) && matches(&r.title)).then(
-                        || Slot {
-                            id: a.anime_id,
-                            title: r.title.clone(),
-                            episode: a.episode,
-                            at: a.airing_at,
-                            entry: Some((r.entry.progress, r.entry.status)),
-                            cover: r.anime.cover_url.clone(),
-                        },
-                    )
+                    (my_list.has(r, day < 0) && matches(&r.title)).then(|| Slot {
+                        id: a.anime_id,
+                        title: r.title.clone(),
+                        episode: a.episode,
+                        last: None,
+                        label: episode_label(Some(&r.anime), a.episode, None),
+                        at: a.airing_at,
+                        entry: Some((r.entry.progress, r.entry.status)),
+                        cover: r.anime.cover_url.clone(),
+                    })
                 })
                 .collect()
         };
+        let mut slots = join_whole_shows(slots, |id| {
+            let row = state.row(id).map(|r| &r.anime);
+            row.or_else(|| week.iter().find(|e| e.media_id == id)?.anime.as_ref())?
+                .total_episodes()
+        });
         slots.sort_by_key(|s| s.at);
         slots
     }
@@ -1128,7 +1252,8 @@ impl SchedulePage {
             today: local_date(now),
             all,
             filter: self.filter.clone(),
-            hidden: self.hidden,
+            hidden: state.torrent.settings.automatic.hidden_statuses.clone(),
+            show_adult: state.settings.content.show_adult,
             list_version: state.list_version(),
             data_version: state.data_version,
             titles_version: state.titles_version,
@@ -1151,8 +1276,10 @@ impl SchedulePage {
         let slots = self.schedule_slots(now, day, all, cx);
         let is_today = day == 0;
         let weekday = local_format(start, "%a");
-        let count = slots.len();
-        let on_list_count = slots.iter().filter(|s| s.entry.is_some()).count();
+        let episodes = |s: &Slot| (s.end() + 1 - s.episode) as usize;
+        let count = slots.iter().map(episodes).sum();
+        let on_list = slots.iter().filter(|s| s.entry.is_some());
+        let on_list_count = on_list.map(episodes).sum();
         let mut groups: Vec<CachedTimeGroup> = Vec::new();
         for slot in slots {
             let own = slot.entry.is_some();
@@ -1309,12 +1436,12 @@ impl SchedulePage {
     fn next_up(&self, now: i64, cx: &App) -> Option<(SharedString, i64)> {
         let state = self.state.read(cx);
         let filter = self.filter.as_ref();
-        let hidden = self.hidden;
+        let my_list = Shown::of(state);
         airing_between(&state.airing, now, now + UP_NEXT_SECS)
             .iter()
             .find_map(|a| {
                 let r = state.row(a.anime_id)?;
-                if !status_shown(&hidden, r.entry.status, false) {
+                if !my_list.has(r, false) {
                     return None;
                 }
                 if !filter.is_empty() && !r.title.to_lowercase().contains(filter) {
@@ -1502,11 +1629,12 @@ impl SchedulePage {
     fn nothing_at_all(&self, now: i64, cx: &App) -> bool {
         let state = self.state.read(cx);
         let (last_week, today) = (day_start(now, -7), day_start(now, 0));
+        let my_list = Shown::of(state);
         !airing_between(&state.airing, last_week, i64::MAX)
             .iter()
             .any(|a| {
                 state.row(a.anime_id).is_some_and(|r| {
-                    status_shown(&self.hidden, r.entry.status, a.airing_at < today)
+                    my_list.has(r, a.airing_at < today)
                         && (self.filter.is_empty()
                             || r.title.to_lowercase().contains(self.filter.as_ref()))
                 })
@@ -1572,7 +1700,7 @@ impl SchedulePage {
             .flex_wrap()
             .items_center()
             .gap(px(16.0))
-            .child(self.day_nav(theme, cx))
+            .child(self.day_nav(theme, now, shown, all, cx))
             .child(picker);
         let tools = self.schedule_tools(theme, all, cx);
         let subtitle = div()
@@ -1593,19 +1721,50 @@ impl SchedulePage {
     }
 
     /// Earlier, back to today, later: beside the days they move.
-    fn day_nav(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn day_nav(
+        &self,
+        theme: &Theme,
+        now: i64,
+        shown: std::ops::RangeInclusive<i32>,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let days = self.days_in_view(cx);
+        let (from, to) = (
+            day_start(now, *shown.start()),
+            day_start(now, *shown.end() + 1),
+        );
+        let (before, after) = if all {
+            (false, false)
+        } else {
+            self.waiting_outside(from, to, cx)
+        };
+        // An episode that way needs the user.
+        let dotted = |button: Stateful<Div>, dot: bool| {
+            div().relative().child(button).when(dot, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .right(px(2.0))
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(theme.warning),
+                )
+            })
+        };
         let on_today = self.strip.is_on(0);
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(2.0))
-            .child(
+            .child(dotted(
                 icon_button(theme, Icon::ChevronLeft, true)
                     .id("days-prev")
                     .on_click(cx.listener(move |this, _, _, cx| this.step_days(-days, cx))),
-            )
+                before,
+            ))
             .child(
                 btn_ghost(theme, "Today")
                     .text_size(ui_size(layout::TEXT_SMALL))
@@ -1615,11 +1774,40 @@ impl SchedulePage {
                         el.on_click(cx.listener(|this, _, _, cx| this.go_to(0, cx)))
                     }),
             )
-            .child(
+            .child(dotted(
                 icon_button(theme, Icon::ChevronRight, true)
                     .id("days-next")
                     .on_click(cx.listener(move |this, _, _, cx| this.step_days(days, cx))),
-            )
+                after,
+            ))
+    }
+
+    /// Whether an episode of My list that needs the user aired before `from`, or airs from `to` on.
+    fn waiting_outside(&self, from: i64, to: i64, cx: &App) -> (bool, bool) {
+        let state = self.state.read(cx);
+        let failed = state.torrent.failed_episodes();
+        if state.torrent.choices.is_empty() && failed.is_empty() {
+            return (false, false);
+        }
+        let my_list = Shown::of(state);
+        let (today, mut found) = (day_start(AppState::now(), 0), (false, false));
+        for a in state.airing.iter() {
+            let key = (a.anime_id, a.episode);
+            if (from..to).contains(&a.airing_at)
+                || !(state.torrent.choices.contains(&key) || failed.contains(&key))
+                || !state
+                    .row(a.anime_id)
+                    .is_some_and(|r| my_list.has(r, a.airing_at < today))
+            {
+                continue;
+            }
+            if a.airing_at < from {
+                found.0 = true;
+            } else {
+                found.1 = true;
+            }
+        }
+        found
     }
 
     /// Three days or seven, in the look of the Cards/Table switch.
@@ -1779,10 +1967,27 @@ impl SchedulePage {
         cx.notify();
     }
 
+    /// Show the shows of a status, or not. The filter is kept: it also decides which shows
+    /// download by themselves (#438).
+    fn toggle_status(&mut self, status: ListStatus, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.update_torrent_settings(|t| {
+                let hidden = &mut t.automatic.hidden_statuses;
+                match hidden.iter().position(|h| *h == status) {
+                    Some(ix) => drop(hidden.remove(ix)),
+                    None => hidden.push(status),
+                }
+            });
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// AIR-01: which list statuses the schedule shows.
     /// `all`: All airing is on, so the statuses do not apply and the trigger does nothing.
     fn status_filter(&mut self, theme: &Theme, all: bool, cx: &mut Context<Self>) -> Div {
-        let hidden = self.hidden;
+        let automatic = &self.state.read(cx).torrent.settings.automatic;
+        let hidden = STATUSES.map(|(s, _)| automatic.hidden_statuses.contains(&s));
         let open = self.select_open == Some(STATUS_MENU);
         let shown: Vec<&str> = STATUSES
             .iter()
@@ -1832,21 +2037,18 @@ impl SchedulePage {
                     })),
             )
             .when(open, |el| {
-                let card =
-                    popover_card(theme)
-                        .w(px(200.0))
-                        .children(STATUSES.iter().enumerate().map(|(i, (_, name))| {
-                            select_row(theme, *name, !hidden[i])
-                                .id(ElementId::from(SharedString::from(format!(
-                                    "schedule-status-{i}"
-                                ))))
-                                // Stays open so several statuses can be switched in a row.
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let hidden = &mut this.hidden;
-                                    hidden[i] = !hidden[i];
-                                    cx.notify();
-                                }))
-                        }));
+                let card = popover_card(theme).w(px(200.0)).children(
+                    STATUSES.into_iter().enumerate().map(|(i, (status, name))| {
+                        select_row(theme, name, !hidden[i])
+                            .id(ElementId::from(SharedString::from(format!(
+                                "schedule-status-{i}"
+                            ))))
+                            // Stays open so several statuses can be switched in a row.
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_status(status, cx);
+                            }))
+                    }),
+                );
                 el.child(float(
                     "schedule-status-menu",
                     card,
@@ -2086,14 +2288,22 @@ impl SchedulePage {
             track = track.child(WindowedDay {
                 rows,
                 total_h,
-                render: Box::new(cx.processor(move |this, kind, _, cx| {
+                render: Box::new(cx.processor(move |this, kind, window, cx| {
                     match kind {
                         DayRowKind::TimeHeader(gi) => this
                             .airing_time_header(&theme, now, &day.groups[gi], sizes)
                             .into_any_element(),
                         DayRowKind::NowLine => now_line(&theme, now).into_any_element(),
                         DayRowKind::Card(gi, si) => this
-                            .airing_card(&theme, now, &day.groups[gi].slots[si], all, sizes, cx)
+                            .airing_card(
+                                &theme,
+                                now,
+                                &day.groups[gi].slots[si],
+                                all,
+                                sizes,
+                                window,
+                                cx,
+                            )
                             .into_any_element(),
                     }
                 })),
@@ -2155,6 +2365,7 @@ impl SchedulePage {
 
     /// AIR-03/05: cover, title, episode and its state (watched, behind, or on the list when
     /// every airing anime shows). Shows on the list stand out by a ringed cover in All airing.
+    #[allow(clippy::too_many_arguments)]
     fn airing_card(
         &self,
         theme: &Theme,
@@ -2162,14 +2373,34 @@ impl SchedulePage {
         slot: &Slot,
         all: bool,
         sizes: DayLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let fit = sizes.fit;
         let aired = slot.at <= now;
         let on_list = slot.entry.is_some();
         let progress = slot.entry.map(|(progress, _)| progress);
-        let quiet = is_quiet(slot.episode, aired, progress, all);
-        let ep = format!("Ep {}", slot.episode);
+        let quiet = is_quiet(slot.end(), aired, progress, all);
+        let episode = self.slot_episode(slot, aired, cx);
+        let place = Place::default();
+        let group = SharedString::from(format!("air-{}-{}", slot.id.0, slot.episode));
+        let dot = episode.dot(theme);
+        // What stands on the line apart from text.
+        let mut icons: f32 = [(dot.is_some(), META_DOT), (episode.off, META_ICON)]
+            .into_iter()
+            .filter_map(|(shown, w)| shown.then_some(w + META_GAP))
+            .sum();
+        let number = progress
+            .filter(|_| aired && slot.last.is_none())
+            .and_then(|p| behind(slot.episode, p))
+            .map(|n| n.to_string());
+        // Without room for the button the context menu has the releases.
+        let button = icons + META_BUTTON + META_GAP;
+        let has_button = episode.of.has_card(self.state.read(cx))
+            && sizes.meta_fits(&[&slot.label], number.as_deref(), button);
+        if has_button {
+            icons = button;
+        }
         let mut meta = div()
             .flex()
             .flex_row()
@@ -2179,14 +2410,25 @@ impl SchedulePage {
             .whitespace_nowrap()
             .text_size(ui_size(layout::TEXT_TINY))
             .text_color(theme.text_faint)
-            .child(div().flex_none().child(ep.clone()));
-        let number = progress
-            .filter(|_| aired)
-            .and_then(|p| behind(slot.episode, p))
-            .map(|n| n.to_string());
+            .children(dot.map(|color| {
+                div()
+                    .flex_none()
+                    .size(px(META_DOT))
+                    .rounded_full()
+                    .bg(color)
+            }))
+            .child(div().flex_none().child(slot.label.clone()));
+        if episode.off {
+            meta = meta.child(
+                icon(Icon::DownloadOff)
+                    .flex_none()
+                    .size(px(META_ICON))
+                    .text_color(theme.text_faint),
+            );
+        }
         // Without room for it the ring around the cover says it.
-        let mut texts = vec![ep.as_str()];
-        if all && on_list && sizes.meta_fits(&[&ep, "In list"], number.as_deref()) {
+        let mut texts = vec![slot.label.as_ref()];
+        if all && on_list && sizes.meta_fits(&[&slot.label, "In list"], number.as_deref(), icons) {
             texts.push("In list");
             meta = meta.child(
                 div()
@@ -2199,7 +2441,7 @@ impl SchedulePage {
         if let Some(number) = number {
             let full = format!("{number} behind");
             // Else the number alone; the hover preview has the progress.
-            let fits = sizes.meta_fits(&texts, Some(&full));
+            let fits = sizes.meta_fits(&texts, Some(&full), icons);
             meta = meta.child(
                 div()
                     .flex_none()
@@ -2210,12 +2452,26 @@ impl SchedulePage {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(if fits { full } else { number }),
             );
-        } else if aired && progress.is_some_and(|p| slot.episode <= p) {
+        } else if aired && progress.is_some_and(|p| slot.end() <= p) {
             meta = meta.child(
                 icon(Icon::Check)
                     .flex_none()
-                    .size(px(11.0))
+                    .size(px(META_ICON))
                     .text_color(theme.text_faint),
+            );
+        }
+        if has_button {
+            let (of, place) = (episode.of.clone(), place.clone());
+            meta = meta.child(
+                releases_button(theme, SharedString::from(format!("{group}-releases")))
+                    .flex_none()
+                    .size(px(META_BUTTON))
+                    .opacity(0.0)
+                    .group_hover(group.clone(), |s| s.opacity(1.0))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ScheduleEvent::Releases(of.clone(), place.get()));
+                    })),
             );
         }
         let body = div()
@@ -2252,15 +2508,132 @@ impl SchedulePage {
             .p(px(CARD_PAD))
             .rounded(px(layout::CONTROL_RADIUS))
             .hover(|s| s.bg(wash(0.06)))
+            .group(group.clone())
+            .when(fit == CardFit::Bare, |el| {
+                el.relative().child(track(&place))
+            })
             .when(fit != CardFit::Bare, |el| {
-                el.child(
-                    self.slot_poster(theme, slot, sizes.cover_w, cx)
-                        .when(aired && quiet, |p| p.opacity(0.65))
-                        .when(all && on_list, |p| p.border_2().border_color(theme.accent)),
-                )
+                let cover = self
+                    .slot_poster(theme, slot, sizes.cover_w, cx)
+                    .when(aired && quiet, |p| p.opacity(0.65))
+                    .when(all && on_list, |p| p.border_2().border_color(theme.accent));
+                el.child(self.slot_cover(
+                    theme,
+                    cover,
+                    slot,
+                    &episode,
+                    sizes.cover_w,
+                    group,
+                    &place,
+                    window,
+                    cx,
+                ))
             })
             .child(body);
-        opens(card, slot.id, self.preview_fn(slot.id, cx), cx)
+        opens(card, episode.of, self.preview_fn(slot.id, cx), cx)
+    }
+
+    /// How far the episode of a card is.
+    fn slot_episode(&self, slot: &Slot, aired: bool, cx: &App) -> SlotEpisode {
+        let state = self.state.read(cx);
+        let id = slot.id;
+        let my_list = Shown::of(state);
+        let follows = state.row(id).is_some_and(|r| my_list.has(r, false));
+        let library = state.library();
+        let file = library.is_some_and(|l| l.episodes(id).contains(&slot.play()));
+        let download = (!file)
+            .then(|| state.episode_download(id, slot.episode))
+            .flatten();
+        let choose =
+            !file && download.is_none() && state.torrent.choices.contains(&(id, slot.episode));
+        let to_watch = slot
+            .entry
+            .is_some_and(|(progress, _)| progress < slot.end());
+        SlotEpisode {
+            action: slot_action(file, download.as_ref(), aired),
+            at_rest: !file && aired && to_watch,
+            download,
+            choose,
+            off: follows && state.downloads_off(id),
+            of: EpisodeRef {
+                id,
+                n: slot.episode,
+                last: slot.last,
+                label: slot.label.clone(),
+                aired,
+                follows,
+            },
+        }
+    }
+
+    /// The cover with what a click on it does: play, download, pause or go on (#438). The cover
+    /// of an episode still to come belongs to the card.
+    #[allow(clippy::too_many_arguments)]
+    fn slot_cover(
+        &self,
+        theme: &Theme,
+        cover: Div,
+        slot: &Slot,
+        episode: &SlotEpisode,
+        width: f32,
+        key: SharedString,
+        place: &Place,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cover = div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .child(cover)
+            .child(track(place));
+        let Some(action) = episode.action else {
+            return cover.into_any_element();
+        };
+        let key = SharedString::from(format!("{key}-cover"));
+        let hover = hover_amount(&key, window, cx);
+        let radius = poster::radius(width);
+        let rest = action.dims() || episode.at_rest;
+        let dim = if rest { 0.5 } else { 0.5 * hover };
+        let size = if width > COVER_W { 40.0 } else { 34.0 };
+        let ring = action_ring(theme, key.clone(), action, size, hover);
+        let ring_shown = if rest && action != EpisodeAction::Pause {
+            1.0
+        } else {
+            hover
+        };
+        let bar = episode.download.as_ref().and_then(|d| d.progress());
+        let (id, n, last, play) = (slot.id, slot.episode, slot.last, slot.play());
+        let choose = episode.choose.then(|| (episode.of.clone(), place.clone()));
+        cover
+            .id(key.clone())
+            .cursor_pointer()
+            .on_hover(hover_listener(key, window))
+            .child(
+                clip::layer(radius)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(grey(0).opacity(dim))
+                    .children(ring.map(|r| r.opacity(ring_shown))),
+            )
+            .children(bar.map(|p| foot_bar(theme, width, width / ASPECT, radius, p)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // Not the card under it, which opens the anime.
+                cx.stop_propagation();
+                if let Some((of, place)) = &choose {
+                    cx.emit(ScheduleEvent::Releases(of.clone(), place.get()));
+                    return;
+                }
+                this.state.update(cx, |s, cx| {
+                    if action == EpisodeAction::Play {
+                        s.play_episode(id, play, cx);
+                    } else {
+                        s.click_download(id, n, last, cx);
+                    }
+                });
+            }))
+            .into_any_element()
     }
 }
 
@@ -2315,6 +2688,7 @@ impl ItemHost for SchedulePage {
 impl Render for SchedulePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
+        self.state.update(cx, |s, cx| s.poll_transfers(cx));
         self.page(&theme, window, cx)
     }
 }
@@ -2351,6 +2725,7 @@ impl Shell {
         match ev {
             ScheduleEvent::OpenDetails(id) => self.open_details(*id, cx),
             ScheduleEvent::OpenMenu(menu) => self.open_menu(menu.clone(), cx),
+            ScheduleEvent::Releases(of, at) => self.open_releases(of.clone(), *at, window, cx),
             ScheduleEvent::ClearSearchBox => {
                 self.clear_search_box(window, cx);
                 self.search.update(cx, |i, cx| i.focus(window, cx));
@@ -2418,10 +2793,10 @@ fn airing_between(
 mod tests {
     use super::{
         ALL_DAYS, COLUMN_GAP, COLUMN_GAP_WIDE, CachedDay, CachedTimeGroup, CardFit, DayContent,
-        DayRowKind, LIST_DAYS, STATUSES, Slot, airing_anime, airing_between, all_airing_due,
-        behind, card_fit, day_layout, day_offset, day_start, days_title, drawn_days, is_quiet,
-        layout_day_rows, local_date, local_midnight, relative_airing, status_shown,
-        visible_day_rows, week_of,
+        DayRowKind, LIST_DAYS, Slot, airing_anime, airing_between, all_airing_due, behind,
+        card_fit, day_layout, day_offset, day_start, days_title, drawn_days, is_quiet,
+        join_whole_shows, layout_day_rows, local_date, local_midnight, relative_airing,
+        slot_action, status_shown, visible_day_rows, week_of,
     };
 
     use std::rc::Rc;
@@ -2460,6 +2835,8 @@ mod tests {
                     id: seiton_core::AnimeId(i as u32 + 1),
                     title: "Show".into(),
                     episode: 1,
+                    last: None,
+                    label: "Ep 1".into(),
                     at: 1000 + i * 3600,
                     entry: None,
                     cover: None,
@@ -2598,17 +2975,21 @@ mod tests {
             for rem in [16.0, 24.0] {
                 let sizes = day_layout(content, rem, 7);
                 if sizes.fit != CardFit::Bare {
-                    assert!(sizes.meta_fits(&["Ep 25"], Some("20")), "{content} {rem}");
+                    assert!(
+                        sizes.meta_fits(&["Ep 25"], Some("20"), 0.0),
+                        "{content} {rem}"
+                    );
                 }
             }
         }
-        let full = |content| day_layout(content, 16.0, 7).meta_fits(&["Ep 25"], Some("20 behind"));
+        let full =
+            |content| day_layout(content, 16.0, 7).meta_fits(&["Ep 25"], Some("20 behind"), 0.0);
         assert_eq!(day_layout(1003.0, 16.0, 7).fit, CardFit::Above);
         assert!(!full(1003.0), "only the number");
         assert_eq!(day_layout(1320.0, 16.0, 7).fit, CardFit::Beside);
         assert!(!full(1320.0));
         assert!(full(1650.0));
-        assert!(day_layout(1003.0, 16.0, 3).meta_fits(&["Ep 25"], Some("20 behind")));
+        assert!(day_layout(1003.0, 16.0, 3).meta_fits(&["Ep 25"], Some("20 behind"), 0.0));
     }
 
     #[test]
@@ -2642,19 +3023,58 @@ mod tests {
 
     #[test]
     fn status_filter() {
-        let mut hidden = [false; 3];
-        assert!(status_shown(&hidden, ListStatus::Current, false));
-        assert!(status_shown(&hidden, ListStatus::Repeating, false));
+        let shown = |hidden: &[ListStatus], status, past| status_shown(hidden, status, past, false);
+        assert!(shown(&[], ListStatus::Current, false));
+        assert!(shown(&[], ListStatus::Repeating, false));
         // Not in the schedule cache, so never shown.
-        assert!(!status_shown(&hidden, ListStatus::Paused, false));
+        assert!(!shown(&[], ListStatus::Paused, false));
         // #435: what was finished stays on the days it aired, and only there.
-        assert!(status_shown(&hidden, ListStatus::Completed, true));
-        assert!(!status_shown(&hidden, ListStatus::Completed, false));
-        assert!(!status_shown(&hidden, ListStatus::Dropped, true));
-        hidden[1] = true;
-        assert_eq!(STATUSES[1].0, ListStatus::Planning);
-        assert!(!status_shown(&hidden, ListStatus::Planning, false));
-        assert!(status_shown(&hidden, ListStatus::Current, false));
+        assert!(shown(&[], ListStatus::Completed, true));
+        assert!(!shown(&[], ListStatus::Completed, false));
+        assert!(!shown(&[], ListStatus::Dropped, true));
+        let hidden = [ListStatus::Planning];
+        assert!(!shown(&hidden, ListStatus::Planning, false));
+        assert!(shown(&hidden, ListStatus::Current, false));
+        assert!(!status_shown(&[], ListStatus::Current, false, true));
+    }
+
+    #[test]
+    fn a_show_that_comes_out_at_once_is_one_card() {
+        let slot = |id, episode, at| Slot {
+            id: seiton_core::AnimeId(id),
+            title: "Show".into(),
+            episode,
+            last: None,
+            label: format!("Ep {episode}").into(),
+            at,
+            entry: Some((3, ListStatus::Current)),
+            cover: None,
+        };
+        let mut slots: Vec<Slot> = (1..=10).map(|n| slot(1, n, 50)).collect();
+        // A double episode of a longer show stays two cards.
+        slots.extend([slot(2, 1, 50), slot(2, 2, 50), slot(1, 1, 90)]);
+        let joined = join_whole_shows(slots, |id| Some(if id.0 == 1 { 10 } else { 12 }));
+        let labels: Vec<&str> = joined.iter().map(|s| s.label.as_ref()).collect();
+        assert_eq!(labels, ["Ep 1\u{2013}10", "Ep 1", "Ep 2", "Ep 1"]);
+        assert_eq!((joined[0].end(), joined[0].play()), (10, 4));
+        assert_eq!((joined[2].end(), joined[2].play()), (2, 2));
+    }
+
+    #[test]
+    fn a_cover_plays_downloads_or_waits() {
+        use super::{EpisodeAction, EpisodeDownload};
+        assert_eq!(slot_action(false, None, false), None);
+        assert_eq!(
+            slot_action(false, None, true),
+            Some(EpisodeAction::Download)
+        );
+        assert_eq!(slot_action(true, None, true), Some(EpisodeAction::Play));
+        // Also of an episode that was out before its air time.
+        let failed = EpisodeDownload::Failed(1);
+        assert_eq!(
+            slot_action(false, Some(&failed), false),
+            Some(EpisodeAction::Retry)
+        );
     }
 
     #[test]

@@ -71,6 +71,16 @@ impl ScoreFormat {
         rows
     }
 
+    /// The range to type a score in, for the systems with more scores than [`steps`](Self::steps)
+    /// lists. `None` where every score has a row.
+    pub fn typed_range(self) -> Option<&'static str> {
+        match self {
+            Self::Point100 => Some("0\u{2013}100"),
+            Self::Point10Decimal => Some("0\u{2013}10"),
+            _ => None,
+        }
+    }
+
     /// The short form for a cover badge, `None` without a score: the star count as a digit
     /// ("4"), otherwise as [`format`](Self::format).
     pub fn badge(self, score: u8) -> Option<String> {
@@ -139,10 +149,10 @@ impl ScoreFormat {
     }
 
     /// Next selectable value above/below (for spinbox arrows); `delta` is in steps of the format's
-    /// granularity (1 point for POINT_100, 0.5 for the decimal format, otherwise the list).
+    /// granularity (1 point for POINT_100, 0.1 for the decimal format, otherwise the list).
     pub fn step(self, score: u8, delta: i32) -> u8 {
         match self {
-            Self::Point100 => (score as i32 + delta).clamp(0, 100) as u8,
+            Self::Point100 | Self::Point10Decimal => (score as i32 + delta).clamp(0, 100) as u8,
             _ => {
                 let steps = self.steps();
                 let cur = steps
@@ -156,13 +166,14 @@ impl ScoreFormat {
     }
 
     /// Parse user text typed in this format's scale into an internal 0-100 score.
-    /// Returns `None` if unparsable or out of range. Values are snapped to the format.
+    /// Returns `None` if unparsable or out of range. Values are snapped to the format. The
+    /// decimal separator is a point or a comma.
     pub fn parse(self, input: &str) -> Option<u8> {
         let s = input.trim();
         if s.is_empty() {
             return Some(0);
         }
-        let raw: f64 = s.parse().ok()?;
+        let raw: f64 = s.replace(',', ".").parse().ok()?;
         if !raw.is_finite() || raw < 0.0 {
             return None;
         }
@@ -182,7 +193,8 @@ impl ScoreFormat {
                 return Some([0u8, 35, 60, 85][raw as usize]);
             }
         };
-        if internal > 100.0 {
+        // 0 clears the score, so a score that only rounds to it is not one.
+        if internal > 100.0 || (raw > 0.0 && internal.round() == 0.0) {
             return None;
         }
         Some(self.snap(internal.round() as u8))
@@ -263,17 +275,20 @@ mod tests {
         assert_eq!(Point5.step(0, -1), 0);
         assert_eq!(Point5.step(90, 5), 90);
         assert_eq!(Point3.step(35, 1), 60);
-        assert_eq!(Point10Decimal.step(70, 1), 75);
+        assert_eq!(Point10Decimal.step(70, 1), 71);
     }
 
     #[test]
     fn parsing() {
         assert_eq!(Point100.parse("85"), Some(85));
         assert_eq!(Point100.parse("101"), None);
+        assert_eq!(Point100.parse("0.4"), None);
         assert_eq!(Point100.parse(""), Some(0));
         assert_eq!(Point100.parse("abc"), None);
         assert_eq!(Point100.parse("-1"), None);
         assert_eq!(Point10Decimal.parse("7.5"), Some(75));
+        assert_eq!(Point10Decimal.parse("8,7"), Some(87));
+        assert_eq!(Point10Decimal.parse("10.1"), None);
         assert_eq!(Point10.parse("7"), Some(70));
         assert_eq!(Point10.parse("11"), None);
         assert_eq!(Point5.parse("4"), Some(70));
@@ -282,6 +297,22 @@ mod tests {
         assert_eq!(Point3.parse("3"), Some(85));
         assert_eq!(Point3.parse("0"), Some(0));
         assert_eq!(Point100.parse("NaN"), None);
+    }
+
+    /// Every score of every system can be picked from the list or typed.
+    #[test]
+    fn every_score_can_be_entered() {
+        for f in [Point100, Point10Decimal, Point10, Point5, Point3] {
+            let listed: Vec<String> = f.steps().into_iter().map(|(_, label)| label).collect();
+            for v in 0..=100 {
+                let label = f.format(v);
+                if f.typed_range().is_some() {
+                    assert_eq!(f.parse(&label), Some(v), "{f:?} {label}");
+                } else {
+                    assert!(listed.contains(&label), "{f:?} {label}");
+                }
+            }
+        }
     }
 
     #[test]

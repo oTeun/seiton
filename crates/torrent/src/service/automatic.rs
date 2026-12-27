@@ -57,7 +57,7 @@ impl TorrentService {
             show.since = Some(self.now());
         }
         self.report(self.inner.db.save_shows([(&id, &show)]));
-        self.report(self.inner.db.search_again(Some(id), self.now()));
+        self.report(self.inner.db.search_again(Some(id)));
         self.follow_again();
         self.emit(TorrentEvent::AutomaticChanged);
     }
@@ -145,13 +145,16 @@ impl TorrentService {
         }
         let now = self.now();
         let store = self.inner.db.store();
-        let past = now - follow::GIVE_UP_SECS - i64::from(follow::MAX_OFFSET_HOURS) * 3600;
+        let past = now - follow::FILM_GIVE_UP_SECS - i64::from(follow::MAX_OFFSET_HOURS) * 3600;
         let rows = self.report(store.airing_between(past, now + 60 * DAY));
         let rows = rows.unwrap_or_default();
         let ids: HashSet<MediaId> = rows
             .iter()
+            .filter(|r| {
+                let since = shows.get(&r.anime_id).and_then(|s| s.since);
+                since.is_some_and(|since| r.airing_at >= since)
+            })
             .map(|r| r.anime_id)
-            .filter(|id| shows.get(id).is_some_and(|s| s.since.is_some()))
             .collect();
         let ids: Vec<MediaId> = ids.into_iter().collect();
         let Some(tracked) = self.report(self.inner.db.tracked()) else {
@@ -218,6 +221,8 @@ impl TorrentService {
                 Ok(Found::NotOut) => (before.unwrap_or(EpisodeState::Searching), again),
                 Err(e) => {
                     tracing::warn!("automatic downloads: {e}");
+                    // Not a search a film had: its next one can be months away.
+                    let again = again.min(now + 6 * 3600);
                     (before.unwrap_or(EpisodeState::Searching), again)
                 }
             };

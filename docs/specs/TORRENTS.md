@@ -600,9 +600,9 @@ A show that comes on the Schedule is noted with the time (`torrent_show.since`);
 
 #### 8.11.2 Which episodes, and when
 
-`follow::wanted` takes the cached air times. An episode is searched for from its **air time plus the show's offset** (-128 to 128 hours, 0 by default) until 7 days later, unless it is watched, in the library, or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
+`follow::wanted` takes the cached air times. An episode is searched for from its **air time plus the show's offset** (-128 to 128 hours, 0 by default) until 7 days later (a film: a year), unless it is watched, in the library, or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
 
-A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours; before the air time every hour. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
+A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours; before the air time every hour. A film comes out for home months after its air time, so its wait doubles: the searches are at the start and 1, 3, 7, 15, ... 8191 hours after it (`Wanted::again`), 14 in all. After Seiton was closed it is searched for once, then at the next of those points. A failed search is repeated within 6 hours. What did not fit is searched for again at once when the wishes change. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
 
 When all episodes of a show air at one moment, they are one thing to search for (`Want::Show`): the only time a batch is taken.
 
@@ -610,7 +610,7 @@ When all episodes of a show air at one moment, they are one thing to search for 
 
 `pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number) and has seeders. A film recorded in a cinema (CAM, telesync) does not count as out. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then: group order, resolution, version, seeders.
 
-Out but nothing fits, 6 hours after the search started: the user has to choose (`needs_choice`). The Schedule marks the episode and its sidebar entry counts them. The search goes on: the wanted group may be slower.
+Out but nothing fits, 6 hours after the search started: the user has to choose (`needs_choice`). The Schedule marks the episode and its sidebar entry counts them. The search goes on: the wanted group may be slower. A film stops asking after 7 days, though it is still looked for.
 
 A folder on a drive that is not connected waits for the drive (14.3).
 

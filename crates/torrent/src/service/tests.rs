@@ -411,6 +411,51 @@ async fn a_release_that_does_not_fit_waits_for_the_user() {
     assert!(svc.needs_choice().is_empty());
 }
 
+/// #438: a film waits for its home release for a year. A restart does not search again, new
+/// wishes do, and a site that does not answer costs none of its few searches.
+#[tokio::test(start_paused = true)]
+async fn a_film_is_searched_for_months() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    let mut a = st.get_anime(FRIEREN).unwrap().unwrap();
+    (a.format, a.episodes) = (Some(MediaFormat::Movie), Some(1));
+    st.upsert_anime(&a, NOW).unwrap();
+    let mut e = ListEntry::new(FRIEREN);
+    e.status = ListStatus::Planning;
+    st.replace_list_from_server(&[e]).unwrap();
+    airs(&st, &[(1, NOW - 60)]);
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let web = Arc::new(FakeHttp::with(Box::new({
+        let down = down.clone();
+        move |_: &HttpRequest| {
+            let down = down.load(std::sync::atomic::Ordering::SeqCst);
+            (!down).then(|| resp(200, &[], "<rss><channel></channel></rss>"))
+        }
+    })));
+    let (svc, _rx) = following(&st, web.clone(), dir.path());
+    let hour = 3600;
+    let next = || svc.state().followed_at.unwrap() - (NOW - 60);
+    svc.run_followed().await;
+    assert_eq!(next(), hour);
+    tokio::time::advance(Duration::from_secs(100 * 3600)).await;
+    svc.run_followed().await;
+    assert_eq!(next(), 127 * hour);
+
+    let searches = web.requests().len();
+    svc.startup();
+    svc.run_followed().await;
+    assert_eq!(web.requests().len(), searches);
+
+    tokio::time::advance(Duration::from_secs(1000 * 3600)).await;
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    svc.run_followed().await;
+    assert_eq!(next(), 1106 * hour + 60);
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(6 * 3600)).await;
+    svc.run_followed().await;
+    assert_eq!(next(), 2047 * hour);
+}
+
 /// #438: a click takes the release an automatic download would, with those switched off too.
 #[tokio::test(start_paused = true)]
 async fn a_click_downloads_an_episode() {

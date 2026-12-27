@@ -338,6 +338,9 @@ impl TorrentService {
     pub fn set_settings(&self, s: TorrentSettings) {
         let s = s.validated();
         self.report(self.inner.db.save_settings(&s));
+        if s.automatic.wishes != self.settings_snapshot().automatic.wishes {
+            self.report(self.inner.db.search_again(None));
+        }
         {
             let mut st = self.state();
             st.settings = s.clone();
@@ -437,7 +440,7 @@ impl TorrentService {
         if !s.automatic.filters_migrated {
             self.carry_filters(s);
         }
-        self.report(self.inner.db.search_again(None, self.now()));
+        self.report(self.inner.db.prune_tracked(self.now()));
         self.report(self.inner.db.prune_downloads(self.now()));
         #[cfg(feature = "builtin-client")]
         self.remove_forgotten();

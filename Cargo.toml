@@ -44,7 +44,8 @@ gpui_tokio = { git = "https://github.com/zeronsh/zui", rev = "18a89af04cfe079d55
 gpui-base = { git = "https://github.com/zeronsh/gpui-component", rev = "103f13da91ff2c7c52941bdc2b1910f29716dc19" }
 
 [profile.release]
-lto = "fat"
+# ThinLTO parallelizes across runner cores while keeping codegen-units = 1 for binary size (#439).
+lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"

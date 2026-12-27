@@ -493,6 +493,7 @@ mod tests {
             done,
         };
         load_tx.send(load).await.unwrap();
+        while !lines.next_line().await.unwrap().unwrap().contains("03.mkv") {}
         drop((lines, write));
         assert!(taken.await.is_err());
         let _ = served.await.unwrap();

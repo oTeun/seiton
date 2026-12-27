@@ -13,8 +13,8 @@ use seiton_ui::theme::{Theme, ThemePreset, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
 use super::SettingsView;
-use super::slider::{Slot, drag_tracker, fraction};
 use crate::glow::GlowCache;
+use crate::pages::slider::{Slot, drag_tracker, fraction};
 
 const MODES: [(BackgroundStyle, &str); 6] = [
     (BackgroundStyle::None, "None"),

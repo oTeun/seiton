@@ -108,7 +108,7 @@ pub const LIST_CHILDREN_HEIGHT: f32 = ListTab::ALL.len() as f32 * (ROW_HEIGHT + 
 /// A sidebar row: icon, label, optional trailing element. Active rows carry the
 /// selected wash; others wash on hover. Rows are keyboard controls with an accessible
 /// name (#14).
-fn nav_row(
+pub(crate) fn nav_row(
     theme: &Theme,
     id: impl Into<ElementId>,
     glyph: Option<Icon>,
@@ -253,6 +253,7 @@ impl Shell {
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
         };
 
+        let dragging = state.dragging(window, cx);
         let list_children = ListTab::ALL.map(|tab| {
             let target = Page::AnimeList(tab);
             measured(
@@ -276,6 +277,10 @@ impl Shell {
                     ))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(target, cx)))
+            .map(|el| match tab.group() {
+                Some(group) => self.drop_status(el, &theme, group, dragging, cx),
+                None => el,
+            })
         });
 
         let list_header = nav_row(

@@ -2093,6 +2093,9 @@ impl SchedulePage {
 }
 
 impl ItemHost for SchedulePage {
+    /// Dragging sideways is for moving through the days.
+    const DRAGS_ITEMS: bool = false;
+
     fn app_state(&self) -> &Entity<AppState> {
         &self.state
     }

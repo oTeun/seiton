@@ -61,14 +61,18 @@ const COLUMNS: [(Column, &str, f32); 5] = [
 pub(super) struct View {
     pub row: Row,
     pub title: SharedString,
+    episode: SharedString,
     subline: SharedString,
 }
 
 impl View {
-    /// "Frieren Ep 5".
+    /// "Frieren Ep 5", or just the title when the row has no episode.
     pub fn name(&self) -> String {
-        let episode = self.subline.split(" \u{b7} ").next().unwrap_or_default();
-        format!("{} {episode}", self.title).trim().to_string()
+        if self.episode.is_empty() {
+            self.title.to_string()
+        } else {
+            format!("{} {}", self.title, self.episode)
+        }
     }
 }
 
@@ -147,6 +151,7 @@ impl TorrentsPage {
                 View {
                     row,
                     title: title.into(),
+                    episode: episode.into(),
                     subline: subline.into(),
                 }
             })
@@ -1145,5 +1150,36 @@ mod tests {
         assert_eq!(line(&job, None, "Ep 2"), normal);
         transfer.error = None;
         assert_eq!(line(&handed, Some(&transfer), "Ep 2"), normal);
+    }
+
+    #[test]
+    fn view_name_appends_only_the_episode() {
+        let row = rows(
+            &[DownloadRequest {
+                id: 1,
+                state: DownloadState::Failed,
+                client: ClientKind::Builtin,
+                last_error: Some("The disk is full.".into()),
+                ..Default::default()
+            }],
+            |_| None,
+            1_000_000,
+        )
+        .remove(0);
+        let view = |title: &str, episode: &str, subline: &str| View {
+            row: row.clone(),
+            title: title.to_owned().into(),
+            episode: episode.to_owned().into(),
+            subline: subline.to_owned().into(),
+        };
+        assert_eq!(
+            view("Frieren", "Ep 5", "Ep 5 \u{b7} Erai-raws \u{b7} 1080p").name(),
+            "Frieren Ep 5"
+        );
+        assert_eq!(
+            view("Some release", "", "Erai-raws \u{b7} 1080p").name(),
+            "Some release"
+        );
+        assert_eq!(view("Some release", "", "Disk full").name(), "Some release");
     }
 }

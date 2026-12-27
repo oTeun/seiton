@@ -210,6 +210,41 @@ async fn a_magnet_downloads_finishes_and_seeds() {
     c.close().await;
 }
 
+/// The Torrents page says why nothing moves, and stops saying so once the engine runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_that_cannot_start_says_why_until_it_does() {
+    let rig = Rig::new().await;
+    let torrent = rig.single(100_000).await;
+    let taken = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let settings = BuiltinSettings {
+        listen_port: port,
+        ..seed_forever()
+    };
+    let c = rig.client(settings);
+    assert_eq!(c.b.engine_error(), None, "nothing to do yet");
+    c.b.add(file(&torrent, &rig.anime())).await.unwrap();
+    let told = |c: &Client| c.events().contains(&TorrentEvent::ClientWaitChanged);
+    let changed = async |c: &Client| {
+        for _ in 0..600 {
+            if told(c) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("nothing changed: {:?}", c.b.engine_error());
+    };
+    changed(&c).await;
+    assert_eq!(c.b.engine_error(), Some(format!("Port {port} is in use.")));
+    // Another port in the settings: no wait for the next try.
+    c.b.set_settings(seed_forever());
+    changed(&c).await;
+    assert_eq!(c.b.engine_error(), None);
+    c.until("seeding", |t| t.status == TorrentStatus::Seeding)
+        .await;
+    c.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_gets_its_folder_and_only_the_selected_files() {
     let rig = Rig::new().await;

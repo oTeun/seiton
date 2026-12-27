@@ -546,6 +546,51 @@ async fn a_release_that_does_not_fit_waits_for_the_user() {
     assert!(svc.needs_choice().is_empty());
 }
 
+/// #438: a film waits for its home release for a year. A restart does not search again, new
+/// wishes do, and a site that does not answer costs none of its few searches.
+#[tokio::test(start_paused = true)]
+async fn a_film_is_searched_for_months() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    let mut a = st.get_anime(FRIEREN).unwrap().unwrap();
+    (a.format, a.episodes) = (Some(MediaFormat::Movie), Some(1));
+    st.upsert_anime(&a, NOW).unwrap();
+    let mut e = ListEntry::new(FRIEREN);
+    e.status = ListStatus::Planning;
+    st.replace_list_from_server(&[e]).unwrap();
+    airs(&st, &[(1, NOW - 60)]);
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let web = Arc::new(FakeHttp::with(Box::new({
+        let down = down.clone();
+        move |_: &HttpRequest| {
+            let down = down.load(std::sync::atomic::Ordering::SeqCst);
+            (!down).then(|| resp(200, &[], "<rss><channel></channel></rss>"))
+        }
+    })));
+    let (svc, _rx) = following(&st, web.clone(), dir.path());
+    let hour = 3600;
+    let next = || svc.state().followed_at.unwrap() - (NOW - 60);
+    svc.run_followed().await;
+    assert_eq!(next(), hour);
+    tokio::time::advance(Duration::from_secs(100 * 3600)).await;
+    svc.run_followed().await;
+    assert_eq!(next(), 127 * hour);
+
+    let searches = web.requests().len();
+    svc.startup();
+    svc.run_followed().await;
+    assert_eq!(web.requests().len(), searches);
+
+    tokio::time::advance(Duration::from_secs(1000 * 3600)).await;
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    svc.run_followed().await;
+    assert_eq!(next(), 1106 * hour + 60);
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(6 * 3600)).await;
+    svc.run_followed().await;
+    assert_eq!(next(), 2047 * hour);
+}
+
 /// #438: a click takes the release an automatic download would, with those switched off too.
 #[tokio::test(start_paused = true)]
 async fn a_click_downloads_an_episode() {
@@ -1945,6 +1990,107 @@ async fn built_in_client_has_a_default_folder() {
     assert_eq!(added[0].folder, folder);
     assert!(folder.is_dir());
     svc.close().await;
+}
+
+/// #438: every torrent of the built-in client is on the Torrents page, also one whose download
+/// an earlier version forgot. It says nothing about episodes, and Remove takes both away.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn a_built_in_torrent_without_a_download_gets_one() {
+    use crate::repo::BuiltinTorrent;
+    use crate::service::TransferAction;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let hash = |c: char| c.to_string().repeat(40);
+    let torrent = |c, done_at| BuiltinTorrent {
+        hash: hash(c),
+        name: format!("Frieren {c}"),
+        folder: "/anime".into(),
+        media_id: Some(FRIEREN),
+        added_at: 5,
+        done_at,
+        ..Default::default()
+    };
+    let nothing_chosen = BuiltinTorrent {
+        unwanted: vec![u32::MAX],
+        ..torrent('d', None)
+    };
+    for t in [
+        torrent('a', None),
+        torrent('b', Some(9)),
+        torrent('c', None),
+        nothing_chosen,
+    ] {
+        svc.db().add_builtin_torrent(&t, None).unwrap();
+    }
+    // Of these two only the first still says something about its torrent.
+    let download = |c, state| {
+        let req = crate::download::DownloadRequest {
+            link: format!("https://nyaa.si/{c}"),
+            info_hash: Some(hash(c).to_uppercase()),
+            client: ClientKind::Builtin,
+            ..Default::default()
+        };
+        let id = svc.db().enqueue_download(&req, 1).unwrap().unwrap();
+        let mut d = svc.db().download(id).unwrap().unwrap();
+        d.state = state;
+        svc.db().update_download(&d, NOW).unwrap();
+        id
+    };
+    let known = download('c', DownloadState::HandedOff);
+    let cancelled = download('a', DownloadState::Cancelled);
+    drain(&rx);
+
+    // A second start adds nothing.
+    for _ in 0..2 {
+        svc.startup();
+        let mut all = svc.downloads();
+        all.sort_by_key(|d| d.id);
+        let ids: Vec<i64> = all.iter().map(|d| d.id).take(2).collect();
+        assert_eq!(ids, [known, cancelled]);
+        let new: Vec<_> = all[2..]
+            .iter()
+            .map(|d| (d.info_hash.clone().unwrap(), d.state))
+            .collect();
+        assert_eq!(
+            new,
+            [
+                (hash('a'), DownloadState::HandedOff),
+                (hash('b'), DownloadState::Done)
+            ]
+        );
+        let d = &all[2];
+        assert_eq!(
+            (d.title.as_str(), d.client),
+            ("Frieren a", ClientKind::Builtin)
+        );
+        assert_eq!(d.destination.as_deref(), Some("/anime".as_ref()));
+        assert_eq!((d.media_id, d.episode), (Some(FRIEREN), None));
+        assert!(!d.assign_folder && !d.add_to_list);
+    }
+    let events = drain(&rx);
+    assert!(events.contains(&TorrentEvent::DownloadsChanged));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, TorrentEvent::Notify(_) | TorrentEvent::Error(_)))
+    );
+
+    // What the Torrents page does for Remove.
+    let id = svc.downloads().iter().map(|d| d.id).max().unwrap();
+    svc.transfer_action(ClientKind::Builtin, vec![hash('b')], TransferAction::Remove)
+        .await
+        .unwrap();
+    svc.remove_download(id);
+    svc.startup();
+    let left = svc.downloads();
+    assert!(left.iter().all(|d| d.info_hash != Some(hash('b'))));
+    assert!(svc.db().builtin_torrent(&hash('b')).unwrap().is_none());
 }
 
 /// Torrents of the built-in client go on after another client was selected, so they stay listed

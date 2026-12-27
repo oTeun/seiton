@@ -266,6 +266,8 @@ pub struct AppState {
     pub torrent: crate::torrent_service::TorrentRuntime,
     /// Feeds the mpv watcher its IPC name (#239), see `playing::start_player`.
     pub(crate) player_watch: Option<tokio::sync::watch::Sender<seiton_player::WatchConfig>>,
+    /// Opens files in the mpv that is running (#431).
+    pub(crate) player_loads: Option<async_channel::Sender<seiton_player::Load>>,
     /// The anime being dragged towards a list status (NAV-13).
     pub(crate) dragged: Option<crate::anime_drag::Dragged>,
 }
@@ -329,6 +331,7 @@ impl AppState {
             window_active: true,
             torrent: Default::default(),
             player_watch: None,
+            player_loads: None,
             dragged: None,
         };
         match list {
@@ -425,6 +428,7 @@ impl AppState {
         self.list_counts = list_rows::counts(&self.rows);
         self.titles_version += 1;
         self.recognition_cache = None;
+        self.redecide_playing();
         self.list_changed();
     }
 

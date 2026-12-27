@@ -166,8 +166,9 @@ made while it ran (`Store::local_files_apply`).
 
 `seiton-player` connects to mpv's JSON IPC (`\\.\pipe\seiton-mpv` on Windows, a socket in the
 runtime dir on Unix; name configurable), `observe_property` on `path`, `media-title`,
-`time-pos`, `duration`, `pause`, `eof-reached`. Seiton launches mpv itself with
-`--input-ipc-server` when playing; for mpv started elsewhere the user adds the line to
+`time-pos`, `duration`, `pause`, `idle-active`. Playing opens the file in the mpv that is connected
+(`loadfile`, `mpv::Load`); without one Seiton launches mpv itself with
+`--input-ipc-server`; for mpv started elsewhere the user adds the line to
 `mpv.conf` (Seiton offers to do it). The `NowPlayingSession` state machine (NP-02) is pure and
 driven by player events + a clock, with triggers: percent watched (the main one, default
 85 %), an optional delay (off by default), on close, countdown paused while mpv is paused.

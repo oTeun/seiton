@@ -555,6 +555,16 @@ fn local_format(t: i64, format: &str) -> String {
         .map_or(String::new(), |d| d.format(format).to_string())
 }
 
+/// "Dec 27 – 29", or "Dec 30 – Jan 1" over the end of a month.
+fn days_title(first: chrono::NaiveDate, last: chrono::NaiveDate) -> String {
+    let end = if first.month() == last.month() {
+        "%-d"
+    } else {
+        "%b %-d"
+    };
+    format!("{} \u{2013} {}", first.format("%b %-d"), last.format(end))
+}
+
 /// Whether a list entry with `status` passes the status filter.
 fn status_shown(hidden: &[bool; 3], status: ListStatus) -> bool {
     STATUSES
@@ -770,11 +780,26 @@ impl SchedulePage {
     }
 
     /// The days in view as the page title, opening a calendar that goes to the picked day.
-    fn day_picker(&self, theme: &Theme, label: String, first: i64, cx: &mut Context<Self>) -> Div {
+    fn day_picker(
+        &self,
+        theme: &Theme,
+        label: String,
+        first: i64,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         const KEY: &str = "schedule-day";
-        let d = local_date(first);
-        let first = FuzzyDate::new(d.year() as u16, d.month() as u8, d.day() as u8);
-        let open = self.dates.view(KEY);
+        let date = |t: i64| {
+            let d = local_date(t);
+            FuzzyDate::new(d.year() as u16, d.month() as u8, d.day() as u8)
+        };
+        let first = date(first);
+        // Only the days the strip has.
+        let open = self.dates.view(KEY).map(|view| {
+            let now = AppState::now();
+            let (a, b) = if all { ALL_DAYS } else { LIST_DAYS };
+            view.within(date(day_start(now, a)), date(day_start(now, b)))
+        });
         div()
             .relative()
             .child(
@@ -1354,11 +1379,7 @@ impl SchedulePage {
         cx: &mut Context<Self>,
     ) -> Div {
         let first = day_start(now, *shown.start());
-        let range = format!(
-            "{} \u{2013} {}",
-            local_format(first, "%b %-d"),
-            local_format(day_start(now, *shown.end()), "%b %-d")
-        );
+        let range = days_title(local_date(first), local_date(day_start(now, *shown.end())));
 
         let mut summary: Vec<AnyElement> = Vec::new();
         let in_view = || days.iter().filter(|(day, _)| shown.contains(day));
@@ -1390,7 +1411,7 @@ impl SchedulePage {
         }
 
         // The title is the days in view, and a date picker (C1).
-        let picker = self.day_picker(theme, range, first, cx);
+        let picker = self.day_picker(theme, range, first, all, cx);
         // The arrows come first: after the range they would jump as its width changes, away
         // from a pointer clicking through the days.
         let title = div()
@@ -2226,8 +2247,8 @@ mod tests {
     use super::{
         ALL_DAYS, COLUMN_GAP, COLUMN_GAP_WIDE, CachedTimeGroup, CardFit, DayRowKind, LIST_DAYS,
         STATUSES, Slot, airing_anime, airing_between, all_airing_due, behind, card_fit, day_layout,
-        day_offset, day_start, drawn_days, is_quiet, layout_day_rows, local_date, local_midnight,
-        relative_airing, status_shown, visible_day_rows, week_of,
+        day_offset, day_start, days_title, drawn_days, is_quiet, layout_day_rows, local_date,
+        local_midnight, relative_airing, status_shown, visible_day_rows, week_of,
     };
 
     #[test]
@@ -2317,6 +2338,16 @@ mod tests {
             let len = day_start(now, day + 1) - day_start(now, day);
             assert!((82_800..=90_000).contains(&len), "day of {len} s");
         }
+    }
+
+    #[test]
+    fn the_title_names_a_month_once() {
+        let title = |a: (i32, u32, u32), b: (i32, u32, u32)| {
+            let date = |(y, m, d)| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+            days_title(date(a), date(b))
+        };
+        assert_eq!(title((2026, 12, 27), (2026, 12, 29)), "Dec 27 \u{2013} 29");
+        assert_eq!(title((2026, 12, 30), (2027, 1, 1)), "Dec 30 \u{2013} Jan 1");
     }
 
     #[test]

@@ -52,9 +52,33 @@ pub struct CalendarView {
     /// 1-12.
     pub month: u32,
     pub mode: CalendarMode,
+    /// The first and last day that can be picked; the others are greyed out.
+    pub range: Option<(FuzzyDate, FuzzyDate)>,
 }
 
 impl CalendarView {
+    pub fn within(self, first: FuzzyDate, last: FuzzyDate) -> Self {
+        Self {
+            range: Some((first, last)),
+            ..self
+        }
+    }
+
+    fn can_pick(&self, date: FuzzyDate) -> bool {
+        self.range
+            .is_none_or(|(a, b)| days(a) <= days(date) && days(date) <= days(b))
+    }
+
+    /// Whether the page `delta` further has a day to pick.
+    fn can_step(&self, delta: i32) -> bool {
+        let to = self.step(delta);
+        self.mode != CalendarMode::Days
+            || self.range.is_none_or(|(a, b)| {
+                let month = |d: FuzzyDate| (i32::from(d.year), u32::from(d.month));
+                (month(a)..=month(b)).contains(&(to.year, to.month))
+            })
+    }
+
     /// Days of the month of `date`, or of `fallback` (today) when `date` has no year.
     /// A date with only a year opens on its year's month grid.
     pub fn around(date: FuzzyDate, fallback: FuzzyDate) -> Self {
@@ -67,6 +91,7 @@ impl CalendarView {
             year: i32::from(d.year).max(1),
             month: u32::from(d.month).clamp(1, 12),
             mode,
+            range: None,
         }
     }
 
@@ -117,6 +142,11 @@ pub enum CalendarAction {
     Pick(FuzzyDate),
     /// The Clear button.
     Clear,
+}
+
+/// The day count of a full date, to compare by.
+fn days(d: FuzzyDate) -> i64 {
+    days_from_civil(i64::from(d.year), d.month.into(), d.day.into())
 }
 
 /// Monday-based weekday (0 = Monday) of the first day of the month, and the month's length.
@@ -181,16 +211,22 @@ pub fn calendar(
         u32::from(today.month),
         u32::from(today.day),
     );
+    let step = |glyph: Icon, id: &'static str, delta: i32| {
+        let can = view.can_step(delta);
+        let button = icon_button(theme, glyph, can).id(id);
+        if can {
+            wire(button, CalendarAction::View(view.step(delta)))
+        } else {
+            button
+        }
+    };
     let header = div()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .pb(px(4.0))
-        .child(wire(
-            icon_button(theme, Icon::ChevronLeft, true).id("cal-prev"),
-            CalendarAction::View(view.step(-1)),
-        ))
+        .child(step(Icon::ChevronLeft, "cal-prev", -1))
         .child(wire(
             div()
                 .id("cal-title")
@@ -215,10 +251,7 @@ pub fn calendar(
                 }),
             CalendarAction::View(view.zoom()),
         ))
-        .child(wire(
-            icon_button(theme, Icon::ChevronRight, true).id("cal-next"),
-            CalendarAction::View(view.step(1)),
-        ));
+        .child(step(Icon::ChevronRight, "cal-next", 1));
 
     let mut grid = div().flex().flex_col().gap(px(2.0));
     match view.mode {
@@ -244,6 +277,18 @@ pub fn calendar(
                     }
                     let d = slot - lead + 1;
                     let date = FuzzyDate::new(view.year as u16, view.month as u8, d as u8);
+                    if !view.can_pick(date) {
+                        return div()
+                            .w(px(CELL_W))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .text_color(theme.text_faint.opacity(0.5))
+                            .child(d.to_string())
+                            .into_any_element();
+                    }
                     wire(
                         cell(
                             theme,
@@ -343,6 +388,7 @@ mod tests {
             year: 2026,
             month: 1,
             mode: CalendarMode::Days,
+            range: None,
         };
         assert_eq!((v.step(-1).year, v.step(-1).month), (2025, 12));
         assert_eq!((v.step(12).year, v.step(12).month), (2027, 1));
@@ -351,6 +397,18 @@ mod tests {
             ..v
         };
         assert_eq!(y.step(1).year, 2038);
+    }
+
+    #[test]
+    fn a_range_limits_days_and_months() {
+        let date = |m, d| FuzzyDate::new(2026, m, d);
+        let v = CalendarView::around(date(12, 27), date(12, 27)).within(date(12, 20), date(12, 31));
+        assert!(v.can_pick(date(12, 20)) && v.can_pick(date(12, 31)));
+        assert!(!v.can_pick(date(12, 19)) && !v.can_pick(date(11, 25)));
+        assert!(!v.can_step(-1) && !v.can_step(1));
+        let v = v.within(date(12, 20), FuzzyDate::new(2027, 1, 17));
+        assert!(v.can_step(1) && !v.can_step(-1) && !v.step(1).can_step(1));
+        assert!(CalendarView::around(date(12, 27), date(12, 27)).can_step(-1));
     }
 
     #[test]

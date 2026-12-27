@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _, Modifiers,
+    AnyElement, App, Context, Div, ElementId, InteractiveElement as _, IntoElement as _, Modifiers,
     MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -262,7 +262,7 @@ impl TorrentsPage {
             .relative()
             .flex()
             .flex_col()
-            .child(self.header(&theme, &views))
+            .child(self.header(&theme, &views, cx))
             .children(self.rules_notice_card(&theme, cx))
             .children(self.client_notice(&theme, cx));
         if views.is_empty() {
@@ -308,8 +308,19 @@ impl TorrentsPage {
         }
     }
 
-    fn header(&self, theme: &Theme, views: &[View]) -> impl gpui::IntoElement {
-        let total = |of: fn(&Row) -> u64| views.iter().map(|v| of(&v.row)).sum::<u64>();
+    /// What `r` shows is what an unreachable client said last.
+    fn is_stale(&self, r: &Row, cx: &App) -> bool {
+        let t = &self.state.read(cx).torrent;
+        t.out_of_reach.is_some() && r.client == t.settings.download.client && r.transfer.is_some()
+    }
+
+    fn header(&self, theme: &Theme, views: &[View], cx: &App) -> impl gpui::IntoElement {
+        let live: Vec<&Row> = views
+            .iter()
+            .map(|v| &v.row)
+            .filter(|r| !self.is_stale(r, cx))
+            .collect();
+        let total = |of: fn(&Row) -> u64| live.iter().map(|r| of(r)).sum::<u64>();
         let speeds = [
             speed(theme, "\u{2193}", total(Row::down)),
             speed(theme, "\u{2191}", total(Row::up)),
@@ -609,13 +620,7 @@ impl TorrentsPage {
         let r = &v.row;
         let id = r.id;
         let selected = self.ui.selected.contains(&id);
-        // What an unreachable client said last.
-        let stale = {
-            let t = &self.state.read(cx).torrent;
-            t.out_of_reach.is_some()
-                && r.client == t.settings.download.client
-                && r.transfer.is_some()
-        };
+        let stale = self.is_stale(r, cx);
         let cover = self.cover(theme, r.media_id, id, cx);
         let (on_box, on_row) = (shown.clone(), shown.clone());
         let check = div()

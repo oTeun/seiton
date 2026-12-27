@@ -324,7 +324,7 @@ impl TorrentDb {
         })
     }
 
-    /// Mark a snapshot as checked (304) without replacing its items.
+    /// Size of the stored searches.
     pub fn snapshot_bytes(&self) -> Result<u64> {
         self.store.read(|c| {
             Ok(c.query_row(

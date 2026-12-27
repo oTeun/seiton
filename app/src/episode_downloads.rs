@@ -116,7 +116,9 @@ fn episode_download<'a>(
             } else {
                 EpisodeDownload::Running {
                     progress: t.progress as f32,
-                    paused: matches!(t.status, TorrentStatus::Paused | TorrentStatus::Stopped),
+                    // One that stopped with an error goes on the same way.
+                    paused: t.error.is_some()
+                        || matches!(t.status, TorrentStatus::Paused | TorrentStatus::Stopped),
                     client: job.client,
                     hash: t.hash.clone(),
                 }
@@ -503,6 +505,9 @@ mod tests {
         assert_eq!(action(&run), Some(EpisodeAction::Pause));
         let paused = at(0.4, TorrentStatus::Paused);
         assert_eq!(action(&paused), Some(EpisodeAction::Resume));
+        let mut broken = at(0.4, TorrentStatus::Other);
+        broken[0].error = Some("Files missing".into());
+        assert_eq!(action(&broken), Some(EpisodeAction::Resume));
         assert_eq!(
             of(&sent, Some(&at(1.0, TorrentStatus::Seeding)), 1),
             Some(EpisodeDownload::Complete)

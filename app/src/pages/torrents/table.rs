@@ -264,7 +264,8 @@ impl TorrentsPage {
             .flex_col()
             .child(self.header(&theme, &views, cx))
             .children(self.rules_notice_card(&theme, cx))
-            .children(self.client_notice(&theme, cx));
+            .children(self.client_notice(&theme, cx))
+            .children(self.builtin_notice(&theme, cx));
         if views.is_empty() {
             // A client that was not asked yet can still have some.
             let waits = self.state.read(cx).waits_for_transfers();
@@ -372,6 +373,18 @@ impl TorrentsPage {
             .when_some(reason.filter(|_| !starting), |el, r| {
                 el.tooltip(text_tooltip(r))
             });
+        Some(div().px(px(PAGE_X)).pb(px(layout::SPACE_LG)).child(bar))
+    }
+
+    /// The built-in client does not run, but should: also after a switch to another one. Seiton
+    /// tries again by itself.
+    fn builtin_notice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let reason = self.state.read(cx).torrent.builtin_error.clone()?;
+        let text = format!("{} not running", ClientKind::Builtin.label());
+        let bar = notice(theme, Severity::Error, text, None)
+            .child(self.settings_button(theme, "tor-builtin-settings", cx))
+            .id("tor-builtin-notice")
+            .tooltip(text_tooltip(reason));
         Some(div().px(px(PAGE_X)).pb(px(layout::SPACE_LG)).child(bar))
     }
 

@@ -127,6 +127,8 @@ pub struct TorrentRuntime {
     /// Transfers of the built-in client, which sends them when they change. Kept whichever
     /// client is selected: they go on after a switch.
     pub builtin_transfers: Vec<ClientTorrent>,
+    /// Why the built-in client does not run, while it has something to do.
+    pub builtin_error: Option<String>,
     /// Released-episode hints (TORRENTS 7.6): highest episode a search found per
     /// anime, raising the list's airing estimate (LIST-11).
     pub released: HashMap<AnimeId, u32>,
@@ -205,6 +207,7 @@ impl AppState {
         self.torrent.rules_notice = svc.rules_notice();
         self.torrent.sources = svc.sources();
         self.torrent.builtin_transfers = svc.builtin_transfers().or_log("the transfers");
+        self.torrent.builtin_error = svc.builtin_error();
         self.torrent.version += 1;
     }
 
@@ -305,7 +308,10 @@ impl AppState {
                 self.torrent.downloads = svc.downloads();
                 self.torrent.client_wait = svc.client_wait();
             }
-            TorrentEvent::ClientWaitChanged => self.torrent.client_wait = svc.client_wait(),
+            TorrentEvent::ClientWaitChanged => {
+                self.torrent.client_wait = svc.client_wait();
+                self.torrent.builtin_error = svc.builtin_error();
+            }
             TorrentEvent::DownloadFinished {
                 ok,
                 message,

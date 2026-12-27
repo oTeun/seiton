@@ -89,7 +89,8 @@ pub enum TorrentEvent {
     /// What downloads by itself changed (#438): read `shows()` and `needs_choice()`.
     AutomaticChanged,
     /// Downloads started or stopped waiting for the API client, or it is being started
-    /// (#285); read `client_wait()`.
+    /// (#285), or the built-in client stopped or started running; read `client_wait()` and
+    /// `builtin_error()`.
     ClientWaitChanged,
     /// The built-in client's torrents changed (#361): at most once a second, and only while one
     /// is active.

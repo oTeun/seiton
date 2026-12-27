@@ -89,8 +89,12 @@ const COVER_ABOVE_COLUMN: f32 = 110.0;
 /// Space between day columns, with seven days in view and with three.
 const COLUMN_GAP: f32 = 20.0;
 const COLUMN_GAP_WIDE: f32 = 36.0;
-/// The tallest text beside a cover at the default size: three title lines and two of meta.
+/// Room for the text beside a cover at the default size: three title lines and the meta line.
 const BESIDE_TEXT_H: f32 = 85.0;
+/// Average width of a character of a card's meta line, on the wide side, at the default size.
+const META_CHAR_W: f32 = 7.0;
+/// Space between the parts of a card's meta line, and beside the text in its badge.
+const META_GAP: f32 = 6.0;
 /// Inset of an airing card, inside the hover wash.
 const CARD_PAD: f32 = 4.0;
 /// Space between a day's rail and its cards.
@@ -158,6 +162,8 @@ struct DayLayout {
     time_h: f32,
     /// Height of the "now" line on today's rail.
     now_h: f32,
+    /// [`META_CHAR_W`] at the text size.
+    meta_char_w: f32,
 }
 
 impl DayLayout {
@@ -172,6 +178,24 @@ impl DayLayout {
     /// Width of a card: the column beside its rail.
     fn card_w(self) -> f32 {
         (self.column - RAIL_INSET - 1.0).max(0.0)
+    }
+
+    /// Space between a cover and the title beside it.
+    fn cover_gap(self) -> f32 {
+        if self.cover_w > COVER_W { 14.0 } else { 10.0 }
+    }
+
+    /// Whether these texts fit on a card's one meta line, `badge` with its padding.
+    fn meta_fits(self, texts: &[&str], badge: Option<&str>) -> bool {
+        let cover = match self.fit {
+            CardFit::Beside => self.cover_w + self.cover_gap(),
+            CardFit::Above | CardFit::Bare => 0.0,
+        };
+        let all = || texts.iter().chain(badge.iter());
+        let chars: usize = all().map(|t| t.chars().count()).sum();
+        let gaps = all().count() - 1 + badge.map_or(0, |_| 2);
+        chars as f32 * self.meta_char_w + gaps as f32 * META_GAP
+            <= self.card_w() - 2.0 * CARD_PAD - cover
     }
 
     /// From one day to the next.
@@ -204,7 +228,7 @@ fn day_layout(content: f32, rem_size: f32, days: i32) -> DayLayout {
     let now_h = f32::from(ui_size(16.0).to_pixels(px(rem_size)))
         .max(16.0)
         .round();
-    DayLayout {
+    let mut layout = DayLayout {
         column,
         gap,
         fit: card_fit(column),
@@ -215,7 +239,13 @@ fn day_layout(content: f32, rem_size: f32, days: i32) -> DayLayout {
         bare_h: text + 2.0 * CARD_PAD,
         time_h,
         now_h,
+        meta_char_w: f32::from(ui_size(META_CHAR_W).to_pixels(px(rem_size))),
+    };
+    // Large text needs the width of the whole card for the episode and its state.
+    if layout.fit == CardFit::Beside && !layout.meta_fits(&["Ep 25"], Some("20")) {
+        layout.fit = CardFit::Above;
     }
+    layout
 }
 
 /// What the built days depend on; when it changes they are all built again.
@@ -2139,41 +2169,54 @@ impl SchedulePage {
         let on_list = slot.entry.is_some();
         let progress = slot.entry.map(|(progress, _)| progress);
         let quiet = is_quiet(slot.episode, aired, progress, all);
+        let ep = format!("Ep {}", slot.episode);
         let mut meta = div()
             .flex()
             .flex_row()
-            .flex_wrap()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(META_GAP))
+            // One line: the card has no room for a second.
+            .whitespace_nowrap()
             .text_size(ui_size(layout::TEXT_TINY))
             .text_color(theme.text_faint)
-            .child(format!("Ep {}", slot.episode));
-        if all && on_list {
+            .child(div().flex_none().child(ep.clone()));
+        let number = progress
+            .filter(|_| aired)
+            .and_then(|p| behind(slot.episode, p))
+            .map(|n| n.to_string());
+        // Without room for it the ring around the cover says it.
+        let mut texts = vec![ep.as_str()];
+        if all && on_list && sizes.meta_fits(&[&ep, "In list"], number.as_deref()) {
+            texts.push("In list");
             meta = meta.child(
                 div()
+                    .flex_none()
                     .text_color(theme.accent)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child("In list"),
             );
         }
-        if let Some((progress, _)) = slot.entry.filter(|_| aired) {
-            if slot.episode <= progress {
-                meta = meta.child(
-                    icon(Icon::Check)
-                        .size(px(11.0))
-                        .text_color(theme.text_faint),
-                );
-            } else if let Some(n) = behind(slot.episode, progress) {
-                meta = meta.child(
-                    div()
-                        .px(px(6.0))
-                        .rounded_full()
-                        .bg(theme.accent_strong)
-                        .text_color(theme.on_accent)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("{n} behind")),
-                );
-            }
+        if let Some(number) = number {
+            let full = format!("{number} behind");
+            // Else the number alone; the hover preview has the progress.
+            let fits = sizes.meta_fits(&texts, Some(&full));
+            meta = meta.child(
+                div()
+                    .flex_none()
+                    .px(px(META_GAP))
+                    .rounded_full()
+                    .bg(theme.accent_strong)
+                    .text_color(theme.on_accent)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(if fits { full } else { number }),
+            );
+        } else if aired && progress.is_some_and(|p| slot.episode <= p) {
+            meta = meta.child(
+                icon(Icon::Check)
+                    .flex_none()
+                    .size(px(11.0))
+                    .text_color(theme.text_faint),
+            );
         }
         let body = div()
             .flex_1()
@@ -2200,9 +2243,7 @@ impl SchedulePage {
             ))
             .flex()
             .when(fit == CardFit::Beside, |el| {
-                el.flex_row()
-                    .items_start()
-                    .gap(px(if sizes.cover_w > COVER_W { 14.0 } else { 10.0 }))
+                el.flex_row().items_start().gap(px(sizes.cover_gap()))
             })
             .when(fit != CardFit::Beside, |el| el.flex_col().gap(px(6.0)))
             .w(px(sizes.card_w()))
@@ -2547,6 +2588,27 @@ mod tests {
         assert_eq!(3.0 * three.column + 2.0 * COLUMN_GAP_WIDE, 1024.0);
         assert!(three.cover_w > week.cover_w);
         assert!(day_layout(760.0, 16.0, 3).cover_w < three.cover_w);
+    }
+
+    /// A card has one line for the episode and its state: a second one would be cut in half.
+    #[test]
+    fn a_cards_state_fits_on_its_line() {
+        // The column widths of a week at a few window widths, with the sidebar narrow and wide.
+        for content in [700.0, 860.0, 1003.0, 1052.0, 1320.0, 1600.0, 2200.0] {
+            for rem in [16.0, 24.0] {
+                let sizes = day_layout(content, rem, 7);
+                if sizes.fit != CardFit::Bare {
+                    assert!(sizes.meta_fits(&["Ep 25"], Some("20")), "{content} {rem}");
+                }
+            }
+        }
+        let full = |content| day_layout(content, 16.0, 7).meta_fits(&["Ep 25"], Some("20 behind"));
+        assert_eq!(day_layout(1003.0, 16.0, 7).fit, CardFit::Above);
+        assert!(!full(1003.0), "only the number");
+        assert_eq!(day_layout(1320.0, 16.0, 7).fit, CardFit::Beside);
+        assert!(!full(1320.0));
+        assert!(full(1650.0));
+        assert!(day_layout(1003.0, 16.0, 3).meta_fits(&["Ep 25"], Some("20 behind")));
     }
 
     #[test]

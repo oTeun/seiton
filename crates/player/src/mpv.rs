@@ -33,7 +33,8 @@ pub struct Load {
 
 impl Load {
     /// `loadfile` with named arguments: their order differs between mpv versions. The start is
-    /// always given, or mpv takes the `--start` it was launched with. A paused mpv plays on.
+    /// always given, or mpv takes the `--start` it was launched with. A paused mpv plays on, and a
+    /// minimized one comes back to the front. Only the answer to `loadfile` counts.
     fn commands(&self, request: u64) -> String {
         let load = json!({
             "command": {
@@ -45,7 +46,8 @@ impl Load {
             "request_id": request,
         });
         let play = json!({ "command": ["set_property", "pause", false] });
-        format!("{load}\n{play}\n")
+        let show = json!({ "command": ["set_property", "window-minimized", false] });
+        format!("{load}\n{play}\n{show}\n")
     }
 }
 
@@ -473,9 +475,11 @@ mod tests {
         };
         assert_eq!(sent["command"]["url"], "/Show - 02.mkv");
         assert_eq!(sent["command"]["options"]["start"], "61.2");
+        // The commands after it can fail without the load failing.
+        let other = json!({"request_id": 0, "error": "property unavailable"});
         let answer = json!({"request_id": sent["request_id"], "error": "success"});
         write
-            .write_all(format!("{answer}\n").as_bytes())
+            .write_all(format!("{other}\n{answer}\n").as_bytes())
             .await
             .unwrap();
         assert_eq!(taken.await, Ok(true));

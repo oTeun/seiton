@@ -1,8 +1,7 @@
 //! Smart search for the "Find torrents" drawer (12.3).
 
-use super::check::feed_error_text;
 use super::{SearchRequest, SearchResponse, TorrentService};
-use crate::feed::{extract_all, parse_rss};
+use crate::feed::{FeedError, extract_all, parse_rss};
 use crate::lookup::mapping_offset;
 use crate::model::{FeedSource, TorrentItem};
 use crate::net::{FeedFetch, fetch_feed};
@@ -12,7 +11,7 @@ use crate::search::{
     nyaa_url, preview, provider_settings, search_cache_ttl, search_url, simple_cache_key,
     smart_cache_key, smart_query,
 };
-use crate::util::sha1_hex;
+use crate::util::{sha1_hex, url_host};
 use futures_util::future::join_all;
 use seiton_core::AiringStatus;
 
@@ -32,34 +31,16 @@ fn provider_query(p: &FeedSource, media: &SearchMedia, req: &SearchRequest) -> S
     }
 }
 
-impl TorrentService {
-    // ---- smart search (12.3) ----------------------------------------------------------------
-
-    /// The Feed tab query for "Search the feed for this anime" (#103 item 6, #196): the
-    /// drawer's smart query rebuilt in the feed source's syntax, so the episode and the other
-    /// titles carry over. A plain search or a source without smart search gets the typed query,
-    /// else the anime's search title.
-    pub fn feed_search_query(&self, req: &SearchRequest) -> String {
-        let Some(anime) = self.anime_view(req.media_id) else {
-            return req.options.query.trim().to_string();
-        };
-        let smart_source = self
-            .feed_search_source()
-            .filter(|p| provider_settings(&p.id, p.search_url.is_some()).can_smart_search);
-        if req.smart
-            && let Some(p) = smart_source
-        {
-            let offset = mapping_offset(self.inner.db.store(), req.media_id);
-            let media = SearchMedia::from_view(&anime, offset);
-            return smart_query(&media, &req.options, QuerySyntax::for_provider(&p.id)).0;
-        }
-        let typed = req.options.query.trim();
-        if typed.is_empty() {
-            anime.search_title()
-        } else {
-            typed.to_string()
+fn feed_error_text(e: &FeedError, url: &str) -> String {
+    match e {
+        FeedError::HtmlResponse | FeedError::NotRss => {
+            format!("{} did not return a valid RSS feed.", url_host(url))
         }
     }
+}
+
+impl TorrentService {
+    // ---- smart search (12.3) ----------------------------------------------------------------
 
     /// Search torrents for an anime (the "Find torrents" drawer).
     pub async fn search_torrents(&self, req: SearchRequest) -> Result<SearchResponse, String> {
@@ -73,8 +54,7 @@ impl TorrentService {
             .filter_map(|id| sources.iter().find(|s| &s.id == id).cloned())
             .collect();
         if providers.is_empty() {
-            let default = self.settings_snapshot().discovery.search_source_id;
-            providers.extend(sources.iter().find(|s| s.id == default).cloned());
+            providers.extend(self.search_source());
         }
         if providers.is_empty() {
             return Err("Torrent source not found.".into());
@@ -176,6 +156,7 @@ impl TorrentService {
         }
         let merged = merge_results(lists, &media);
         let torrents = self.previews(merged, &media, &anime, &run);
+        self.note_released(&anime, &torrents);
         let response = SearchResponse {
             torrents,
             stale: false,
@@ -227,7 +208,9 @@ impl TorrentService {
                 if let Some(i) = ident.identify(&parsed, &t.name)
                     && i.media_id == anime.id
                 {
-                    t.confirmed = wanted == 0 || i.episode.is_some_and(|e| e.1 == wanted);
+                    t.confirmed = wanted == 0
+                        || i.episode
+                            .is_some_and(|e| e.1 == wanted || crate::search::is_episode(e, wanted));
                     range = i.episode;
                 }
                 let p = if req.smart {

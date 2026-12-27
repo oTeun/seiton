@@ -657,6 +657,8 @@ pub struct Session {
     #[serde(default)]
     pub browse: BrowseViewState,
     #[serde(default)]
+    pub schedule: ScheduleViewState,
+    #[serde(default)]
     pub torrents: TorrentsViewState,
     /// Card size per collection (MOTION.md G2): 0 small, 1 medium (missing), 2 large.
     #[serde(default)]
@@ -664,6 +666,14 @@ pub struct Session {
     /// Modification time (Unix seconds) of the newest crash log already announced (#191).
     #[serde(default)]
     pub crash_seen: u64,
+}
+
+/// AIR-01: how the Schedule is shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleViewState {
+    /// Seven days in view instead of three.
+    pub week: bool,
 }
 
 /// TOR-05: Torrents page state. Column ids are owned by the app.
@@ -676,8 +686,6 @@ pub struct TorrentsViewState {
     pub show_hidden: bool,
     /// Feed quick view (8.11.4): `all`, `download`, `skipped`, else anime on the user's list.
     pub feed_view: String,
-    /// The Feed's "Download new episodes automatically" card was closed with "Not now".
-    pub automatic_intro_dismissed: bool,
 }
 
 // ---- file io ----------------------------------------------------------------------------

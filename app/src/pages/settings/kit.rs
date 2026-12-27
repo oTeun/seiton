@@ -210,7 +210,6 @@ pub(crate) struct Section {
     notices: Vec<AnyElement>,
     items: Vec<Item>,
     fold: Option<Fold>,
-    bare: bool,
 }
 
 impl Section {
@@ -222,33 +221,12 @@ impl Section {
             notices: Vec::new(),
             items: Vec::new(),
             fold: None,
-            bare: false,
         }
-    }
-
-    /// A small heading between rows; not shown among search results.
-    pub fn heading(self, theme: &Theme, title: &'static str) -> Self {
-        self.child(
-            div()
-                .px(px(ROW_PAD_X))
-                .pt(px(layout::SPACE_XL))
-                .pb(px(layout::SPACE_XS))
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child(title),
-        )
     }
 
     /// Extra words the section is found by, besides its title and rows.
     pub fn keywords(mut self, keywords: &'static str) -> Self {
         self.keywords = keywords;
-        self
-    }
-
-    /// Items are drawn as they are, without the card (blocks that bring their own card).
-    pub fn bare(mut self) -> Self {
-        self.bare = true;
         self
     }
 
@@ -462,11 +440,6 @@ impl Section {
                 }
             }
         }
-        let body = if self.bare {
-            div().flex().flex_col().gap(px(12.0)).children(items)
-        } else {
-            settings_card(theme).children(items)
-        };
         Some(
             div()
                 .flex()
@@ -476,7 +449,7 @@ impl Section {
                     el.child(section_title(theme, self.title))
                 })
                 .children(self.notices)
-                .child(body),
+                .child(settings_card(theme).children(items)),
         )
     }
 }

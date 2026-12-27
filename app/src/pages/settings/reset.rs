@@ -1,6 +1,6 @@
 //! Settings > Reset page (#36): put one page's settings back to their defaults. Data that is
 //! not a preference stays: library folders, matching rules, the AniList username, feed
-//! sources, filters (they have their own reset) and keyring passwords.
+//! sources and keyring passwords.
 
 use seiton_store::Settings;
 use seiton_store::settings::{LibrarySettings, RecognitionSettings};
@@ -54,11 +54,14 @@ pub(crate) fn automatic_defaults(
     seiton_torrent::settings::AutomaticSettings {
         migrated: current.migrated,
         rules_migrated: current.rules_migrated,
+        filters_migrated: current.filters_migrated,
+        // The Schedule's own filter, set there.
+        hidden_statuses: current.hidden_statuses.clone(),
         ..Default::default()
     }
 }
 
-/// Reset Settings > Torrents; the filters have their own reset.
+/// Reset Settings > Torrents.
 pub(crate) fn reset_torrents(t: &mut TorrentSettings) {
     *t = TorrentSettings {
         automatic: automatic_defaults(&t.automatic),
@@ -125,20 +128,23 @@ mod tests {
     }
 
     #[test]
-    fn torrent_reset_keeps_the_filters_and_the_migration() {
+    fn torrent_reset_keeps_the_migration() {
         let mut t = TorrentSettings::default();
         t.automatic.enabled = true;
-        t.automatic.wait_minutes = 30;
+        t.automatic.wishes.quality = "720p".into();
+        t.automatic.hidden_statuses = vec![seiton_core::ListStatus::Planning];
         t.automatic.migrated = true;
         t.automatic.rules_migrated = true;
+        t.automatic.filters_migrated = true;
         t.filter.filters_initialized = true;
-        t.discovery.source_id = "animetosho".into();
-        t.discovery.check_interval_min = 15;
+        t.discovery.search_source_id = "animetosho".into();
         t.clients.qbittorrent.port = 1;
         t.download.client = seiton_torrent::ClientKind::Transmission;
         t.download.fallback_folder = "/x".into();
         reset_torrents(&mut t);
         assert!(t.automatic.migrated && t.automatic.rules_migrated && t.filter.filters_initialized);
+        assert!(t.automatic.filters_migrated && !t.automatic.hidden_statuses.is_empty());
+        assert!(t.automatic.wishes.quality.is_empty());
         t.automatic = Default::default();
         t.filter = Default::default();
         assert_eq!(t, TorrentSettings::default());

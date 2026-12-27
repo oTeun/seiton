@@ -3,8 +3,7 @@
 
 use crate::magnet::{build_magnet, extract_info_hash, normalize_hash};
 use crate::model::{
-    FeedSource, RawFeed, RawItem, RssCategory, RssEnclosure, RssGuid, SourceKind, TorrentCategory,
-    TorrentItem,
+    FeedSource, RawFeed, RawItem, RssCategory, RssEnclosure, RssGuid, SourceKind, TorrentItem,
 };
 use crate::util::{between, decode_entities, is_safe_link, parse_rfc822, parse_size, sha1_hex};
 use crate::xml;
@@ -101,7 +100,7 @@ pub fn upgrade_feed_url(url: &str) -> String {
     }
 }
 
-/// Extra SubsPlease resolution presets for the Discovery combo (11.1).
+/// Extra SubsPlease resolution presets for "Search on" (11.1).
 pub const SUBSPLEASE_PRESETS: &[(&str, &str)] = &[
     ("SubsPlease (1080p)", "https://subsplease.org/rss/?t&r=1080"),
     ("SubsPlease (720p)", "https://subsplease.org/rss/?t&r=720"),
@@ -302,9 +301,6 @@ pub fn extract(
         }
         SourceKind::AniDex => {
             t.size = parse_size(between(&raw.description, "Size: ", " |"));
-            if raw.description.contains(" Batch ") {
-                t.hint_category = Some(TorrentCategory::Batch);
-            }
             t.magnet = parse_magnet_link(raw);
             if raw.guid.as_ref().is_some_and(|g| g.is_permalink) {
                 t.info_link = Some(guid_value.clone()).filter(|s| !s.is_empty());
@@ -513,7 +509,6 @@ mod tests {
     fn anidex() {
         let t = one(include_str!("../tests/fixtures/anidex.xml"));
         assert_eq!(t.size, 13421772800);
-        assert_eq!(t.hint_category, Some(TorrentCategory::Batch));
         assert_eq!(
             t.info_link.as_deref(),
             Some("https://anidex.info/torrent/123456")

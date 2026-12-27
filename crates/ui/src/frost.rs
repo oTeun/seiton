@@ -181,7 +181,22 @@ pub fn edge_faded(handle: &ScrollHandle, child: impl IntoElement) -> EdgeFaded {
     EdgeFaded {
         handle: handle.clone(),
         band: layout::FADE_BAND,
+        sides: None,
         child: child.into_any_element(),
+    }
+}
+
+/// [`edge_faded`] for a part of the page that also moves sideways: it fades at the top and
+/// bottom like the rest of the page (`handle`) and, over `sides` px, at its left and right
+/// edge. Fades do not add up, so this one replaces the page's.
+pub fn strip_faded(
+    handle: &ScrollHandle,
+    sides: Option<f32>,
+    child: impl IntoElement,
+) -> EdgeFaded {
+    EdgeFaded {
+        sides,
+        ..edge_faded(handle, child)
     }
 }
 
@@ -189,6 +204,7 @@ pub fn edge_faded(handle: &ScrollHandle, child: impl IntoElement) -> EdgeFaded {
 pub struct EdgeFaded {
     handle: ScrollHandle,
     band: f32,
+    sides: Option<f32>,
     child: AnyElement,
 }
 
@@ -246,7 +262,7 @@ impl Element for EdgeFaded {
     ) {
         let scrolled = -f32::from(self.handle.offset().y);
         let max_scroll = f32::from(self.handle.max_offset().y);
-        let fade = EdgeFade {
+        let mut fade = EdgeFade {
             bounds,
             band: px(self.band),
             band_top: None,
@@ -256,6 +272,14 @@ impl Element for EdgeFaded {
             left: false,
             right: false,
         };
+        if let Some(sides) = self.sides {
+            let page = self.handle.bounds();
+            fade.bounds.origin.y = page.origin.y;
+            fade.bounds.size.height = page.size.height;
+            fade.band = px(sides);
+            (fade.band_top, fade.band_bottom) = (Some(px(self.band)), Some(px(self.band)));
+            (fade.left, fade.right) = (true, true);
+        }
         window.with_edge_fade(Some(fade), |window| self.child.paint(window, cx));
     }
 }

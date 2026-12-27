@@ -8,7 +8,7 @@
 //! own empty states and the footer); everything else is shared.
 
 mod columns;
-mod filters;
+pub(crate) mod filters;
 mod host;
 pub(crate) mod marquee;
 mod page;
@@ -1607,6 +1607,7 @@ impl CollectionPage {
                     this.open_menu_at(
                         ContextMenu {
                             anime: first,
+                            episode: None,
                             position: ev.position,
                         },
                         sub,

@@ -1,18 +1,18 @@
 //! Download queue (14): commands and job processing.
 
-use super::feed::archive_entry;
 use super::{ClientDown, ClientWait, TorrentEvent, TorrentService};
 use crate::clients::{AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile};
 use crate::download::{
     DownloadOrigin, DownloadRequest, DownloadState, FileSelection, JobError,
-    is_forbidden_destination, is_magnet, retry_delay, torrent_file_name, validate_torrent_response,
+    is_forbidden_destination, is_magnet, missing_root, retry_delay, torrent_file_name,
+    validate_torrent_response,
 };
 use crate::lookup::{analyzer_media, smart_select};
 use crate::magnet::{build_magnet, extract_info_hash};
-use crate::model::{MediaId, TorrentItem};
+use crate::model::MediaId;
 use crate::net::HttpRequest;
 use crate::notify;
-use crate::search::ProviderTorrent;
+use crate::search::TorrentPreview;
 use crate::settings::{ClientKind, QueueStart};
 use crate::util::url_host;
 use std::path::PathBuf;
@@ -21,6 +21,8 @@ use std::time::Duration;
 /// How long a started client gets to answer (15.1), and a torrent to list its files (14.8).
 pub(super) const CLIENT_START_SECS: i64 = 30;
 const FILES_TIMEOUT_SECS: i64 = 120;
+/// How often a download looks whether the drive of its folder is back.
+const FOLDER_WAIT_SECS: i64 = 60;
 /// How often downloads waiting for a closed client ask it again (#285).
 pub(super) const CLIENT_WAIT_SECS: i64 = 30;
 /// Seiton starts a client by itself at most this often (#285): one that runs with its Web UI
@@ -116,7 +118,7 @@ impl TorrentService {
         }
     }
 
-    /// "Start all" on Torrents > Downloads (#285): every held download joins the queue.
+    /// "Start all" on the Torrents page (#285): every held download joins the queue.
     pub fn start_held_downloads(&self) {
         let started = self.report(self.inner.db.start_held_downloads(self.now()));
         if started.unwrap_or(0) > 0 {
@@ -141,7 +143,7 @@ impl TorrentService {
     /// Enqueue search results (drawer "Download N torrents").
     pub fn download_results(
         &self,
-        torrents: &[ProviderTorrent],
+        torrents: &[TorrentPreview],
         media_id: Option<MediaId>,
         destination: Option<PathBuf>,
         selection: Option<FileSelection>,
@@ -154,14 +156,21 @@ impl TorrentService {
             .and_then(|id| self.destination(self.anime_view(id).as_ref(), ""))
             .is_some_and(|(p, assign)| assign && destination.as_ref() == Some(&p));
         for t in torrents {
-            let mut req =
-                DownloadRequest::from_item(&t.item, media_id, None, DownloadOrigin::Search);
+            let mut req = DownloadRequest::from_item(
+                &t.torrent.item,
+                media_id,
+                t.range,
+                DownloadOrigin::Search,
+            );
             req.destination = destination.clone();
             req.assign_folder = assign;
             req.file_selection = selection.clone();
             req.add_to_list = add_to_list && media_id.is_some();
             req.client = s.download.client;
             self.enqueue(req, now);
+            if let (Some(id), Some(range)) = (media_id, t.range) {
+                self.taken(id, range);
+            }
         }
         self.emit(TorrentEvent::DownloadsChanged);
         self.wake();
@@ -198,6 +207,20 @@ impl TorrentService {
             // Its state in the database while it is worked on. Whoever cancels, removes or retries
             // it changes that, and then this run has nothing to say about it any more.
             let mut from = job.state;
+            if from == DownloadState::Queued
+                && let Some(root) = self.missing_root(&job)
+            {
+                // Not a failed attempt: a drive comes back.
+                let waits = format!("{} is not connected.", root.display());
+                let news = job.last_error.as_ref() != Some(&waits);
+                job.last_error = Some(waits);
+                job.next_attempt_at = Some(now + FOLDER_WAIT_SECS);
+                self.update_from(&job, from);
+                if news {
+                    self.emit(TorrentEvent::DownloadsChanged);
+                }
+                continue;
+            }
             let result = if job.state == DownloadState::AwaitingFiles {
                 self.poll_files(&job).await
             } else {
@@ -289,7 +312,6 @@ impl TorrentService {
                     self.on_handed_off(&job);
                     #[cfg(feature = "builtin-client")]
                     self.inner.builtin.finish_downloads();
-                    self.emit(TorrentEvent::Status(message.clone()));
                     self.emit(TorrentEvent::DownloadFinished {
                         title: job.title.clone(),
                         ok: true,
@@ -319,7 +341,6 @@ impl TorrentService {
                         self.remove_unchosen(&job);
                     }
                     let message = format!("Download failed: {}", e.message());
-                    self.emit(TorrentEvent::Status(message.clone()));
                     self.emit(TorrentEvent::DownloadFinished {
                         title: job.title.clone(),
                         ok: false,
@@ -332,28 +353,18 @@ impl TorrentService {
         }
     }
 
+    fn missing_root(&self, job: &DownloadRequest) -> Option<PathBuf> {
+        let st = self.state();
+        let destination = job.destination.as_deref()?;
+        missing_root(destination, &st.settings.download, &st.library.roots)
+    }
+
     pub(super) fn on_handed_off(&self, job: &DownloadRequest) {
-        let reason = if job.origin == DownloadOrigin::Rule {
-            "rule"
-        } else {
-            "downloaded"
-        };
-        let item = TorrentItem {
-            title: job.title.clone(),
-            info_hash: job.info_hash.clone(),
-            source_id: job.source_id.clone(),
-            ..Default::default()
-        };
-        self.archive_add(&[archive_entry(
-            &item,
-            job.media_id,
-            job.episode,
-            reason,
-            self.now(),
-        )]);
-        // D-37: the created subfolder becomes the anime's folder only now.
+        // D-37: the created subfolder becomes the anime's folder only now. Another application
+        // may not have made it, or saved the files elsewhere.
         if job.assign_folder
             && let (Some(id), Some(dest)) = (job.media_id, &job.destination)
+            && dest.is_dir()
         {
             let store = self.inner.db.store();
             let mut u = store.get_anime_user(id).ok().flatten().unwrap_or_default();
@@ -362,11 +373,6 @@ impl TorrentService {
                 self.report(store.set_anime_user(id, &u));
             }
         }
-        let mut st = self.state();
-        st.marks.remove(&crate::feed::item_key(&item));
-        st.pending.reexamine = true;
-        drop(st);
-        self.emit(TorrentEvent::ArchiveChanged);
     }
 
     pub(super) async fn run_job(&self, job: &mut DownloadRequest) -> Result<JobStep, JobError> {
@@ -401,16 +407,8 @@ impl TorrentService {
             ClientKind::External => {
                 let magnet = is_magnet(job, &s.download);
                 let target = if magnet {
-                    self.emit(TorrentEvent::Status(format!(
-                        "Opening magnet link for \u{201c}{}\u{201d}\u{2026}",
-                        job.title
-                    )));
                     job.magnet.clone().unwrap_or_else(|| job.link.clone())
                 } else {
-                    self.emit(TorrentEvent::Status(format!(
-                        "Downloading \u{201c}{}\u{201d}\u{2026}",
-                        job.title
-                    )));
                     self.fetch_torrent_file(job)
                         .await?
                         .0

@@ -1,7 +1,7 @@
 //! `AppState`: the UI-facing snapshot every view reads, built from the store and refreshed by
 //! sync events. One entity, mutated with `cx.notify()`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{Context, SharedString};
@@ -211,6 +211,8 @@ pub struct AppState {
     /// page opens and on `SyncEvent::ScheduleUpdated`.
     pub airing: Arc<Vec<AiringRow>>,
     pub airing_fetched_at: Option<i64>,
+    /// The older days that were loaded, by [`seiton_sync::past_block`] (#435).
+    pub airing_past: BTreeMap<i64, seiton_store::PastAiring>,
     /// Anime with a queued update, for the list's "Waiting to sync" line.
     pub queued: HashSet<AnimeId>,
     /// Queued anime whose last push AniList rejected (`SyncEvent::UpdateFailed`, never sent
@@ -296,6 +298,7 @@ impl AppState {
             titles_version: 0,
             airing: Arc::default(),
             airing_fetched_at: None,
+            airing_past: BTreeMap::new(),
             queued: HashSet::new(),
             failed: HashSet::new(),
             connectivity: sync.connectivity(),
@@ -794,6 +797,7 @@ impl AppState {
                 .or_log("the airing schedule"),
         );
         self.airing_fetched_at = store.airing_fetched_at().or_log("the airing schedule");
+        self.airing_past = store.airing_past().or_log("the airing schedule");
     }
 
     // ---- sync events ----------------------------------------------------------------------
@@ -845,6 +849,7 @@ impl AppState {
             SyncEvent::ScheduleUpdated => {
                 self.reload_airing();
                 self.data_version += 1;
+                self.services.torrents.schedule_changed();
             }
             SyncEvent::UpdateFailed { anime_id, error } => {
                 self.failed.insert(anime_id);

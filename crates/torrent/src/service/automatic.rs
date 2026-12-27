@@ -224,9 +224,7 @@ impl TorrentService {
             };
             let track = Tracked { state, next_at };
             // A release that was taken can have more episodes.
-            for n in range.0..=range.1 {
-                self.report(self.inner.db.track(w.id, n, track, now));
-            }
+            self.report(self.inner.db.track(w.id, range, track, now));
             if before != Some(state) {
                 self.emit(TorrentEvent::AutomaticChanged);
             }
@@ -344,15 +342,13 @@ impl TorrentService {
     }
 
     /// The user chose or queued a release: its episodes are not searched for any more.
-    pub(super) fn taken(&self, id: MediaId, (first, last): (u32, u32)) {
+    pub(super) fn taken(&self, id: MediaId, episodes: (u32, u32)) {
         let now = self.now();
         let track = Tracked {
             state: EpisodeState::Taken,
             next_at: now,
         };
-        for n in first..=last {
-            self.report(self.inner.db.track(id, n, track, now));
-        }
+        self.report(self.inner.db.track(id, episodes, track, now));
         self.follow_again();
         self.emit(TorrentEvent::AutomaticChanged);
     }

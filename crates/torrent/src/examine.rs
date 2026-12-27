@@ -1,5 +1,6 @@
 //! Which anime and episode a release is (TOR-02, section 7.3). Pure.
 
+use crate::lookup::unix_now;
 use crate::model::{MediaId, ParsedRelease};
 use seiton_core::{Anime, AnimeUserSettings, FuzzyDate};
 use seiton_matching::{
@@ -53,9 +54,10 @@ impl MatchingIdentifier {
         data: Box<dyn EpisodeData + Send + Sync>,
         today: FuzzyDate,
     ) -> Self {
+        let now = unix_now();
         let container = MediaContainer::new(
             pool.iter()
-                .map(|(a, u)| MatchMedia::from_anime(a, u.as_ref())),
+                .map(|(a, u)| MatchMedia::from_anime(a, u.as_ref(), now)),
         );
         MatchingIdentifier {
             container,

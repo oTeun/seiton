@@ -212,10 +212,24 @@ pub fn missing_data(
 pub struct IndexedFile {
     pub path: PathBuf,
     pub anime_id: AnimeId,
+    /// The last episode in the file.
     pub episode: i32,
+    /// The first one: lower than `episode` for a double episode.
+    pub first: i32,
     pub kind: FileKind,
     /// Bytes the last scan saw (0 = unknown).
     pub size: u64,
+}
+
+impl IndexedFile {
+    /// The main episodes in the file.
+    fn episodes(&self) -> std::ops::RangeInclusive<u32> {
+        let main = self.kind == FileKind::Main && self.episode >= 0;
+        match (main, u32::try_from(self.first)) {
+            (true, Ok(first)) => first..=self.episode as u32,
+            _ => std::ops::RangeInclusive::new(1, 0),
+        }
+    }
 }
 
 /// What the index knows about one library folder (the cards of the Library page).
@@ -234,6 +248,22 @@ pub struct FolderStats {
 fn below<'a, T>(sorted: &'a [T], folder: &Path, path: impl Fn(&T) -> &Path) -> &'a [T] {
     let rest = &sorted[sorted.partition_point(|t| path(t) < folder)..];
     &rest[..rest.partition_point(|t| path(t).starts_with(folder))]
+}
+
+/// What the library says about a file (see [`LibraryIndex::known`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Known {
+    /// Not in the library, or not recognized there.
+    No,
+    /// The user hid it from the library.
+    Ignored,
+    /// Episodes `first..=episode` of an anime (the numbers count for main episodes only).
+    File {
+        anime_id: AnimeId,
+        first: u32,
+        episode: u32,
+        kind: FileKind,
+    },
 }
 
 /// Recognized files of the library, by anime.
@@ -311,6 +341,7 @@ impl LibraryIndex {
                     path,
                     anime_id: id,
                     episode: f.metadata.episode,
+                    first: f.metadata.first_episode,
                     kind,
                     size: 0,
                 }),
@@ -331,26 +362,28 @@ impl LibraryIndex {
                 && kind_from_str(&r.kind) == Some(FileKind::Main)
                 && let (Some(id), Some(ep)) = (r.media_id, r.episode)
             {
-                idx.away.push((id, ep));
+                // A double episode ("01-02") is both.
+                let first = r.first_episode.unwrap_or(ep).min(ep);
+                idx.away.extend((first..=ep).map(|n| (id, n)));
             }
             if r.ignored || r.shelved {
                 continue;
             }
             match (r.media_id, kind_from_str(&r.kind)) {
                 (Some(id), Some(kind)) => {
-                    if kind == FileKind::Main
-                        && let Some(ep) = r.episode
-                    {
-                        let at = idx.arrived.entry((id, ep)).or_insert(r.mtime);
-                        *at = (*at).max(r.mtime);
-                    }
-                    idx.files.push(IndexedFile {
+                    let file = IndexedFile {
                         path: PathBuf::from(&r.path),
                         anime_id: id,
                         episode: r.episode.map_or(-1, |e| e as i32),
+                        first: r.first_episode.or(r.episode).map_or(-1, |e| e as i32),
                         kind,
                         size: r.size,
-                    })
+                    };
+                    for ep in file.episodes() {
+                        let at = idx.arrived.entry((id, ep)).or_insert(r.mtime);
+                        *at = (*at).max(r.mtime);
+                    }
+                    idx.files.push(file);
                 }
                 _ => idx.unmatched.push(PathBuf::from(&r.path)),
             }
@@ -372,11 +405,11 @@ impl LibraryIndex {
         self.unmatched.sort();
         self.episodes.clear();
         for f in &self.files {
-            if f.kind == FileKind::Main && f.episode >= 0 {
+            if !f.episodes().is_empty() {
                 self.episodes
                     .entry(f.anime_id)
                     .or_default()
-                    .push(f.episode as u32);
+                    .extend(f.episodes());
             }
         }
         for v in self.episodes.values_mut() {
@@ -400,12 +433,24 @@ impl LibraryIndex {
         self.row_at.get(&key).map(|&i| &self.rows[i])
     }
 
-    /// The main episode the user said `path` is: matched by hand or locked (MATCH-11/16, #241).
-    /// Now Playing takes it over its own recognition.
-    pub fn pinned(&self, path: &Path) -> Option<(AnimeId, u32)> {
-        self.row(path)
-            .filter(|r| r.locked && !r.ignored && kind_from_str(&r.kind) == Some(FileKind::Main))
-            .and_then(|r| Some((r.media_id?, r.episode?)))
+    /// What the library says `path` is, by a scan or by the user (MATCH-12, #430). Now Playing
+    /// takes it over its own recognition.
+    pub fn known(&self, path: &Path) -> Known {
+        let Some(r) = self.row(path) else {
+            return Known::No;
+        };
+        if r.ignored {
+            return Known::Ignored;
+        }
+        match (r.media_id, kind_from_str(&r.kind)) {
+            (Some(anime_id), Some(kind)) => Known::File {
+                anime_id,
+                first: r.first_episode.or(r.episode).unwrap_or(0),
+                episode: r.episode.unwrap_or(0),
+                kind,
+            },
+            _ => Known::No,
+        }
     }
 
     pub fn dirs(&self) -> &[LocalDirRow] {
@@ -471,14 +516,20 @@ impl LibraryIndex {
     }
 
     /// Main episode `number` of `anime` (LIBR-03 `findEpisode`). Episode 0 files count as
-    /// episode 0. With several copies the largest file wins, then the first in path order.
+    /// episode 0. With several copies a file of its own wins from a double episode, then the
+    /// largest file, then the first in path order.
     pub fn find_episode(&self, anime: AnimeId, number: u32) -> Option<&Path> {
+        let more = |f: &IndexedFile| f.episode - f.first;
         self.files
             .iter()
-            .filter(|f| {
-                f.anime_id == anime && f.kind == FileKind::Main && f.episode == number as i32
+            .filter(|f| f.anime_id == anime && f.episodes().contains(&number))
+            .reduce(|best, f| {
+                if (more(f), best.size) < (more(best), f.size) {
+                    f
+                } else {
+                    best
+                }
             })
-            .reduce(|best, f| if f.size > best.size { f } else { best })
             .map(|f| f.path.as_path())
     }
 
@@ -769,12 +820,16 @@ mod tests {
             shelved(row(3, "main")),
             shelved(row(2, "main")),
             shelved(row(5, "special")),
+            shelved(LocalFileRow {
+                first_episode: Some(6),
+                ..row(7, "main")
+            }),
             ignored,
         ];
         let idx = LibraryIndex::from_rows(rows, vec![]);
         assert_eq!(idx.available(AnimeId(1)), [1]);
-        assert_eq!(idx.away(AnimeId(1)), [2, 3]);
-        assert_eq!(idx.owned()[&AnimeId(1)], HashSet::from([1, 2, 3]));
+        assert_eq!(idx.away(AnimeId(1)), [2, 3, 6, 7]);
+        assert_eq!(idx.owned()[&AnimeId(1)], HashSet::from([1, 2, 3, 6, 7]));
     }
 
     // #258: the files of a folder are a slice of the path-sorted lists. Names that share the
@@ -833,9 +888,38 @@ mod tests {
         );
     }
 
-    /// #241: only a locked main episode is the user's word; a scan's own guess is not.
+    /// #430: a double episode is on disk as both episodes; a file of its own is played first.
     #[test]
-    fn pinned_files_are_locked_main_episodes() {
+    fn a_double_episode_has_both_episodes() {
+        let row = |path: &str, first: Option<u32>, episode: u32, size: u64| LocalFileRow {
+            path: path.into(),
+            media_id: Some(AnimeId(1)),
+            first_episode: first,
+            episode: Some(episode),
+            kind: "main".into(),
+            mtime: i64::from(episode),
+            size,
+            ..Default::default()
+        };
+        let idx = LibraryIndex::from_rows(
+            vec![
+                row("Show - 01-02.mkv", Some(1), 2, 900),
+                row("Show - 02.mkv", None, 2, 400),
+                row("Show - 03.mkv", None, 3, 400),
+            ],
+            vec![],
+        );
+        assert_eq!(idx.episodes(AnimeId(1)), [1, 2, 3]);
+        let path = |n| idx.find_episode(AnimeId(1), n).map(Path::to_path_buf);
+        assert_eq!(path(1), Some("Show - 01-02.mkv".into()));
+        assert_eq!(path(2), Some("Show - 02.mkv".into()));
+        assert_eq!(path(4), None);
+        assert_eq!(idx.arrived_at(AnimeId(1), 1), Some(2));
+    }
+
+    /// #430: what a scan found counts as much as what the user locked.
+    #[test]
+    fn the_library_knows_its_files() {
         let row = |path: &str| LocalFileRow {
             path: path.into(),
             media_id: Some(AnimeId(7)),
@@ -859,14 +943,28 @@ mod tests {
                     kind: "nc".into(),
                     ..row("E:/A/op.mkv")
                 },
+                LocalFileRow {
+                    media_id: None,
+                    kind: String::new(),
+                    locked: false,
+                    ..row("E:/A/unknown.mkv")
+                },
             ],
             vec![],
         );
-        let pinned = |p: &str| idx.pinned(Path::new(p));
-        assert_eq!(pinned("e:\\a\\MANUAL.mkv"), Some((AnimeId(7), 3)));
-        for p in ["auto", "ignored", "op", "missing"] {
-            assert_eq!(pinned(&format!("E:/A/{p}.mkv")), None, "{p}");
-        }
+        let known = |p: &str| idx.known(Path::new(p));
+        let file = |kind| Known::File {
+            anime_id: AnimeId(7),
+            first: 3,
+            episode: 3,
+            kind,
+        };
+        assert_eq!(known("e:\\a\\MANUAL.mkv"), file(FileKind::Main));
+        assert_eq!(known("E:/A/auto.mkv"), file(FileKind::Main));
+        assert_eq!(known("E:/A/op.mkv"), file(FileKind::Nc));
+        assert_eq!(known("E:/A/ignored.mkv"), Known::Ignored);
+        assert_eq!(known("E:/A/unknown.mkv"), Known::No);
+        assert_eq!(known("E:/A/missing.mkv"), Known::No);
     }
 
     #[test]

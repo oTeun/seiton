@@ -7,6 +7,7 @@ use crate::model::{
     AnimeView, LibraryInfo, MediaId, MyStatus, SeriesStatus, SeriesType, SnapshotLookup,
 };
 use crate::repo::AnimePrefs;
+use crate::service::{Clock, SystemClock};
 use seiton_core::{AiringStatus, Anime, AnimeUserSettings, FuzzyDate, ListEntry, TitleLanguage};
 use seiton_library::StoreEpisodeData;
 use seiton_matching::{
@@ -45,7 +46,7 @@ pub fn anime_view(
         format: a.format,
         status: a.status,
         episode_count: a.episodes,
-        next_airing_episode: a.next_airing.map(|n| n.episode),
+        next_airing_episode: a.next_airing.map(|n| n.episode_at(unix_now())),
         date_start: a.start_date,
         date_end: a.end_date,
         notes: entry.map(|e| e.notes.clone()).unwrap_or_default(),
@@ -58,6 +59,11 @@ pub fn anime_view(
         cover_url: a.cover_url.clone(),
         is_adult: a.is_nsfw(),
     }
+}
+
+/// The time that says which episodes have aired.
+pub(crate) fn unix_now() -> i64 {
+    SystemClock.now()
 }
 
 /// Everything identification and filters need, read from the store once.
@@ -214,7 +220,7 @@ pub fn analyzer_media(store: &Store, id: Option<MediaId>) -> (MatchMedia, Analyz
         .get_anime(id)
         .ok()
         .flatten()
-        .map(|a| MatchMedia::from_anime(&a, None))
+        .map(|a| MatchMedia::from_anime(&a, None, unix_now()))
         .unwrap_or_else(|| MatchMedia {
             id,
             ..Default::default()

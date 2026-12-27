@@ -159,8 +159,9 @@ MediaTreeAnalysis + MappingProvider for absolute numbering -> (media id, relativ
 Constants, thresholds and tie-breaks follow Seanime's scanner exactly; the 218
 habari golden cases and Seanime's table tests are ported as Rust tests. User synonyms and manual
 matches (MATCH-11) take priority: a file matched by hand is a locked `local_file` row, which scans
-keep and Now Playing takes as stored (`LibraryIndex::pinned`). A scan never overwrites a file action
-made while it ran (`Store::local_files_apply`).
+keep. Now Playing takes what the library stored for a file (`LibraryIndex::known`) and only matches the
+others itself. A changed list (`MatchMedia::fingerprint_all`) matches every unlocked file again. A scan
+never overwrites a file action made while it ran (`Store::local_files_apply`).
 
 ## Player (mpv only)
 

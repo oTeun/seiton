@@ -86,6 +86,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "schema_version_scopes",
         sql: include_str!("sql/006_schema_version_scopes.sql"),
     },
+    Migration {
+        version: 7,
+        name: "first_episode",
+        sql: include_str!("sql/007_first_episode.sql"),
+    },
 ];
 
 pub const STORE_MIGRATIONS: MigrationSet<'static> = MigrationSet::new(STORE_SCOPE, MIGRATIONS);

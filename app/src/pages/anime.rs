@@ -83,6 +83,12 @@ struct AnimeForm {
     notes: Entity<InputState>,
 }
 
+/// Whether a field takes the saved value. What the user types stays, but only on the page of the
+/// anime it is for: the caret can stay in a field while another anime opens (Alt+Left).
+fn refills(other: bool, typed: bool, focused: bool) -> bool {
+    other || !(typed || focused)
+}
+
 /// Which Title & files fields have text that is not saved yet.
 #[derive(Clone, Copy, Debug, Default)]
 struct TypedFields {
@@ -372,7 +378,8 @@ impl AnimePage {
     /// The page was shown for `id`: a new anime resets the page, then the anime is
     /// refreshed when stale and its episode mapping loaded.
     pub(crate) fn opened(&mut self, id: AnimeId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown != Some(id) {
+        let other = self.shown != Some(id);
+        if other {
             self.flush_notes(cx);
             self.flush_recognition(cx);
             self.shown = Some(id);
@@ -386,7 +393,7 @@ impl AnimePage {
             self.recognition_open = false;
             self.relations_open = false;
         }
-        self.fill_anime_form(id, window, cx);
+        self.fill_anime_form(id, other, window, cx);
         if self.page_anime(id, cx).is_none() {
             let cached = self
                 .state
@@ -410,8 +417,15 @@ impl AnimePage {
         cx.notify();
     }
 
-    /// Show the saved values, except in a field that is being typed in.
-    fn fill_anime_form(&mut self, id: AnimeId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show the saved values, except in a field that is being typed in. `other`: another anime
+    /// was shown before, so every field still has that one's text.
+    fn fill_anime_form(
+        &mut self,
+        id: AnimeId,
+        other: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let typed = self.recognition_dirty.map(|(_, t)| t).unwrap_or_default();
         let notes_typed = self.notes_dirty.is_some();
         self.form_version = self.state.read(cx).list_version();
@@ -428,7 +442,8 @@ impl AnimePage {
                    v: String,
                    window: &mut Window,
                    cx: &mut Context<Self>| {
-            if !typed && !e.focus_handle(cx).is_focused(window) && e.read(cx).value() != v {
+            let focused = e.focus_handle(cx).is_focused(window);
+            if refills(other, typed, focused) && e.read(cx).value() != v {
                 e.update(cx, |i, cx| i.set_value(v, window, cx))
             }
         };
@@ -1118,7 +1133,7 @@ impl Render for AnimePage {
             Some(id) => {
                 // A sync or another page may have changed what the fields show.
                 if self.form_version != self.state.read(cx).list_version() {
-                    self.fill_anime_form(id, window, cx);
+                    self.fill_anime_form(id, false, window, cx);
                 }
                 self.anime_page(id, window, cx)
             }
@@ -2275,6 +2290,16 @@ fn main_column_w(page_w: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #429: opening another anime with the caret in a field never leaves the text of the one
+    /// before in it.
+    #[test]
+    fn another_anime_fills_every_field() {
+        for (typed, focused) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(refills(true, typed, focused));
+            assert_eq!(refills(false, typed, focused), !typed && !focused);
+        }
+    }
 
     /// #429: what was changed elsewhere meanwhile is not saved over.
     #[test]

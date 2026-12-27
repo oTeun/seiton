@@ -5,6 +5,7 @@
 
 mod actions;
 mod airing;
+mod anime_drag;
 mod app_menu;
 mod appearance;
 mod chrome;

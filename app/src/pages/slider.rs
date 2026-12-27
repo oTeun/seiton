@@ -1,5 +1,5 @@
-//! Pointer tracking shared by the colour picker and backdrop adjustments.
-use super::SettingsView;
+//! Pointer tracking shared by the sliders: the anime page's progress, the colour picker and
+//! the backdrop adjustments.
 use gpui::{
     Bounds, Context, DispatchPhase, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Styled as _, WeakEntity, Window, canvas,
@@ -18,11 +18,11 @@ pub(super) fn fraction(p: Pixels, b: Bounds<Pixels>, inset: f32) -> f32 {
 /// Records where its parent was laid out into `slot`, and while `dragging`, follows the
 /// pointer anywhere in the window (calling `on` with `done` false) until the button comes
 /// up (`done` true).
-pub(super) fn drag_tracker(
+pub(super) fn drag_tracker<V: 'static>(
     slot: Slot,
     dragging: bool,
-    shell: WeakEntity<SettingsView>,
-    on: fn(&mut SettingsView, Point<Pixels>, bool, &mut Window, &mut Context<SettingsView>),
+    view: WeakEntity<V>,
+    on: fn(&mut V, Point<Pixels>, bool, &mut Window, &mut Context<V>),
 ) -> impl gpui::IntoElement {
     canvas(
         move |bounds, _, _| slot.set(Some(bounds)),
@@ -30,13 +30,13 @@ pub(super) fn drag_tracker(
             if !dragging {
                 return;
             }
-            let moved = shell.clone();
+            let moved = view.clone();
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && ev.pressed_button == Some(MouseButton::Left) {
                     let _ = moved.update(cx, |this, cx| on(this, ev.position, false, window, cx));
                 }
             });
-            let released = shell.clone();
+            let released = view.clone();
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
                     let _ = released.update(cx, |this, cx| on(this, ev.position, true, window, cx));

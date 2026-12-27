@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter,
     InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Window, canvas, div, img, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::format::{
@@ -39,6 +39,7 @@ use seiton_ui::score::score_text;
 use seiton_ui::theme::{Theme, ink, layout, wash, wash_level};
 use seiton_ui::typography::ui_size;
 
+use super::slider::{Slot, drag_tracker, fraction};
 use super::{section_title, text_field};
 use crate::date_picker::{DatePickers, date_field};
 use crate::nav::Page;
@@ -146,6 +147,10 @@ pub struct AnimePage {
     pub(super) episode_grid_y: std::rc::Rc<std::cell::Cell<f32>>,
     /// Width of the page, measured the same way; picks the layout.
     page_w: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Where the list panel's progress slider was laid out.
+    progress_slot: Slot,
+    /// The progress slider being dragged: the anime and the episode under the pointer.
+    progress_drag: Option<(AnimeId, u32)>,
     /// Long synopsis shown in full.
     synopsis_open: bool,
     /// List panel showing dates, rewatches and notes.
@@ -259,6 +264,8 @@ impl AnimePage {
             episode_grid_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             episode_grid_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             page_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            progress_slot: Default::default(),
+            progress_drag: None,
             synopsis_open: false,
             entry_open: false,
             recognition_open: false,
@@ -838,7 +845,15 @@ impl AnimePage {
         let (chip, problem) = self.sync_state(theme, id, queued.as_ref(), now, cx);
         let status_select = self.entry_status_select(theme, id, row.entry.status.group(), cx);
         let score_select = self.entry_score_select(theme, id, row.entry.score, cx);
-        let progress = entry_progress(theme, id, row.entry.progress, anime.total_episodes(), cx);
+        let progress = entry_progress(
+            theme,
+            id,
+            row.entry.progress,
+            anime.total_episodes(),
+            self.progress_drag.filter(|d| d.0 == id).map(|d| d.1),
+            &self.progress_slot,
+            cx,
+        );
         let more_toggle = self.entry_more_toggle(theme, cx);
         let details = self
             .entry_open
@@ -1287,14 +1302,27 @@ fn rewatch_button(
     }))
 }
 
-/// Watched of total with a bar and the minus and plus buttons.
+/// The knob of the progress slider.
+const KNOB: f32 = 12.0;
+
+/// The episode at `at` (0..1) along a progress slider of `total` episodes.
+fn episode_at(at: f32, total: u32) -> u32 {
+    ((at * total as f32).round() as u32).min(total)
+}
+
+/// Watched of total with a slider and the minus and plus buttons. `drag` is the episode under
+/// the pointer while the slider is dragged.
 fn entry_progress(
     theme: &Theme,
     id: AnimeId,
     watched: u32,
     total: Option<u32>,
+    drag: Option<u32>,
+    slot: &Slot,
     cx: &mut Context<AnimePage>,
 ) -> Div {
+    let watched = drag.unwrap_or(watched);
+    let slides = total.is_some_and(|t| t > 0);
     let ratio = total
         .filter(|t| *t > 0)
         .map_or(0.0, |t| (watched as f32 / t as f32).min(1.0));
@@ -1308,47 +1336,100 @@ fn entry_progress(
                 this.state.update(cx, |s, cx| s.increment(id, delta, cx))
             }))
     };
+    let count = |n: u32| {
+        div()
+            .flex()
+            .flex_row()
+            .items_baseline()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_PAGE_TITLE + 2.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(n.to_string()),
+            )
+            .child(
+                div()
+                    .text_size(ui_size(layout::TEXT_BODY))
+                    .text_color(theme.text_faint)
+                    .child(format!(
+                        "/ {}",
+                        total.map_or_else(|| "?".to_string(), |t| t.to_string())
+                    )),
+            )
+    };
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(10.0))
         .child(
+            // As wide as the last episode needs, so the slider keeps its width while it is
+            // dragged from 9 to 10.
             div()
-                .flex()
-                .flex_row()
-                .items_baseline()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_PAGE_TITLE + 2.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(watched.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .text_color(theme.text_faint)
-                        .child(format!(
-                            "/ {}",
-                            total.map_or_else(|| "?".to_string(), |t| t.to_string())
-                        )),
-                ),
+                .relative()
+                .flex_none()
+                .child(count(total.unwrap_or(watched).max(watched)).invisible())
+                .child(count(watched).absolute().top_0().left_0()),
         )
         .child(
             div()
+                .id("anime-progress")
+                .relative()
                 .flex_1()
-                .h(px(6.0))
-                .rounded(px(layout::RADIUS_SM))
-                .bg(ink(0.10))
-                .overflow_hidden()
+                .h(px(28.0))
+                .flex()
+                .items_center()
                 .child(
                     div()
-                        .h_full()
-                        .w(gpui::relative(ratio))
+                        .w_full()
+                        .h(px(6.0))
                         .rounded(px(layout::RADIUS_SM))
-                        .bg(theme.accent),
-                ),
+                        .bg(ink(0.10))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(ratio))
+                                .rounded(px(layout::RADIUS_SM))
+                                .bg(theme.accent),
+                        ),
+                )
+                // Without a known total there is nowhere to slide to.
+                .when(slides, |el| {
+                    el.cursor_pointer()
+                        .child(drag_tracker(
+                            slot.clone(),
+                            drag.is_some(),
+                            cx.entity().downgrade(),
+                            AnimePage::progress_moved,
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .right(px(KNOB))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .left(gpui::relative(ratio))
+                                        .size(px(KNOB))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(theme.accent)
+                                        .shadow_sm(),
+                                ),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                this.progress_drag = Some((id, watched));
+                                this.progress_moved(ev.position, false, window, cx);
+                            }),
+                        )
+                }),
         )
         .child(
             div()
@@ -1366,6 +1447,38 @@ fn entry_progress(
 }
 
 impl AnimePage {
+    /// The progress slider follows the pointer; the list changes once, on release.
+    fn progress_moved(
+        &mut self,
+        at: Point<Pixels>,
+        done: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((id, shown)) = self.progress_drag else {
+            return;
+        };
+        if done {
+            // What was shown is what is saved, even if the release lands a pixel further.
+            self.progress_drag = None;
+            self.state.update(cx, |s, cx| s.set_episode(id, shown, cx));
+            cx.notify();
+            return;
+        }
+        let total = self
+            .state
+            .read(cx)
+            .row(id)
+            .and_then(|r| r.anime.total_episodes());
+        let (Some(bounds), Some(total)) = (self.progress_slot.get(), total) else {
+            self.progress_drag = None;
+            return;
+        };
+        let n = episode_at(fraction(at.x, bounds, KNOB / 2.0), total);
+        self.progress_drag = Some((id, n));
+        cx.notify();
+    }
+
     /// The folded part of the list panel: dates, rewatches, notes and removal.
     fn entry_details(
         &mut self,
@@ -2163,5 +2276,14 @@ mod tests {
             .map(|l| l.site.as_str())
             .collect();
         assert_eq!(kept, ["Official Site", "Crunchyroll", "Netflix"]);
+    }
+
+    #[test]
+    fn the_slider_reaches_both_ends_and_rounds_to_the_nearest_episode() {
+        assert_eq!(episode_at(0.0, 13), 0);
+        assert_eq!(episode_at(1.0, 13), 13);
+        assert_eq!(episode_at(0.5, 24), 12);
+        assert_eq!(episode_at(0.49, 1), 0);
+        assert_eq!(episode_at(0.51, 1), 1);
     }
 }

@@ -264,6 +264,8 @@ pub struct AppState {
     pub torrent: crate::torrent_service::TorrentRuntime,
     /// Feeds the mpv watcher its IPC name (#239), see `playing::start_player`.
     pub(crate) player_watch: Option<tokio::sync::watch::Sender<seiton_player::WatchConfig>>,
+    /// The anime being dragged towards a list status (NAV-13).
+    pub(crate) dragged: Option<crate::anime_drag::Dragged>,
 }
 
 impl AppState {
@@ -324,6 +326,7 @@ impl AppState {
             window_active: true,
             torrent: Default::default(),
             player_watch: None,
+            dragged: None,
         };
         match list {
             Ok(list) => s.apply_list(list),
@@ -631,6 +634,68 @@ impl AppState {
             format!("Added {title} to {group}")
         };
         self.save_undoable(id, e, UndoKind::Status, text, cx);
+    }
+
+    /// Move every anime in `animes` to `group` with one Undo, adding those not on the list
+    /// (NAV-13). Entries already in the group stay as they are.
+    pub fn move_to_group(&mut self, animes: &[Anime], group: ListGroup, cx: &mut Context<Self>) {
+        let (status, today, now) = (group.status(), Self::today(), Self::now());
+        let animes: Vec<&Anime> = animes
+            .iter()
+            .filter(|a| self.group_of(a.id) != Some(group))
+            .collect();
+        if let [anime] = animes[..] {
+            return match self.row(anime.id) {
+                Some(_) => self.set_status(anime.id, status, cx),
+                None => self.add_to_list(anime, status, cx),
+            };
+        }
+        let mut before = Vec::new();
+        let mut error = None;
+        for anime in animes {
+            let id = anime.id;
+            let read = self.services.store.get_entry(id);
+            // A failed read must not save a fresh entry over the stored one (#127).
+            let old = match read {
+                Ok(old) => old.filter(|e| !e.pending_delete),
+                Err(e) => {
+                    error = Some(e.to_string());
+                    continue;
+                }
+            };
+            if old.is_none()
+                && let Err(e) = self.services.store.upsert_anime(anime, now)
+            {
+                error = Some(e.to_string());
+                continue;
+            }
+            let mut e = old.clone().unwrap_or_else(|| ListEntry::new(id));
+            apply_status(&mut e, status, anime.total_episodes(), today);
+            match self.services.store.apply_edit(id, &e, now) {
+                Ok(_) => {
+                    self.services.sync.queue_changed(id);
+                    self.mark_edited(id);
+                    self.drop_undo_of(id);
+                    before.push((id, old));
+                }
+                Err(e) => error = Some(e.to_string()),
+            }
+        }
+        let ids: Vec<AnimeId> = before.iter().map(|(id, _)| *id).collect();
+        if !ids.is_empty() {
+            self.reload_rows(&ids);
+            let text = format!("Moved {} anime to {}", ids.len(), group.name());
+            self.toast_batch(text, before);
+        }
+        if let Some(e) = error {
+            self.flash(format!("Could not save: {e}"), true);
+        }
+        cx.notify();
+    }
+
+    /// The status group `id` is in, `None` when it is not on the list.
+    pub fn group_of(&self, id: AnimeId) -> Option<ListGroup> {
+        self.row(id).map(|r| r.entry.status.group())
     }
 
     /// Add an anime (from search/schedule) to the list with `status` (MEDIA-02).

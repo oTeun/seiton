@@ -563,6 +563,8 @@ impl Shell {
         if self.sidebar_drag.is_none() {
             self.sidebar_width.set_target(rest, reduced);
         }
+        // A folded list opens while an anime is dragged, for its statuses (NAV-13).
+        let expanded = expanded || self.state.read(cx).dragging(window, cx);
         self.list_height.set_target(list_target(expanded), reduced);
         let (sidebar_w, sidebar_moving) = self.sidebar_width.value(reduced);
         let (list_h, list_moving) = self.list_height.value(reduced);
@@ -776,7 +778,8 @@ impl Shell {
     /// Esc: closes the topmost open thing, else clears the selection, leaves the anime page
     /// or clears the search box.
     fn on_clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.take().is_some()
+        if cx.stop_active_drag(window)
+            || self.menu.take().is_some()
             || self.anime.update(cx, |a, cx| a.close_on_escape(cx))
             || self.pages.browser.file_menu.take().is_some()
             || self.close_setup_helper()
@@ -908,6 +911,7 @@ impl Render for Shell {
         });
 
         self.tick_toasts(window, cx);
+        self.tick_anime_drag(cx);
         if self.state.read(cx).page() == Page::NowPlaying && !self.state.read(cx).now.is_active() {
             self.state.update(cx, |s, cx| s.leave_empty_now_playing(cx));
         }
@@ -971,6 +975,7 @@ impl Render for Shell {
             .child(main)
             .children(handle)
             .child(self.render_titlebar(frame, window, cx))
+            .children(self.render_drop_shelf(&theme, sidebar_w, window, cx))
             .children(self.render_menu(window, cx))
             .children(self.render_dialog(window, cx))
             .children(

@@ -179,6 +179,7 @@ fn page_stats(
     in_list: bool,
     progress: u32,
     files: &[u32],
+    away: &[u32],
     aired_upto: u32,
 ) -> Vec<PageStats> {
     let has = |n: u32| files.binary_search(&n).is_ok();
@@ -197,7 +198,9 @@ fn page_stats(
                 let file = has(n);
                 s.watched += u32::from(watched);
                 s.files += u32::from(file);
-                s.to_download += u32::from(not_downloaded(in_list, watched, n <= aired_upto, file));
+                let owned = file || away.binary_search(&n).is_ok();
+                s.to_download +=
+                    u32::from(not_downloaded(in_list, watched, n <= aired_upto, owned));
             }
             s
         })
@@ -239,6 +242,8 @@ struct Facts<'a> {
     progress: u32,
     /// Episodes in the library, sorted.
     available: Vec<u32>,
+    /// Those on a disconnected drive.
+    away: Vec<u32>,
     /// The anime has a folder to open (#303).
     has_folder: bool,
     queued: Option<QueueItem>,
@@ -305,6 +310,7 @@ impl AnimePage {
             facts.in_list,
             facts.progress,
             &facts.available,
+            &facts.away,
             facts.aired_upto,
         );
         let summary = episode_summary(theme, &facts, &stats);
@@ -381,6 +387,7 @@ impl AnimePage {
             in_list,
             progress,
             available,
+            away: state.library().map_or_else(Vec::new, |l| l.away(id)),
             has_folder: state.has_anime_folder(id),
             queued,
             mapping,
@@ -575,7 +582,12 @@ impl AnimePage {
             watched,
             playing: self.state.read(cx).now.is_playing(id, n),
             up_next: facts.next_episode() == Some(n),
-            not_downloaded: not_downloaded(facts.in_list, watched, !upcoming, file),
+            not_downloaded: not_downloaded(
+                facts.in_list,
+                watched,
+                !upcoming,
+                file || facts.away.contains(&n),
+            ),
             action: if file {
                 EpisodeAction::Play
             } else if let Some(d) = download {
@@ -1482,7 +1494,7 @@ mod tests {
         let pages = episode_pages(40, PAGE_SIZE);
         // Watched to 18, files 1-5 and 19-21, aired to 32.
         let files: Vec<u32> = (1..=5).chain(19..=21).collect();
-        let s = page_stats(&pages, true, 18, &files, 32);
+        let s = page_stats(&pages, true, 18, &files, &[], 32);
         assert_eq!(s.len(), 3);
         assert_eq!((s[0].watched, s[0].files, s[0].to_download), (15, 5, 0));
         // 16-30: 16-18 watched; 19-21 on disk; 22-30 aired without a file.
@@ -1491,11 +1503,12 @@ mod tests {
         assert_eq!((s[2].watched, s[2].to_download, s[2].aired), (0, 2, true));
         assert!((s[1].watched_share() - 0.2).abs() < 1e-6);
         // Not in the list: nothing watched, nothing to download.
-        let s = page_stats(&pages, false, 30, &files, 50);
+        let s = page_stats(&pages, false, 30, &files, &[], 50);
         assert_eq!((s[1].watched, s[1].to_download, s[1].files), (0, 0, 3));
         // A page that has not aired.
-        let s = page_stats(&pages, true, 0, &[], 30);
+        let s = page_stats(&pages, true, 0, &[], &[7], 30);
         assert!(!s[2].aired);
+        assert_eq!(s[0].to_download, 14, "7 is on a disconnected drive");
     }
 
     #[test]

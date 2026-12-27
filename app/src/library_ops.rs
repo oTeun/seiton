@@ -423,6 +423,12 @@ impl AppState {
         self.library().map_or_else(Vec::new, |l| l.available(id))
     }
 
+    /// Episodes of `id` in the library, those on a disconnected drive too (#432).
+    pub fn owned_episodes(&self, id: AnimeId) -> Vec<u32> {
+        let away = self.library().map_or_else(Vec::new, |l| l.away(id));
+        [self.available_episodes(id), away].concat()
+    }
+
     /// "Play random anime" (Ctrl+R): its next episode.
     pub fn play_random_anime(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.index_or_scan(cx) else {

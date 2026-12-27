@@ -208,7 +208,9 @@ impl TorrentService {
                 if let Some(i) = ident.identify(&parsed, &t.name)
                     && i.media_id == anime.id
                 {
-                    t.confirmed = wanted == 0 || i.episode.is_some_and(|e| e.1 == wanted);
+                    t.confirmed = wanted == 0
+                        || i.episode
+                            .is_some_and(|e| e.1 == wanted || crate::search::is_episode(e, wanted));
                     range = i.episode;
                 }
                 let p = if req.smart {

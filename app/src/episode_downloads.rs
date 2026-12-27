@@ -160,6 +160,23 @@ impl AppState {
         episode_download(jobs, |c| self.transfers_of(c), (id, n), Self::now())
     }
 
+    /// Episodes of `id` with a download under way, or done and not in the library yet (#432).
+    pub fn episodes_on_their_way(&self, id: AnimeId) -> Vec<u32> {
+        let jobs = self.torrent.downloads.iter();
+        let jobs = jobs.filter(|d| d.media_id == Some(id));
+        let mut episodes: Vec<u32> = jobs
+            .filter_map(|d| d.episode)
+            .flat_map(|(first, last)| first..=last)
+            .collect();
+        episodes.sort_unstable();
+        episodes.dedup();
+        episodes.retain(|n| {
+            let download = self.episode_download(id, *n);
+            download.is_some_and(|d| !matches!(d, EpisodeDownload::Failed(_)))
+        });
+        episodes
+    }
+
     /// Download the best release of an episode (`last`: a show that came out at once, up to that
     /// episode), or carry on with its download: what a click on its card does.
     pub fn click_download(

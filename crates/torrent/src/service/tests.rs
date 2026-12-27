@@ -289,10 +289,145 @@ async fn an_episode_downloads_when_it_airs() {
     );
     assert_eq!(svc.state().followed_at, Some(NOW + 7 * 86_400));
 
-    // Removed by the user: it does not come back.
+    // Cancelled, failed or removed: it does not come back (#432).
+    svc.cancel_download(d.id);
+    svc.run_followed().await;
+    assert_eq!(svc.downloads().len(), 1);
+    let failed = crate::download::DownloadRequest {
+        state: DownloadState::Failed,
+        ..d.clone()
+    };
+    svc.db().update_download(&failed, NOW).unwrap();
+    svc.run_followed().await;
+    assert_eq!(svc.downloads().len(), 1);
     svc.remove_download(d.id);
     svc.run_followed().await;
     assert!(svc.downloads().is_empty());
+}
+
+/// #432: a double episode is each of its two, and neither is searched for again.
+#[tokio::test(start_paused = true)]
+async fn a_double_episode_is_both() {
+    use crate::follow::EpisodeState;
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    airs(&st, &[(12, NOW - 60), (13, NOW - 60)]);
+    let (svc, _rx) = following(&st, http(), dir.path());
+    let anime = svc.anime_view(FRIEREN).unwrap();
+    let double = |wanted| {
+        let torrent = crate::search::ProviderTorrent {
+            name: "[A] Sousou no Frieren - 12-13 [1080p]".into(),
+            seeders: 9,
+            ..Default::default()
+        };
+        let req = SearchRequest {
+            media_id: FRIEREN,
+            providers: vec!["nyaa".into()],
+            smart: true,
+            options: crate::search::SmartSearchOptions {
+                episode_number: wanted,
+                ..Default::default()
+            },
+            fresh: true,
+        };
+        let media = crate::search::SearchMedia::default();
+        svc.previews(vec![torrent], &media, &anime, &req).remove(0)
+    };
+    for n in [12, 13] {
+        let want = crate::pick::Want::Episode(n);
+        assert!(want.is(&double(n)), "episode {n}");
+    }
+    assert!(!crate::pick::Want::Episode(14).is(&double(14)));
+
+    svc.download_release(FRIEREN, crate::pick::Want::Episode(12), &double(12));
+    assert_eq!(svc.downloads()[0].episode, Some((12, 13)));
+    assert_eq!(choice(&svc, 13), Some(EpisodeState::Taken));
+    svc.run_followed().await;
+    assert_eq!(svc.downloads().len(), 1);
+}
+
+/// #432: what Find torrents downloads is not downloaded again by itself, also when it was
+/// removed afterwards.
+#[tokio::test(start_paused = true)]
+async fn found_torrents_count_for_automatic_downloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    airs(&st, &[(12, NOW - 60)]);
+    let (svc, _rx) = following(&st, http(), dir.path());
+    let batch = TorrentPreview {
+        range: Some((1, 28)),
+        ..found(crate::search::ProviderTorrent {
+            name: "[A] Sousou no Frieren [Batch]".into(),
+            ..Default::default()
+        })
+    };
+    svc.download_results(&[batch], Some(FRIEREN), None, None, false);
+    assert_eq!(svc.downloads()[0].episode, Some((1, 28)));
+    svc.run_followed().await;
+    assert_eq!(svc.downloads().len(), 1);
+    svc.remove_download(svc.downloads()[0].id);
+    svc.run_followed().await;
+    assert!(svc.downloads().is_empty());
+}
+
+/// #432: the folder saved for an anime was renamed: downloads go to where the library finds
+/// its files now, not to a new folder.
+#[tokio::test(start_paused = true)]
+async fn a_renamed_folder_is_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    let lib = dir.path().join("Anime");
+    let (old, new) = (lib.join("Frieren"), lib.join("Sousou no Frieren (2023)"));
+    std::fs::create_dir_all(&old).unwrap();
+    let mut u = st.get_anime_user(FRIEREN).unwrap().unwrap_or_default();
+    u.folder = old.to_string_lossy().into_owned();
+    st.set_anime_user(FRIEREN, &u).unwrap();
+    let (svc, _rx) = service(st, http(), Arc::new(FakeLauncher::default()), dir.path());
+    let library = |found: &std::path::Path| LibraryInfo {
+        folders: HashMap::from([(FRIEREN, found.to_path_buf())]),
+        roots: vec![lib.clone()],
+        ..Default::default()
+    };
+    let goes = || svc.destination(svc.anime_view(FRIEREN).as_ref(), "");
+    svc.set_library(library(&new));
+    assert_eq!(goes(), Some((old.clone(), false)), "what the user set wins");
+    std::fs::rename(&old, &new).unwrap();
+    assert_eq!(goes(), Some((new.clone(), false)));
+    // Its drive is away: wait for it, whatever else the library has of the show.
+    std::fs::rename(&lib, dir.path().join("away")).unwrap();
+    let other = dir.path().join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    svc.set_library(library(&other));
+    assert_eq!(goes(), Some((old, false)));
+}
+
+/// #432: another application may save elsewhere: a folder that was not made does not become
+/// the anime's.
+#[test]
+fn only_an_existing_folder_becomes_the_animes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let folder = dir.path().join("Frieren");
+    let job = crate::download::DownloadRequest {
+        media_id: Some(FRIEREN),
+        destination: Some(folder.clone()),
+        assign_folder: true,
+        ..Default::default()
+    };
+    let saved = || {
+        let user = svc.db().store().get_anime_user(FRIEREN).unwrap();
+        user.unwrap_or_default().folder
+    };
+    svc.on_handed_off(&job);
+    assert_eq!(saved(), "");
+    std::fs::create_dir_all(&folder).unwrap();
+    svc.on_handed_off(&job);
+    assert_eq!(saved(), folder.to_string_lossy());
 }
 
 /// #438: off, or not on the Schedule: nothing is searched for. Coming on it starts now, not

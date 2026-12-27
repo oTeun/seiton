@@ -294,7 +294,7 @@ impl TorrentsPage {
             (
                 s.services.torrents.anime_view(id),
                 initial_provider(source, &searchable),
-                s.available_episodes(id),
+                [s.owned_episodes(id), s.episodes_on_their_way(id)].concat(),
             )
         });
         let Some(view) = view else {
@@ -594,7 +594,7 @@ impl TorrentsPage {
         let theme = Theme::of(cx).clone();
         let d = self.ui.find.as_ref()?;
         let sources = self.search_sources(cx);
-        let on_disk = self.state.read(cx).available_episodes(d.media_id);
+        let on_disk = self.state.read(cx).owned_episodes(d.media_id);
         let open = self.ui.open.as_deref();
         let viewport = window.viewport_size();
         // Sections split by hairlines (design: header, search, footer), not boxes in boxes.

@@ -414,10 +414,7 @@ pub fn start(
             ..Default::default()
         };
         if let Some(l) = s.library() {
-            library.available = l
-                .anime_ids()
-                .map(|id| (id, l.episodes(id).iter().copied().collect()))
-                .collect();
+            library.available = l.owned();
             library.folders = l.folders();
         }
         seen = Some(key);

@@ -208,9 +208,10 @@ impl TorrentService {
             let again = w.again(now).unwrap_or(i64::MAX);
             let before = self.inner.db.tracked().unwrap_or_default();
             let before = before.get(&(w.id, w.episode)).map(|t| t.state);
+            let mut range = (w.episode, w.episode);
             let (state, next_at) = match found {
                 Ok(Found::Take(t)) => {
-                    self.enqueue_release(w.id, w.want, &t, DownloadOrigin::FilterAuto);
+                    range = self.enqueue_release(w.id, w.want, &t, DownloadOrigin::FilterAuto);
                     titles.push(self.episode_title(w.id, w.want));
                     (EpisodeState::Taken, now)
                 }
@@ -222,7 +223,10 @@ impl TorrentService {
                 }
             };
             let track = Tracked { state, next_at };
-            self.report(self.inner.db.track(w.id, w.episode, track, now));
+            // A release that was taken can have more episodes.
+            for n in range.0..=range.1 {
+                self.report(self.inner.db.track(w.id, n, track, now));
+            }
             if before != Some(state) {
                 self.emit(TorrentEvent::AutomaticChanged);
             }
@@ -334,19 +338,21 @@ impl TorrentService {
 
     /// Download a release the user picked for `want`.
     pub fn download_release(&self, id: MediaId, want: Want, t: &TorrentPreview) {
-        self.enqueue_release(id, want, t, DownloadOrigin::Search);
-        self.taken(id, want.range().0);
+        let range = self.enqueue_release(id, want, t, DownloadOrigin::Search);
+        self.taken(id, range);
         self.emit(TorrentEvent::DownloadsChanged);
     }
 
-    /// The user chose or queued a release: the episode is not searched for any more.
-    pub(super) fn taken(&self, id: MediaId, episode: u32) {
+    /// The user chose or queued a release: its episodes are not searched for any more.
+    pub(super) fn taken(&self, id: MediaId, (first, last): (u32, u32)) {
         let now = self.now();
         let track = Tracked {
             state: EpisodeState::Taken,
             next_at: now,
         };
-        self.report(self.inner.db.track(id, episode, track, now));
+        for n in first..=last {
+            self.report(self.inner.db.track(id, n, track, now));
+        }
         self.follow_again();
         self.emit(TorrentEvent::AutomaticChanged);
     }
@@ -354,12 +360,31 @@ impl TorrentService {
     /// Where a download of `anime` goes (14.3, [`download_path`]); the drawer shows the same.
     pub fn destination(&self, anime: Option<&AnimeView>, title: &str) -> Option<(PathBuf, bool)> {
         let st = self.state();
-        download_path(anime, title, &st.settings.download, &st.library.roots)
+        let found = anime.and_then(|a| st.library.folders.get(&a.id));
+        let found = found.map(PathBuf::as_path);
+        download_path(
+            anime,
+            title,
+            &st.settings.download,
+            &st.library.roots,
+            found,
+        )
     }
 
-    fn enqueue_release(&self, id: MediaId, want: Want, t: &TorrentPreview, origin: DownloadOrigin) {
+    /// The episodes inside.
+    fn enqueue_release(
+        &self,
+        id: MediaId,
+        want: Want,
+        t: &TorrentPreview,
+        origin: DownloadOrigin,
+    ) -> (u32, u32) {
         let item = &t.torrent.item;
-        let mut req = DownloadRequest::from_item(item, Some(id), Some(want.range()), origin);
+        let range = match want {
+            Want::Episode(_) => t.range.unwrap_or(want.range()),
+            Want::Movie | Want::Show(_) => want.range(),
+        };
+        let mut req = DownloadRequest::from_item(item, Some(id), Some(range), origin);
         if let Some((p, assign)) = self.destination(self.anime_view(id).as_ref(), "") {
             req.destination = Some(p);
             req.assign_folder = assign;
@@ -367,6 +392,7 @@ impl TorrentService {
         req.client = self.settings_snapshot().download.client;
         self.enqueue(req, self.now());
         self.wake();
+        range
     }
 
     /// "Title · 19" for notifications.

@@ -2,7 +2,7 @@
 //! for a click on an episode. Pure: the service searches and downloads.
 
 use crate::model::ParsedRelease;
-use crate::search::TorrentPreview;
+use crate::search::{TorrentPreview, is_episode};
 use crate::util::resolution_height;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -30,7 +30,7 @@ impl Want {
         let batch = t.torrent.is_batch;
         t.torrent.confirmed
             && match (self, t.range) {
-                (Want::Episode(n), Some(range)) => !batch && range == (n, n),
+                (Want::Episode(n), Some(range)) => is_episode(range, n),
                 (Want::Movie, range) => {
                     !batch
                         && range.is_none_or(|r| r == (1, 1))
@@ -78,6 +78,7 @@ impl Wishes {
 
     /// Whether `t` fits, and how well: the greatest is the best.
     fn rank(&self, t: &TorrentPreview) -> Option<Rank> {
+        let single = t.range.is_none_or(|(first, last)| first == last);
         let t = &t.torrent;
         let parsed = ParsedRelease::parse(&t.name);
         let group = if self.groups.is_empty() {
@@ -110,6 +111,7 @@ impl Wishes {
             clean: !self.avoid.iter().any(|w| has_word(&t.name, w)),
             height,
             version: parsed.release_version,
+            single,
             seeders: t.seeders,
         })
     }
@@ -121,6 +123,8 @@ struct Rank {
     clean: bool,
     height: u32,
     version: u32,
+    /// Not a double episode.
+    single: bool,
     seeders: i64,
 }
 
@@ -285,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn only_certain_single_episodes_count() {
+    fn only_certain_episodes_count() {
         let any = Wishes::default();
         let mut unsure = release("[A] Show - 05", Some((5, 5)), 9);
         unsure.torrent.confirmed = false;
@@ -295,17 +299,24 @@ mod tests {
         let found = [
             unsure,
             batch,
-            release("[A] Show - 04-05", Some((4, 5)), 9),
             release("[A] Show - 06", Some((6, 6)), 9),
             release("[A] Show", None, 9),
         ];
         assert_eq!(pick(&found, Want::Episode(5), &any), Pick::NotOut);
         assert_eq!(pick(&found, Want::Episode(12), &any), Pick::NotOut);
+        // A double episode is both, and goes after the single one (#432).
+        let mut double = release("[A] Show - 04-05", Some((4, 5)), 99);
+        double.torrent.is_batch = true;
+        let two = [double, release("[A] Show - 05", Some((5, 5)), 9)];
+        assert_eq!(pick(&two, Want::Episode(4), &any), Pick::Take(0));
+        assert_eq!(pick(&two, Want::Episode(5), &any), Pick::Take(1));
+        assert_eq!(pick(&two[..1], Want::Episode(5), &any), Pick::Take(0));
+        assert_eq!(pick(&two[..1], Want::Episode(6), &any), Pick::NotOut);
         // A show that came out at once: all of it, or nothing.
         assert_eq!(pick(&found, Want::Show(12), &any), Pick::Take(1));
         assert_eq!(pick(&found, Want::Show(13), &any), Pick::NotOut);
         // A film has no number, or 1.
-        assert_eq!(pick(&found, Want::Movie, &any), Pick::Take(4));
+        assert_eq!(pick(&found, Want::Movie, &any), Pick::Take(3));
         let numbered = [release("[A] Film - 01", Some((1, 1)), 9)];
         assert_eq!(pick(&numbered, Want::Movie, &any), Pick::Take(0));
         for name in [

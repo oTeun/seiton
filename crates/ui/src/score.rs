@@ -2,13 +2,21 @@
 //! them as `:(`, `:|` and `:)`, also inside longer lines ("Score :) · Completed"); the UI
 //! passes such text through [`score_text`].
 
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
+    AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_base::input::{Enter, InputState, MoveDown, MoveUp};
+use seiton_core::ScoreFormat;
 
 use crate::cut_text::cut_text;
+use crate::focus;
 use crate::icons::{Icon, icon};
+use crate::input::text_input;
 use crate::theme::{Theme, layout};
+use crate::typography::ui_size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Smiley {
@@ -103,6 +111,81 @@ pub fn score_text(theme: &Theme, text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+/// Key context of a [`score_field`] with text in it: a score is being typed.
+pub const SCORE_TYPED: &str = "SeitonScoreTyped";
+
+type SetScore = Rc<dyn Fn(&u8, &mut Window, &mut App)>;
+
+/// The field over the rows of a score menu, for the exact score: 87, or 8.7 (LIST-07). `None`
+/// on the systems whose rows are all the scores there are. Enter calls `set` with the internal
+/// 0-100 score. The typed text lives while the field is drawn under the same `id`.
+pub fn score_field(
+    id: impl Into<ElementId>,
+    format: ScoreFormat,
+    set: impl Fn(&u8, &mut Window, &mut App) + 'static,
+) -> Option<ScoreField> {
+    Some(ScoreField {
+        id: id.into(),
+        format,
+        range: format.typed_range()?,
+        set: Rc::new(set),
+    })
+}
+
+/// See [`score_field`].
+#[derive(IntoElement)]
+pub struct ScoreField {
+    id: ElementId,
+    format: ScoreFormat,
+    range: &'static str,
+    set: SetScore,
+}
+
+impl RenderOnce for ScoreField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            format,
+            range,
+            set,
+        } = self;
+        let state = window.use_keyed_state(id, cx, |window, cx| {
+            InputState::new(window, cx).placeholder(range)
+        });
+        let theme = Theme::of(cx);
+        let text = state.read(cx).value();
+        let invalid = format.parse(&text).is_none();
+        text_input(theme, &state)
+            .flex_none()
+            // Centred, with the text size and inset of the rows below.
+            .flex_row()
+            .items_center()
+            .px(px(layout::SPACE_SM))
+            .text_size(ui_size(layout::TEXT_BODY))
+            .when(!text.is_empty(), |el| el.key_context(SCORE_TYPED))
+            .when(invalid, |el| el.border_color(theme.danger))
+            // Taken before the input sees them: it passes Enter on to the page's shortcut and
+            // keeps the arrows, which move to the rows here.
+            .capture_action(move |_: &Enter, window, cx| {
+                cx.stop_propagation();
+                let text = state.read(cx).value();
+                if !text.trim().is_empty()
+                    && let Some(score) = format.parse(&text)
+                {
+                    set(&score, window, cx);
+                }
+            })
+            .capture_action(|_: &MoveDown, window, cx| {
+                cx.stop_propagation();
+                focus::step(focus::MENU, true, window, cx);
+            })
+            .capture_action(|_: &MoveUp, window, cx| {
+                cx.stop_propagation();
+                focus::step(focus::MENU, false, window, cx);
+            })
+    }
+}
+
 /// The face of a badge label over cover art, where light themes need a lighter tint too.
 pub(crate) fn cover_face(theme: &Theme, label: &str) -> Option<AnyElement> {
     let face = Smiley::parse(label)?;
@@ -117,7 +200,6 @@ pub(crate) fn cover_face(theme: &Theme, label: &str) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seiton_core::ScoreFormat;
 
     #[test]
     fn every_smiley_score_has_a_face() {

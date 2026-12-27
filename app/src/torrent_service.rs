@@ -235,8 +235,7 @@ impl AppState {
         }
     }
 
-    /// Downloads that need the user, for the sidebar: failed or on hold. Not those of adult shows
-    /// while these are hidden.
+    /// Downloads that need the user, for the sidebar: failed or on hold.
     pub fn stuck_downloads(&self) -> usize {
         let t = &self.torrent;
         let stuck = |d: &&DownloadRequest| match d.state {
@@ -245,16 +244,7 @@ impl AppState {
             DownloadState::Cancelled => false,
             _ => transfer(d, &|c| self.transfers_of(c)).is_some_and(|t| t.error.is_some()),
         };
-        let shown = |d: &&DownloadRequest| !self.hides_adult(d.media_id);
-        t.downloads.iter().filter(stuck).filter(shown).count()
-    }
-
-    /// Whether what belongs to this anime is hidden because it is for adults.
-    pub fn hides_adult(&self, id: Option<AnimeId>) -> bool {
-        !self.settings.content.show_adult
-            && id
-                .and_then(|id| self.anime(id))
-                .is_some_and(|a| a.is_nsfw())
+        t.downloads.iter().filter(stuck).count()
     }
 
     /// "Start qBittorrent" (#285) from the Torrents page or the notification. Flashes what

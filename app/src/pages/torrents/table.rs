@@ -119,7 +119,6 @@ impl TorrentsPage {
         }
         let views: Vec<View> = rows(&state.torrent.downloads, |c| state.transfers_of(c), now)
             .into_iter()
-            .filter(|r| !state.hides_adult(r.media_id))
             .map(|row| {
                 let release = ParsedRelease::parse(&row.release);
                 let anime = row.media_id.and_then(|id| state.anime(id));

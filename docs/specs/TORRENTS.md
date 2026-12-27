@@ -648,7 +648,7 @@ Seiton's own torrents (#438): the download queue (14.7) and what the client does
 
 ### 9.2 What is in the list
 
-A queue row and the client's torrent with the same info hash are one row. The client's other torrents, which Seiton did not add, are not shown. A torrent that was removed in the client goes from the list too. A download through an external application is under Finished: Seiton does not see how it goes. Adult shows are left out while "Show adult content" is off.
+A queue row and the client's torrent with the same info hash are one row. The client's other torrents, which Seiton did not add, are not shown. Every torrent of the built-in client is: one without a download gets one when Seiton starts (15.6). A torrent that was removed in the client goes from the list too. A download through an external application is under Finished: Seiton does not see how it goes. Adult shows are left out while "Show adult content" is off.
 
 When the client does not answer, a notice says so with **Start** and the gear, and its rows are dimmed.
 
@@ -1139,6 +1139,7 @@ librqbit inside Seiton, `crates/torrent/src/builtin/`, behind the Cargo feature 
 
 - **State**: the `builtin_torrent` table (torrent migrations 5 and 6) has every torrent with its `.torrent`, anime, selection, paused/done and paths. Client calls only edit that row; one task (`Builtin::run`) makes the engine follow it. A call that asks again for a file that is gone also deletes the resume data, and the task loads a torrent without it again. `<data>/engine/` holds resume data and the DHT table only; without it files are checked again.
 - **After a switch** to another client its torrents go on. The Torrents page lists them next to the selected client's until they are removed.
+- **No hidden torrents** (#438): the page shows downloads, and earlier versions forgot those of the built-in client after 30 days or when the user removed them from the queue. At start a torrent without a download that shows it gets one (`adopt_builtin_torrents`), without episodes: which ones it has is not known, so none counts as downloaded.
 - **Lifecycle**: the engine starts 3 s after launch when a torrent is active, else with the first one, and stops after 60 s without any. Quitting waits at most 2 s for it.
 - **Files**: a batch gets its own folder in the destination. Without a destination (14.3) they go to the user's Downloads folder, the default folder of this client. Files are created at full length, so the paths that are not complete are recorded and the library scan leaves them out. Files the user moved or deleted are never downloaded again by themselves; adding the torrent again or choosing them does, after a full check. Removing a torrent keeps complete files and deletes the incomplete ones Seiton made, also when Seiton quits right after it. A file that is not selected is never made, changed or deleted: its parts go to `parts/` (below). Another selection therefore loads the torrent again, with a full check.
 - **Selection** (14.8): a new torrent downloads nothing until its files are chosen. Files chosen from a torrent it already has are added to the ones chosen before, and the queue row is done when all are complete; without a selection every file is. A selection that fails or is cancelled removes the torrent only when no file of it was ever chosen.

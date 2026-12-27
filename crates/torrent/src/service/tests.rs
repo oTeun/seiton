@@ -1857,6 +1857,107 @@ async fn built_in_client_has_a_default_folder() {
     svc.close().await;
 }
 
+/// #438: every torrent of the built-in client is on the Torrents page, also one whose download
+/// an earlier version forgot. It says nothing about episodes, and Remove takes both away.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn a_built_in_torrent_without_a_download_gets_one() {
+    use crate::repo::BuiltinTorrent;
+    use crate::service::TransferAction;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let hash = |c: char| c.to_string().repeat(40);
+    let torrent = |c, done_at| BuiltinTorrent {
+        hash: hash(c),
+        name: format!("Frieren {c}"),
+        folder: "/anime".into(),
+        media_id: Some(FRIEREN),
+        added_at: 5,
+        done_at,
+        ..Default::default()
+    };
+    let nothing_chosen = BuiltinTorrent {
+        unwanted: vec![u32::MAX],
+        ..torrent('d', None)
+    };
+    for t in [
+        torrent('a', None),
+        torrent('b', Some(9)),
+        torrent('c', None),
+        nothing_chosen,
+    ] {
+        svc.db().add_builtin_torrent(&t, None).unwrap();
+    }
+    // Of these two only the first still says something about its torrent.
+    let download = |c, state| {
+        let req = crate::download::DownloadRequest {
+            link: format!("https://nyaa.si/{c}"),
+            info_hash: Some(hash(c).to_uppercase()),
+            client: ClientKind::Builtin,
+            ..Default::default()
+        };
+        let id = svc.db().enqueue_download(&req, 1).unwrap().unwrap();
+        let mut d = svc.db().download(id).unwrap().unwrap();
+        d.state = state;
+        svc.db().update_download(&d, NOW).unwrap();
+        id
+    };
+    let known = download('c', DownloadState::HandedOff);
+    let cancelled = download('a', DownloadState::Cancelled);
+    drain(&rx);
+
+    // A second start adds nothing.
+    for _ in 0..2 {
+        svc.startup();
+        let mut all = svc.downloads();
+        all.sort_by_key(|d| d.id);
+        let ids: Vec<i64> = all.iter().map(|d| d.id).take(2).collect();
+        assert_eq!(ids, [known, cancelled]);
+        let new: Vec<_> = all[2..]
+            .iter()
+            .map(|d| (d.info_hash.clone().unwrap(), d.state))
+            .collect();
+        assert_eq!(
+            new,
+            [
+                (hash('a'), DownloadState::HandedOff),
+                (hash('b'), DownloadState::Done)
+            ]
+        );
+        let d = &all[2];
+        assert_eq!(
+            (d.title.as_str(), d.client),
+            ("Frieren a", ClientKind::Builtin)
+        );
+        assert_eq!(d.destination.as_deref(), Some("/anime".as_ref()));
+        assert_eq!((d.media_id, d.episode), (Some(FRIEREN), None));
+        assert!(!d.assign_folder && !d.add_to_list);
+    }
+    let events = drain(&rx);
+    assert!(events.contains(&TorrentEvent::DownloadsChanged));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, TorrentEvent::Notify(_) | TorrentEvent::Error(_)))
+    );
+
+    // What the Torrents page does for Remove.
+    let id = svc.downloads().iter().map(|d| d.id).max().unwrap();
+    svc.transfer_action(ClientKind::Builtin, vec![hash('b')], TransferAction::Remove)
+        .await
+        .unwrap();
+    svc.remove_download(id);
+    svc.startup();
+    let left = svc.downloads();
+    assert!(left.iter().all(|d| d.info_hash != Some(hash('b'))));
+    assert!(svc.db().builtin_torrent(&hash('b')).unwrap().is_none());
+}
+
 /// Torrents of the built-in client go on after another client was selected, so they stay listed
 /// and can still be stopped (15.4), next to whatever the selected client answers.
 #[cfg(feature = "builtin-client")]

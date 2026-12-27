@@ -889,6 +889,32 @@ impl TorrentDb {
         Ok(())
     }
 
+    /// A download for a torrent the client has already.
+    pub fn adopt_builtin_torrent(&self, t: &BuiltinTorrent) -> Result<()> {
+        let state = match t.done_at {
+            Some(_) => DownloadState::Done,
+            None => DownloadState::HandedOff,
+        };
+        self.store.write(|tx| {
+            tx.execute(
+                "INSERT INTO torrent_download(origin, title, link, info_hash, media_id,
+                   destination, client, state, created_at, updated_at, handed_off_at)
+                 VALUES (?1,?2,'',?3,?4,?5,?6,?7,?8,?8,?8)",
+                params![
+                    DownloadOrigin::Manual.as_str(),
+                    t.name,
+                    t.hash,
+                    t.media_id.map(|m| m.0),
+                    t.folder.to_string_lossy(),
+                    ClientKind::Builtin.as_str(),
+                    state.as_str(),
+                    t.added_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn delete_builtin_torrent(&self, hash: &str) -> Result<()> {
         self.store.write(|tx| {
             tx.execute("DELETE FROM builtin_torrent WHERE hash = ?1", [hash])?;

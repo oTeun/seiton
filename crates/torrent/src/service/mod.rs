@@ -443,7 +443,10 @@ impl TorrentService {
         self.report(self.inner.db.prune_tracked(self.now()));
         self.report(self.inner.db.prune_downloads(self.now()));
         #[cfg(feature = "builtin-client")]
-        self.remove_forgotten();
+        {
+            self.remove_forgotten();
+            self.adopt_builtin_torrents();
+        }
         self.state().followed_at = Some(0);
     }
 

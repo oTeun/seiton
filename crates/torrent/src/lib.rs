@@ -38,7 +38,7 @@
 //! * Automatic downloads (8.11, #438): `settings().automatic` switches them on; the episodes of
 //!   the Schedule's My list then download when they are out ([`follow`]). `schedule_changed`:
 //!   the air times changed. `shows` / `edit_show`: what a show has of its own ([`follow::Show`]:
-//!   on or off, offset, group and quality), `prefer_release` (the star), `needs_choice`, event
+//!   on or off, group and quality), `prefer_release` (the star), `needs_choice`, event
 //!   `AutomaticChanged`.
 //! * One episode by a click: `want_episode` and `download_episode`, with the release
 //!   [`pick::pick`] takes for automatic downloads too.

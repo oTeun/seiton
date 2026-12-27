@@ -145,7 +145,7 @@ impl TorrentService {
         }
         let now = self.now();
         let store = self.inner.db.store();
-        let past = now - follow::FILM_GIVE_UP_SECS - i64::from(follow::MAX_OFFSET_HOURS) * 3600;
+        let past = now - follow::FILM_GIVE_UP_SECS;
         let rows = self.report(store.airing_between(past, now + 60 * DAY));
         let rows = rows.unwrap_or_default();
         let ids: HashSet<MediaId> = rows
@@ -269,7 +269,7 @@ impl TorrentService {
             .filter(|w| {
                 tracked
                     .get(&(w.id, w.episode))
-                    .is_some_and(|t| follow::needs_choice(t.state, w.start, w.aired_at, now))
+                    .is_some_and(|t| follow::needs_choice(t.state, w.aired_at, now))
             })
             .map(|w| (w.id, w.episode))
             .collect()

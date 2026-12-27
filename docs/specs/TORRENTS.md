@@ -309,7 +309,7 @@ CREATE TABLE torrent_show (
   -- The releases it takes, as JSON (`pick::Wishes`); '{}' = like every other show.
   wishes TEXT NOT NULL DEFAULT '{}',
   downloads INTEGER NOT NULL DEFAULT 1,
-  -- Hours after the air time the search starts; negative = before.
+  -- Unused; kept in the table so existing migrations stay untouched.
   offset_hours INTEGER NOT NULL DEFAULT 0
 );
 -- How far an episode is: 'searching', 'choose' (out, but nothing fits) or 'taken'.
@@ -600,9 +600,9 @@ A show that comes on the Schedule is noted with the time (`torrent_show.since`);
 
 #### 8.11.2 Which episodes, and when
 
-`follow::wanted` takes the cached air times. An episode is searched for from its **air time plus the show's offset** (-128 to 128 hours, 0 by default) until 7 days later (a film: a year), unless it is watched, in the library (on a disconnected drive too), or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
+`follow::wanted` takes the cached air times. An episode is searched for from its **air time** until 7 days later (a film: a year), unless it is watched, in the library (on a disconnected drive too), or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
 
-A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours; before the air time every hour. A film comes out for home months after its air time, so its wait doubles: the searches are at the start and 1, 3, 7, 15, ... 8191 hours after it (`Wanted::again`), 14 in all. After Seiton was closed it is searched for once, then at the next of those points. A failed search is repeated within 6 hours. What did not fit is searched for again at once when the wishes change. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
+A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours. A film comes out for home months after its air time, so its wait doubles: the searches are at the air time and 1, 3, 7, 15, ... 8191 hours after it (`Wanted::again`), 14 in all. After Seiton was closed it is searched for once, then at the next of those points. A failed search is repeated within 6 hours. What did not fit is searched for again at once when the wishes change. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
 
 When all episodes of a show air at one moment, they are one thing to search for (`Want::Show`): the only time a batch is taken.
 
@@ -622,7 +622,7 @@ A folder on a drive that is not connected waits for the drive (14.3).
 
 - **Schedule**: a downloading episode has the progress along the foot of its cover; one that needs a choice a dot, a show with downloads off an icon. A click on an aired episode without a file downloads the release `pick` takes; without one the Find torrents drawer (9.7) opens for that episode.
 - **Anime page**: the same click on an episode card.
-- **Releases** (magnet button on hover, or the context menu): the releases of one episode, the one Seiton would take first. A click downloads it, the title opens its page. The **star** makes its group and quality the show's own. With automatic downloads on and the show on the Schedule, also the show's switch and its **offset slider** (logarithmic on both sides of 0; whole hours to 24, steps of 4 to 48, of 8 to 128).
+- **Releases** (magnet button on hover, or the context menu): the releases of one episode, the one Seiton would take first. A click downloads it, the title opens its page. The **star** makes its group and quality the show's own. With automatic downloads on and the show on the Schedule, also the show's switch.
 - **Find torrents drawer**: the star on the selected result.
 - **Settings > Torrents** (11.0).
 
@@ -905,11 +905,10 @@ Seiton first ported Seanime's auto-downloader: per-anime **rules** (title compar
 |---|---|
 | A rule for an anime | The show is on the Schedule and its downloads are on (8.11.1) |
 | Release groups, resolutions; terms, Require and Block conditions | The show's own group, quality and words, else those of Settings > Torrents (8.11.3) |
-| Delay | The show's offset (8.11.2) |
 | Rule folder | Download location settings (14.3) |
 | "Auto Downloader" notification | "New episode downloading" (18.4) |
 
-Given up (the issue's decision): score points and minimum score, a per-rule folder that differs from the anime folder, the manual-approval queue, title comparison and episode offsets (identification, 7.3, decides the anime and episode), fixed episode lists, per-rule sources, simulation.
+Given up (the issue's decision): score points, delay and minimum score, a per-rule folder that differs from the anime folder, the manual-approval queue, title comparison and episode offsets (identification, 7.3, decides the anime and episode), fixed episode lists, per-rule sources, simulation.
 
 ### 13.2 Migration (once, at service start)
 

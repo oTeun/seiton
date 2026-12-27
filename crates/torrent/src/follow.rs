@@ -1,5 +1,5 @@
 //! Which episodes download by themselves, and when (#438): the ones on the Schedule, at their
-//! air time plus the show's own offset. Pure; the service searches and downloads.
+//! air time. Pure; the service searches and downloads.
 
 use crate::model::{AnimeLookup, AnimeView, MediaId};
 use crate::pick::{Want, Wishes};
@@ -16,8 +16,6 @@ pub const FILM_GIVE_UP_SECS: i64 = 365 * DAY;
 const FILM_DOUBLINGS: u32 = 13;
 /// Until then a missing release is normal; after it, one that does not fit asks for the user.
 const PATIENCE_SECS: i64 = 6 * HOUR;
-/// The offset slider's ends.
-pub const MAX_OFFSET_HOURS: i32 = 128;
 
 /// What one show has of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +25,6 @@ pub struct Show {
     /// Empty fields: like every other show.
     pub wishes: Wishes,
     pub downloads: bool,
-    pub offset_hours: i32,
 }
 
 impl Default for Show {
@@ -36,14 +33,7 @@ impl Default for Show {
             since: None,
             wishes: Wishes::default(),
             downloads: true,
-            offset_hours: 0,
         }
-    }
-}
-
-impl Show {
-    fn offset(&self) -> i64 {
-        i64::from(self.offset_hours.clamp(-MAX_OFFSET_HOURS, MAX_OFFSET_HOURS)) * HOUR
     }
 }
 
@@ -89,8 +79,6 @@ pub struct Wanted {
     pub want: Want,
     /// What it is tracked by: its first episode.
     pub episode: u32,
-    /// When its search starts: the air time plus the offset.
-    pub start: i64,
     pub aired_at: i64,
     /// When to search next.
     pub at: i64,
@@ -101,18 +89,16 @@ impl Wanted {
     /// releases usually appear, then less and less. `None` = give up.
     pub fn again(&self, now: i64) -> Option<i64> {
         if self.want == Want::Movie {
-            // Waits of 1, 2, 4, ... hours, counted from the start: what was missed is not
+            // Waits of 1, 2, 4, ... hours, counted from the air time: what was missed is not
             // made up for.
             return (0..=FILM_DOUBLINGS)
-                .map(|k| self.start + ((1 << k) - 1) * HOUR)
+                .map(|k| self.aired_at + ((1 << k) - 1) * HOUR)
                 .find(|at| *at > now)
                 .map(|at| at.max(now + 60));
         }
-        let past = now - self.start.max(self.aired_at);
+        let past = now - self.aired_at;
         let wait = match past {
-            // Before the air time an early release is rare.
-            ..0 => HOUR.min(-past),
-            0..PATIENCE_SECS => HOUR / 4,
+            ..PATIENCE_SECS => HOUR / 4,
             PATIENCE_SECS..DAY => HOUR,
             DAY..GIVE_UP_SECS => 6 * HOUR,
             _ => return None,
@@ -123,8 +109,8 @@ impl Wanted {
 
 /// Whether an episode in this state waits for the user to pick a release. A film asks no longer
 /// than an episode does.
-pub fn needs_choice(state: EpisodeState, start: i64, aired_at: i64, now: i64) -> bool {
-    let past = now - start.max(aired_at);
+pub fn needs_choice(state: EpisodeState, aired_at: i64, now: i64) -> bool {
+    let past = now - aired_at;
     state == EpisodeState::Choose && (PATIENCE_SECS..GIVE_UP_SECS).contains(&past)
 }
 
@@ -166,7 +152,6 @@ pub fn wanted(
         if !show.downloads || show.since.is_none_or(|since| aired_at < since) {
             continue;
         }
-        let start = aired_at + show.offset();
         let wants = match whole_show(&episodes, anime.episode_count) {
             Some(last) => vec![(Want::Show(last), 1, last)],
             None => episodes
@@ -177,8 +162,8 @@ pub fn wanted(
         for (want, first, last) in wants {
             let track = tracked.get(&(id, first));
             let given_up = match want {
-                Want::Movie => now - start >= FILM_GIVE_UP_SECS,
-                _ => now - start.max(aired_at) >= GIVE_UP_SECS,
+                Want::Movie => now - aired_at >= FILM_GIVE_UP_SECS,
+                _ => now - aired_at >= GIVE_UP_SECS,
             };
             if given_up
                 || track.is_some_and(|t| t.state == EpisodeState::Taken)
@@ -194,9 +179,8 @@ pub fn wanted(
                 id,
                 want,
                 episode: first,
-                start,
                 aired_at,
-                at: track.map_or(start, |t| t.next_at.max(start)),
+                at: track.map_or(aired_at, |t| t.next_at.max(aired_at)),
             });
         }
     }
@@ -243,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn an_episode_is_due_at_its_air_time_plus_the_offset() {
+    fn an_episode_is_due_at_its_air_time() {
         let at = |s: &HashMap<MediaId, Show>| -> Vec<(u32, i64)> {
             wanted(&[row(5, T)], s, &lookup(12, 4), &HashMap::new(), &[], T)
                 .iter()
@@ -251,8 +235,6 @@ mod tests {
                 .collect()
         };
         assert_eq!(at(&shows(|_| {})), [(5, T)]);
-        assert_eq!(at(&shows(|s| s.offset_hours = 4)), [(5, T + 4 * HOUR)]);
-        assert_eq!(at(&shows(|s| s.offset_hours = -4)), [(5, T - 4 * HOUR)]);
         // Off, not followed, or aired before the show came on the Schedule.
         assert_eq!(at(&shows(|s| s.downloads = false)), []);
         assert_eq!(at(&shows(|s| s.since = None)), []);
@@ -315,50 +297,41 @@ mod tests {
 
     #[test]
     fn searches_slow_down_and_end() {
-        let w = |offset: i64| Wanted {
+        let plain = Wanted {
             id: A,
             want: Want::Episode(1),
             episode: 1,
-            start: T + offset,
             aired_at: T,
             at: T,
         };
         let wait = |w: &Wanted, now| w.again(now).map(|at| at - now);
-        let plain = w(0);
         assert_eq!(wait(&plain, T), Some(900));
         assert_eq!(wait(&plain, T + 7 * HOUR), Some(HOUR));
         assert_eq!(wait(&plain, T + 2 * DAY), Some(6 * HOUR));
         assert_eq!(wait(&plain, T + GIVE_UP_SECS), None);
-        // Early: once an hour, and at the air time itself.
-        let early = w(-DAY);
-        assert_eq!(wait(&early, T - DAY), Some(HOUR));
-        assert_eq!(wait(&early, T - 600), Some(600));
-        assert_eq!(wait(&w(DAY), T + DAY), Some(900));
         let old = [row(1, T)];
         let s = shows(|_| {});
         let run = |now| wanted(&old, &s, &lookup(12, 0), &HashMap::new(), &[], now);
         assert_eq!(run(T + GIVE_UP_SECS - 1).len(), 1);
         assert_eq!(run(T + GIVE_UP_SECS), []);
-        assert!(!needs_choice(EpisodeState::Choose, T, T, T + HOUR));
-        assert!(needs_choice(EpisodeState::Choose, T, T, T + 6 * HOUR));
-        assert!(!needs_choice(EpisodeState::Searching, T, T, T + DAY));
+        assert!(!needs_choice(EpisodeState::Choose, T, T + HOUR));
+        assert!(needs_choice(EpisodeState::Choose, T, T + 6 * HOUR));
+        assert!(!needs_choice(EpisodeState::Searching, T, T + DAY));
     }
 
     #[test]
     fn a_film_is_looked_for_for_a_year_ever_less_often() {
         let search = |now| {
-            // Before the air time, as with a negative offset: nothing extra.
-            let s = shows(|s| s.offset_hours = -4);
+            let s = shows(|_| {});
             wanted(&[row(1, T)], &s, &lookup(1, 0), &HashMap::new(), &[], now)
         };
-        let start = T - 4 * HOUR;
-        let film = search(start)[0];
-        assert_eq!((film.want, film.at), (Want::Movie, start));
-        let mut at = vec![start];
+        let film = search(T)[0];
+        assert_eq!((film.want, film.at), (Want::Movie, T));
+        let mut at = vec![T];
         while let Some(next) = film.again(at[at.len() - 1]) {
             at.push(next);
         }
-        let hours: Vec<i64> = at.iter().map(|at| (at - start) / HOUR).collect();
+        let hours: Vec<i64> = at.iter().map(|at| (at - T) / HOUR).collect();
         assert_eq!(
             hours,
             [
@@ -366,16 +339,13 @@ mod tests {
             ]
         );
         // Closed for a month: one search, then the next point ahead.
-        assert_eq!(film.again(start + 720 * HOUR), Some(start + 1023 * HOUR));
-        assert_eq!(
-            film.again(start + 7 * HOUR - 1),
-            Some(start + 7 * HOUR + 59)
-        );
+        assert_eq!(film.again(T + 720 * HOUR), Some(T + 1023 * HOUR));
+        assert_eq!(film.again(T + 7 * HOUR - 1), Some(T + 7 * HOUR + 59));
         // The last search is still due when it is late.
-        assert_eq!(search(start + 8200 * HOUR).len(), 1);
-        assert_eq!(search(start + FILM_GIVE_UP_SECS), []);
+        assert_eq!(search(T + 8200 * HOUR).len(), 1);
+        assert_eq!(search(T + FILM_GIVE_UP_SECS), []);
         // It asks for a choice in the first week only.
-        let choose = |now| needs_choice(EpisodeState::Choose, T, T, now);
+        let choose = |now| needs_choice(EpisodeState::Choose, T, now);
         assert!(choose(T + GIVE_UP_SECS - 1) && !choose(T + GIVE_UP_SECS));
     }
 }

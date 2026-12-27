@@ -1,6 +1,6 @@
 //! The releases of one episode (#438), in a card beside it: the star keeps a release group and
-//! quality for the show, the arrow downloads. On the Schedule it also has what the show's
-//! automatic downloads have of their own: on or off, and the offset from the air time.
+//! quality for the show, the arrow downloads. On the Schedule it also has the show's automatic
+//! downloads switch.
 //!
 //! The [`Shell`] draws the card, so it can open from the Schedule, the anime page and a menu.
 
@@ -8,14 +8,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Transformation, Window, anchored, canvas,
-    deferred, div, percentage, point, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, EventEmitter,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Transformation, Window, anchored,
+    canvas, deferred, div, percentage, point, prelude::FluentBuilder as _, px,
 };
 use seiton_core::{Anime, AnimeId, MediaFormat};
-use seiton_torrent::follow::{MAX_OFFSET_HOURS, Show};
+use seiton_torrent::follow::Show;
 use seiton_torrent::pick::Want;
 use seiton_torrent::search::{ProviderTorrent, TorrentPreview};
 use seiton_ui::button::{icon_button, icon_button_inline};
@@ -25,11 +24,10 @@ use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::popover_card;
-use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::theme::{Theme, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{tabular, ui_size};
 
-use super::slider::{Slot, drag_tracker, fraction};
 use crate::shell::Shell;
 use crate::state::AppState;
 
@@ -41,8 +39,6 @@ const ROWS: f32 = 6.0;
 const GAP: f32 = 10.0;
 const PAD_X: f32 = 14.0;
 const BUTTON: f32 = 28.0;
-const KNOB: f32 = 14.0;
-const VALUE_W: f32 = 64.0;
 pub(super) const PREFER_HINT: &str = "Prefer for this show";
 
 /// An episode, or a show that came out at once.
@@ -61,7 +57,8 @@ pub struct EpisodeRef {
 }
 
 impl EpisodeRef {
-    /// Whether the card has anything to show.
+    /// Whether the card has anything to show: releases once aired, or the show's automatic
+    /// downloads switch in the header while it is followed on the Schedule.
     pub fn has_card(&self, state: &AppState) -> bool {
         self.aired || (self.follows && state.torrent.settings.automatic.enabled)
     }
@@ -131,6 +128,7 @@ pub(super) fn star_button(theme: &Theme, on: bool) -> Div {
 }
 
 /// The button that opens the card. The card comes beside the element that [`track`]s `place`.
+/// Uses [`icon_button_inline`] so hovering it keeps the card under it hovered.
 pub(super) fn releases_button(theme: &Theme, id: impl Into<gpui::ElementId>) -> Stateful<Div> {
     icon_button_inline(theme, Icon::Magnet, true)
         .id(id)
@@ -157,81 +155,6 @@ fn card_position(at: Bounds<Pixels>, window_w: Pixels) -> Point<Pixels> {
     point(x, at.top() - px(6.0))
 }
 
-// ---- the offset ------------------------------------------------------------------------------------
-
-/// The slider runs from -8 to 8: every step to the outside doubles the hours, 8 is
-/// [`MAX_OFFSET_HOURS`], and around the middle it is 0.
-const REACH: f32 = 8.0;
-
-/// The nearest offset the slider stops at: whole hours to 24, then every 4, from 48 every 8.
-fn round_hours(h: f32) -> i32 {
-    let step = match h {
-        ..=24.0 => 1.0,
-        ..=48.0 => 4.0,
-        _ => 8.0,
-    };
-    ((h / step).round() * step) as i32
-}
-
-/// The offset at `p`, which sticks to 0 and to the doublings a little.
-fn hours_at(p: f32) -> i32 {
-    let p = p.clamp(-REACH, REACH);
-    if p.abs() < 0.5 {
-        return 0;
-    }
-    let near = p.round();
-    let p = if (p - near).abs() < 0.08 { near } else { p };
-    let hours = round_hours((p.abs() - 1.0).exp2()).clamp(1, MAX_OFFSET_HOURS);
-    if p < 0.0 { -hours } else { hours }
-}
-
-/// Where the knob stands for an offset.
-fn position_of(hours: i32) -> f32 {
-    if hours == 0 {
-        return 0.0;
-    }
-    let p = (hours.unsigned_abs() as f32).log2() + 1.0;
-    p.min(REACH).copysign(hours as f32)
-}
-
-/// The next offset to the later or earlier side.
-fn step_hours(hours: i32, later: bool) -> i32 {
-    // Away from 0 the step of the distance, toward it that of the distance below.
-    let h = hours.abs();
-    let away = (hours >= 0) == later;
-    let step = |h: i32| match h {
-        ..24 => 1,
-        24..48 => 4,
-        _ => 8,
-    };
-    let next = if away || h == 0 {
-        h + step(h)
-    } else {
-        h - step(h - 1)
-    };
-    let next = next.min(MAX_OFFSET_HOURS);
-    if hours < 0 || (hours == 0 && !later) {
-        -next
-    } else {
-        next
-    }
-}
-
-/// "0 h", "+4 h", "−1 d", "+5 d 8 h".
-fn offset_label(hours: i32) -> String {
-    let sign = match hours {
-        0 => return "0 h".into(),
-        1.. => '+',
-        _ => '\u{2212}',
-    };
-    let h = hours.unsigned_abs();
-    match (h / 24, h % 24) {
-        (0, h) => format!("{sign}{h} h"),
-        (d, 0) => format!("{sign}{d} d"),
-        (d, h) => format!("{sign}{d} d {h} h"),
-    }
-}
-
 // ---- the card ----------------------------------------------------------------------------------------
 
 enum Found {
@@ -253,9 +176,6 @@ pub struct Releases {
     title: SharedString,
     at: Bounds<Pixels>,
     found: Found,
-    /// The knob while it is dragged.
-    dragged: Option<f32>,
-    slider: Slot,
     torrents_seen: u64,
 }
 
@@ -283,8 +203,6 @@ impl Releases {
             title,
             at,
             found: Found::Releases(Vec::new()),
-            dragged: None,
-            slider: Slot::default(),
             torrents_seen,
         };
         if this.of.aired {
@@ -332,47 +250,6 @@ impl Releases {
             cx.notify();
         });
         cx.emit(ReleasesEvent::Close);
-    }
-
-    fn offset(&self, cx: &App) -> i32 {
-        let shows = &self.state.read(cx).torrent.shows;
-        shows.get(&self.of.id).map_or(0, |s| s.offset_hours)
-    }
-
-    fn set_offset(&mut self, hours: i32, cx: &mut Context<Self>) {
-        let id = self.of.id;
-        self.state
-            .update(cx, |s, cx| s.edit_show(id, |s| s.offset_hours = hours, cx));
-        cx.notify();
-    }
-
-    /// The knob follows the pointer; the offset changes once, on release.
-    fn slid(&mut self, at: Point<Pixels>, done: bool, _: &mut Window, cx: &mut Context<Self>) {
-        let (Some(p), Some(track)) = (self.dragged, self.slider.get()) else {
-            return;
-        };
-        if done {
-            // What was shown is what is saved, even if the release lands a pixel further.
-            self.dragged = None;
-            self.set_offset(hours_at(p), cx);
-        } else {
-            self.dragged = Some((fraction(at.x, track, KNOB / 2.0) * 2.0 - 1.0) * REACH);
-            cx.notify();
-        }
-    }
-
-    fn slider_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let hours = self.offset(cx);
-        let hours = match ev.keystroke.key.as_str() {
-            _ if ev.keystroke.modifiers.modified() => return,
-            "right" => step_hours(hours, true),
-            "left" => step_hours(hours, false),
-            "home" => -MAX_OFFSET_HOURS,
-            "end" => MAX_OFFSET_HOURS,
-            _ => return,
-        };
-        cx.stop_propagation();
-        self.set_offset(hours, cx);
     }
 
     fn header(&self, theme: &Theme, follows: bool, cx: &mut Context<Self>) -> Div {
@@ -573,101 +450,6 @@ impl Releases {
             }
         }
     }
-
-    /// The offset from the air time: earlier to the left, later to the right.
-    fn offset_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let p = self.dragged.unwrap_or_else(|| position_of(self.offset(cx)));
-        let hours = hours_at(p);
-        let at = (p / REACH + 1.0) / 2.0;
-        let bar = |from: f32, to: f32| {
-            div()
-                .absolute()
-                .h_full()
-                .left(relative(from))
-                .w(relative(to - from))
-                .rounded_full()
-        };
-        let track = div()
-            .relative()
-            .w_full()
-            .h(px(4.0))
-            .rounded_full()
-            .bg(ink(0.14))
-            .child(bar(at.min(0.5), at.max(0.5)).bg(theme.accent));
-        let knob = div()
-            .absolute()
-            .inset_0()
-            .right(px(KNOB))
-            .flex()
-            .items_center();
-        let knob = knob.child(
-            div()
-                .relative()
-                .left(relative(at))
-                .size(px(KNOB))
-                .flex_none()
-                .rounded_full()
-                .bg(theme.accent),
-        );
-        let slider = seiton_ui::focus::control(div().id("releases-offset"), theme)
-            .role(gpui::Role::Slider)
-            .aria_label("Offset from airing")
-            .relative()
-            .flex_1()
-            .h(px(28.0))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .rounded(px(layout::RADIUS_SM))
-            .child(track)
-            .child(drag_tracker(
-                self.slider.clone(),
-                self.dragged.is_some(),
-                cx.entity().downgrade(),
-                Self::slid,
-            ))
-            .child(knob)
-            .on_key_down(cx.listener(Self::slider_key))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    this.dragged = Some(p);
-                    this.slid(ev.position, false, window, cx);
-                }),
-            )
-            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                if ev.click_count() == 2 {
-                    this.set_offset(0, cx);
-                }
-            }));
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(layout::SPACE_SM_MD))
-            .px(px(PAD_X))
-            .py(px(layout::SPACE_SM))
-            .child(
-                div()
-                    .id("releases-offset-icon")
-                    .tooltip(text_tooltip("Wait after airing"))
-                    .child(
-                        icon(Icon::History)
-                            .size(px(14.0))
-                            .text_color(theme.text_muted),
-                    ),
-            )
-            .child(slider)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(VALUE_W))
-                    .text_right()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .font_features(tabular())
-                    .child(offset_label(hours)),
-            )
-    }
 }
 
 /// Open an http(s) URL in the browser.
@@ -712,9 +494,6 @@ impl Render for Releases {
             .child(self.header(&theme, follows, cx));
         if self.of.aired {
             card = card.child(line()).child(self.list(&theme, cx));
-        }
-        if follows {
-            card = card.child(line()).child(self.offset_row(&theme, cx));
         }
         // As `menu::float`, beside an episode instead of under a button.
         let scrim = anchored().position(Point::default()).child(
@@ -773,51 +552,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_slider_doubles_outward_and_rests_at_zero() {
-        assert_eq!([-0.49, 0.0, 0.49].map(hours_at), [0; 3]);
-        assert_eq!([0.6, 1.0, 2.0, 3.0, 5.0].map(hours_at), [1, 1, 2, 4, 16]);
-        assert_eq!([-3.0, 8.0, -8.0, 99.0].map(hours_at), [-4, 128, -128, 128]);
-        // It sticks to the doublings, and rounds in between.
-        assert_eq!(hours_at(6.08), 32);
-        assert_eq!(hours_at(6.3), 40);
-    }
-
-    #[test]
-    fn every_stop_keeps_its_place() {
-        let mut h = 0;
-        let mut stops = vec![0];
-        while h < MAX_OFFSET_HOURS {
-            h = step_hours(h, true);
-            stops.push(h);
-        }
-        assert_eq!(stops[24..28], [24, 28, 32, 36]);
-        assert_eq!(stops[29..33], [44, 48, 56, 64]);
-        for h in &stops {
-            assert_eq!(hours_at(position_of(*h)), *h);
-            assert_eq!(hours_at(position_of(-h)), -h);
-        }
-        // And back, over 0 to the other end.
-        for want in stops.iter().rev().skip(1) {
-            h = step_hours(h, false);
-            assert_eq!(h, *want);
-        }
-        for want in &stops[1..] {
-            h = step_hours(h, false);
-            assert_eq!(h, -want);
-        }
-        assert_eq!(step_hours(-MAX_OFFSET_HOURS, false), -MAX_OFFSET_HOURS);
-        assert_eq!(step_hours(-28, true), -24);
-    }
-
-    #[test]
-    fn offsets_read_in_days_and_hours() {
-        assert_eq!(
-            [0, 4, -4, 24, 128].map(offset_label),
-            ["0 h", "+4 h", "\u{2212}4 h", "+1 d", "+5 d 8 h"]
-        );
-    }
 
     #[test]
     fn the_card_stays_beside_its_episode() {

@@ -1041,9 +1041,8 @@ impl TorrentDb {
     /// What each show has of its own.
     pub fn shows(&self) -> Result<HashMap<MediaId, Show>> {
         self.store.read(|c| {
-            let mut st = c.prepare(
-                "SELECT media_id, since, wishes, downloads, offset_hours FROM torrent_show",
-            )?;
+            let mut st =
+                c.prepare("SELECT media_id, since, wishes, downloads FROM torrent_show")?;
             let rows = st.query_map([], |r| {
                 let wishes: String = r.get(2)?;
                 Ok((
@@ -1052,7 +1051,6 @@ impl TorrentDb {
                         since: r.get(1)?,
                         wishes: serde_json::from_str(&wishes).unwrap_or_default(),
                         downloads: r.get(3)?,
-                        offset_hours: r.get(4)?,
                     },
                 ))
             })?;
@@ -1067,12 +1065,11 @@ impl TorrentDb {
         self.store.write(|tx| {
             for (id, s) in shows {
                 tx.execute(
-                    "INSERT INTO torrent_show(media_id, since, wishes, downloads, offset_hours)
-                     VALUES (?1,?2,?3,?4,?5)
+                    "INSERT INTO torrent_show(media_id, since, wishes, downloads)
+                     VALUES (?1,?2,?3,?4)
                      ON CONFLICT(media_id) DO UPDATE SET since=excluded.since,
-                       wishes=excluded.wishes, downloads=excluded.downloads,
-                       offset_hours=excluded.offset_hours",
-                    params![id.0, s.since, json(&s.wishes), s.downloads, s.offset_hours],
+                       wishes=excluded.wishes, downloads=excluded.downloads",
+                    params![id.0, s.since, json(&s.wishes), s.downloads],
                 )?;
             }
             Ok(())
@@ -1213,12 +1210,22 @@ mod tests {
                 ..Default::default()
             },
             downloads: false,
-            offset_hours: -6,
         };
         db.save_shows([(&a, &show), (&b, &Show::default())])
             .unwrap();
         let shows = db.shows().unwrap();
         assert_eq!((&shows[&a], &shows[&b]), (&show, &Show::default()));
+        // A legacy offset_hours value in the table is ignored on read and unaffected on write.
+        db.store()
+            .write(|tx| {
+                tx.execute(
+                    "UPDATE torrent_show SET offset_hours = -6 WHERE media_id = ?1",
+                    [a.0],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(&db.shows().unwrap()[&a], &show);
 
         let track = |state| Tracked { state, next_at: 7 };
         db.track(a, (3, 3), track(EpisodeState::Searching), 1)

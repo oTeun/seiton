@@ -20,7 +20,7 @@ const OFF_SCALE_SPACING_BASELINE: usize = 162;
 
 /// `wash(..)`, `ink(..)` and `hairline(..)` calls with a literal alpha. Never raise it: use
 /// a `theme::wash_level` strength, or name the alpha in `seiton_ui::theme`.
-const RAW_ALPHA_BASELINE: usize = 125;
+const RAW_ALPHA_BASELINE: usize = 124;
 
 const SPACING_METHODS: &[&str] = &[
     "gap", "gap_x", "gap_y", "p", "px", "py", "pt", "pb", "pl", "pr", "m", "mx", "my", "mt", "mb",

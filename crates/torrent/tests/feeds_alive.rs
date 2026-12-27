@@ -112,10 +112,10 @@ async fn smart_search_alive() {
         let syntax = QuerySyntax::for_provider(id);
         for o in [&episode, &batch] {
             let (q, _) = smart_query(&frieren, o, syntax);
-            let url = match syntax {
-                QuerySyntax::Nyaa => nyaa_url(&q),
-                QuerySyntax::NekoBt => nekobt_url(&q),
-                QuerySyntax::AnimeTosho => animetosho_url(&q),
+            let url = match id {
+                "nyaa" => nyaa_url(&q),
+                "nekobt" => nekobt_url(&q),
+                _ => animetosho_url(&q),
             };
             let count = match fetch_feed(&http as &dyn Http, &url, None, None).await {
                 Ok(FeedFetch::Body { body, .. }) => match parse_rss(&body) {

@@ -1560,10 +1560,13 @@ mod tests {
         db.save_source(&at).unwrap();
         let at = db.source("animetosho").unwrap().unwrap();
         assert!(at.enabled);
-        assert_eq!(at.latest_url, "https://animetosho.org/feed/rss2?only_tor=1");
+        assert_eq!(
+            at.latest_url,
+            "https://feed.animetosho.net/rss2?magnet_only=1"
+        );
         assert_eq!(
             at.search_url.as_deref(),
-            Some("https://animetosho.org/feed/rss2?only_tor=1&q=%title%")
+            Some("https://feed.animetosho.net/rss2?magnet_only=1&q=%title%")
         );
     }
 

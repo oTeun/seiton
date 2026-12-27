@@ -241,25 +241,22 @@ pub struct SmartSearchOptions {
 /// forms checked against the live sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuerySyntax {
-    /// Nyaa: `"phrases"` and `(a|b)` OR groups. A quoted hyphenated phrase (`"Blu-ray"`,
+    /// Nyaa and AnimeTosho: `"phrases"` and `(a|b)` OR groups. A quoted hyphenated phrase (`"Blu-ray"`,
     /// `"01-28"`) or an ordinal term (`3rd Season`, `2nd Cour`) inside an OR group empties
     /// or guts the whole result, so none are emitted.
     Nyaa,
-    /// AnimeTosho: every term is required and there is no OR operator. `(a|b)` is read as
-    /// "a and b", so `(04|05)` and `("title a"|"title b")` match nothing. Queries are plain
-    /// term lists: one title, then the episode number or `batch`.
-    AnimeTosho,
-    /// NekoBT: plain terms like AnimeTosho, also without OR. Release names there rarely say
-    /// `batch`, so a batch search is the title alone.
+    /// NekoBT: every term is required and there is no OR operator. `(a|b)` is read as "a and
+    /// b", so queries are plain term lists: one title, then the episode number. Release names
+    /// there rarely say `batch`, so a batch search is the title alone.
     NekoBt,
 }
 
 impl QuerySyntax {
     pub fn for_provider(source_id: &str) -> Self {
-        match source_id {
-            "animetosho" => QuerySyntax::AnimeTosho,
-            "nekobt" => QuerySyntax::NekoBt,
-            _ => QuerySyntax::Nyaa,
+        if source_id == "nekobt" {
+            QuerySyntax::NekoBt
+        } else {
+            QuerySyntax::Nyaa
         }
     }
 }
@@ -298,7 +295,7 @@ pub fn smart_query(
     let absolute_n = (media.absolute_season_offset > 0 && n > 0 && !o.batch)
         .then(|| n + media.absolute_season_offset);
 
-    if syntax != QuerySyntax::Nyaa {
+    if syntax == QuerySyntax::NekoBt {
         // One title as plain words (all required), so no OR group is needed. The base title
         // also drops season words, which the site would otherwise require literally.
         let title = if !typed.is_empty() {
@@ -308,12 +305,7 @@ pub fn smart_query(
         } else {
             st.titles.first().cloned().unwrap_or_default()
         };
-        let filter = if o.batch {
-            match syntax {
-                QuerySyntax::NekoBt => String::new(),
-                _ => "batch".to_string(),
-            }
-        } else if n > 0 {
+        let filter = if n > 0 && !o.batch {
             pad_episode(n)
         } else {
             String::new()
@@ -382,7 +374,7 @@ pub fn nyaa_url(query: &str) -> String {
 
 pub fn animetosho_url(query: &str) -> String {
     format!(
-        "{}?only_tor=1&q={}",
+        "{}?magnet_only=1&q={}",
         crate::feed::ANIMETOSHO_FEED,
         url_encode(query)
     )
@@ -809,50 +801,15 @@ mod tests {
         }
     }
 
-    /// The exact strings sent to AnimeTosho: no OR groups at all, since it reads `(a|b)` as
-    /// "a and b" (issue #50).
-    #[test]
-    fn smart_queries_animetosho() {
-        let at = QuerySyntax::AnimeTosho;
-        assert_eq!(
-            smart_query(&media(), &ep(5), at),
-            ("sousou frieren 05".to_string(), None)
-        );
-        assert_eq!(
-            smart_query(&media(), &batch(), at).0,
-            "sousou frieren batch"
-        );
-        assert_eq!(smart_query(&media(), &ep(0), at).0, "sousou frieren");
-        assert_eq!(
-            smart_query(&mushoku_s3(), &ep(13), at).0,
-            "mushoku tensei isekai ittara honki dasu 13"
-        );
-        let typed = SmartSearchOptions {
-            query: "\"Frieren\"".into(),
-            ..batch()
-        };
-        assert_eq!(smart_query(&media(), &typed, at).0, "Frieren batch");
-        let mut m = media();
-        m.absolute_season_offset = 12;
-        assert_eq!(
-            smart_query(&m, &ep(1), at).1.as_deref(),
-            Some("sousou frieren 13")
-        );
-        for o in [ep(5), batch()] {
-            for m in [media(), mushoku_s3()] {
-                let q = smart_query(&m, &o, at).0;
-                assert!(!q.contains(['(', '|', '"']), "{q}");
-            }
-        }
-        assert_eq!(QuerySyntax::for_provider("animetosho"), at);
-        assert_eq!(QuerySyntax::for_provider("nyaa"), QuerySyntax::Nyaa);
-    }
-
-    /// The exact strings sent to NekoBT, checked against nekobt.to.
+    /// The exact strings sent to NekoBT, checked against nekobt.to: no OR groups at all, since
+    /// it reads `(a|b)` as "a and b".
     #[test]
     fn smart_queries_nekobt() {
         let neko = QuerySyntax::for_provider("nekobt");
         assert_eq!(neko, QuerySyntax::NekoBt);
+        for id in ["nyaa", "animetosho"] {
+            assert_eq!(QuerySyntax::for_provider(id), QuerySyntax::Nyaa);
+        }
         let m = SearchMedia {
             english_title: Some("Frieren: Beyond Journey's End".into()),
             ..media()
@@ -874,6 +831,23 @@ mod tests {
             ..ep(5)
         };
         assert_eq!(nekobt_english_query(&m, &typed), None);
+        assert_eq!(smart_query(&m, &typed, neko).0, "Frieren 05");
+        assert_eq!(
+            smart_query(&mushoku_s3(), &ep(13), neko).0,
+            "mushoku tensei isekai ittara honki dasu 13"
+        );
+        let mut offset = media();
+        offset.absolute_season_offset = 12;
+        assert_eq!(
+            smart_query(&offset, &ep(1), neko).1.as_deref(),
+            Some("sousou frieren 13")
+        );
+        for o in [ep(5), batch()] {
+            for m in [media(), mushoku_s3()] {
+                let q = smart_query(&m, &o, neko).0;
+                assert!(!q.contains(['(', '|', '"']), "{q}");
+            }
+        }
     }
 
     fn pt(name: &str, hash: &str, seeders: i64, best: bool) -> ProviderTorrent {

@@ -113,7 +113,7 @@ impl MoreForm {
             cx,
             "Proxy host",
             &f.proxy_host,
-            validate::host,
+            validate::proxy_host,
             |this, v, _, cx| this.update_proxy(cx, |p| p.host = v),
         );
         bind(
@@ -121,7 +121,7 @@ impl MoreForm {
             cx,
             "Proxy port",
             &f.proxy_port,
-            validate::optional_port,
+            validate::port,
             |this, v, _, cx| this.update_proxy(cx, |p| p.port = v),
         );
         bind(

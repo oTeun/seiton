@@ -1669,3 +1669,80 @@ async fn the_schedule_keeps_its_past() {
     let past = h.store.airing_past().unwrap();
     assert!(past.contains_key(&block) && !past.contains_key(&(block - 1)));
 }
+
+fn list_reads(h: &Harness) -> usize {
+    let calls = h.api.calls();
+    calls.iter().filter(|c| c.starts_with("list:")).count()
+}
+
+/// #429: progress made elsewhere arrives without a restart, and nothing polls for it.
+#[tokio::test(start_paused = true)]
+async fn the_list_is_read_again_when_the_user_comes_back() {
+    let h = Harness::logged_in(SyncConfig::default());
+    h.api.with(|s| {
+        s.list.insert(AnimeId(1), on_server(1, 3));
+    });
+    h.start();
+    advance(1).await;
+    assert_eq!(list_reads(&h), 1);
+    h.svc.window_activated();
+    advance(1).await;
+    assert_eq!(list_reads(&h), 1, "read a moment ago");
+
+    h.api.with(|s| s.list.insert(AnimeId(1), on_server(1, 7)));
+    advance(2 * 3600).await;
+    assert_eq!(list_reads(&h), 1, "no timer");
+    h.svc.window_activated();
+    advance(1).await;
+    assert_eq!(list_reads(&h), 2);
+    assert_eq!(h.store.get_entry(AnimeId(1)).unwrap().unwrap().progress, 7);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_list_is_read_again_after_a_reconnect() {
+    let h = Harness::logged_in(SyncConfig::default());
+    h.start();
+    advance(1).await;
+    h.api.with(|s| s.online = false);
+    h.edit(1, |e| e.progress = 1);
+    advance(11).await;
+    assert_eq!(h.svc.connectivity(), Connectivity::Offline);
+    let before = list_reads(&h);
+    h.api.with(|s| s.online = true);
+    advance(60).await;
+    assert_eq!(list_reads(&h), before + 1);
+    assert_eq!(saves(&h).last().map(String::as_str), Some("save:1"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_automatic_sync_the_list_is_only_read_on_request() {
+    let h = Harness::logged_in(SyncConfig {
+        sync_enabled: false,
+        ..Default::default()
+    });
+    h.start();
+    advance(2 * 3600).await;
+    h.svc.window_activated();
+    advance(1).await;
+    assert_eq!(list_reads(&h), 0);
+}
+
+/// #429: an expired login is not a logged-out one; the public list must not replace its list.
+#[tokio::test(start_paused = true)]
+async fn an_expired_login_does_not_read_the_public_list() {
+    let h = Harness::new(SyncConfig {
+        username: "someone".into(),
+        ..Default::default()
+    });
+    h.edit(1, |e| e.progress = 4);
+    h.svc.restore_session(Some(AccessToken {
+        token: "good".into(),
+        expires_at: Some(T0 - 1),
+    }));
+    h.start();
+    advance(1).await;
+    h.svc.synchronize();
+    advance(1).await;
+    assert_eq!(list_reads(&h), 0);
+    assert_eq!(h.store.get_entry(AnimeId(1)).unwrap().unwrap().progress, 4);
+}

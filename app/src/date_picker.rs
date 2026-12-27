@@ -34,6 +34,11 @@ impl DatePickers {
             .map(|(_, v)| *v)
     }
 
+    /// Whether any picker is open.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Open `key` on the month of `around` (today when empty), or close it when open.
     pub fn toggle(&mut self, key: impl Into<SharedString>, around: FuzzyDate) {
         let key = key.into();

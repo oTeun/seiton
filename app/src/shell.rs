@@ -854,16 +854,10 @@ impl Shell {
     fn with_focus_actions(el: Stateful<gpui::Div>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         el.on_action(|_: &FocusNext, window, cx| seiton_ui::focus::tab(true, window, cx))
             .on_action(|_: &FocusPrev, window, cx| seiton_ui::focus::tab(false, window, cx))
-            .on_action(cx.listener(|this, _: &FocusUp, _, cx| this.step_focus(Step::Up, false, cx)))
-            .on_action(
-                cx.listener(|this, _: &FocusDown, _, cx| this.step_focus(Step::Down, false, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &FocusLeft, _, cx| this.step_focus(Step::Left, false, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &FocusRight, _, cx| this.step_focus(Step::Right, false, cx)),
-            )
+            .on_action(cx.listener(|this, _: &FocusUp, _, cx| this.arrow_key(Step::Up, cx)))
+            .on_action(cx.listener(|this, _: &FocusDown, _, cx| this.arrow_key(Step::Down, cx)))
+            .on_action(cx.listener(|this, _: &FocusLeft, _, cx| this.arrow_key(Step::Left, cx)))
+            .on_action(cx.listener(|this, _: &FocusRight, _, cx| this.arrow_key(Step::Right, cx)))
             .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.step_focus(Step::Up, true, cx)))
             .on_action(
                 cx.listener(|this, _: &ExtendDown, _, cx| this.step_focus(Step::Down, true, cx)),

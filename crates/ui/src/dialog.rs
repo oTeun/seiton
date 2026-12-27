@@ -132,6 +132,9 @@ fn modal_inner(
     .into_any_element()
 }
 
+/// The part of a mouse pointer below its tip, with some room.
+const POINTER_H: f32 = 20.0;
+
 /// A one-line frosted hover note. Hidden while a menu is open, which it would cover, unless it
 /// belongs to a control `in_menu`.
 pub struct TextTooltip {
@@ -159,7 +162,11 @@ impl Render for TextTooltip {
             .text_size(ui_size(layout::TEXT_TINY))
             .text_color(theme.text_muted)
             .child(self.text.clone());
-        frosted(layout::CONTROL_RADIUS, card).into_any_element()
+        // gpui puts the corner at the mouse, under the pointer and over what it explains.
+        div()
+            .pt(px(POINTER_H))
+            .child(frosted(layout::CONTROL_RADIUS, card))
+            .into_any_element()
     }
 }
 

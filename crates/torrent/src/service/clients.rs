@@ -48,11 +48,14 @@ impl TorrentService {
 
     /// Torrents in an API client (15.4 "Transfers"); `Ok(None)` for an external application.
     /// The caller names the client, so a list never passes for that of another one.
-    pub async fn transfers(&self, kind: ClientKind) -> Result<Option<Vec<ClientTorrent>>, String> {
+    pub async fn transfers(
+        &self,
+        kind: ClientKind,
+    ) -> Result<Option<Vec<ClientTorrent>>, ClientError> {
         let Some(client) = self.client_for(kind) else {
             return Ok(None);
         };
-        let list = client.list().await.map_err(|e| e.to_string())?;
+        let list = client.list().await?;
         // It answers: downloads that wait for it can go on (#285).
         self.client_reachable(kind);
         let hashes: Vec<&str> = list.iter().map(|t| t.hash.as_str()).collect();

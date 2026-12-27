@@ -100,6 +100,12 @@ fn row_id(what: &str, id: i64) -> ElementId {
     SharedString::from(format!("tor-{what}-{id}")).into()
 }
 
+/// "Built-in · Port 6881 is in use".
+fn client_problem(client: ClientKind, reason: &str) -> String {
+    let reason = reason.trim_end_matches('.');
+    format!("{} \u{b7} {reason}", client.label())
+}
+
 impl TorrentsPage {
     /// Every row, as the page and its menus use them.
     pub(super) fn views(&mut self, cx: &gpui::App) -> Rc<Vec<View>> {
@@ -351,10 +357,15 @@ impl TorrentsPage {
             let text = format!("Starting {name}\u{2026}");
             notice(theme, Severity::Info, text, None)
         } else {
-            let text = format!("{name} unreachable");
+            let text = match &t.out_of_reach {
+                Some(e) if !e.is_unreachable() => client_problem(client, &e.to_string()),
+                _ => format!("{name} unreachable"),
+            };
             notice(theme, Severity::Error, text, None)
         };
-        let start = (!starting && wait.is_none_or(|w| w.can_start)).then(|| {
+        // One that refuses the password runs already.
+        let closed = t.out_of_reach.as_ref().is_none_or(|e| e.is_unreachable());
+        let start = (closed && !starting && wait.is_none_or(|w| w.can_start)).then(|| {
             btn_ghost(theme, "Start")
                 .id("tor-start-client")
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -364,26 +375,22 @@ impl TorrentsPage {
                     });
                 }))
         });
-        let reason = self.state.read(cx).torrent.out_of_reach.clone();
         let bar = bar
             .children(start)
-            .child(self.settings_button(theme, "tor-notice-settings", cx))
-            .id("tor-client-notice")
-            .when_some(reason.filter(|_| !starting), |el, r| {
-                el.tooltip(text_tooltip(r))
-            });
+            .child(self.settings_button(theme, "tor-notice-settings", cx));
         Some(div().px(px(PAGE_X)).pb(px(layout::SPACE_LG)).child(bar))
     }
 
     /// The built-in client does not run, but should: also after a switch to another one. Seiton
     /// tries again by itself.
     fn builtin_notice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let reason = self.state.read(cx).torrent.builtin_error.clone()?;
-        let text = format!("{} not running", ClientKind::Builtin.label());
-        let bar = notice(theme, Severity::Error, text, None)
-            .child(self.settings_button(theme, "tor-builtin-settings", cx))
-            .id("tor-builtin-notice")
-            .tooltip(text_tooltip(reason));
+        let reason = self.state.read(cx).torrent.builtin_error.as_ref()?;
+        let text = client_problem(ClientKind::Builtin, reason);
+        let bar = notice(theme, Severity::Error, text, None).child(self.settings_button(
+            theme,
+            "tor-builtin-settings",
+            cx,
+        ));
         Some(div().px(px(PAGE_X)).pb(px(layout::SPACE_LG)).child(bar))
     }
 

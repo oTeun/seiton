@@ -1,16 +1,17 @@
 //! Now playing (M4): mpv events -> recognition -> update session -> list edits, plus the
 //! library index (play next, open folder). Methods on `AppState`; the bar is in `nowbar.rs`.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, SharedString};
 use seiton_core::AnimeId;
-use seiton_library::StoreEpisodeData;
+use seiton_library::{Known, StoreEpisodeData};
 use seiton_matching::{
-    FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify, identify_pinned,
-    normalize_path,
+    FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify, identify_as,
+    identify_known, normalize_path,
 };
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
@@ -232,15 +233,21 @@ impl AppState {
             || StoreEpisodeData::load(store),
             |data| {
                 let mut ids = candidate_ids(self.rows.iter().map(|r| &r.anime));
-                // NP-12: anime chosen for unrecognized media that are not on the list.
-                for id in &self.lib.extra_candidates {
-                    if !ids.contains(id) {
-                        ids.push(*id);
-                    }
+                // Not on the list: anime the user gave a title for (NP-12), and those the
+                // library has files of, so removing one from the list keeps its files.
+                let mut seen: HashSet<AnimeId> = ids.iter().copied().collect();
+                let titled = self.user.iter().filter(|(_, u)| !u.synonyms.is_empty());
+                let mut more: Vec<AnimeId> = titled.map(|(id, _)| *id).collect();
+                if let Some(library) = self.library() {
+                    more.extend(library.rows().iter().filter_map(|r| r.media_id));
                 }
+                more.retain(|id| seen.insert(*id));
+                more.sort_unstable();
+                ids.extend(more);
+                let now = Self::now();
                 ids.into_iter()
                     .filter_map(|id| data.anime(id).or_else(|| self.row(id).map(|r| &r.anime)))
-                    .map(|a| MatchMedia::from_anime(a, self.user.get(&a.id)))
+                    .map(|a| MatchMedia::from_anime(a, self.user.get(&a.id), now))
                     .collect()
             },
         );
@@ -396,15 +403,24 @@ impl AppState {
     ) {
         let rec = self.recognition();
         let roots = self.roots();
-        // MATCH-11/16 (#241): a file matched by hand or locked in the library is what the user
-        // said it is. The matcher only runs for the others.
-        let pinned = path.as_deref().and_then(|p| {
-            let (media, episode) = self.library()?.pinned(std::path::Path::new(p))?;
-            Some(identify_pinned(p, &roots, media, episode))
-        });
-        let found = match pinned {
-            Some(id) => Ok(id),
-            None => identify(
+        // #430: a file in the library is what the library says it is. The matcher only runs for
+        // files it does not know.
+        let known = match (path.as_deref(), self.library()) {
+            (Some(p), Some(library)) => (p, library.known(std::path::Path::new(p))),
+            _ => ("", Known::No),
+        };
+        let found = match known {
+            (_, Known::Ignored) => Err(NotIdentified::NotAnEpisode),
+            (
+                p,
+                Known::File {
+                    anime_id,
+                    first,
+                    episode,
+                    kind,
+                },
+            ) => Ok(identify_known(p, &roots, anime_id, (first, episode), kind)),
+            (_, Known::No) => identify(
                 path.as_deref(),
                 title.as_deref(),
                 &roots,
@@ -424,21 +440,11 @@ impl AppState {
                     .as_ref()
                     .map(|a| self.title_of(a))
                     .unwrap_or_else(|| format!("#{}", id.media_id).into());
-                // Batch files carry a range; single files their hydrated episode.
-                let numbers: Vec<u32> = if id.kind == FileKind::Main
-                    && !id.file.parsed.episode_range.is_empty()
-                    && id.hydration == seiton_matching::Hydration::Main
-                {
-                    id.file
-                        .parsed
-                        .episode_range
-                        .iter()
-                        .filter_map(|n| seiton_matching::string_to_int(n))
-                        .filter(|n| *n > 0)
+                // Usually one; a double episode or batch file holds several.
+                let numbers: Vec<u32> = if id.kind == FileKind::Main && id.episode > 0 {
+                    (id.file.metadata.first_episode.max(1)..=id.episode)
                         .map(|n| n as u32)
                         .collect()
-                } else if id.kind == FileKind::Main && id.episode > 0 {
-                    vec![id.episode as u32]
                 } else {
                     Vec::new()
                 };
@@ -632,7 +638,8 @@ impl AppState {
         cx.notify();
     }
 
-    /// MEDIA-04 / MATCH-11: the unrecognized media is `anime`; its title becomes a user synonym.
+    /// MEDIA-04 / MATCH-11: the unrecognized media is `anime`; its title becomes a user synonym,
+    /// and a library file is matched to it like "Match..." does (#430).
     pub fn set_now_playing(&mut self, anime: AnimeId, cx: &mut Context<Self>) {
         let Some((path, title)) = self.now.media.clone() else {
             return;
@@ -647,9 +654,6 @@ impl AppState {
                     .map(|t| seiton_matching::ParsedData::parse(t).title)
             })
             .filter(|t| !t.is_empty());
-        if self.row(anime).is_none() && !self.lib.extra_candidates.contains(&anime) {
-            self.lib.extra_candidates.push(anime);
-        }
         if let Some(t) = parsed {
             let mut u = self.user.get(&anime).cloned().unwrap_or_default();
             if !u.synonyms.iter().any(|s| s.eq_ignore_ascii_case(&t)) {
@@ -659,6 +663,18 @@ impl AppState {
             }
         }
         self.reload_rows(&[anime]);
+        let row = path.as_deref().and_then(|p| {
+            let library = self.library()?;
+            Some(library.row(std::path::Path::new(p))?.path.clone())
+        });
+        if let Some(file) = row {
+            let rec = self.recognition();
+            let episodes = identify_as(&file, &self.roots(), anime, &rec.container, &*rec.data);
+            if let Some(episodes) = episodes {
+                let saved = self.store_match(&file, anime, episodes);
+                self.report(saved, "match the file", cx);
+            }
+        }
         self.recognize(path, title, cx);
         cx.notify();
     }
@@ -864,7 +880,7 @@ mod tests {
                 |data| {
                     ids.iter()
                         .filter_map(|id| data.anime(AnimeId(*id)))
-                        .map(|a| MatchMedia::from_anime(a, None))
+                        .map(|a| MatchMedia::from_anime(a, None, 0))
                         .collect()
                 },
             )

@@ -422,6 +422,7 @@ impl AppState {
         self.list_counts = list_rows::counts(&self.rows);
         self.titles_version += 1;
         self.recognition_cache = None;
+        self.library_list_changed();
         self.list_changed();
     }
 

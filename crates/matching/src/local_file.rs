@@ -97,6 +97,8 @@ fn single_or_range(mut v: Vec<String>) -> (String, Vec<String>) {
 pub struct FileMetadata {
     /// Episode number relative to the matched media (0 = episode zero / unknown).
     pub episode: i32,
+    /// First episode of a file with a double one (`episode` is the last); else `episode`.
+    pub first_episode: i32,
     /// AniDB-style key: "1", "S1", "OP1"...
     pub anidb_episode: String,
     /// `None` until hydrated.
@@ -245,6 +247,23 @@ impl LocalFile {
                 .filter_map(|e| string_to_int(e))
                 .max()
         }
+    }
+
+    /// How many episodes come after the first one of a file carrying a range (0 = one episode).
+    pub fn range_len(&self) -> i32 {
+        if !self.parsed.episode.is_empty() {
+            return 0;
+        }
+        let numbers = || {
+            self.parsed
+                .episode_range
+                .iter()
+                .filter_map(|e| string_to_int(e))
+        };
+        numbers()
+            .max()
+            .zip(numbers().min())
+            .map_or(0, |(last, first)| last - first)
     }
 
     fn valid_folders(&self) -> impl Iterator<Item = &ParsedData> {

@@ -102,40 +102,58 @@ fn playing_file<S: AsRef<str>>(path: &str, library_roots: &[S]) -> LocalFile {
     LocalFile::from_parts(path, &sp.filename, dirs)
 }
 
-/// A playing file the user matched by hand or locked in the library (MATCH-11/16, #241): main
-/// episode `episode` of `media_id`, whatever the matcher would say. The name is still parsed
-/// for what is shown. A batch file ("01-02") stored as its last episode holds the whole range,
-/// as when it is recognized (MATCH-10).
-pub fn identify_pinned<S: AsRef<str>>(
+/// A playing file the library knows (MATCH-12, #430): episodes `first..=episode` of `media_id`,
+/// whatever the matcher would say. The name is still parsed for what is shown.
+pub fn identify_known<S: AsRef<str>>(
     path: &str,
     library_roots: &[S],
     media_id: AnimeId,
-    episode: u32,
+    (first, episode): (u32, u32),
+    kind: FileKind,
 ) -> Identified {
     let mut file = playing_file(path, library_roots);
     let episode = episode as i32;
     file.media_id = Some(media_id);
     file.metadata.episode = episode;
-    file.metadata.kind = Some(FileKind::Main);
-    let batch = file
-        .parsed
-        .episode_range
-        .last()
-        .and_then(|n| crate::text::string_to_int(n))
-        .is_some_and(|last| i64::from(last) == i64::from(episode));
+    file.metadata.first_episode = first as i32;
+    file.metadata.kind = Some(kind);
     Identified {
         media_id,
         episode,
-        kind: FileKind::Main,
-        hydration: if batch {
-            Hydration::Main
-        } else {
-            Hydration::Skipped
-        },
-        // The user's word beats any score.
+        kind,
+        hydration: Hydration::Skipped,
+        // The library's word beats any score.
         score: f64::INFINITY,
         file,
     }
+}
+
+/// The episodes `(first, last)` of a playing file the user says is `media_id` (MATCH-11, #430).
+/// `None` when its name gives no episode of that anime.
+pub fn identify_as<S: AsRef<str>>(
+    path: &str,
+    library_roots: &[S],
+    media_id: AnimeId,
+    container: &MediaContainer,
+    data: &dyn EpisodeData,
+) -> Option<(u32, u32)> {
+    let mut file = playing_file(path, library_roots);
+    file.media_id = Some(media_id);
+    Hydrator::new(container, data)
+        .force_media_id(media_id)
+        .hydrate_file(&mut file);
+    let episode = u32::try_from(file.metadata.episode).ok()?;
+    let first = u32::try_from(file.metadata.first_episode).ok()?;
+    let total = container.get(media_id)?.episodes.unwrap_or(u32::MAX);
+    (file.is_main() && first >= 1 && episode <= total).then_some((first, episode))
+}
+
+/// The episodes of the file named `name` when its last one is `episode`: "Show - 01-02" as
+/// episode 2 also has episode 1.
+pub fn episodes_of(name: &str, episode: u32) -> (u32, u32) {
+    let more = LocalFile::from_parts(name, name, &[] as &[&str]).range_len();
+    let first = i64::from(episode) - i64::from(more);
+    (if first >= 1 { first as u32 } else { episode }, episode)
 }
 
 fn is_url(s: &str) -> bool {
@@ -212,10 +230,10 @@ mod tests {
         );
     }
 
-    /// #241: a file matched by hand is what the user said, even when the matcher would place it
-    /// nowhere; a batch file keeps its range only when the stored episode is its last.
+    /// #241, #430: a file the library knows is what the library says, even when the matcher
+    /// would place it nowhere.
     #[test]
-    fn pinned_match_skips_the_matcher() {
+    fn a_known_file_skips_the_matcher() {
         let path = "E:/Anime/Other/[Group] Completely Different Show - 01.mkv";
         assert!(matches!(
             identify(
@@ -227,18 +245,45 @@ mod tests {
             ),
             Err(NotIdentified::NoMatch(_))
         ));
-        let r = identify_pinned(path, &["E:/Anime"], AnimeId(154587), 5);
+        let r = identify_known(path, &["E:/Anime"], AnimeId(154587), (5, 5), FileKind::Main);
         assert_eq!(
             (r.media_id, r.episode, r.kind, r.hydration),
             (AnimeId(154587), 5, FileKind::Main, Hydration::Skipped)
         );
         assert_eq!(r.file.name, "[Group] Completely Different Show - 01.mkv");
 
-        let batch = "E:/Anime/[Group] Completely Different Show - 01-02.mkv";
-        let hydration =
-            |episode| identify_pinned(batch, &["E:/Anime"], AnimeId(1), episode).hydration;
-        assert_eq!(hydration(2), Hydration::Main);
-        assert_eq!(hydration(7), Hydration::Skipped);
+        let double = "E:/Anime/[Group] Completely Different Show - 01-02.mkv";
+        let r = identify_known(double, &["E:/Anime"], AnimeId(1), (1, 2), FileKind::Main);
+        assert_eq!((r.file.metadata.first_episode, r.episode), (1, 2));
+    }
+
+    #[test]
+    fn a_double_episode_matched_by_hand_keeps_both() {
+        assert_eq!(episodes_of("[Group] Show - 01-02.mkv", 2), (1, 2));
+        assert_eq!(episodes_of("[Group] Show - 13-14.mkv", 2), (1, 2));
+        assert_eq!(episodes_of("[Group] Show - 05.mkv", 7), (7, 7));
+        // Fewer episodes than the name says: only the one the user gave.
+        assert_eq!(episodes_of("[Group] Show - 01-03.mkv", 2), (2, 2));
+    }
+
+    /// #430: picking the anime in Now Playing says which episode of it the file is.
+    #[test]
+    fn a_picked_anime_takes_the_episode_from_the_name() {
+        let pick = |name: &str| {
+            identify_as(
+                &format!("E:/Anime/{name}"),
+                &["E:/Anime"],
+                AnimeId(154587),
+                &container(),
+                &NoEpisodeData,
+            )
+        };
+        assert_eq!(pick("[Group] Something Else - 07.mkv"), Some((7, 7)));
+        assert_eq!(pick("[Group] Something Else - 07-08.mkv"), Some((7, 8)));
+        // An opening, no number, and more than the anime has.
+        assert_eq!(pick("[Group] Something Else - NCOP1.mkv"), None);
+        assert_eq!(pick("[Group] Something Else.mkv"), None);
+        assert_eq!(pick("[Group] Something Else - 99.mkv"), None);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 use crate::comparison::{extract_season_number, value_contains_season};
 use seiton_core::{AiringStatus, Anime, AnimeId, AnimeUserSettings, MediaFormat, RelationType};
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The subset of AniList media data the matcher and hydrator read (Seanime `NormalizedMedia`).
 /// Empty title strings mean "absent".
@@ -30,7 +31,8 @@ pub struct MatchMedia {
 }
 
 impl MatchMedia {
-    pub fn from_anime(a: &Anime, user: Option<&AnimeUserSettings>) -> Self {
+    /// `now` (Unix seconds) says whether the cached next airing time has passed.
+    pub fn from_anime(a: &Anime, user: Option<&AnimeUserSettings>, now: i64) -> Self {
         MatchMedia {
             id: a.id,
             romaji: a.titles.romaji.clone(),
@@ -51,8 +53,31 @@ impl MatchMedia {
             status: a.status,
             start_year: a.start_date.year,
             episodes: a.episodes,
-            next_airing_episode: a.next_airing.map(|n| n.episode),
+            next_airing_episode: a.next_airing.filter(|n| n.episode > 0).map(|n| {
+                let end = a.episodes.map_or(u32::MAX, |total| total.saturating_add(1));
+                n.episode_at(now).min(end.max(n.episode))
+            }),
         }
+    }
+
+    /// What decides which files this anime gets, as one number (#430). Without the airing state:
+    /// that changes every week and only matters for new files.
+    fn fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.id.0.hash(&mut h);
+        self.all_titles().for_each(|t| t.hash(&mut h));
+        self.user_synonyms.hash(&mut h);
+        self.format.map(|f| f as u8).hash(&mut h);
+        (self.start_year, self.episodes).hash(&mut h);
+        h.finish()
+    }
+
+    /// Changes when stored files may match differently: other candidates, titles, synonyms or
+    /// episode counts. Not when only their order changes.
+    pub fn fingerprint_all(media: &[MatchMedia]) -> u64 {
+        media.iter().fold(media.len() as u64, |sum, m| {
+            sum.wrapping_add(m.fingerprint())
+        })
     }
 
     /// userPreferred > english > romaji > native.
@@ -118,6 +143,14 @@ impl MatchMedia {
     pub fn is_movie(&self) -> bool {
         self.format == Some(MediaFormat::Movie)
     }
+
+    /// An entry of its own for what a series entry has as extras: its files are its episodes.
+    pub fn is_ova_or_special(&self) -> bool {
+        matches!(
+            self.format,
+            Some(MediaFormat::Ova | MediaFormat::Ona | MediaFormat::Special)
+        )
+    }
 }
 
 /// Relation edges followed when building the candidate set: prequel, sequel, spin-off,
@@ -162,6 +195,29 @@ pub fn candidate_ids<'a>(collection: impl IntoIterator<Item = &'a Anime>) -> Vec
 mod tests {
     use super::*;
 
+    /// #430: stored files are matched again for other titles, synonyms or anime, not for a new
+    /// week of a running show or another order.
+    #[test]
+    fn the_fingerprint_follows_what_decides_a_match() {
+        let show = |id: u32| MatchMedia {
+            id: AnimeId(id),
+            romaji: format!("Show {id}"),
+            episodes: Some(12),
+            ..Default::default()
+        };
+        let of = MatchMedia::fingerprint_all;
+        let before = of(&[show(1), show(2)]);
+        assert_eq!(before, of(&[show(2), show(1)]));
+        let mut aired = show(2);
+        (aired.next_airing_episode, aired.status) = (Some(5), Some(AiringStatus::Releasing));
+        assert_eq!(before, of(&[show(1), aired]));
+        let mut titled = show(2);
+        titled.user_synonyms.push("Shou 2".into());
+        assert_ne!(before, of(&[show(1), titled]));
+        assert_ne!(before, of(&[show(1), show(2), show(3)]));
+        assert_ne!(before, of(&[show(1)]));
+    }
+
     #[test]
     fn episode_counts() {
         let mut m = MatchMedia {
@@ -176,6 +232,27 @@ mod tests {
         assert_eq!(m.total_episode_count(), -1);
         m.next_airing_episode = None;
         assert_eq!(m.current_episode_count(), -1);
+    }
+
+    /// #430: the cache still says "episode 5 airs next" when it is already out.
+    #[test]
+    fn an_episode_that_aired_counts() {
+        let anime = Anime {
+            episodes: Some(6),
+            next_airing: Some(seiton_core::NextAiring {
+                episode: 5,
+                airing_at: 1_000_000,
+            }),
+            ..Default::default()
+        };
+        let count = |now| MatchMedia::from_anime(&anime, None, now).current_episode_count();
+        assert_eq!(count(999_999), 4);
+        assert_eq!(count(1_000_000), 5);
+        assert_eq!(
+            count(1_000_000 + 100 * 24 * 60 * 60),
+            6,
+            "never past the last"
+        );
     }
 
     #[test]

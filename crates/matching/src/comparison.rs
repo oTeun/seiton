@@ -79,6 +79,8 @@ re!(
     r"(?i)(^|(?P<show>.*?)[ _.\-(]+)\b(CREDITLESS|NCOP|NCED|OP|ED)\b ?(?P<ep>\d{1,2}[a-z]?)? ?([ _.\-)]+(?P<title>.*))?"
 );
 re!(NC_7, r"(?i)- ?(Opening|Ending)");
+// Seanime misses a number written against it.
+re!(NC_8, r"(?i)\bNC(OP|ED)\d");
 
 /// Folder titles that are not anime titles (Seanime `IgnoredFilenames`), compared lowercased.
 pub const IGNORED_FILENAMES: &[&str] = &[
@@ -236,9 +238,11 @@ pub fn value_contains_batch_keywords(val: &str) -> bool {
 
 /// Seanime `ValueContainsNC`: openings, endings, trailers, commercials...
 pub fn value_contains_nc(val: &str) -> bool {
-    [&*NC_1, &*NC_2, &*NC_3, &*NC_4, &*NC_5, &*NC_6, &*NC_7]
-        .iter()
-        .any(|re| re.is_match(val))
+    [
+        &*NC_1, &*NC_2, &*NC_3, &*NC_4, &*NC_5, &*NC_6, &*NC_7, &*NC_8,
+    ]
+    .iter()
+    .any(|re| re.is_match(val))
 }
 
 /// Opening or ending, for AniDB episode keys (`"OP1"`, `"ED2"`).
@@ -359,6 +363,8 @@ mod tests {
             ("ncop", true),
             ("One Piece - 1000 - NCOP", true),
             ("One Piece ED 2", true),
+            ("One Piece - NCOP1", true),
+            ("One Piece NCED02a", true),
             ("This is a test", false),
             (
                 "Himouto.Umaru.chan.S01E02.1080p.BluRay.Opus2.0.x265-smol",

@@ -67,6 +67,8 @@ pub struct LocalFileRow {
     pub parsed: serde_json::Value,
     pub media_id: Option<AnimeId>,
     pub episode: Option<u32>,
+    /// First episode of a file that holds several, `episode` being the last (#430).
+    pub first_episode: Option<u32>,
     /// Hydrated kind (main/special/nc/...).
     pub kind: String,
     /// Match pinned by the user: scans keep it as is (MATCH-16).
@@ -95,18 +97,29 @@ fn file_row(r: &Row<'_>) -> rusqlite::Result<LocalFileRow> {
         size: r.get(8)?,
         root: r.get(9)?,
         shelved: r.get::<_, i64>(10)? != 0,
+        first_episode: r.get(11)?,
     })
 }
 
 const FILE_COLS: &str =
-    "path, parsed, media_id, episode, kind, locked, ignored, mtime, size, root, shelved";
+    "path, parsed, media_id, episode, kind, locked, ignored, mtime, size, root, shelved,
+     first_episode";
 
 /// How a scan's row replaces the stored one. A scan never locks or ignores a file itself: it
 /// hands back the rows it read when it started. So where either side is locked or ignored, the
 /// stored match is at least as new (the user may have matched, unlocked or unmatched the file
 /// while the scan ran, #241) and only the facts from the disk are updated.
 fn scan_upsert() -> String {
-    let matched = ["parsed", "media_id", "episode", "kind", "locked", "ignored"].map(|c| {
+    let matched = [
+        "parsed",
+        "media_id",
+        "episode",
+        "first_episode",
+        "kind",
+        "locked",
+        "ignored",
+    ]
+    .map(|c| {
         format!(
             "{c} = CASE WHEN local_file.locked OR local_file.ignored OR excluded.locked
              OR excluded.ignored THEN local_file.{c} ELSE excluded.{c} END"
@@ -128,7 +141,7 @@ fn put_file(
 ) -> Result<()> {
     tx.prepare_cached(&format!(
         "{verb} INTO local_file({FILE_COLS})
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) {on_conflict}"
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) {on_conflict}"
     ))?
     .execute(params![
         f.path,
@@ -142,6 +155,7 @@ fn put_file(
         f.size,
         f.root,
         f.shelved,
+        f.first_episode,
     ])?;
     Ok(())
 }
@@ -398,12 +412,23 @@ impl Store {
         media: Option<AnimeId>,
         episode: Option<u32>,
     ) -> Result<bool> {
+        self.local_file_set_episodes(path, media, None, episode)
+    }
+
+    /// [`Self::local_file_set_match`] for a file that may hold several episodes, from `first`.
+    pub fn local_file_set_episodes(
+        &self,
+        path: &str,
+        media: Option<AnimeId>,
+        first: Option<u32>,
+        episode: Option<u32>,
+    ) -> Result<bool> {
         self.write(|tx| {
             Ok(tx.execute(
                 "UPDATE local_file SET media_id = ?2, episode = ?3, locked = ?4, ignored = 0,
-                 kind = CASE WHEN ?2 IS NULL THEN '' ELSE 'main' END
+                 kind = CASE WHEN ?2 IS NULL THEN '' ELSE 'main' END, first_episode = ?5
                  WHERE path = ?1",
-                params![path, media.map(|m| m.0), episode, media.is_some()],
+                params![path, media.map(|m| m.0), episode, media.is_some(), first],
             )? > 0)
         })
     }
@@ -418,15 +443,15 @@ impl Store {
             FileAction::Unlock => "UPDATE local_file SET locked = 0 WHERE path = ?1",
             FileAction::Ignore => {
                 "UPDATE local_file SET ignored = 1, locked = 0, media_id = NULL, episode = NULL,
-                 kind = '' WHERE path = ?1"
+                 first_episode = NULL, kind = '' WHERE path = ?1"
             }
             // mtime 0 makes the next incremental scan parse the file again.
             FileAction::Unignore => {
                 "UPDATE local_file SET ignored = 0, locked = 0, mtime = 0 WHERE path = ?1"
             }
             FileAction::Unmatch => {
-                "UPDATE local_file SET media_id = NULL, episode = NULL, kind = '', locked = 0,
-                 ignored = 0 WHERE path = ?1"
+                "UPDATE local_file SET media_id = NULL, episode = NULL, first_episode = NULL,
+                 kind = '', locked = 0, ignored = 0 WHERE path = ?1"
             }
         };
         self.write(|tx| Ok(tx.execute(sql, [path])? > 0))

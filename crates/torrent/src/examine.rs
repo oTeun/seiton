@@ -4,6 +4,7 @@
 
 use crate::automatic::Rank;
 use crate::filter::{EvalCtx, Filter, rank_filters, run_filters};
+use crate::lookup::unix_now;
 use crate::model::{
     AnimeLookup, ArchiveLookup, Decision, ExaminedItem, FilterTrace, ItemState, MediaId,
     ParsedRelease, TorrentCategory, TorrentItem,
@@ -133,9 +134,10 @@ impl MatchingIdentifier {
         data: Box<dyn EpisodeData + Send + Sync>,
         today: FuzzyDate,
     ) -> Self {
+        let now = unix_now();
         let container = MediaContainer::new(
             pool.iter()
-                .map(|(a, u)| MatchMedia::from_anime(a, u.as_ref())),
+                .map(|(a, u)| MatchMedia::from_anime(a, u.as_ref(), now)),
         );
         MatchingIdentifier {
             container,

@@ -617,6 +617,19 @@ fn local_files() {
         !s.local_file_set_match("/a/none.mkv", Some(A), Some(1))
             .unwrap()
     );
+    // #430: a double episode keeps its first one until the match is changed.
+    let first = || {
+        s.local_file_get("/a/op.mkv")
+            .unwrap()
+            .unwrap()
+            .first_episode
+    };
+    s.local_file_set_episodes("/a/op.mkv", Some(A), Some(1), Some(2))
+        .unwrap();
+    assert_eq!(first(), Some(1));
+    s.local_file_action("/a/op.mkv", FileAction::Unmatch)
+        .unwrap();
+    assert_eq!(first(), None);
     s.local_file_set_match("/a/op.mkv", None, None).unwrap();
     let op = s.local_file_get("/a/op.mkv").unwrap().unwrap();
     assert!(op.media_id.is_none() && op.kind.is_empty() && !op.locked);
@@ -1590,7 +1603,7 @@ fn migration_6_scopes_existing_rows_and_isolates_sets() {
 
     // Apply store migration 6; existing rows become scope = 'store'.
     assert_eq!(
-        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap(),
+        migrations::run(&mut conn, &migrations::MIGRATIONS[..6]).unwrap(),
         6
     );
     let store_versions: Vec<(String, u32)> = conn

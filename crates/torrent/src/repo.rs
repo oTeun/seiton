@@ -1725,7 +1725,7 @@ mod tests {
         build_legacy_main_db(&path, 5, 0);
 
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 6);
+        assert_eq!(store.schema_version().unwrap(), 7);
         assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 0);
         assert!(schema_rows(&store, MIGRATION_SCOPE).is_empty());
         assert_eq!(store.kv_get(VERSION_KEY).unwrap(), None);
@@ -1760,7 +1760,7 @@ mod tests {
             build_legacy_main_db(&path, 5, v);
 
             let store = Store::open(&path).unwrap();
-            assert_eq!(store.schema_version().unwrap(), 6, "torrent v{v}");
+            assert_eq!(store.schema_version().unwrap(), 7, "torrent v{v}");
             assert_eq!(
                 store.schema_version_for(MIGRATION_SCOPE).unwrap(),
                 0,
@@ -1866,7 +1866,7 @@ mod tests {
         build_legacy_main_db(&path, 5, 2);
         {
             let store = Store::open(&path).unwrap();
-            assert_eq!(store.schema_version().unwrap(), 6);
+            assert_eq!(store.schema_version().unwrap(), 7);
             assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 0);
             assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("2"));
         }

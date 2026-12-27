@@ -16,6 +16,7 @@ impl TorrentService {
         }
         st.library = library;
         st.pending.reexamine = true;
+        st.followed_at = Some(0);
         drop(st);
         self.wake();
     }

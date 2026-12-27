@@ -1,204 +1,389 @@
-//! Automatic downloads (8.11, #165): group searches during a check, the planner after it, and
-//! waiting releases that come due. The decisions are in [`crate::automatic`].
+//! Downloads from the Schedule (#438): the episodes that are out, searched for and queued by
+//! themselves or by a click. What is due is decided in [`crate::follow`], which release is
+//! taken in [`crate::pick`].
 
-use super::feed::archive_entry;
-use super::{TorrentEvent, TorrentService};
-use crate::automatic::{
-    CheckSummary, DueStep, Plan, PlanInput, Rank, Step, VIA_SEARCH, Waiting, due, episode_title,
-    group_queries, next_due, plan, summarize,
-};
-use crate::download::{DownloadOrigin, DownloadState, sort_for_download};
-use crate::filter::EvalCtx;
-use crate::model::{ExaminedFeed, ExaminedItem, FeedSource, MediaId, SnapshotLookup, TorrentItem};
+use super::{SearchRequest, TorrentEvent, TorrentService};
+use crate::carry::carry_over;
+use crate::download::{DownloadOrigin, DownloadRequest, DownloadState};
+use crate::follow::{self, EpisodeState, Show, Tracked, Wanted};
+use crate::model::{AnimeLookup, ExaminedFeed, MediaId, MyStatus, SnapshotLookup};
 use crate::notify;
-use crate::search::search_url;
-use std::collections::HashSet;
+use crate::pick::{Pick, Want, Wishes, pick};
+use crate::search::{SmartSearchOptions, TorrentPreview, provider_settings};
+use crate::settings::TorrentSettings;
+use seiton_core::schedule::on_schedule;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+const DAY: i64 = 86_400;
+
+/// What a search for one episode came to.
+enum Found {
+    Take(Box<TorrentPreview>),
+    /// It is out, but nothing fits.
+    Choose,
+    NotOut,
+}
+
+impl Want {
+    /// The episodes a download for it has.
+    fn range(self) -> (u32, u32) {
+        match self {
+            Want::Episode(n) => (n, n),
+            Want::Movie => (1, 1),
+            Want::Show(last) => (1, last),
+        }
+    }
+}
+
 impl TorrentService {
-    /// Releases waiting for a better one (8.11.2), soonest first.
-    pub fn waiting(&self) -> Vec<Waiting> {
-        self.inner.db.waiting().unwrap_or_default()
+    // ---- what a show has of its own -------------------------------------------------------------
+
+    pub fn shows(&self) -> HashMap<MediaId, Show> {
+        self.inner.db.shows().unwrap_or_default()
     }
 
-    /// The last check's outcome (8.11.4).
-    pub fn last_check(&self) -> Option<CheckSummary> {
-        self.inner.db.last_check()
-    }
-
-    /// Downloads > Waiting > "Download now": stop waiting and download the best release so far.
-    pub fn download_waiting_now(&self, id: i64) {
-        let Some(w) = self.waiting().into_iter().find(|w| w.id == id) else {
+    /// Change what a show has of its own; downloads and the searches follow at once.
+    pub fn edit_show(&self, id: MediaId, f: impl FnOnce(&mut Show)) {
+        let before = self.shows().remove(&id).unwrap_or_default();
+        let mut show = before.clone();
+        f(&mut show);
+        if show == before {
             return;
-        };
-        self.report(self.inner.db.delete_waiting(id));
-        self.enqueue_examined(&[&w.item], DownloadOrigin::FilterAuto);
+        }
+        if show.downloads && !before.downloads && show.since.is_some() {
+            // Not what came out while they were off.
+            show.since = Some(self.now());
+        }
+        self.report(self.inner.db.save_shows([(&id, &show)]));
+        self.report(self.inner.db.search_again(Some(id), self.now()));
+        self.follow_again();
         self.emit(TorrentEvent::AutomaticChanged);
     }
 
-    /// Downloads > Waiting > "Skip": drop the episode's waiting release and archive it as
-    /// discarded, so the next check does not pick it up again.
-    pub fn skip_waiting(&self, id: i64) {
-        let Some(w) = self.waiting().into_iter().find(|w| w.id == id) else {
-            return;
-        };
-        self.report(self.inner.db.delete_waiting(id));
-        let entry = archive_entry(
-            &w.item.item,
-            w.item.media_id,
-            w.item.episode,
-            "discarded",
-            self.now(),
-        );
-        self.archive_add(&[entry]);
-        let mut st = self.state();
-        st.pending.reexamine = true;
-        drop(st);
-        self.emit(TorrentEvent::ArchiveChanged);
-        self.emit(TorrentEvent::AutomaticChanged);
+    /// The releases a show takes: its own wishes, then those of Settings > Torrents.
+    pub fn wishes(&self, id: MediaId) -> Wishes {
+        let own = self.shows().remove(&id).unwrap_or_default().wishes;
+        own.or_general(&self.state().settings.automatic.wishes)
+    }
+
+    // ---- the Schedule ---------------------------------------------------------------------------
+
+    /// The list, the schedule, the settings or the library changed: look again at what is due.
+    pub(super) fn follow_again(&self) {
+        self.state().followed_at = Some(0);
         self.wake();
     }
 
-    /// 8.11.3: search `source` for the release groups named in filters. Returns the new items
-    /// (tagged with [`VIA_SEARCH`]) and how many searches ran. Failures are skipped.
-    pub(super) async fn group_search_items(
-        &self,
-        source: &FeedSource,
-        known: &[TorrentItem],
-    ) -> (Vec<TorrentItem>, usize) {
-        let Some(template) = source.search_url.clone().filter(|t| t.contains("%title%")) else {
-            return (Vec::new(), 0);
-        };
-        let mut keys: HashSet<String> = known.iter().map(|i| i.key.clone()).collect();
-        let mut out = Vec::new();
-        let mut searches = 0;
-        for (n, q) in group_queries(&self.filters()).into_iter().enumerate() {
-            if n > 0 {
-                // Two requests a second per source, as the auto-downloader did (13.4).
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-            searches += 1;
-            match self.fetch_items(source, &search_url(&template, &q)).await {
-                Ok(items) => {
-                    for mut it in items {
-                        if keys.insert(it.key.clone()) {
-                            it.extra.insert(VIA_SEARCH.into(), q.clone());
-                            out.push(it);
-                        }
-                    }
-                }
-                Err(e) => tracing::warn!("group search {q:?}: {e}"),
-            }
-        }
-        (out, searches)
+    /// The air times changed.
+    pub fn schedule_changed(&self) {
+        self.follow_again();
     }
 
-    /// Episode ranges of downloads that are queued, being added or in the client (#37).
-    pub(super) fn active_download_ranges(&self) -> Vec<(MediaId, u32, u32)> {
+    /// The shows, after noting which came on the Schedule and which left it.
+    fn sync_shows(&self) -> HashMap<MediaId, Show> {
+        let now = self.now();
+        let s = self.settings_snapshot().automatic;
+        let adult_hidden = !self.state().config.show_adult;
+        let store = self.inner.db.store();
+        let mut shows = self.shows();
+        let is_adult = |id| {
+            let anime = store.get_anime(id).ok().flatten();
+            anime.is_some_and(|a| a.is_nsfw())
+        };
+        let mut on: HashSet<MediaId> = HashSet::new();
+        if s.enabled {
+            // An unreadable list is not an empty one.
+            let Some(entries) = self.report(store.list_entries()) else {
+                return HashMap::new();
+            };
+            for e in entries {
+                if on_schedule(e.status, &s.hidden_statuses, false)
+                    && !(adult_hidden && is_adult(e.anime_id))
+                {
+                    on.insert(e.anime_id);
+                }
+            }
+        }
+        let mut changed: HashSet<MediaId> = HashSet::new();
+        for id in &on {
+            let show = shows.entry(*id).or_default();
+            if show.since.is_none() {
+                show.since = Some(now);
+                changed.insert(*id);
+            }
+        }
+        for (id, show) in &mut shows {
+            if show.since.is_some() && !on.contains(id) {
+                show.since = None;
+                changed.insert(*id);
+            }
+        }
+        if !changed.is_empty() {
+            let rows = shows.iter().filter(|(id, _)| changed.contains(id));
+            self.report(self.inner.db.save_shows(rows));
+            self.emit(TorrentEvent::AutomaticChanged);
+        }
+        shows
+    }
+
+    /// The episodes to search for, the soonest first.
+    pub(super) fn followed(&self) -> Vec<Wanted> {
+        let shows = self.sync_shows();
+        if self.feed_search_source().is_none() || shows.values().all(|s| s.since.is_none()) {
+            return Vec::new();
+        }
+        let now = self.now();
+        let store = self.inner.db.store();
+        let past = now - follow::GIVE_UP_SECS - i64::from(follow::MAX_OFFSET_HOURS) * 3600;
+        let rows = self.report(store.airing_between(past, now + 60 * DAY));
+        let rows = rows.unwrap_or_default();
+        let ids: HashSet<MediaId> = rows
+            .iter()
+            .map(|r| r.anime_id)
+            .filter(|id| shows.get(id).is_some_and(|s| s.since.is_some()))
+            .collect();
+        let ids: Vec<MediaId> = ids.into_iter().collect();
+        let Some(tracked) = self.report(self.inner.db.tracked()) else {
+            return Vec::new();
+        };
+        let mut lookup = self.anime_views(&ids);
+        lookup.available = self.state().library.available.clone();
+        follow::wanted(
+            &rows,
+            &shows,
+            &lookup,
+            &tracked,
+            &self.covered_episodes(),
+            now,
+        )
+    }
+
+    /// Episode ranges with a download, also one that failed: that is for the user to retry.
+    fn covered_episodes(&self) -> Vec<(MediaId, u32, u32)> {
         self.downloads()
             .into_iter()
-            .filter(|d| !matches!(d.state, DownloadState::Failed | DownloadState::Cancelled))
+            .filter(|d| d.state != DownloadState::Cancelled)
             .filter_map(|d| Some((d.media_id?, d.episode?.0, d.episode?.1)))
             .collect()
     }
 
-    /// Lowercase hashes the torrent client has (empty when it cannot be reached).
-    async fn client_hashes(&self) -> HashSet<String> {
-        let kind = self.settings_snapshot().download.client;
-        let Some(c) = self.client_for(kind) else {
-            return HashSet::new();
-        };
-        match c.list().await {
-            Ok(list) => list
-                .into_iter()
-                .map(|t| t.hash.to_ascii_lowercase())
-                .collect(),
-            Err(e) => {
-                tracing::warn!("automatic downloads: could not list client torrents: {e}");
-                HashSet::new()
-            }
-        }
-    }
-
-    /// After every successful latest check (8.11.1): with automatic downloads on, download what
-    /// the filters selected; with them off, notify on automatic checks as before (18.1). Writes
-    /// only after the last await, so a preempted check leaves nothing half-done (2.3). `lookup`
-    /// is the one the feed was examined against (#255).
-    pub(super) async fn after_check(
-        &self,
-        feed: &ExaminedFeed,
-        lookup: &SnapshotLookup,
-        manual: bool,
-        searches: usize,
-    ) {
-        let s = self.settings_snapshot();
-        let filters = self.filters();
+    /// Search for every episode that is due and queue what is found. User work goes first: the
+    /// rest stays due.
+    pub(super) async fn run_followed(&self) {
         let now = self.now();
-        if !s.automatic.enabled {
-            if !manual {
-                self.notify_new(feed, lookup);
-            }
-            let summary = summarize(&feed.items, None, &[], &filters, lookup, searches, now);
-            self.save_summary(summary);
-            return;
-        }
-        let waiting = self.waiting();
-        let client_hashes = if feed.marked().next().is_some() || !waiting.is_empty() {
-            self.client_hashes().await
-        } else {
-            HashSet::new()
-        };
-        let downloading = self.active_download_ranges();
-        let user = self.state().config.username.clone();
-        let ctx = EvalCtx {
-            lookup,
-            user: &user,
-        };
-        let rank = |it: &ExaminedItem| Rank::of(&filters, it, &ctx);
-        // Stored ranks lack the Rank filter values and may predate a filter edit (#194).
-        let waiting: Vec<Waiting> = waiting
+        let due: Vec<Wanted> = self
+            .followed()
             .into_iter()
-            .map(|w| Waiting {
-                rank: rank(&w.item),
-                ..w
-            })
+            .take_while(|w| w.at <= now)
             .collect();
-        let p = plan(&PlanInput {
-            feed: &feed.items,
-            lookup,
-            rank: &rank,
-            downloading: &downloading,
-            client_hashes: &client_hashes,
-            waiting: &waiting,
-            wait_minutes: s.automatic.wait_minutes,
-            now,
-        });
-        let mut downloaded = self.execute_plan(&p, lookup);
-        let due_items = self.execute_due(lookup, &client_hashes, &downloading, now);
-        downloaded.extend(due_items.iter().map(|it| episode_title(it, lookup)));
-        let waiting = self.waiting();
-        let mut summary = summarize(
-            &feed.items,
-            Some(&p),
-            &waiting,
-            &filters,
-            lookup,
-            searches,
-            now,
-        );
-        summary.downloaded = downloaded;
-        summary.held = self.queue_held();
-        summary
-            .waiting
-            .retain(|(t, _)| !summary.downloaded.contains(t));
-        if let Some(n) = notify::automatic_downloads(&summary.downloaded, summary.held) {
+        let mut titles = Vec::new();
+        let mut interrupted = false;
+        for (n, w) in due.iter().enumerate() {
+            if n > 0 {
+                // Two requests a second per source.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let search = self.find_release(w.id, w.want, true);
+            let Some(found) = self.preemptable(search).await else {
+                interrupted = true;
+                break;
+            };
+            // Switched off, watched or downloaded by hand meanwhile.
+            let same = |f: &Wanted| (f.id, f.episode) == (w.id, w.episode);
+            if !self.followed().iter().any(same) {
+                continue;
+            }
+            let now = self.now();
+            let again = w.again(now).unwrap_or(i64::MAX);
+            let before = self.inner.db.tracked().unwrap_or_default();
+            let before = before.get(&(w.id, w.episode)).map(|t| t.state);
+            let (state, next_at) = match found {
+                Ok(Found::Take(t)) => {
+                    self.enqueue_release(w.id, w.want, &t, DownloadOrigin::FilterAuto);
+                    titles.push(self.episode_title(w.id, w.want));
+                    (EpisodeState::Taken, now)
+                }
+                Ok(Found::Choose) => (EpisodeState::Choose, again),
+                Ok(Found::NotOut) => (before.unwrap_or(EpisodeState::Searching), again),
+                Err(e) => {
+                    tracing::warn!("automatic downloads: {e}");
+                    (before.unwrap_or(EpisodeState::Searching), again)
+                }
+            };
+            let track = Tracked { state, next_at };
+            self.report(self.inner.db.track(w.id, w.episode, track, now));
+            if before != Some(state) {
+                self.emit(TorrentEvent::AutomaticChanged);
+            }
+        }
+        if let Some(n) = notify::automatic_downloads(&titles, self.queue_held()) {
             self.emit(TorrentEvent::Notify(n));
         }
-        self.save_summary(summary);
+        if !titles.is_empty() {
+            self.emit(TorrentEvent::DownloadsChanged);
+        }
+        let next = if interrupted {
+            Some(self.now())
+        } else {
+            self.followed().first().map(|w| w.at)
+        };
+        self.state().followed_at = next;
     }
 
-    /// 18.1 "New torrents available" for selected items not notified before (D-14).
-    fn notify_new(&self, feed: &ExaminedFeed, lookup: &SnapshotLookup) {
+    /// Episodes that are out, but only in releases that do not fit: the user has to choose.
+    pub fn needs_choice(&self) -> Vec<(MediaId, u32)> {
+        let tracked = self.inner.db.tracked().unwrap_or_default();
+        if !tracked.values().any(|t| t.state == EpisodeState::Choose) {
+            return Vec::new();
+        }
+        let now = self.now();
+        self.followed()
+            .iter()
+            .filter(|w| {
+                tracked
+                    .get(&(w.id, w.episode))
+                    .is_some_and(|t| follow::needs_choice(t.state, w.start, w.aired_at, now))
+            })
+            .map(|w| (w.id, w.episode))
+            .collect()
+    }
+
+    // ---- one release ----------------------------------------------------------------------------
+
+    /// Search for `want` and choose: the only way a release downloads without being picked.
+    async fn find_release(&self, id: MediaId, want: Want, fresh: bool) -> Result<Found, String> {
+        let source = self
+            .feed_search_source()
+            .ok_or("Choose where to search in Settings \u{203a} Torrents.")?;
+        let smart = provider_settings(&source.id, source.search_url.is_some()).can_smart_search;
+        let mut r = self
+            .search_torrents(SearchRequest {
+                media_id: id,
+                providers: vec![source.id],
+                smart,
+                options: SmartSearchOptions {
+                    batch: matches!(want, Want::Show(_)),
+                    episode_number: want.search_episode(),
+                    ..Default::default()
+                },
+                fresh,
+            })
+            .await?;
+        if r.stale {
+            return Err("You are offline.".into());
+        }
+        Ok(match pick(&r.torrents, want, &self.wishes(id)) {
+            Pick::Take(ix) => Found::Take(Box::new(r.torrents.swap_remove(ix))),
+            Pick::Choose => Found::Choose,
+            Pick::NotOut => Found::NotOut,
+        })
+    }
+
+    /// A click on an episode without a file: download the release an automatic download would
+    /// take. `false`: there is none, so the user has to look.
+    pub async fn download_episode(&self, id: MediaId, want: Want) -> Result<bool, String> {
+        let Found::Take(t) = self.find_release(id, want, false).await? else {
+            return Ok(false);
+        };
+        self.enqueue_release(id, want, &t, DownloadOrigin::Search);
+        self.taken(id, want.range().0);
+        self.emit(TorrentEvent::DownloadsChanged);
+        Ok(true)
+    }
+
+    /// The user chose or queued a release: the episode is not searched for any more.
+    pub(super) fn taken(&self, id: MediaId, episode: u32) {
+        let now = self.now();
+        let track = Tracked {
+            state: EpisodeState::Taken,
+            next_at: now,
+        };
+        self.report(self.inner.db.track(id, episode, track, now));
+        self.follow_again();
+        self.emit(TorrentEvent::AutomaticChanged);
+    }
+
+    fn enqueue_release(&self, id: MediaId, want: Want, t: &TorrentPreview, origin: DownloadOrigin) {
+        let item = &t.torrent.item;
+        let mut req = DownloadRequest::from_item(item, Some(id), Some(want.range()), origin);
+        if let Some((p, assign)) = self.destination(self.anime_view(id).as_ref(), "") {
+            req.destination = Some(p);
+            req.assign_folder = assign;
+        }
+        req.client = self.settings_snapshot().download.client;
+        self.enqueue(req, self.now());
+        self.wake();
+    }
+
+    /// "Title · 19" for notifications.
+    fn episode_title(&self, id: MediaId, want: Want) -> String {
+        let title = self
+            .anime_view(id)
+            .map_or_else(|| format!("Anime {}", id.0), |a| a.preferred_title);
+        match want {
+            Want::Episode(n) => format!("{title} \u{b7} {n}"),
+            Want::Movie => title,
+            Want::Show(last) => format!("{title} \u{b7} 1\u{2013}{last}"),
+        }
+    }
+
+    // ---- once, after the update -------------------------------------------------------------------
+
+    /// The filters decided what downloaded; now the Schedule does. What they said about
+    /// releases comes along, and nothing downloads that did not before.
+    pub(super) fn carry_filters(&self, mut s: TorrentSettings) -> TorrentSettings {
+        let db = &self.inner.db;
+        let (Some(filters), Some(mut shows)) = (self.report(db.filters()), self.report(db.shows()))
+        else {
+            return s; // The next start tries again.
+        };
+        let lookup = self.anime_lookup();
+        let carried = carry_over(&filters, &lookup);
+        s.automatic.wishes = carried.wishes;
+        for (id, show) in carried.shows {
+            let since = shows.get(&id).and_then(|s| s.since);
+            shows.insert(id, Show { since, ..show });
+        }
+        if s.automatic.enabled {
+            // An episode of the last day may not have been checked for before the update.
+            let since = Some(self.now() - DAY);
+            for id in lookup.list_ids() {
+                if lookup
+                    .anime(id)
+                    .is_some_and(|a| a.my_status == MyStatus::Watching)
+                {
+                    shows
+                        .entry(id)
+                        .or_default()
+                        .since
+                        .get_or_insert(since.unwrap_or(0));
+                }
+            }
+            if !carried.dropped.is_empty() {
+                let mut notice = db.rules_notice().unwrap_or_default();
+                notice.dropped = carried.dropped;
+                self.report(db.set_rules_notice(Some(&notice)));
+            }
+        }
+        if self.report(db.save_shows(&shows)).is_none() {
+            return s;
+        }
+        s.automatic.filters_migrated = true;
+        self.report(db.save_settings(&s));
+        self.state().settings = s.clone();
+        self.emit(TorrentEvent::SettingsChanged);
+        s
+    }
+
+    // ---- the feed ---------------------------------------------------------------------------------
+
+    /// After an automatic check, while nothing downloads by itself: 18.1 "New torrents
+    /// available" for selected items not notified before (D-14).
+    pub(super) fn after_check(&self, feed: &ExaminedFeed, lookup: &SnapshotLookup, manual: bool) {
+        if manual || self.settings_snapshot().automatic.enabled {
+            return;
+        }
         let keys: Vec<String> = feed.marked().map(|i| i.item.key.clone()).collect();
         if keys.is_empty() {
             return;
@@ -215,109 +400,5 @@ impl TorrentService {
         if let Some(n) = notify::new_torrents(&items, lookup) {
             self.emit(TorrentEvent::Notify(n));
         }
-    }
-
-    /// Store the waiting releases and enqueue the downloads (queue order 14.1). Returns the
-    /// downloaded episodes as "Title · 19".
-    fn execute_plan(&self, p: &Plan, lookup: &SnapshotLookup) -> Vec<String> {
-        let mut items: Vec<&ExaminedItem> = Vec::new();
-        for step in &p.steps {
-            match step {
-                Step::Download(it) => items.push(it),
-                Step::Wait(w) => {
-                    self.report(self.inner.db.save_waiting(w));
-                }
-                Step::Upgrade { id, item, rank } => {
-                    if let Some(w) = self.waiting().into_iter().find(|w| w.id == *id) {
-                        let w = Waiting {
-                            item: item.clone(),
-                            rank: rank.clone(),
-                            ..w
-                        };
-                        self.report(self.inner.db.save_waiting(&w));
-                    }
-                }
-            }
-        }
-        sort_for_download(&mut items);
-        let titles = items.iter().map(|it| episode_title(it, lookup)).collect();
-        self.enqueue_examined_with(&items, DownloadOrigin::FilterAuto, lookup);
-        if !p.steps.is_empty() {
-            self.emit(TorrentEvent::AutomaticChanged);
-        }
-        titles
-    }
-
-    /// Download or drop the waiting releases that are due. Returns the downloaded items.
-    fn execute_due(
-        &self,
-        lookup: &SnapshotLookup,
-        client_hashes: &HashSet<String>,
-        downloading: &[(MediaId, u32, u32)],
-        now: i64,
-    ) -> Vec<ExaminedItem> {
-        let s = self.settings_snapshot();
-        let steps = due(
-            &self.waiting(),
-            lookup,
-            downloading,
-            client_hashes,
-            s.automatic.wait_minutes,
-            now,
-        );
-        let mut out = Vec::new();
-        for step in &steps {
-            match step {
-                DueStep::Download { id, item } => {
-                    self.report(self.inner.db.delete_waiting(*id));
-                    out.push((**item).clone());
-                }
-                DueStep::Drop { id, .. } => {
-                    self.report(self.inner.db.delete_waiting(*id));
-                }
-            }
-        }
-        let refs: Vec<&ExaminedItem> = out.iter().collect();
-        self.enqueue_examined_with(&refs, DownloadOrigin::FilterAuto, lookup);
-        if !steps.is_empty() {
-            self.emit(TorrentEvent::AutomaticChanged);
-        }
-        out
-    }
-
-    /// Timer path: waiting releases came due between checks (no feed fetch).
-    pub(super) async fn run_due_waiting(&self) {
-        let client_hashes = self.client_hashes().await;
-        let downloading = self.active_download_ranges();
-        let now = self.now();
-        let lookup = self.anime_lookup();
-        let done = self.execute_due(&lookup, &client_hashes, &downloading, now);
-        if done.is_empty() {
-            return;
-        }
-        let titles: Vec<String> = done.iter().map(|it| episode_title(it, &lookup)).collect();
-        let held = self.queue_held();
-        if let Some(mut summary) = self.last_check() {
-            summary.waiting.retain(|(t, _)| !titles.contains(t));
-            summary.downloaded.extend(titles.iter().cloned());
-            summary.held |= held;
-            self.save_summary(summary);
-        }
-        if let Some(n) = notify::automatic_downloads(&titles, held) {
-            self.emit(TorrentEvent::Notify(n));
-        }
-    }
-
-    /// When the next waiting release is due, while automatic downloads are on.
-    pub(super) fn next_waiting_due(&self) -> Option<i64> {
-        if !self.settings_snapshot().automatic.enabled {
-            return None;
-        }
-        next_due(&self.waiting())
-    }
-
-    fn save_summary(&self, summary: CheckSummary) {
-        self.report(self.inner.db.set_last_check(&summary));
-        self.emit(TorrentEvent::AutomaticChanged);
     }
 }

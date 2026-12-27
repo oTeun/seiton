@@ -91,6 +91,20 @@ fn unconfigured_service(
     .unwrap()
 }
 
+fn found(torrent: crate::search::ProviderTorrent) -> TorrentPreview {
+    TorrentPreview {
+        torrent,
+        episode: None,
+        range: None,
+    }
+}
+
+/// When the service wakes next, apart from the look at the Schedule after a change.
+fn wake_at(svc: &TorrentService) -> Option<i64> {
+    svc.state().followed_at = None;
+    svc.next_wake()
+}
+
 fn drain(rx: &async_channel::Receiver<TorrentEvent>) -> Vec<TorrentEvent> {
     std::iter::from_fn(|| rx.try_recv().ok()).collect()
 }
@@ -210,112 +224,171 @@ async fn clearing_the_cache_keeps_the_archive_and_torrent_files() {
     assert!(file.is_file());
 }
 
-/// 8.11 (#165): with automatic downloads on, a check downloads what the filters select, once.
-#[tokio::test(start_paused = true)]
-async fn automatic_downloads_selected_episodes() {
-    let dir = tempfile::tempdir().unwrap();
-    let (svc, rx) = service(
-        store(),
-        http(),
-        Arc::new(FakeLauncher::default()),
-        dir.path(),
-    );
-    let mut s = svc.settings();
-    s.download.client = ClientKind::External;
-    s.automatic.enabled = true;
-    svc.set_settings(s);
-    let found = dir.path().join("Anime").join("Frieren");
-    std::fs::create_dir_all(&found).unwrap();
-    svc.set_library(LibraryInfo {
-        folders: HashMap::from([(AnimeId(154587), found.clone())]),
-        ..Default::default()
-    });
-    svc.startup();
-    drain(&rx);
-    // A manual check counts too: Check now next to the switch.
-    svc.check_feed(true).await;
-    let downloads = svc.downloads();
-    assert_eq!(downloads.len(), 1);
-    assert_eq!(downloads[0].origin, DownloadOrigin::FilterAuto);
-    assert_eq!(downloads[0].episode, Some((12, 12)));
-    // The anime views the feed was examined against place the download (#255).
-    assert_eq!(downloads[0].destination.as_deref(), Some(found.as_path()));
-    let summary = svc.last_check().unwrap();
-    assert!(summary.automatic);
-    assert_eq!(summary.downloaded, ["Sousou no Frieren · 12"]);
-    let events = drain(&rx);
-    assert!(
-        events.iter().any(|e| matches!(e, TorrentEvent::Notify(n)
-            if n.title == "New episode downloading" && n.body == "Sousou no Frieren · 12")),
-        "{events:?}"
-    );
-    // The next check finds it queued and leaves it.
-    svc.check_feed(false).await;
-    assert_eq!(svc.downloads().len(), 1);
-    let summary = svc.last_check().unwrap();
-    assert!(summary.downloaded.is_empty());
-    assert!(
-        summary
-            .skipped
-            .contains(&("Already downloading".to_string(), 1)),
-        "{summary:?}"
-    );
+const FRIEREN: AnimeId = AnimeId(154587);
+/// "Now" of the test clock.
+const NOW: i64 = 1_711_800_000;
+
+fn airs(store: &Store, rows: &[(u32, i64)]) {
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|&(episode, airing_at)| seiton_store::AiringRow {
+            anime_id: FRIEREN,
+            episode,
+            airing_at,
+        })
+        .collect();
+    store.airing_replace(&rows, NOW).unwrap();
 }
 
-/// 8.11.2: "Wait for a better release" holds the first release, then downloads it when due.
-#[tokio::test(start_paused = true)]
-async fn automatic_downloads_wait_for_a_better_release() {
-    let dir = tempfile::tempdir().unwrap();
-    let (svc, rx) = service(
-        store(),
-        http(),
-        Arc::new(FakeLauncher::default()),
-        dir.path(),
-    );
+/// Automatic downloads on, with Frieren on the Schedule since a day ago.
+fn following(
+    store: &Store,
+    http: Arc<FakeHttp>,
+    dir: &std::path::Path,
+) -> (TorrentService, async_channel::Receiver<TorrentEvent>) {
+    let (svc, rx) = service(store.clone(), http, Arc::new(FakeLauncher::default()), dir);
     let mut s = svc.settings();
     s.download.client = ClientKind::External;
     s.automatic.enabled = true;
-    s.automatic.wait_minutes = 30;
+    s.automatic.filters_migrated = true;
     svc.set_settings(s);
+    svc.edit_show(FRIEREN, |show| show.since = Some(NOW - 86_400));
+    svc.startup();
+    drain(&rx);
+    (svc, rx)
+}
+
+fn choice(svc: &TorrentService, episode: u32) -> Option<crate::follow::EpisodeState> {
+    let tracked = svc.db().tracked().unwrap();
+    tracked.get(&(FRIEREN, episode)).map(|t| t.state)
+}
+
+/// #438: an episode on the Schedule downloads at its air time, once.
+#[tokio::test(start_paused = true)]
+async fn an_episode_downloads_when_it_airs() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    airs(&st, &[(12, NOW + 600), (13, NOW + 7 * 86_400)]);
+    let web = http();
+    let (svc, rx) = following(&st, web.clone(), dir.path());
     let found = dir.path().join("Anime").join("Frieren");
     std::fs::create_dir_all(&found).unwrap();
     svc.set_library(LibraryInfo {
-        folders: HashMap::from([(AnimeId(154587), found.clone())]),
+        folders: HashMap::from([(FRIEREN, found.clone())]),
         ..Default::default()
     });
-    svc.startup();
-    svc.check_feed(false).await;
+    svc.run_followed().await;
     assert!(svc.downloads().is_empty());
-    let waiting = svc.waiting();
-    assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0].episode, (12, 12));
-    let summary = svc.last_check().unwrap();
-    assert_eq!(summary.waiting.len(), 1);
-    assert!(svc.next_waiting_due().is_some());
+    assert!(web.requests().is_empty(), "nothing is out yet");
+    assert_eq!(svc.state().followed_at, Some(NOW + 600));
 
-    // Not due yet: nothing happens.
-    svc.run_due_waiting().await;
-    assert!(svc.downloads().is_empty());
-    tokio::time::advance(Duration::from_secs(31 * 60)).await;
+    tokio::time::advance(Duration::from_secs(600)).await;
     drain(&rx);
-    svc.run_due_waiting().await;
-    let downloads = svc.downloads();
-    assert_eq!(downloads.len(), 1);
-    assert_eq!(downloads[0].destination.as_deref(), Some(found.as_path()));
-    assert!(svc.waiting().is_empty());
-    let summary = svc.last_check().unwrap();
-    assert!(summary.waiting.is_empty());
-    assert_eq!(summary.downloaded, ["Sousou no Frieren · 12"]);
+    svc.run_followed().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(
+        (d.origin, d.media_id, d.episode),
+        (DownloadOrigin::FilterAuto, Some(FRIEREN), Some((12, 12)))
+    );
+    assert_eq!(d.destination.as_deref(), Some(found.as_path()));
     assert!(
         drain(&rx)
             .iter()
-            .any(|e| matches!(e, TorrentEvent::Notify(_)))
+            .any(|e| matches!(e, TorrentEvent::Notify(n)
+        if n.title == "New episode downloading" && n.body == "Sousou no Frieren \u{b7} 12"))
     );
+    assert_eq!(svc.state().followed_at, Some(NOW + 7 * 86_400));
+
+    // Removed by the user: it does not come back.
+    svc.remove_download(d.id);
+    svc.run_followed().await;
+    assert!(svc.downloads().is_empty());
 }
 
-/// 8.11.2: "Download now" and "Skip" on a waiting release.
+/// #438: off, or not on the Schedule: nothing is searched for. Coming on it starts now, not
+/// with the episodes of the past week.
 #[tokio::test(start_paused = true)]
-async fn waiting_release_can_be_downloaded_now_or_skipped() {
+async fn only_what_is_on_the_schedule_downloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    airs(&st, &[(12, NOW - 60)]);
+    let web = http();
+    let (svc, _rx) = following(&st, web.clone(), dir.path());
+    let since = || svc.shows()[&FRIEREN].since;
+
+    let set = |f: &dyn Fn(&mut crate::settings::AutomaticSettings)| {
+        let mut s = svc.settings();
+        f(&mut s.automatic);
+        svc.set_settings(s);
+    };
+    set(&|a| a.enabled = false);
+    svc.run_followed().await;
+    assert_eq!(since(), None);
+    set(&|a| a.enabled = true);
+    svc.run_followed().await;
+    assert_eq!(since(), Some(NOW), "not what aired while they were off");
+
+    set(&|a| a.hidden_statuses = vec![ListStatus::Current]);
+    svc.run_followed().await;
+    assert_eq!(since(), None, "hidden on the Schedule");
+    set(&|a| a.hidden_statuses.clear());
+    svc.run_followed().await;
+    assert_eq!(since(), Some(NOW));
+
+    // One show switched off, and on again.
+    svc.edit_show(FRIEREN, |s| {
+        s.since = Some(NOW - 86_400);
+        s.downloads = false;
+    });
+    svc.run_followed().await;
+    svc.edit_show(FRIEREN, |s| s.downloads = true);
+    assert_eq!(since(), Some(NOW));
+    svc.run_followed().await;
+
+    // An adult show, with those not shown.
+    let mut a = st.get_anime(FRIEREN).unwrap().unwrap();
+    a.is_adult = true;
+    st.upsert_anime(&a, NOW).unwrap();
+    svc.list_changed();
+    svc.run_followed().await;
+    assert_eq!(since(), None);
+    let mut c = svc.state().config.clone();
+    c.show_adult = true;
+    svc.set_config(c);
+    svc.run_followed().await;
+    assert_eq!(since(), Some(NOW));
+
+    assert!(web.requests().is_empty() && svc.downloads().is_empty());
+}
+
+/// #438: out, but not from the wanted group. It is looked for again, and after a while the
+/// user is asked; choosing the group downloads it.
+#[tokio::test(start_paused = true)]
+async fn a_release_that_does_not_fit_waits_for_the_user() {
+    use crate::follow::EpisodeState;
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    airs(&st, &[(12, NOW - 60)]);
+    let (svc, _rx) = following(&st, http(), dir.path());
+    svc.edit_show(FRIEREN, |s| s.wishes.groups = vec!["SubsPlease".into()]);
+    svc.run_followed().await;
+    assert!(svc.downloads().is_empty());
+    assert_eq!(choice(&svc, 12), Some(EpisodeState::Choose));
+    assert_eq!(svc.state().followed_at, Some(NOW + 900), "it may be slower");
+    assert!(svc.needs_choice().is_empty());
+    tokio::time::advance(Duration::from_secs(6 * 3600)).await;
+    assert_eq!(svc.needs_choice(), [(FRIEREN, 12)]);
+
+    svc.edit_show(FRIEREN, |s| s.wishes.groups = vec!["Erai-raws".into()]);
+    svc.run_followed().await;
+    assert_eq!(svc.downloads().len(), 1);
+    assert_eq!(choice(&svc, 12), Some(EpisodeState::Taken));
+    assert!(svc.needs_choice().is_empty());
+}
+
+/// #438: a click takes the release an automatic download would, with those switched off too.
+#[tokio::test(start_paused = true)]
+async fn a_click_downloads_an_episode() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, _rx) = service(
         store(),
@@ -323,30 +396,121 @@ async fn waiting_release_can_be_downloaded_now_or_skipped() {
         Arc::new(FakeLauncher::default()),
         dir.path(),
     );
+    let click = |n| svc.download_episode(FRIEREN, crate::pick::Want::Episode(n));
+    assert_eq!(click(13).await, Ok(false));
+    assert!(svc.downloads().is_empty());
+    assert_eq!(click(12).await, Ok(true));
+    let d = svc.downloads().remove(0);
+    assert_eq!(
+        (d.origin, d.episode),
+        (DownloadOrigin::Search, Some((12, 12)))
+    );
+    svc.edit_show(FRIEREN, |s| s.wishes.quality = "720p".into());
+    assert_eq!(click(12).await, Ok(false));
+}
+
+/// #438: the update downloads nothing that the filters did not download before.
+#[tokio::test(start_paused = true)]
+async fn filters_are_carried_over_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    airs(&st, &[(12, NOW - 60)]);
+    let plan = AnimeId(1);
+    st.upsert_anime(
+        &Anime {
+            id: plan,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let mut e = ListEntry::new(plan);
+    e.status = ListStatus::Planning;
+    let watching = st.get_entry(FRIEREN).unwrap().unwrap();
+    st.replace_list_from_server(&[watching, e]).unwrap();
+    let start = |enabled: bool| {
+        let (svc, _rx) = service(
+            st.clone(),
+            http(),
+            Arc::new(FakeLauncher::default()),
+            dir.path(),
+        );
+        let mut s = svc.settings();
+        s.automatic.enabled = enabled;
+        svc.set_settings(s);
+        svc
+    };
+    let svc = start(true);
+    let mut filters = filter::default_filters();
+    filters.retain(|f| f.name != "Select airing in Planning");
+    filters.push(filter::Filter {
+        name: "Small files".into(),
+        conditions: vec![filter::Condition::new(
+            filter::Element::FileSize,
+            filter::Operator::IsGreaterThan,
+            "2 GB",
+        )],
+        ..Default::default()
+    });
+    svc.set_filters(filters);
+    svc.startup();
+    let shows = svc.shows();
+    assert_eq!(shows[&FRIEREN].since, Some(NOW - 86_400));
+    assert!(shows[&FRIEREN].downloads && !shows[&plan].downloads);
+    assert_eq!(svc.rules_notice().unwrap().dropped, ["Small files"]);
+
+    // Once: what the user changes after it stays.
+    svc.edit_show(plan, |s| s.downloads = true);
+    svc.dismiss_rules_notice();
+    let again = start(true);
+    again.startup();
+    assert!(again.shows()[&plan].downloads);
+    assert!(again.rules_notice().is_none());
+
+    // Off before the update, off after it.
+    let mut s = again.settings();
+    s.automatic.filters_migrated = false;
+    s.automatic.enabled = false;
+    again.set_settings(s);
+    again.startup();
+    again.run_followed().await;
+    assert!(!again.settings().automatic.enabled && again.rules_notice().is_none());
+    assert!(again.shows().values().all(|s| s.since.is_none()));
+    assert!(again.downloads().is_empty());
+}
+
+/// #432: a download waits for a disconnected drive, and does not go to another one.
+#[tokio::test(start_paused = true)]
+async fn a_disconnected_drive_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    let (drive, other) = (dir.path().join("Drive"), dir.path().join("Other"));
+    std::fs::create_dir_all(&other).unwrap();
+    let mut u = st.get_anime_user(FRIEREN).unwrap().unwrap_or_default();
+    u.folder = drive.join("Frieren").to_string_lossy().into_owned();
+    st.set_anime_user(FRIEREN, &u).unwrap();
+    let (svc, _rx) = service(st, http(), Arc::new(FakeLauncher::default()), dir.path());
     let mut s = svc.settings();
     s.download.client = ClientKind::External;
-    s.automatic.enabled = true;
-    s.automatic.wait_minutes = 60;
     svc.set_settings(s);
-    svc.startup();
-    svc.check_feed(false).await;
-    let id = svc.waiting()[0].id;
-    svc.download_waiting_now(id);
-    assert_eq!(svc.downloads().len(), 1);
-    assert!(svc.waiting().is_empty());
+    svc.set_library(LibraryInfo {
+        roots: vec![other, drive.clone()],
+        ..Default::default()
+    });
+    let want = crate::pick::Want::Episode(12);
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(true));
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.destination, Some(drive.join("Frieren")));
+    assert_eq!((d.state, d.attempts), (DownloadState::Queued, 0));
+    assert!(d.last_error.unwrap().contains("is not connected"));
+    assert!(!drive.exists());
 
-    // Skip: archived, so the next check leaves it alone.
-    let id2 = {
-        svc.remove_download(svc.downloads()[0].id);
-        svc.check_feed(false).await;
-        svc.waiting()[0].id
-    };
-    svc.skip_waiting(id2);
-    assert!(svc.waiting().is_empty());
-    svc.reexamine();
-    assert_eq!(svc.feed().items[0].state, ItemState::DiscardedNormal);
-    svc.check_feed(false).await;
-    assert!(svc.waiting().is_empty());
+    std::fs::create_dir_all(&drive).unwrap();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!((d.state, d.last_error), (DownloadState::HandedOff, None));
 }
 
 #[tokio::test(start_paused = true)]
@@ -400,7 +564,7 @@ async fn auto_downloader_rules_become_preferences() {
         .store()
         .write(|tx| {
             tx.execute(
-                "INSERT INTO autodl_profile(id, name, global, delay_minutes) VALUES (1, 'p', 1, 45)",
+                "INSERT INTO autodl_profile(id, name, global) VALUES (1, 'p', 1)",
                 [],
             )?;
             tx.execute(
@@ -424,7 +588,6 @@ async fn auto_downloader_rules_become_preferences() {
     );
     let s = svc.settings();
     assert!(s.automatic.enabled && s.automatic.rules_migrated);
-    assert_eq!(s.automatic.wait_minutes, 60);
     let notice = svc.rules_notice().unwrap();
     assert_eq!(notice.converted, ["Sousou no Frieren"]);
     assert!(notice.turned_on);
@@ -1153,7 +1316,7 @@ fn queue_magnet(svc: &TorrentService, dir: &std::path::Path) {
         ..Default::default()
     };
     svc.download_results(
-        &[t],
+        &[found(t)],
         None,
         Some(dir.join("dl")),
         Some(crate::download::FileSelection::Deselect(vec![1])),
@@ -1198,7 +1361,7 @@ async fn file_selection_waits_across_passes() {
         ]
     );
     // The loop comes back in a second, and anything else can run before that.
-    assert_eq!(svc.next_wake(), Some(svc.now() + 1));
+    assert_eq!(wake_at(&svc), Some(svc.now() + 1));
     // A second request for the same torrent is still a duplicate.
     queue_magnet(&svc, dir.path());
     assert_eq!(svc.downloads().len(), 1);
@@ -1304,7 +1467,7 @@ async fn client_start_is_awaited_across_passes() {
     assert_eq!((d.state, d.attempts), (DownloadState::Queued, 0));
     assert_eq!(d.last_error, None);
     assert_eq!(spawns(), 1);
-    assert_eq!(svc.next_wake(), Some(svc.now() + 1));
+    assert_eq!(wake_at(&svc), Some(svc.now() + 1));
     let wait = svc.client_wait().unwrap();
     assert!(wait.starting && wait.can_start);
     assert_eq!((wait.client, wait.jobs), (ClientKind::QBittorrent, 1));
@@ -1331,7 +1494,7 @@ async fn client_start_is_awaited_across_passes() {
     assert!(events.contains(&TorrentEvent::ClientWaitChanged));
     let wait = svc.client_wait().unwrap();
     assert!(!wait.starting && wait.can_start);
-    assert_eq!(svc.next_wake(), Some(svc.now() + 30));
+    assert_eq!(wake_at(&svc), Some(svc.now() + 30));
 
     // The slow timer asks again, without starting it again by itself.
     tokio::time::advance(Duration::from_secs(30)).await;
@@ -1368,7 +1531,7 @@ fn queue_plain_magnet(svc: &TorrentService, n: u8) {
         },
         ..Default::default()
     };
-    svc.download_results(&[t], None, None, None, false);
+    svc.download_results(&[found(t)], None, None, None, false);
 }
 
 /// #285: a closed client is a normal state. With "start the client" off the downloads wait,
@@ -1436,10 +1599,10 @@ async fn app_probe_wakes_waiting_downloads() {
     qbit.up.store(false, SeqCst);
     queue_plain_magnet(&svc, 1);
     svc.process_downloads().await;
-    assert_eq!(svc.next_wake(), Some(svc.now() + 30));
+    assert_eq!(wake_at(&svc), Some(svc.now() + 30));
     qbit.up.store(true, SeqCst);
     svc.client_reachable(ClientKind::QBittorrent);
-    assert_eq!(svc.next_wake(), Some(svc.now()));
+    assert_eq!(wake_at(&svc), Some(svc.now()));
     svc.process_downloads().await;
     assert_eq!(svc.downloads()[0].state, DownloadState::HandedOff);
 }
@@ -1534,7 +1697,7 @@ async fn manual_queue_holds_downloads_until_started() {
 
     svc.process_downloads().await;
     assert!(local.requests().is_empty(), "nothing is sent");
-    assert_eq!(svc.next_wake(), svc.state().next_feed_check);
+    assert_eq!(wake_at(&svc), svc.state().next_feed_check);
 
     // A restart leaves them held, and so does switching back to "Right away".
     let reopened = crate::repo::TorrentDb::open(svc.db().store().clone()).unwrap();
@@ -1662,40 +1825,26 @@ async fn cancel_while_the_torrent_is_added_takes_it_back() {
 }
 
 /// #285: with the queue starting on a button, automatic downloads are held too, and the
-/// notification and the check summary say they were added to the queue.
+/// notification says they were added to the queue.
 #[tokio::test(start_paused = true)]
 async fn manual_queue_holds_automatic_downloads() {
     let dir = tempfile::tempdir().unwrap();
-    let (svc, rx) = service(
-        store(),
-        http(),
-        Arc::new(FakeLauncher::default()),
-        dir.path(),
-    );
+    let st = store();
+    airs(&st, &[(12, NOW - 60)]);
+    let (svc, rx) = following(&st, http(), dir.path());
     let mut s = svc.settings();
-    s.download.client = ClientKind::External;
     s.download.queue_start = crate::settings::QueueStart::Manual;
-    s.automatic.enabled = true;
     svc.set_settings(s);
-    svc.startup();
-    drain(&rx);
-    svc.check_feed(true).await;
+    svc.run_followed().await;
     let downloads = svc.downloads();
     assert_eq!(downloads.len(), 1);
-    assert_eq!(downloads[0].origin, DownloadOrigin::FilterAuto);
     assert_eq!(downloads[0].state, DownloadState::Held);
-    let summary = svc.last_check().unwrap();
-    assert!(summary.held);
-    assert_eq!(summary.downloaded, ["Sousou no Frieren · 12"]);
     let events = drain(&rx);
     assert!(
         events.iter().any(|e| matches!(e, TorrentEvent::Notify(n)
             if n.title == "New episode added to the queue")),
         "{events:?}"
     );
-    // Held, it still counts as already downloading for the next check.
-    svc.check_feed(false).await;
-    assert_eq!(svc.downloads().len(), 1);
     svc.process_downloads().await;
     assert_eq!(svc.downloads()[0].state, DownloadState::Held);
 
@@ -1764,7 +1913,7 @@ async fn two_starting_clients_keep_their_own_wait() {
         },
         ..Default::default()
     };
-    svc.download_results(&[t], None, Some(dir.path().join("dl")), None, false);
+    svc.download_results(&[found(t)], None, Some(dir.path().join("dl")), None, false);
     drain(&rx);
     let spawns = || launcher.calls.lock().unwrap().len();
     let jobs = || {
@@ -1780,7 +1929,7 @@ async fn two_starting_clients_keep_their_own_wait() {
     // Every second for almost ten minutes, as a loop woken by anything would.
     for _ in 0..(super::downloads::CLIENT_RESTART_SECS - 1) {
         tokio::time::advance(Duration::from_secs(1)).await;
-        if svc.next_wake().is_some_and(|at| at <= svc.now()) {
+        if wake_at(&svc).is_some_and(|at| at <= svc.now()) {
             asked += 1;
         }
         svc.process_downloads().await;
@@ -2177,8 +2326,13 @@ mod batch {
                 ..Default::default()
             };
             let folder = Some(b.folder());
-            b.svc
-                .download_results(&[found], media, folder, episodes(1..=2), false);
+            b.svc.download_results(
+                &[super::found(found)],
+                media,
+                folder,
+                episodes(1..=2),
+                false,
+            );
         };
         find(&b.link, Some(AnimeId(154587)));
         b.svc.process_downloads().await;

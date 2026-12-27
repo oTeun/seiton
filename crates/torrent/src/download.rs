@@ -287,7 +287,7 @@ pub fn download_path(
         return None;
     }
     if let Some(f) = media.and_then(|m| m.folder.as_ref())
-        && f.is_dir()
+        && (f.is_dir() || missing_root(f, s, library_roots).is_some())
     {
         return Some((strip_trailing_separator(f), false));
     }
@@ -301,6 +301,20 @@ pub fn download_path(
     }
     let p = root.join(subfolder_name(media, parsed_title, &s.subfolder_template));
     Some((strip_trailing_separator(&p), media.is_some()))
+}
+
+/// The library folder (or "Download to" folder) that holds `p`, when it is not there: its drive
+/// is disconnected. Downloads wait for it instead of filling another disk.
+pub fn missing_root(p: &Path, s: &DownloadSettings, library_roots: &[PathBuf]) -> Option<PathBuf> {
+    let picked = PathBuf::from(s.fallback_folder.trim());
+    library_roots
+        .iter()
+        .chain([&picked])
+        .filter(|root| !root.as_os_str().is_empty() && p.starts_with(root))
+        // The innermost: a library folder can be in another one.
+        .max_by_key(|root| root.components().count())
+        .filter(|root| !root.is_dir())
+        .cloned()
 }
 
 fn strip_trailing_separator(p: &Path) -> PathBuf {

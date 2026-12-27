@@ -56,7 +56,7 @@ pub fn anime_view(
             .filter(|f| !f.is_empty())
             .map(PathBuf::from),
         cover_url: a.cover_url.clone(),
-        is_adult: a.is_adult,
+        is_adult: a.is_nsfw(),
     }
 }
 

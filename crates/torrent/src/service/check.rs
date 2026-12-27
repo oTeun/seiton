@@ -89,7 +89,7 @@ impl TorrentService {
     }
 
     /// [`Self::examine_data`], with the anime views it was examined against. A feed check hands
-    /// them on to the automatic downloads, so the store is read once per check (#255).
+    /// them on to the notification, so the store is read once per check (#255).
     pub(super) fn examine_with_lookup(&self, data: &FeedData) -> (ExaminedFeed, SnapshotLookup) {
         let snap = self.store_snapshot();
         let (lang, library, user) = {
@@ -280,10 +280,7 @@ impl TorrentService {
             .await;
         let showing_search = self.state().search.is_some();
         match result {
-            Ok(mut data) => {
-                // 8.11.3: releases of the groups filters name, also when they left the newest page.
-                let (found, searches) = self.group_search_items(&source, &data.items).await;
-                data.items.extend(found);
+            Ok(data) => {
                 self.state().latest = Some(data.clone());
                 let (feed, lookup) = self.examine_with_lookup(&data);
                 let success = feed.marked().next().is_some();
@@ -292,7 +289,7 @@ impl TorrentService {
                 } else {
                     "No new torrents found."
                 };
-                self.after_check(&feed, &lookup, manual, searches).await;
+                self.after_check(&feed, &lookup, manual);
                 if showing_search {
                     self.emit(TorrentEvent::NewResultsAvailable);
                 } else {

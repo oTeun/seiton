@@ -2,12 +2,12 @@
 //! this crate and run through `seiton-store`'s shared migration runner under scope `"torrent"`
 //! (#295), keeping the legacy `kv` key `torrent.schema_version` in step for older builds.
 
-use crate::automatic::{CheckSummary, Rank, Waiting};
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, FileSelection};
 use crate::feed::upgrade_feed_url;
 use crate::filter::{
     Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator, RankBy, RankOrder,
 };
+use crate::follow::{EpisodeState, Show, Tracked};
 use crate::model::{ArchiveSet, FeedSource, MediaId, RawItem, SourceKind};
 use crate::prefs::{LegacyProfile, LegacyRule};
 use crate::settings::{ClientKind, TorrentSettings};
@@ -15,6 +15,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use seiton_store::migrations::{Migration, MigrationSet};
 use seiton_store::{Result, Store};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub const MIGRATION_SCOPE: &str = "torrent";
@@ -51,13 +52,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "builtin_media",
         sql: include_str!("sql/006_builtin_media.sql"),
     },
+    Migration {
+        version: 7,
+        name: "schedule_downloads",
+        sql: include_str!("sql/007_schedule_downloads.sql"),
+    },
 ];
 
 pub const MIGRATION_SET: MigrationSet<'static> =
     MigrationSet::new(MIGRATION_SCOPE, MIGRATIONS).with_legacy_kv_key(VERSION_KEY);
 const SETTINGS_KEY: &str = "torrent.settings";
-/// The last check's summary for the Torrents status card (8.11.4).
-const LAST_CHECK_KEY: &str = "torrent.last_check";
 const BUILTIN_PORT_KEY: &str = "torrent.builtin_port";
 /// The notice shown once after the auto-downloader's rules became Torrent preferences (#165).
 const RULES_NOTICE_KEY: &str = "torrent.rules_notice";
@@ -104,6 +108,8 @@ pub struct RulesNotice {
     pub notes: Vec<String>,
     /// Automatic downloads were switched on because the auto-downloader was on.
     pub turned_on: bool,
+    /// Names of the filters that no longer decide what downloads (#438).
+    pub dropped: Vec<String>,
 }
 
 /// Per-anime search preferences (MEDIA-13).
@@ -1041,7 +1047,7 @@ impl TorrentDb {
         self.store.read(|c| {
             let mut st = c.prepare(
                 "SELECT id, name, global, release_groups, resolutions, conditions, minimum_score, min_seeders,
-                   min_size, max_size, delay_minutes FROM autodl_profile ORDER BY id",
+                   min_size, max_size FROM autodl_profile ORDER BY id",
             )?;
             let rows = st.query_map([], |r| {
                 let s = |i: usize| r.get::<_, String>(i);
@@ -1056,7 +1062,6 @@ impl TorrentDb {
                     min_seeders: r.get(7)?,
                     min_size: s(8)?,
                     max_size: s(9)?,
-                    delay_minutes: r.get(10)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1076,102 +1081,95 @@ impl TorrentDb {
         }
     }
 
-    // ---- automatic downloads (8.11) -------------------------------------------------------
+    // ---- downloads from the Schedule (#438) -------------------------------------------------
 
-    /// Releases waiting for a better one, soonest first. Rows whose item no longer parses
-    /// are skipped.
-    pub fn waiting(&self) -> Result<Vec<Waiting>> {
+    /// What each show has of its own.
+    pub fn shows(&self) -> Result<HashMap<MediaId, Show>> {
         self.store.read(|c| {
             let mut st = c.prepare(
-                "SELECT id, media_id, episode_low, episode_high, item_json, rank_prefer, rank_seeders,
-                   created_at, due_at FROM auto_waiting ORDER BY due_at, id",
+                "SELECT media_id, since, wishes, downloads, offset_hours FROM torrent_show",
             )?;
             let rows = st.query_map([], |r| {
+                let wishes: String = r.get(2)?;
                 Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, u32>(1)?,
-                    (r.get::<_, u32>(2)?, r.get::<_, u32>(3)?),
-                    r.get::<_, String>(4)?,
-                    Rank {
-                        prefer: r.get(5)?,
-                        values: Vec::new(),
-                        seeders: r.get(6)?,
+                    MediaId(r.get(0)?),
+                    Show {
+                        since: r.get(1)?,
+                        wishes: serde_json::from_str(&wishes).unwrap_or_default(),
+                        downloads: r.get(3)?,
+                        offset_hours: r.get(4)?,
                     },
-                    r.get::<_, i64>(7)?,
-                    r.get::<_, i64>(8)?,
                 ))
             })?;
-            let mut out = Vec::new();
-            for row in rows {
-                let (id, media, episode, item, rank, created_at, due_at) = row?;
-                if let Ok(item) = serde_json::from_str(&item) {
-                    out.push(Waiting {
-                        id,
-                        media_id: MediaId(media),
-                        episode,
-                        item,
-                        rank,
-                        created_at,
-                        due_at,
-                    });
-                }
-            }
-            Ok(out)
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 
-    /// Insert (id 0; replaces a row for the same episode) or update the release of a waiting
-    /// row, keeping its due time. Returns the id.
-    pub fn save_waiting(&self, w: &Waiting) -> Result<i64> {
-        let item = json(&w.item);
+    pub fn save_shows<'a>(
+        &self,
+        shows: impl IntoIterator<Item = (&'a MediaId, &'a Show)>,
+    ) -> Result<()> {
         self.store.write(|tx| {
-            if w.id == 0 {
+            for (id, s) in shows {
                 tx.execute(
-                    "INSERT INTO auto_waiting(media_id, episode_low, episode_high, item_json, rank_prefer,
-                       rank_seeders, created_at, due_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-                     ON CONFLICT(media_id, episode_low, episode_high) DO UPDATE SET
-                       item_json = excluded.item_json, rank_prefer = excluded.rank_prefer,
-                       rank_seeders = excluded.rank_seeders",
-                    params![
-                        w.media_id.0,
-                        w.episode.0,
-                        w.episode.1,
-                        item,
-                        w.rank.prefer,
-                        w.rank.seeders,
-                        w.created_at,
-                        w.due_at
-                    ],
+                    "INSERT INTO torrent_show(media_id, since, wishes, downloads, offset_hours)
+                     VALUES (?1,?2,?3,?4,?5)
+                     ON CONFLICT(media_id) DO UPDATE SET since=excluded.since,
+                       wishes=excluded.wishes, downloads=excluded.downloads,
+                       offset_hours=excluded.offset_hours",
+                    params![id.0, s.since, json(&s.wishes), s.downloads, s.offset_hours],
                 )?;
-                Ok(tx.query_row(
-                    "SELECT id FROM auto_waiting WHERE media_id=?1 AND episode_low=?2 AND episode_high=?3",
-                    params![w.media_id.0, w.episode.0, w.episode.1],
-                    |r| r.get(0),
-                )?)
-            } else {
-                tx.execute(
-                    "UPDATE auto_waiting SET item_json=?2, rank_prefer=?3, rank_seeders=?4 WHERE id=?1",
-                    params![w.id, item, w.rank.prefer, w.rank.seeders],
-                )?;
-                Ok(w.id)
             }
-        })
-    }
-
-    pub fn delete_waiting(&self, id: i64) -> Result<()> {
-        self.store.write(|tx| {
-            tx.execute("DELETE FROM auto_waiting WHERE id = ?1", [id])?;
             Ok(())
         })
     }
 
-    pub fn last_check(&self) -> Option<CheckSummary> {
-        let s = self.store.kv_get(LAST_CHECK_KEY).ok().flatten()?;
-        serde_json::from_str(&s).ok()
+    /// How far the search for each episode is.
+    pub fn tracked(&self) -> Result<HashMap<(MediaId, u32), Tracked>> {
+        self.store.read(|c| {
+            let mut st =
+                c.prepare("SELECT media_id, episode, state, next_at FROM torrent_episode")?;
+            let rows = st.query_map([], |r| {
+                let state: String = r.get(2)?;
+                Ok((
+                    (MediaId(r.get(0)?), r.get(1)?),
+                    Tracked {
+                        state: EpisodeState::parse(&state),
+                        next_at: r.get(3)?,
+                    },
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
     }
 
-    pub fn set_last_check(&self, s: &CheckSummary) -> Result<()> {
-        self.store.kv_set(LAST_CHECK_KEY, &json(s))
+    pub fn track(&self, id: MediaId, episode: u32, t: Tracked, now: i64) -> Result<()> {
+        self.store.write(|tx| {
+            tx.execute(
+                "INSERT INTO torrent_episode(media_id, episode, state, next_at, updated_at)
+                 VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(media_id, episode) DO UPDATE SET state=excluded.state,
+                   next_at=excluded.next_at, updated_at=excluded.updated_at",
+                params![id.0, episode, t.state.as_str(), t.next_at, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Forget how the search went where that matters no more: a show's wishes changed, so what
+    /// did not fit may fit now.
+    pub fn search_again(&self, id: Option<MediaId>, now: i64) -> Result<()> {
+        self.store.write(|tx| {
+            tx.execute(
+                "DELETE FROM torrent_episode WHERE state = 'choose' AND (?1 IS NULL OR media_id = ?1)",
+                [id.map(|id| id.0)],
+            )?;
+            tx.execute(
+                "DELETE FROM torrent_episode WHERE updated_at < ?1",
+                [now - 60 * 86_400],
+            )?;
+            Ok(())
+        })
     }
 
     // ---- per-anime prefs ----------------------------------------------------------------
@@ -1234,65 +1232,37 @@ mod tests {
     }
 
     #[test]
-    fn waiting_round_trips() {
+    fn shows_and_their_episodes_round_trip() {
         let db = db();
-        let it = crate::model::ExaminedItem {
-            item: crate::model::TorrentItem {
-                key: "k".into(),
-                title: "[G] Show - 03".into(),
+        let (a, b) = (MediaId(9), MediaId(10));
+        let show = Show {
+            since: Some(5),
+            wishes: crate::pick::Wishes {
+                groups: vec!["Judas".into()],
+                quality: "1080p".into(),
                 ..Default::default()
             },
-            parsed: Default::default(),
-            media_id: Some(MediaId(9)),
-            episode: Some((3, 3)),
-            category: crate::model::TorrentCategory::Anime,
-            new_episode: true,
-            state: crate::model::ItemState::Selected,
-            trace: Vec::new(),
-            decision: None,
+            downloads: false,
+            offset_hours: -6,
         };
-        let w = Waiting {
-            id: 0,
-            media_id: MediaId(9),
-            episode: (3, 3),
-            item: it.clone(),
-            rank: Rank {
-                prefer: 1,
-                values: Vec::new(),
-                seeders: None,
-            },
-            created_at: 10,
-            due_at: 100,
-        };
-        let id = db.save_waiting(&w).unwrap();
-        // A second insert for the same episode replaces the release, not the due time.
-        let again = db
-            .save_waiting(&Waiting {
-                due_at: 999,
-                rank: Rank {
-                    prefer: 2,
-                    values: Vec::new(),
-                    seeders: Some(4),
-                },
-                ..w.clone()
-            })
+        db.save_shows([(&a, &show), (&b, &Show::default())])
             .unwrap();
-        assert_eq!(id, again);
-        let stored = db.waiting().unwrap();
-        assert_eq!(stored.len(), 1);
-        assert_eq!((stored[0].due_at, stored[0].rank.prefer), (100, 2));
-        assert_eq!(stored[0].item, it);
-        db.delete_waiting(id).unwrap();
-        assert!(db.waiting().unwrap().is_empty());
+        let shows = db.shows().unwrap();
+        assert_eq!((&shows[&a], &shows[&b]), (&show, &Show::default()));
 
-        assert_eq!(db.last_check(), None);
-        let summary = CheckSummary {
-            at: 5,
-            downloaded: vec!["A · 1".into()],
-            ..Default::default()
-        };
-        db.set_last_check(&summary).unwrap();
-        assert_eq!(db.last_check(), Some(summary));
+        let track = |state| Tracked { state, next_at: 7 };
+        db.track(a, 3, track(EpisodeState::Searching), 1).unwrap();
+        db.track(a, 3, track(EpisodeState::Choose), 2).unwrap();
+        db.track(b, 1, track(EpisodeState::Choose), 2).unwrap();
+        db.track(b, 2, track(EpisodeState::Taken), 2).unwrap();
+        assert_eq!(db.tracked().unwrap()[&(a, 3)], track(EpisodeState::Choose));
+        // What did not fit is looked for again; what was taken stays taken for two months.
+        db.search_again(Some(a), 3).unwrap();
+        assert_eq!(db.tracked().unwrap().len(), 2);
+        db.search_again(None, 3).unwrap();
+        assert_eq!(db.tracked().unwrap()[&(b, 2)], track(EpisodeState::Taken));
+        db.search_again(None, 61 * 86_400).unwrap();
+        assert!(db.tracked().unwrap().is_empty());
     }
 
     /// #194: the filter tables are rebuilt for the Rank action without losing conditions or
@@ -1490,7 +1460,6 @@ mod tests {
         let profiles = db.legacy_profiles().unwrap();
         assert_eq!(profiles[0].conditions[0].term, "HEVC");
         assert_eq!(profiles[0].conditions[0].action, "block");
-        assert_eq!(profiles[0].delay_minutes, 20);
 
         assert!(db.rules_notice().is_none());
         let notice = RulesNotice {
@@ -1632,7 +1601,10 @@ mod tests {
             conn.execute("UPDATE torrent_download SET add_to_list = 1", [])
                 .unwrap();
         }
-        if torrent_ver >= 3 {
+        if torrent_ver >= 7 {
+            conn.execute("INSERT INTO torrent_show(media_id) VALUES (42)", [])
+                .unwrap();
+        } else if torrent_ver >= 3 {
             conn.execute(
                 "INSERT INTO auto_waiting(media_id, episode_low, episode_high, item_json, created_at, due_at)
                  VALUES (42, 8, 8, '{}', 100, 200)",
@@ -1702,7 +1674,7 @@ mod tests {
             schema_rows(&store, MIGRATION_SCOPE),
             expected_torrent_rows()
         );
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
         // Fresh database creates no pre-migration backups.
         assert!(!seiton_store::backup_path(&path, 0).exists());
         assert!(!seiton_store::backup_path_for(&path, MIGRATION_SCOPE, 0).exists());
@@ -1732,12 +1704,12 @@ mod tests {
         assert!(seiton_store::backup_path(&path, 5).is_file());
 
         let db = TorrentDb::open(store.clone()).unwrap();
-        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 6);
+        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 7);
         assert_eq!(
             schema_rows(&store, MIGRATION_SCOPE),
             expected_torrent_rows()
         );
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
         // Store data survived untouched.
         assert_eq!(
             store
@@ -1754,7 +1726,7 @@ mod tests {
 
     #[test]
     fn upgrade_from_main_at_every_torrent_version() {
-        for v in 1..=6 {
+        for v in 1..=7 {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("seiton.sqlite");
             build_legacy_main_db(&path, 5, v);
@@ -1774,7 +1746,7 @@ mod tests {
             let db = TorrentDb::open(store.clone()).unwrap();
             assert_eq!(
                 store.schema_version_for(MIGRATION_SCOPE).unwrap(),
-                6,
+                7,
                 "torrent v{v}"
             );
             assert_eq!(
@@ -1784,13 +1756,13 @@ mod tests {
             );
             assert_eq!(
                 store.kv_get(VERSION_KEY).unwrap().as_deref(),
-                Some("6"),
+                Some("7"),
                 "torrent v{v}"
             );
 
-            // Backup created iff torrent actually had pending migrations (v < 6).
+            // Backup created iff torrent actually had pending migrations (v < 7).
             let tor_bak = seiton_store::backup_path_for(&path, MIGRATION_SCOPE, v as u32);
-            assert_eq!(tor_bak.is_file(), v < 6, "torrent v{v}");
+            assert_eq!(tor_bak.is_file(), v < 7, "torrent v{v}");
 
             // Pre-existing user data survived without loss.
             assert_eq!(
@@ -1821,17 +1793,9 @@ mod tests {
                 assert_eq!(filters[2].action, FilterAction::Rank, "torrent v{v}");
                 assert_eq!(filters[0].action, FilterAction::Prefer, "torrent v{v}");
             }
-            if v >= 3 {
-                let waiting_count: i64 = store
-                    .read(|c| {
-                        Ok(c.query_row("SELECT count(*) FROM auto_waiting", [], |r| r.get(0))?)
-                    })
-                    .unwrap();
-                assert_eq!(waiting_count, 1, "torrent v{v}: auto_waiting survived");
-            } else {
-                // auto_waiting table was created by migration 3.
-                assert!(db.waiting().unwrap().is_empty(), "torrent v{v}");
-            }
+            // Migration 7: a show with a waiting release is on the Schedule since the day before.
+            let shows = db.shows().unwrap();
+            assert_eq!(shows.len(), usize::from(v >= 3), "torrent v{v}");
             let built_in = db.builtin_torrents().unwrap();
             assert_eq!(built_in.len(), usize::from(v >= 5), "torrent v{v}");
             if let Some(t) = built_in.first() {
@@ -1847,7 +1811,7 @@ mod tests {
                     .store()
                     .schema_version_for(MIGRATION_SCOPE)
                     .unwrap(),
-                6,
+                7,
                 "torrent v{v}"
             );
             assert_eq!(
@@ -1870,11 +1834,11 @@ mod tests {
             assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 0);
             assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("2"));
         }
-        // Restart: Store::open is a no-op, TorrentDb adopts v2 and applies v3 to v6.
+        // Restart: Store::open is a no-op, TorrentDb adopts v2 and applies v3 to v7.
         let store = Store::open(&path).unwrap();
         let db = TorrentDb::open(store.clone()).unwrap();
-        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 6);
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
+        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 7);
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
         assert_eq!(db.filters().unwrap()[0].action, FilterAction::Rank);
 
         // Case B: interrupted mid-migration on v3 (adoption of v2 committed, v3 fails partway).
@@ -1893,6 +1857,7 @@ mod tests {
             MIGRATIONS[3],
             MIGRATIONS[4],
             MIGRATIONS[5],
+            MIGRATIONS[6],
         ];
         let failing_set =
             MigrationSet::new(MIGRATION_SCOPE, &failing_ms).with_legacy_kv_key(VERSION_KEY);
@@ -1908,10 +1873,10 @@ mod tests {
                 .read(|c| Ok(c.prepare("SELECT * FROM partial_rollback_check").is_err()))
                 .unwrap()
         );
-        // Resuming with the real TorrentDb applies only v3 to v6 without re-running v1..=v2.
+        // Resuming with the real TorrentDb applies only v3 to v7 without re-running v1..=v2.
         let db2 = TorrentDb::open(store2.clone()).unwrap();
-        assert_eq!(store2.schema_version_for(MIGRATION_SCOPE).unwrap(), 6);
-        assert_eq!(store2.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
+        assert_eq!(store2.schema_version_for(MIGRATION_SCOPE).unwrap(), 7);
+        assert_eq!(store2.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
         assert_eq!(
             schema_rows(&store2, MIGRATION_SCOPE),
             expected_torrent_rows()
@@ -1934,27 +1899,27 @@ mod tests {
             .unwrap();
         assert!(old_store_max > 5);
 
-        // 2. An older torrent runner reading kv['torrent.schema_version'] sees "6" (matching its
-        //    6 migrations), so it runs 0 migrations instead of re-applying v1..v6.
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("6"));
+        // 2. An older torrent runner reading kv['torrent.schema_version'] sees "7", newer than its
+        //    own, instead of an old version it would migrate from.
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
 
-        // 3. When a future torrent migration 7 runs, both schema_version and kv advance to 7,
+        // 3. When a future torrent migration 8 runs, both schema_version and kv advance to 8,
         //    so both current TorrentDb::open and an older kv-reading build reject it as NewerSchema.
         let mut future_ms = MIGRATIONS.to_vec();
         future_ms.push(Migration {
-            version: 7,
-            name: "future_torrent_v7",
-            sql: "CREATE TABLE torrent_v7_marker(x INTEGER);",
+            version: 8,
+            name: "future_torrent_v8",
+            sql: "CREATE TABLE torrent_v8_marker(x INTEGER);",
         });
         let future_set =
             MigrationSet::new(MIGRATION_SCOPE, &future_ms).with_legacy_kv_key(VERSION_KEY);
-        assert_eq!(store.migrate(&future_set).unwrap(), 7);
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
+        assert_eq!(store.migrate(&future_set).unwrap(), 8);
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("8"));
         assert!(matches!(
             TorrentDb::open(store.clone()),
             Err(seiton_store::StoreError::NewerSchema {
-                found: 7,
-                supported: 6
+                found: 8,
+                supported: 7
             })
         ));
     }

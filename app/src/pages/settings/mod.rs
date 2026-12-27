@@ -439,14 +439,21 @@ impl SettingsView {
         for page in SettingsPage::ALL {
             let title = page.label();
             let sections = if page == SettingsPage::Torrents {
-                vec![self.torrents_page(theme, cx)]
+                self.torrents_page(theme, cx)
             } else {
                 self.settings_sections(page, theme, window, cx)
             };
-            // The torrent settings fold most rows away: open the fold for a hit inside, and
-            // scroll to it when nothing above it matches.
-            let finds = |advanced| sections.iter().any(|s| s.finds(words, advanced));
-            let fold = (page == SettingsPage::Torrents && finds(true)).then(|| !finds(false));
+            // The torrent settings fold rows away: open the folds with a hit inside, and scroll
+            // to the first when nothing outside them matches.
+            let folds: Vec<&'static str> = if page == SettingsPage::Torrents {
+                std::iter::zip(&sections, torrents::ADVANCED)
+                    .filter(|(s, _)| s.finds(words, true))
+                    .map(|(_, fold)| fold)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let reveal = !sections.iter().any(|s| s.finds(words, false));
             // A matching page name shows the whole page.
             let all: &[String] = if matches(words, title) { &[] } else { words };
             let shown: Vec<Div> = sections
@@ -474,8 +481,8 @@ impl SettingsView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_settings_page(page, window, cx);
                     this.scroll.set_offset(point(px(0.0), px(0.0)));
-                    if let Some(reveal) = fold {
-                        this.open_torrent_advanced(reveal);
+                    if !folds.is_empty() {
+                        this.open_torrent_advanced(&folds, reveal);
                     }
                 }));
             results = results.child(
@@ -586,7 +593,7 @@ impl SettingsView {
                         .update(cx, |t, cx| t.torrent_filters_section(theme, cx));
                     vec![Section::new("").bare().child(list)]
                 } else {
-                    vec![self.torrents_page(theme, cx)]
+                    self.torrents_page(theme, cx)
                 }
             }
             SettingsPage::Network => self.settings_network(theme, cx),
@@ -774,7 +781,7 @@ impl Shell {
             v.form.torrent_filters = place == TorrentPlace::Filters;
             v.tor.clear_transient();
             if place == TorrentPlace::Advanced {
-                v.open_torrent_advanced(true);
+                v.open_torrent_advanced(&torrents::ADVANCED[..1], true);
             }
         });
     }

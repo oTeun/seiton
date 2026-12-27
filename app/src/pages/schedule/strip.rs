@@ -15,13 +15,13 @@ const FOLLOW: f32 = 0.045;
 /// The same for the coarse steps of a mouse wheel.
 const WHEEL: f32 = 0.09;
 /// How long a glide lasts after letting go: its speed drops to a third in this many seconds.
-const COAST: f32 = 0.48;
+const COAST: f32 = 0.28;
 /// The pointer's speed is measured over this much time before letting go.
 const SPEED_WINDOW: Duration = Duration::from_millis(110);
 /// Holding still this long before letting go leaves no glide.
 const HOLD_STILL: f32 = 0.14;
 /// The fastest glide, px/s.
-const MAX_SPEED: f32 = 9000.0;
+const MAX_SPEED: f32 = 3500.0;
 /// Below this speed (px/s) a glide has stopped: a quarter of a pixel per frame.
 const REST_SPEED: f32 = 16.0;
 /// Stiffness of the critically damped spring behind keys, buttons and the ends.
@@ -488,8 +488,8 @@ mod tests {
         assert!(early > released, "it goes on right away");
         let took = settle(&mut s, &mut t);
         let glide = (s.at() - released) * DAY;
-        assert!((300.0..800.0).contains(&glide), "{glide} px");
-        assert!((1.0..3.0).contains(&took), "{took} s");
+        assert!((250.0..500.0).contains(&glide), "{glide} px");
+        assert!((0.6..1.8).contains(&took), "{took} s");
     }
 
     #[test]
@@ -503,7 +503,7 @@ mod tests {
         }
         s.release(t, false);
         settle(&mut s, &mut t);
-        assert!((1.2..5.0).contains(&s.at()), "{}", s.at());
+        assert!((1.2..4.0).contains(&s.at()), "{}", s.at());
     }
 
     #[test]
@@ -520,7 +520,19 @@ mod tests {
         s.release(t, false);
         settle(&mut s, &mut t);
         let glide = (s.at() - from) * DAY;
-        assert!((300.0..800.0).contains(&glide), "{glide} px");
+        assert!((350.0..750.0).contains(&glide), "{glide} px");
+    }
+
+    #[test]
+    fn the_fastest_release_stays_within_three_days() {
+        let (mut s, mut t) = strip();
+        s.set_range(570.0, -7, 19);
+        drag(&mut s, &mut t, -900.0, 10);
+        let released = s.at();
+        s.release(t, false);
+        settle(&mut s, &mut t);
+        let days = s.at() - released;
+        assert!((1.5..=3.0).contains(&days), "{days} days");
     }
 
     #[test]
@@ -644,6 +656,23 @@ mod tests {
         s.release(t, false);
         settle(&mut s, &mut t);
         assert_eq!(s.scroll(), None, "the page scrolls itself again");
+    }
+
+    #[test]
+    fn a_drag_up_does_not_scroll_a_page_that_fits() {
+        let (mut s, mut t) = strip();
+        s.set_scroll_max(0.0);
+        s.press((500.0, 500.0), 0.0, t);
+        for i in 1..=10 {
+            t += ms(16);
+            s.drag((500.0, 500.0 - 20.0 * i as f32), t);
+            s.tick(t, false);
+            assert_eq!(s.scroll(), Some(0.0));
+        }
+        s.release(t, false);
+        t += ms(16);
+        s.tick(t, false);
+        assert!(s.scroll().is_none_or(|y| y == 0.0));
     }
 
     #[test]

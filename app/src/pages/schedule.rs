@@ -1374,7 +1374,8 @@ impl SchedulePage {
     fn on_press(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         // A glide of the page wheel would pull against the hand.
         seiton_ui::scroll::stop_glides(cx);
-        let y = -f32::from(self.scroll.offset().y);
+        let y = (-f32::from(self.scroll.offset().y))
+            .clamp(0.0, f32::from(self.scroll.max_offset().y).max(0.0));
         self.strip.press(at(ev.position), y, Instant::now());
         cx.notify();
     }
@@ -2117,11 +2118,11 @@ impl SchedulePage {
         // Down to the bottom of the window, so there is always something to take hold of. It
         // also keeps a shorter day coming into view from pulling the page up under the pointer.
         let scrolled = -f32::from(self.scroll.offset().y);
+        let max_scroll = f32::from(self.scroll.max_offset().y);
         let view = f32::from(self.scroll.bounds().size.height) - self.strip_top.get() - PAGE_BOTTOM;
-        let height = tallest.max((scrolled + view).floor());
-        // At rest the page comes back from below the last card.
-        let last = (tallest - view).max(0.0);
-        if scrolled > last + 1.0 && !self.strip.is_moving() && !self.strip.is_held() {
+        let at_rest = !self.strip.is_moving() && !self.strip.is_held();
+        let (height, back) = strip_height(tallest, view, scrolled, max_scroll, at_rest);
+        if let Some(last) = back {
             seiton_ui::scroll::glide_to(PAGE_SCROLL, &self.scroll, -last, cx);
         }
         let between = !self.strip.is_on(self.strip.day());
@@ -2779,6 +2780,29 @@ fn at(p: gpui::Point<Pixels>) -> (f32, f32) {
     (f32::from(p.x), f32::from(p.y))
 }
 
+/// Height of the day strip, and the scroll target when the page should glide back up to the
+/// last card. Only scroll room that existed in the previous layout (`max_scroll`) is kept, so a
+/// wheel notch or touchpad delta past the end cannot grow the strip.
+fn strip_height(
+    tallest: f32,
+    view: f32,
+    raw_scrolled: f32,
+    max_scroll: f32,
+    at_rest: bool,
+) -> (f32, Option<f32>) {
+    let view = view.max(0.0);
+    let scrolled = raw_scrolled.clamp(0.0, max_scroll.max(0.0));
+    let keep = if scrolled > 0.0 {
+        scrolled + view
+    } else {
+        view.floor()
+    };
+    let height = tallest.max(keep);
+    let last = (tallest - view).max(0.0);
+    let back = (at_rest && scrolled > last + 1.0).then_some(last);
+    (height, back)
+}
+
 /// The airings in `[from, to)` of a schedule sorted by time: one slice, no scan.
 fn airing_between(
     airing: &[seiton_store::AiringRow],
@@ -2797,7 +2821,7 @@ mod tests {
         DayRowKind, LIST_DAYS, Slot, airing_anime, airing_between, all_airing_due, behind,
         card_fit, day_layout, day_offset, day_start, days_title, drawn_days, is_quiet,
         join_whole_shows, layout_day_rows, local_date, local_midnight, relative_airing,
-        slot_action, status_shown, visible_day_rows, week_of,
+        slot_action, status_shown, strip_height, visible_day_rows, week_of,
     };
 
     use std::rc::Rc;
@@ -3075,6 +3099,32 @@ mod tests {
         assert_eq!(
             slot_action(false, Some(&failed), false),
             Some(EpisodeAction::Retry)
+        );
+    }
+
+    #[test]
+    fn strip_height_never_grows_past_last_layout_and_returns_at_rest() {
+        // Fits the window and a wheel notch pushes the unclamped offset down: no growth.
+        assert_eq!(strip_height(300.0, 700.6, 0.0, 0.0, true), (700.0, None));
+        assert_eq!(strip_height(300.0, 700.6, 60.0, 0.0, true), (700.0, None));
+        // Touchpad overscroll past the end of a page that does scroll: no growth.
+        assert_eq!(
+            strip_height(1500.0, 700.0, 840.0, 800.0, true),
+            (1500.0, None)
+        );
+        // Scrolled down on a tall day while a shorter day slides in: holds height without jumping.
+        assert_eq!(
+            strip_height(400.0, 700.6, 500.0, 800.0, false),
+            (1200.6, None)
+        );
+        // At rest on that shorter day: glides back to the last card (top when it fits, or its end).
+        assert_eq!(
+            strip_height(400.0, 700.6, 500.0, 500.0, true),
+            (1200.6, Some(0.0))
+        );
+        assert_eq!(
+            strip_height(900.0, 700.0, 500.0, 500.0, true),
+            (1200.0, Some(200.0))
         );
     }
 

@@ -83,6 +83,17 @@ impl Thumbnails {
         self.queue.clear();
         self.states.retain(|_, t| *t == Thumb::Running);
     }
+
+    /// Forget cached thumbnail states for `eps` of `id` so newly completed files extract fresh
+    /// frames without clearing unrelated thumbnails.
+    pub fn forget_episodes(&mut self, id: AnimeId, eps: &[u32]) {
+        self.queue.retain(|(a, n, _)| *a != id || !eps.contains(n));
+        for &ep in eps {
+            if self.states.get(&(id, ep)) != Some(&Thumb::Running) {
+                self.states.remove(&(id, ep));
+            }
+        }
+    }
 }
 
 /// Decode key of a still or thumbnail; blurred copies are separate entries.

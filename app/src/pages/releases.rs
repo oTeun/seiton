@@ -14,6 +14,9 @@ use gpui::{
     canvas, deferred, div, percentage, point, prelude::FluentBuilder as _, px,
 };
 use seiton_core::{Anime, AnimeId, MediaFormat};
+use seiton_matching::ParsedData;
+use seiton_torrent::DownloadResult;
+use seiton_torrent::download::{DownloadRequest, same_release};
 use seiton_torrent::follow::Show;
 use seiton_torrent::pick::Want;
 use seiton_torrent::search::{ProviderTorrent, TorrentPreview};
@@ -28,6 +31,7 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{tabular, ui_size};
 
+use crate::episode_downloads::RowDownloadState;
 use crate::shell::Shell;
 use crate::state::AppState;
 
@@ -39,7 +43,31 @@ const ROWS: f32 = 6.0;
 const GAP: f32 = 10.0;
 const PAD_X: f32 = 14.0;
 const BUTTON: f32 = 28.0;
+/// Trailing column width when a row shows a download state ("62%", "Queued", "On hold", "Failed").
+const STATE_W: f32 = 54.0;
 pub(super) const PREFER_HINT: &str = "Prefer for this show";
+
+/// Short download state label ("62%", "Queued", "On hold", "Failed") shared by the Releases card
+/// and Find torrents.
+pub(crate) fn row_state_label(theme: &Theme, st: &RowDownloadState) -> Div {
+    let color = if st.danger {
+        theme.danger
+    } else if st.warning {
+        theme.warning
+    } else if st.active {
+        theme.accent
+    } else {
+        theme.text_muted
+    };
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .font_features(tabular())
+        .text_color(color)
+        .child(st.label.clone())
+}
 
 /// An episode, or a show that came out at once.
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +219,7 @@ impl Releases {
         cx.observe(&state, |this, state, cx| {
             let version = state.read(cx).torrent.version;
             if std::mem::replace(&mut this.torrents_seen, version) != version {
+                state.update(cx, |s, cx| s.poll_transfers(cx));
                 cx.notify();
             }
         })
@@ -240,16 +269,19 @@ impl Releases {
         .detach();
     }
 
-    fn download(&mut self, t: &TorrentPreview, cx: &mut Context<Self>) {
+    fn download(&mut self, t: &TorrentPreview, allow_replace: bool, cx: &mut Context<Self>) {
         let of = &self.of;
-        self.state.update(cx, |s, cx| {
+        let result = self.state.update(cx, |s, cx| {
             let svc = &s.services.torrents;
-            svc.download_release(of.id, Self::want(of, svc), t);
+            let res = svc.download_release_checked(of.id, Self::want(of, svc), t, allow_replace);
             s.torrent.downloads = svc.downloads();
             s.torrent.version += 1;
             cx.notify();
+            res
         });
-        cx.emit(ReleasesEvent::Close);
+        if result != DownloadResult::NeedsConfirmReplace {
+            cx.emit(ReleasesEvent::Close);
+        }
     }
 
     fn header(&self, theme: &Theme, follows: bool, cx: &mut Context<Self>) -> Div {
@@ -321,8 +353,10 @@ impl Releases {
         theme: &Theme,
         ix: usize,
         t: &TorrentPreview,
+        active_state: Option<&RowDownloadState>,
+        has_active: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> AnyElement {
         let id = self.of.id;
         let release = Release::of(&t.torrent);
         let star = release.as_ref().map(|r| {
@@ -350,6 +384,24 @@ impl Releases {
         };
         let page = t.torrent.link.clone();
         let picked = t.clone();
+        let trailing: AnyElement = if let Some(st) = active_state {
+            row_state_label(theme, st).into_any_element()
+        } else if has_active {
+            icon_button(theme, Icon::Replace, true)
+                .size(px(BUTTON))
+                .id(("release-replace", ix))
+                .tooltip(text_tooltip("Replace"))
+                .on_click(cx.listener(move |this, _, _, cx| this.download(&picked, true, cx)))
+                .into_any_element()
+        } else {
+            icon_button(theme, Icon::Download, true)
+                .size(px(BUTTON))
+                .id(("release-download", ix))
+                .tooltip(text_tooltip("Download"))
+                .on_click(cx.listener(move |this, _, _, cx| this.download(&picked, false, cx)))
+                .into_any_element()
+        };
+        let trailing_w = if has_active { STATE_W } else { BUTTON };
         div()
             .flex_none()
             .h(px(ROW_H))
@@ -400,12 +452,98 @@ impl Releases {
                     })),
             )
             .child(
-                icon_button(theme, Icon::Download, true)
-                    .size(px(BUTTON))
-                    .id(("release-download", ix))
-                    .tooltip(text_tooltip("Download"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.download(&picked, cx))),
+                div()
+                    .flex_none()
+                    .w(px(trailing_w))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .child(trailing),
             )
+            .into_any_element()
+    }
+
+    /// Synthesised first row for the currently downloading release when it is not among the
+    /// search results.
+    fn active_job_row(
+        &self,
+        theme: &Theme,
+        job: &DownloadRequest,
+        st: &RowDownloadState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = self.of.id;
+        let parsed = ParsedData::parse(&job.title);
+        let group = parsed.release_group.trim().to_string();
+        let quality = match seiton_matching::extract_resolution_int(&job.title) {
+            0 => String::new(),
+            h => format!("{h}p"),
+        };
+        let release = (!group.is_empty()).then(|| Release {
+            group: group.clone(),
+            quality: quality.clone(),
+        });
+        let star = release.as_ref().map(|r| {
+            let r = r.clone();
+            star_button(theme, self.state.read(cx).is_preferred(id, &r))
+                .size(px(BUTTON))
+                .id("release-active-star")
+                .tooltip(text_tooltip(PREFER_HINT))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state
+                        .update(cx, |s, cx| s.toggle_preferred(id, &r, cx));
+                }))
+        });
+        let name = if group.is_empty() {
+            job.title.clone()
+        } else {
+            group
+        };
+        div()
+            .flex_none()
+            .h(px(ROW_H))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_XS_SM))
+            .pl(px(layout::SPACE_SM))
+            .pr(px(layout::SPACE_SM_MD))
+            .child(div().flex_none().size(px(BUTTON)).children(star))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_baseline()
+                    .gap(px(layout::SPACE_XS_SM))
+                    .child(web_link(
+                        "release-active-page",
+                        name,
+                        job.info_link.clone().unwrap_or_default(),
+                    ))
+                    .when(!quality.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(ui_size(layout::TEXT_SMALL))
+                                .text_color(theme.text_faint)
+                                .child(quality),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(STATE_W))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .child(row_state_label(theme, st)),
+            )
+            .into_any_element()
     }
 
     fn list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -431,13 +569,45 @@ impl Releases {
                     .child(cut_text(e.clone()))
                     .into_any_element(),
             ),
-            Found::Releases(list) if list.is_empty() => line("No releases".into_any_element()),
             Found::Releases(list) => {
-                let rows: Vec<_> = list
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, t)| self.row(theme, ix, t, cx))
-                    .collect();
+                let active = self
+                    .state
+                    .read(cx)
+                    .replaceable_download_for(
+                        self.of.id,
+                        self.of.n,
+                        self.of.last.unwrap_or(self.of.n),
+                    )
+                    .map(|(d, st)| (d.clone(), st));
+                if list.is_empty() && active.is_none() {
+                    return line("No releases".into_any_element());
+                }
+                let matches_active = |job: &DownloadRequest, t: &TorrentPreview| {
+                    let t_hash = crate::episode_downloads::provider_torrent_hash(&t.torrent);
+                    same_release(
+                        job.effective_hash().as_deref(),
+                        &job.link,
+                        t_hash.as_deref(),
+                        &t.torrent.item.link,
+                    )
+                };
+                let in_results = active
+                    .as_ref()
+                    .is_some_and(|(job, _)| list.iter().any(|t| matches_active(job, t)));
+                let has_active = active.is_some();
+                let mut rows: Vec<AnyElement> = Vec::with_capacity(list.len() + 1);
+                if let Some((job, st)) = active.as_ref()
+                    && !in_results
+                {
+                    rows.push(self.active_job_row(theme, job, st, cx));
+                }
+                for (ix, t) in list.iter().enumerate() {
+                    let row_state = active
+                        .as_ref()
+                        .filter(|(job, _)| matches_active(job, t))
+                        .map(|(_, st)| st);
+                    rows.push(self.row(theme, ix, t, row_state, has_active, cx));
+                }
                 div()
                     .id("releases-list")
                     .max_h(px(ROWS * ROW_H + 8.0))

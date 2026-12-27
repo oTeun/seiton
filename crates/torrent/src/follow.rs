@@ -4,7 +4,7 @@
 use crate::model::{AnimeLookup, AnimeView, MediaId};
 use crate::pick::{Want, Wishes};
 use seiton_store::AiringRow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -15,7 +15,15 @@ pub const FILM_GIVE_UP_SECS: i64 = 365 * DAY;
 /// The last of a film's searches is 2^13 - 1 hours (341 days) after the first.
 const FILM_DOUBLINGS: u32 = 13;
 /// Until then a missing release is normal; after it, one that does not fit asks for the user.
-const PATIENCE_SECS: i64 = 6 * HOUR;
+pub const PATIENCE_SECS: i64 = 6 * HOUR;
+
+/// How long `want` is searched for before giving up.
+pub fn give_up_secs(want: Want) -> i64 {
+    match want {
+        Want::Movie => FILM_GIVE_UP_SECS,
+        _ => GIVE_UP_SECS,
+    }
+}
 
 /// What one show has of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,13 +138,13 @@ pub fn whole_show(episodes: &[u32], count: Option<u32>) -> Option<u32> {
 }
 
 /// Everything to search for, the soonest first. `rows` are the air times, `shows` what is known
-/// per show, `covered` the episode ranges a download has.
+/// per show, `covered` the episodes a download already covers.
 pub fn wanted(
     rows: &[AiringRow],
     shows: &HashMap<MediaId, Show>,
     lookup: &dyn AnimeLookup,
     tracked: &HashMap<(MediaId, u32), Tracked>,
-    covered: &[(MediaId, u32, u32)],
+    covered: &HashSet<(MediaId, u32)>,
     now: i64,
 ) -> Vec<Wanted> {
     let mut at_once: BTreeMap<(MediaId, i64), Vec<u32>> = BTreeMap::new();
@@ -169,9 +177,7 @@ pub fn wanted(
                 || track.is_some_and(|t| t.state == EpisodeState::Taken)
                 || anime.last_watched >= last
                 || (first..=last).all(|e| lookup.is_episode_available(id, e))
-                || covered
-                    .iter()
-                    .any(|(m, lo, hi)| *m == id && *lo <= first && *hi >= last)
+                || (first..=last).all(|e| covered.contains(&(id, e)))
             {
                 continue;
             }
@@ -229,10 +235,17 @@ mod tests {
     #[test]
     fn an_episode_is_due_at_its_air_time() {
         let at = |s: &HashMap<MediaId, Show>| -> Vec<(u32, i64)> {
-            wanted(&[row(5, T)], s, &lookup(12, 4), &HashMap::new(), &[], T)
-                .iter()
-                .map(|w| (w.episode, w.at))
-                .collect()
+            wanted(
+                &[row(5, T)],
+                s,
+                &lookup(12, 4),
+                &HashMap::new(),
+                &HashSet::new(),
+                T,
+            )
+            .iter()
+            .map(|w| (w.episode, w.at))
+            .collect()
         };
         assert_eq!(at(&shows(|_| {})), [(5, T)]);
         // Off, not followed, or aired before the show came on the Schedule.
@@ -245,7 +258,7 @@ mod tests {
     #[test]
     fn what_the_user_has_is_left_alone() {
         let s = shows(|_| {});
-        let run = |l: &SnapshotLookup, state: Option<EpisodeState>, covered: &[_]| {
+        let run = |l: &SnapshotLookup, state: Option<EpisodeState>, covered: &[(MediaId, u32)]| {
             let tracked = state
                 .map(|state| {
                     (
@@ -258,11 +271,12 @@ mod tests {
                 })
                 .into_iter()
                 .collect();
-            wanted(&[row(5, T)], &s, l, &tracked, covered, T)
+            let covered: HashSet<(MediaId, u32)> = covered.iter().copied().collect();
+            wanted(&[row(5, T)], &s, l, &tracked, &covered, T)
         };
         let unwatched = lookup(12, 4);
-        assert_eq!(run(&unwatched, None, &[(A, 4, 4)]).len(), 1);
-        assert_eq!(run(&unwatched, None, &[(A, 1, 12)]), []);
+        assert_eq!(run(&unwatched, None, &[(A, 4)]).len(), 1);
+        assert_eq!(run(&unwatched, None, &[(A, 5)]), []);
         assert_eq!(run(&lookup(12, 5), None, &[]), []);
         let mut here = lookup(12, 4);
         here.available.insert(A, [5].into());
@@ -278,10 +292,17 @@ mod tests {
     fn a_show_that_comes_out_at_once_is_one_search() {
         let s = shows(|_| {});
         let run = |rows: &[AiringRow], count| {
-            wanted(rows, &s, &lookup(count, 0), &HashMap::new(), &[], T)
-                .iter()
-                .map(|w| w.want)
-                .collect::<Vec<_>>()
+            wanted(
+                rows,
+                &s,
+                &lookup(count, 0),
+                &HashMap::new(),
+                &HashSet::new(),
+                T,
+            )
+            .iter()
+            .map(|w| w.want)
+            .collect::<Vec<_>>()
         };
         let three = [row(1, T), row(2, T), row(3, T)];
         assert_eq!(run(&three, 3), [Want::Show(3)]);
@@ -291,7 +312,7 @@ mod tests {
         let mut film = lookup(0, 0);
         film.anime.get_mut(&A).unwrap().format = Some(MediaFormat::Movie);
         film.anime.get_mut(&A).unwrap().episode_count = None;
-        let w = wanted(&three[..1], &s, &film, &HashMap::new(), &[], T);
+        let w = wanted(&three[..1], &s, &film, &HashMap::new(), &HashSet::new(), T);
         assert_eq!(w[0].want, Want::Movie);
     }
 
@@ -311,7 +332,16 @@ mod tests {
         assert_eq!(wait(&plain, T + GIVE_UP_SECS), None);
         let old = [row(1, T)];
         let s = shows(|_| {});
-        let run = |now| wanted(&old, &s, &lookup(12, 0), &HashMap::new(), &[], now);
+        let run = |now| {
+            wanted(
+                &old,
+                &s,
+                &lookup(12, 0),
+                &HashMap::new(),
+                &HashSet::new(),
+                now,
+            )
+        };
         assert_eq!(run(T + GIVE_UP_SECS - 1).len(), 1);
         assert_eq!(run(T + GIVE_UP_SECS), []);
         assert!(!needs_choice(EpisodeState::Choose, T, T + HOUR));
@@ -323,7 +353,14 @@ mod tests {
     fn a_film_is_looked_for_for_a_year_ever_less_often() {
         let search = |now| {
             let s = shows(|_| {});
-            wanted(&[row(1, T)], &s, &lookup(1, 0), &HashMap::new(), &[], now)
+            wanted(
+                &[row(1, T)],
+                &s,
+                &lookup(1, 0),
+                &HashMap::new(),
+                &HashSet::new(),
+                now,
+            )
         };
         let film = search(T)[0];
         assert_eq!((film.want, film.at), (Want::Movie, T));

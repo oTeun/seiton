@@ -114,12 +114,19 @@ pub struct TorrentRuntime {
     pub shows: HashMap<AnimeId, Show>,
     /// Episodes that are out, but only in releases that do not fit: the user has to choose.
     pub choices: HashSet<(AnimeId, u32)>,
-    /// Episodes a click is looking for a release for.
-    pub searching: HashSet<(AnimeId, u32)>,
+    /// Episodes Seiton is currently following by itself (window open, no pick needed, online),
+    /// as `(media_id, first_episode, last_episode)`.
+    pub followed: HashSet<(AnimeId, u32, u32)>,
+    /// Automatic search request currently in flight.
+    pub auto_searching: Option<(AnimeId, u32, u32)>,
+    /// Episode ranges a click is looking for a release for.
+    pub searching: HashSet<(AnimeId, u32, u32)>,
     /// The selected client is being asked for its transfers.
     pub polling: bool,
     /// Downloads waiting for a closed API client, or for one being started (#285).
     pub client_wait: Option<seiton_torrent::ClientWait>,
+    /// All API clients that currently have waiting downloads.
+    pub client_waits: Vec<seiton_torrent::ClientWait>,
     /// What the selected API client said last about its transfers (15.4), `None` until it did.
     pub transfers: Option<Vec<ClientTorrent>>,
     /// Why it does not answer now.
@@ -129,6 +136,8 @@ pub struct TorrentRuntime {
     pub builtin_transfers: Vec<ClientTorrent>,
     /// Why the built-in client does not run, while it has something to do.
     pub builtin_error: Option<String>,
+    /// Completed qBittorrent/Transmission transfers already processed for direct library import.
+    pub completed_transfers: HashSet<(seiton_torrent::ClientKind, String)>,
     /// Released-episode hints (TORRENTS 7.6): highest episode a search found per
     /// anime, raising the list's airing estimate (LIST-11).
     pub released: HashMap<AnimeId, u32>,
@@ -139,16 +148,51 @@ pub struct TorrentRuntime {
 }
 
 impl TorrentRuntime {
-    /// Episodes whose newest download failed.
+    /// Whether Seiton is currently following `first..=last` of `id` by itself (window open,
+    /// no pick needed, online).
+    pub fn is_followed(&self, id: AnimeId, first: u32, last: u32) -> bool {
+        self.followed
+            .iter()
+            .any(|&(fid, lo, hi)| fid == id && lo <= first && hi >= last)
+    }
+
+    /// Whether an HTTP search request (click or automatic) is running right now for
+    /// `first..=last` of `id`.
+    pub fn is_searching_now(&self, id: AnimeId, first: u32, last: u32) -> bool {
+        self.searching
+            .iter()
+            .chain(self.auto_searching.iter())
+            .any(|&(sid, lo, hi)| sid == id && lo <= first && hi >= last)
+    }
+
+    fn transfer_of(&self, d: &DownloadRequest) -> Option<&ClientTorrent> {
+        let hash = d.effective_hash()?;
+        let list: &[ClientTorrent] = match d.client {
+            seiton_torrent::ClientKind::Builtin => &self.builtin_transfers,
+            kind if kind == self.settings.download.client => self.transfers.as_deref()?,
+            _ => return None,
+        };
+        list.iter().find(|t| t.hash.eq_ignore_ascii_case(&hash))
+    }
+
+    /// Episodes whose newest non-cancelled download failed (in the queue or in the client).
     pub fn failed_episodes(&self) -> HashSet<(AnimeId, u32)> {
         let mut newest: HashMap<(AnimeId, u32), (i64, bool)> = HashMap::new();
         for d in &self.downloads {
-            let (Some(id), Some((n, _))) = (d.media_id, d.episode) else {
+            if d.state == DownloadState::Cancelled {
+                continue;
+            }
+            let Some(id) = d.media_id else {
                 continue;
             };
-            let job = (d.id, d.state == DownloadState::Failed);
-            let known = newest.entry((id, n)).or_insert(job);
-            *known = job.max(*known);
+            let failed = d.state == DownloadState::Failed
+                || (d.state == DownloadState::HandedOff
+                    && self.transfer_of(d).is_some_and(|t| t.error.is_some()));
+            for ep in d.episodes_list() {
+                let job = (d.id, failed);
+                let known = newest.entry((id, ep)).or_insert(job);
+                *known = job.max(*known);
+            }
         }
         let failed = newest.into_iter().filter(|(_, (_, failed))| *failed);
         failed.map(|(key, _)| key).collect()
@@ -203,7 +247,8 @@ impl AppState {
         let svc = self.services.torrents.clone();
         self.torrent.settings = svc.settings();
         self.torrent.downloads = svc.downloads();
-        self.torrent.client_wait = svc.client_wait();
+        self.torrent.client_waits = svc.client_waits();
+        self.torrent.client_wait = self.torrent.client_waits.first().cloned();
         self.torrent.rules_notice = svc.rules_notice();
         self.torrent.sources = svc.sources();
         self.torrent.builtin_transfers = svc.builtin_transfers().or_log("the transfers");
@@ -261,7 +306,8 @@ impl AppState {
                 false
             }
         };
-        self.torrent.client_wait = svc.client_wait();
+        self.torrent.client_waits = svc.client_waits();
+        self.torrent.client_wait = self.torrent.client_waits.first().cloned();
         self.torrent.version += 1;
         started
     }
@@ -296,10 +342,12 @@ impl AppState {
             },
             TorrentEvent::DownloadsChanged => {
                 self.torrent.downloads = svc.downloads();
-                self.torrent.client_wait = svc.client_wait();
+                self.torrent.client_waits = svc.client_waits();
+                self.torrent.client_wait = self.torrent.client_waits.first().cloned();
             }
             TorrentEvent::ClientWaitChanged => {
-                self.torrent.client_wait = svc.client_wait();
+                self.torrent.client_waits = svc.client_waits();
+                self.torrent.client_wait = self.torrent.client_waits.first().cloned();
                 self.torrent.builtin_error = svc.builtin_error();
             }
             TorrentEvent::DownloadFinished {
@@ -309,7 +357,8 @@ impl AppState {
                 ..
             } => {
                 self.torrent.downloads = svc.downloads();
-                self.torrent.client_wait = svc.client_wait();
+                self.torrent.client_waits = svc.client_waits();
+                self.torrent.client_wait = self.torrent.client_waits.first().cloned();
                 // 14.6: "Add to my list (Planning)" applies after a successful download; the
                 // job carries the choice, so it survives a restart (#8).
                 if let Some(id) = add_to_list
@@ -329,6 +378,14 @@ impl AppState {
             }
             TorrentEvent::Transfers(list) => {
                 self.torrent.builtin_transfers = list;
+                if self.torrent.downloads.iter().any(|d| {
+                    d.client == seiton_torrent::ClientKind::Builtin
+                        && d.state == DownloadState::HandedOff
+                        && d.media_id.is_some()
+                        && !d.has_known_episodes()
+                }) {
+                    let _ = self.torrent_job(|svc| svc.resolve_builtin_unknown_episodes());
+                }
                 if !matches!(
                     self.page(),
                     Page::Torrents | Page::Schedule | Page::Anime(_)
@@ -336,10 +393,46 @@ impl AppState {
                     return;
                 }
             }
-            // The watcher sees the files too, but only once the whole folder is quiet.
-            TorrentEvent::FilesCompleted => {
-                if self.settings.library.watch_folders {
-                    self.scan_library(false, false, cx);
+            // Put completed video files straight into the library (also when watch_folders is off).
+            TorrentEvent::FilesCompleted(completed) => {
+                self.torrent.downloads = svc.downloads();
+                let job = self
+                    .torrent
+                    .downloads
+                    .iter()
+                    .filter(|d| {
+                        d.client == seiton_torrent::ClientKind::Builtin
+                            && d.state != DownloadState::Cancelled
+                            && d.effective_hash()
+                                .is_some_and(|h| h.eq_ignore_ascii_case(&completed.hash))
+                    })
+                    .max_by_key(|d| d.id)
+                    .cloned();
+                let media_id = job.as_ref().and_then(|j| j.media_id).or(completed.media_id);
+                if let Some(id) = media_id {
+                    let episodes = job
+                        .as_ref()
+                        .map(DownloadRequest::episodes_list)
+                        .unwrap_or_default();
+                    let dest = job.as_ref().and_then(|j| j.destination.clone());
+                    let single = completed.files.len() == 1 && episodes.len() == 1;
+                    self.register_completed_download(
+                        id,
+                        episodes,
+                        completed.files,
+                        dest,
+                        single,
+                        cx,
+                    );
+                } else {
+                    let roots = &self.settings.library.folders;
+                    if completed
+                        .files
+                        .iter()
+                        .any(|p| seiton_library::is_inside_library(p, roots))
+                    {
+                        self.scan_library(false, false, cx);
+                    }
                 }
             }
             TorrentEvent::AnimeFolderSet(id) => {
@@ -371,7 +464,8 @@ pub fn start(
     state.update(cx, |s, cx| {
         s.torrent.settings = svc.settings();
         s.torrent.downloads = svc.downloads();
-        s.torrent.client_wait = svc.client_wait();
+        s.torrent.client_waits = svc.client_waits();
+        s.torrent.client_wait = s.torrent.client_waits.first().cloned();
         s.torrent.released = svc.released_episode_hints();
         s.refresh_automatic(cx);
     });

@@ -86,6 +86,7 @@ icons! {
     Cloud => "cloud",
     Download => "download",
     DownloadOff => "download-off",
+    Replace => "replace",
     Magnet => "magnet",
     User => "user-circle",
     SidebarLeft => "sidebar-minimalistic-left",

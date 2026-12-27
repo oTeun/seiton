@@ -290,6 +290,53 @@ pub fn watched_at(files: &[ClientFile], media: &MatchMedia, data: &dyn EpisodeDa
     Some(total.map_or(progress, |n| progress.min(n)))
 }
 
+/// Exact sorted, deduplicated main episode numbers covered by `files`.
+pub fn episodes_of_files(
+    files: &[ClientFile],
+    media: &MatchMedia,
+    data: &dyn EpisodeData,
+) -> Vec<u32> {
+    let container = MediaContainer::new([media.clone()]);
+    let hydrator = Hydrator::new(&container, data).force_media_id(media.id);
+    let mut eps = Vec::new();
+    for f in files {
+        let parts: Vec<&str> = f
+            .path
+            .split(['/', '\\'])
+            .filter(|p| !p.is_empty())
+            .collect();
+        let Some((name, dirs)) = parts.split_last() else {
+            continue;
+        };
+        if !seiton_matching::is_video_file(name) {
+            continue;
+        }
+        if seiton_parse::parse(name)
+            .anime_type
+            .iter()
+            .any(|t| is_invalid_anime_type(t))
+        {
+            continue;
+        }
+        let mut lf = LocalFile::from_parts(&f.path, name, dirs);
+        lf.media_id = Some(media.id);
+        hydrator.hydrate_file(&mut lf);
+        if lf.is_main() && lf.media_id == Some(media.id) && lf.metadata.episode >= 0 {
+            let last = lf.metadata.episode as u32;
+            let first =
+                if lf.metadata.first_episode >= 1 && (lf.metadata.first_episode as u32) <= last {
+                    lf.metadata.first_episode as u32
+                } else {
+                    last
+                };
+            eps.extend(first..=last);
+        }
+    }
+    eps.sort_unstable();
+    eps.dedup();
+    eps
+}
+
 /// The main files among `files` with their episode numbers.
 fn main_episodes(
     files: &[ClientFile],

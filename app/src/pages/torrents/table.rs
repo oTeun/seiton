@@ -972,41 +972,6 @@ fn cell(theme: &Theme, r: &Row, column: Column) -> Option<AnyElement> {
     }
 }
 
-/// Short, readable failure reason for a row's subline; `None` when nothing specific is known.
-fn short_error(raw: &str) -> Option<String> {
-    let first = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let lower = first.to_ascii_lowercase();
-    if lower == "error" {
-        return None;
-    }
-    let mapped = if lower.contains("disk is full")
-        || lower.contains("no space left")
-        || lower.contains("not enough space")
-    {
-        "Disk full"
-    } else if lower.contains("permission denied") || lower.contains("access is denied") {
-        "Permission denied"
-    } else if lower.contains("moved or deleted") || lower.contains("no such file or directory") {
-        "Files missing"
-    } else if lower.starts_with("invalid destination:") {
-        "Invalid destination"
-    } else if lower.starts_with("invalid torrent file:") {
-        "Invalid torrent file"
-    } else if lower.starts_with("invalid file name:") {
-        "Invalid file name"
-    } else if lower.starts_with("duplicate file:") {
-        "Duplicate file"
-    } else if lower.contains("404 not found")
-        || lower.contains("status 404")
-        || lower.contains("http 404")
-    {
-        "Torrent file not found"
-    } else {
-        return Some(first.trim_end_matches('.').to_owned());
-    };
-    Some(mapped.to_owned())
-}
-
 /// The line under a row's title: keeps the episode and replaces the group and resolution with
 /// the short error while failed (when a reason is known).
 fn row_subline(
@@ -1017,7 +982,7 @@ fn row_subline(
     resolution: &str,
 ) -> String {
     if group == Group::Failed
-        && let Some(reason) = error.and_then(short_error)
+        && let Some(reason) = error.and_then(seiton_torrent::download::short_error)
     {
         return if episode.is_empty() {
             reason
@@ -1049,6 +1014,7 @@ mod tests {
 
     #[test]
     fn short_error_maps_known_errors_and_takes_first_line() {
+        use seiton_torrent::download::short_error;
         assert_eq!(
             short_error("The disk is full.").as_deref(),
             Some("Disk full")

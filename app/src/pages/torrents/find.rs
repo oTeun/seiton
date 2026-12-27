@@ -6,6 +6,7 @@
 //! 36 px controls. Episode and Batch are one choice, and the selection is kept across
 //! searches, so results for several episodes can be downloaded together.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
@@ -15,13 +16,13 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use seiton_core::AnimeId;
-use seiton_torrent::download::FileSelection;
+use seiton_torrent::download::{CandidateDownload, FileSelection};
 use seiton_torrent::magnet::TorrentFileEntry;
 use seiton_torrent::search::{
     DownloadInfo, ProviderTorrent, SmartSearchOptions, TorrentPreview, download_info,
     provider_settings, should_look_for_batches,
 };
-use seiton_torrent::{SearchRequest, SearchResponse};
+use seiton_torrent::{DownloadResult, SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, btn_primary_enabled, icon_button};
 use seiton_ui::cut_text::cut_text;
@@ -35,8 +36,9 @@ use super::TorrentsPage;
 use super::widgets::{
     MenuAnchor, caption, checkbox, new_input, read_input, select_box_with, set_input,
 };
+use crate::episode_downloads::RowDownloadState;
 use crate::pages::quiet_label;
-use crate::pages::releases::{PREFER_HINT, Release, star_button};
+use crate::pages::releases::{PREFER_HINT, Release, row_state_label, star_button};
 use crate::state::AppState;
 
 /// Provider select value that searches every provider (replaces "Search across providers").
@@ -208,8 +210,27 @@ struct FilesView {
     key: String,
     loading: bool,
     files: Result<Vec<TorrentFileEntry>, String>,
+    /// Episode numbers per file index, resolved off the UI thread when files load.
+    file_episodes: HashMap<u32, Vec<u32>>,
     /// Unchecked file indices (sent as `Deselect`).
     unchecked: Vec<u32>,
+}
+
+impl FilesView {
+    fn chosen_episodes(&self) -> Vec<u32> {
+        let Ok(files) = &self.files else {
+            return Vec::new();
+        };
+        let mut eps: Vec<u32> = files
+            .iter()
+            .filter(|f| !self.unchecked.contains(&f.index))
+            .flat_map(|f| self.file_episodes.get(&f.index).into_iter().flatten())
+            .copied()
+            .collect();
+        eps.sort_unstable();
+        eps.dedup();
+        eps
+    }
 }
 
 /// Identifies a result across searches and providers: the info hash when known, else the
@@ -435,15 +456,20 @@ impl TorrentsPage {
         let Some(t) = d.selected.first().map(|p| &p.torrent) else {
             return;
         };
-        let (key, link) = (selection_key(t), t.item.link.clone());
+        let (key, link, media_id) = (selection_key(t), t.item.link.clone(), d.media_id);
         d.files = Some(FilesView {
             key: key.clone(),
             loading: true,
             files: Ok(Vec::new()),
+            file_episodes: HashMap::new(),
             unchecked: Vec::new(),
         });
         let svc = self.state.read(cx).services.torrents.clone();
-        let task = gpui_tokio::Tokio::spawn(cx, async move { svc.torrent_files(&link).await });
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            let files = svc.torrent_files(&link).await?;
+            let eps = svc.file_episode_map(media_id, &files);
+            Ok::<_, String>((files, eps))
+        });
         cx.spawn(async move |this, cx| {
             let r = match task.await {
                 Ok(r) => r,
@@ -458,7 +484,16 @@ impl TorrentsPage {
                     .filter(|f| f.key == key)
                 {
                     f.loading = false;
-                    f.files = r;
+                    match r {
+                        Ok((files, eps)) => {
+                            f.files = Ok(files);
+                            f.file_episodes = eps;
+                        }
+                        Err(e) => {
+                            f.files = Err(e);
+                            f.file_episodes.clear();
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -550,40 +585,98 @@ impl TorrentsPage {
         cx.notify();
     }
 
-    fn find_download(&mut self, cx: &mut Context<Self>) {
+    fn find_download(&mut self, allow_replace: bool, cx: &mut Context<Self>) {
         let Some(d) = self.ui.find.as_ref() else {
             return;
         };
-        let torrents = d.selected.clone();
+        let torrents: Vec<TorrentPreview> = {
+            let state = self.state.read(cx);
+            d.selected
+                .iter()
+                .filter(|p| state.release_row_state(&p.torrent).is_none())
+                .cloned()
+                .collect()
+        };
         if torrents.is_empty() {
+            if let Some(d) = self.ui.find.as_mut() {
+                d.selected.clear();
+                d.selection_open = false;
+                d.files = None;
+            }
+            cx.notify();
             return;
         }
         let dest = read_input(&d.destination, cx);
         let smart = d.smart_select && torrents.len() == 1 && torrents[0].torrent.is_batch;
-        let deselect = d
+        let files_view = d
             .files
             .as_ref()
-            .filter(|f| torrents.len() == 1 && f.key == selection_key(&torrents[0].torrent))
+            .filter(|f| torrents.len() == 1 && f.key == selection_key(&torrents[0].torrent));
+        let deselect = files_view
             .map(|f| f.unchecked.clone())
             .filter(|u| !u.is_empty());
-        let selection = if smart {
-            Some(FileSelection::Episodes(d.info.episodes_to_download.clone()))
+        let (selection, chosen_episodes) = if smart {
+            (
+                Some(FileSelection::Episodes(d.info.episodes_to_download.clone())),
+                None,
+            )
+        } else if let Some(u) = deselect {
+            let eps = files_view.map(FilesView::chosen_episodes);
+            (Some(FileSelection::Deselect(u)), eps)
         } else {
-            deselect.map(FileSelection::Deselect)
+            (None, None)
         };
-        let n = torrents.len();
         let media = d.media_id;
         let add_to_list = d.add_to_list && !d.in_list;
-        self.tor_svc(cx).download_results(
-            &torrents,
-            Some(media),
-            (!dest.is_empty()).then(|| PathBuf::from(dest)),
-            selection,
-            add_to_list,
-        );
-        self.flash_held(n, cx);
-        self.ui.find = None;
-        cx.notify();
+        let result = self.state.update(cx, |s, cx| {
+            let svc = &s.services.torrents;
+            let res = svc.download_results_checked(
+                &torrents,
+                Some(media),
+                (!dest.is_empty()).then(|| PathBuf::from(dest)),
+                selection,
+                chosen_episodes,
+                add_to_list,
+                allow_replace,
+            );
+            s.torrent.downloads = svc.downloads();
+            s.torrent.version += 1;
+            cx.notify();
+            res
+        });
+        match result {
+            DownloadResult::NeedsConfirmReplace => {
+                // A download started in the meantime: stay open, drop any newly-active rows from
+                // the selection, and let the updated "Replace" button confirm.
+                let state = self.state.read(cx);
+                let active: Vec<String> = d
+                    .selected
+                    .iter()
+                    .filter(|p| state.release_row_state(&p.torrent).is_some())
+                    .map(|p| selection_key(&p.torrent))
+                    .collect();
+                if let Some(d) = self.ui.find.as_mut() {
+                    d.selected
+                        .retain(|p| !active.contains(&selection_key(&p.torrent)));
+                    if d.selected.len() != 1 {
+                        d.files = None;
+                    }
+                    if d.selected.is_empty() {
+                        d.selection_open = false;
+                    }
+                }
+                cx.notify();
+            }
+            DownloadResult::Queued(n) => {
+                self.flash_held(n, cx);
+                self.ui.find = None;
+                cx.notify();
+            }
+            DownloadResult::AlreadyActive => {
+                self.ui.find = None;
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn render_find_drawer(
@@ -613,7 +706,7 @@ impl TorrentsPage {
                     .py(px(layout::SPACE_LG))
                     .child(query_row(&theme, d, &sources, open, cx))
                     .child(filter_row(&theme, d, &sources, cx))
-                    .child(results_well(&theme, d, &sources, &on_disk, cx)),
+                    .child(results_well(&theme, d, &sources, &on_disk, &self.state, cx)),
             )
             .child(
                 section(&theme)
@@ -972,6 +1065,7 @@ fn results_well(
     d: &FindDrawer,
     sources: &[SearchSource],
     on_disk: &[u32],
+    state: &Entity<AppState>,
     cx: &mut Context<TorrentsPage>,
 ) -> gpui::Div {
     let selected_keys: Vec<String> = d
@@ -979,13 +1073,28 @@ fn results_well(
         .iter()
         .map(|p| selection_key(&p.torrent))
         .collect();
-    let results = div()
-        .flex()
-        .flex_col()
-        .children(d.results.iter().enumerate().map(|(i, p)| {
-            let on = selected_keys.contains(&selection_key(&p.torrent));
-            result_row(theme, i, p, on, p.all_in(on_disk), cx)
-        }));
+    let row_states: Vec<Option<RowDownloadState>> = {
+        let app = state.read(cx);
+        d.results
+            .iter()
+            .map(|p| app.release_row_state(&p.torrent))
+            .collect()
+    };
+    let results =
+        div()
+            .flex()
+            .flex_col()
+            .children(
+                d.results
+                    .iter()
+                    .zip(row_states)
+                    .enumerate()
+                    .map(|(i, (p, dl_state))| {
+                        let on = dl_state.is_none()
+                            && selected_keys.contains(&selection_key(&p.torrent));
+                        result_row(theme, i, p, on, p.all_in(on_disk), dl_state.as_ref(), cx)
+                    }),
+            );
     let empty = (!d.loading && d.error.is_none() && d.results.is_empty())
         .then(|| no_results(theme, d, sources, cx));
     div()
@@ -1071,19 +1180,22 @@ fn search_status(theme: &Theme, d: &FindDrawer, provider_name: &str) -> AnyEleme
 }
 
 /// One result: checkbox, name, group, size and date, badges and seeders. `have`: every episode
-/// in it is on disk already, so it is dimmed.
+/// in it is on disk already, so it is dimmed. `dl_state`: this release is already downloading,
+/// waiting, on hold, or failed — it shows its state and cannot be ticked.
 fn result_row(
     theme: &Theme,
     i: usize,
     p: &TorrentPreview,
     on: bool,
     have: bool,
+    dl_state: Option<&RowDownloadState>,
     cx: &mut Context<TorrentsPage>,
 ) -> gpui::Stateful<gpui::Div> {
     let t = &p.torrent;
     let pick = p.clone();
     let date = t.date.get(..10).unwrap_or(&t.date).to_string();
-    div()
+    let locked = dl_state.is_some();
+    let row = div()
         .id(ElementId::from(SharedString::from(format!("find-r-{i}"))))
         .flex()
         .flex_row()
@@ -1093,10 +1205,16 @@ fn result_row(
         .py(px(9.0))
         .border_b_1()
         .border_color(theme.border)
-        .cursor_pointer()
-        .when(on, |el| el.bg(theme.selected_bg()))
-        .when(!on, |el| el.hover(|s| s.bg(wash(0.03))))
-        .child(checkbox(theme, on))
+        .when(!locked, |el| {
+            el.cursor_pointer()
+                .when(on, |el| el.bg(theme.selected_bg()))
+                .when(!on, |el| el.hover(|s| s.bg(wash(0.03))))
+        })
+        .child(
+            div()
+                .when(locked, |el| el.opacity(0.35))
+                .child(checkbox(theme, on)),
+        )
         .child(
             div()
                 .flex_1()
@@ -1123,9 +1241,13 @@ fn result_row(
                     .join(" · "),
                 )),
         )
+        .children(dl_state.map(|st| row_state_label(theme, st)))
         .child(result_badges(theme, i, p).when(have, |el| el.opacity(0.5)))
-        .child(seeders_badge(theme, t.seeders).when(have, |el| el.opacity(0.5)))
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .child(seeders_badge(theme, t.seeders).when(have, |el| el.opacity(0.5)));
+    if locked {
+        row
+    } else {
+        row.on_click(cx.listener(move |this, _, _, cx| {
             if let Some(d) = this.ui.find.as_mut() {
                 toggle_selected(&mut d.selected, &pick);
                 // The file list belongs to a single selected torrent.
@@ -1135,6 +1257,7 @@ fn result_row(
             }
             cx.notify();
         }))
+    }
 }
 
 /// Resolution, batch, best release, confirmed and episode of a result.
@@ -1576,6 +1699,38 @@ fn destination_row(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>
         )
 }
 
+/// Build the candidates corresponding to `selected` (matching `find_download`'s episode logic).
+fn selected_candidates(d: &FindDrawer, selected: &[&TorrentPreview]) -> Vec<CandidateDownload> {
+    let smart = d.smart_select && selected.len() == 1 && selected[0].torrent.is_batch;
+    let files_view = d
+        .files
+        .as_ref()
+        .filter(|f| selected.len() == 1 && f.key == selection_key(&selected[0].torrent));
+    let deselect = files_view.is_some_and(|f| !f.unchecked.is_empty());
+    selected
+        .iter()
+        .map(|p| {
+            let episodes = if smart {
+                d.info.episodes_to_download.clone()
+            } else if deselect {
+                files_view
+                    .map(FilesView::chosen_episodes)
+                    .unwrap_or_default()
+            } else if let Some((lo, hi)) = p.range {
+                (lo..=hi).collect()
+            } else {
+                Vec::new()
+            };
+            CandidateDownload {
+                media_id: Some(d.media_id),
+                episodes,
+                info_hash: crate::episode_downloads::provider_torrent_hash(&p.torrent),
+                link: p.torrent.item.link.clone(),
+            }
+        })
+        .collect()
+}
+
 /// Actions: the one link that leaves the drawer, and the primary download. #284: when
 /// the row does not fit it wraps button by button (buttons never shrink, see
 /// `base_button`); the spacer fills the first line and `justify_end` keeps the wrapped
@@ -1586,7 +1741,30 @@ fn drawer_actions(
     state: &Entity<AppState>,
     cx: &mut Context<TorrentsPage>,
 ) -> gpui::Div {
-    let n = d.selected.len();
+    let (n, would_replace) = {
+        let app = state.read(cx);
+        let active_selected: Vec<&TorrentPreview> = d
+            .selected
+            .iter()
+            .filter(|p| app.release_row_state(&p.torrent).is_none())
+            .collect();
+        let candidates = selected_candidates(d, &active_selected);
+        let replaces =
+            !candidates.is_empty() && app.selection_would_replace(d.media_id, &candidates);
+        (active_selected.len(), replaces)
+    };
+    let label = if would_replace {
+        match n {
+            1 => "Replace".to_string(),
+            n => format!("Replace {n} torrents"),
+        }
+    } else {
+        match n {
+            0 => "Download".to_string(),
+            1 => "Download 1 torrent".to_string(),
+            n => format!("Download {n} torrents"),
+        }
+    };
     div()
         .mt(px(layout::SPACE_MD))
         .flex()
@@ -1598,17 +1776,9 @@ fn drawer_actions(
         .child(div().flex_1())
         .children(prefer_button(theme, d, state, cx))
         .child(
-            sized(btn_primary_enabled(
-                theme,
-                match n {
-                    0 => "Download".to_string(),
-                    1 => "Download 1 torrent".to_string(),
-                    n => format!("Download {n} torrents"),
-                },
-                n > 0,
-            ))
-            .id("find-download")
-            .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
+            sized(btn_primary_enabled(theme, label, n > 0))
+                .id("find-download")
+                .on_click(cx.listener(move |this, _, _, cx| this.find_download(would_replace, cx))),
         )
 }
 

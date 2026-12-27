@@ -1476,7 +1476,10 @@ mod tests {
         assert_eq!(card_hint(true, false, Some(755.0), None), "Resume at 12:35");
         assert_eq!(card_hint(false, false, None, None), "Download");
         assert_eq!(card_hint(false, true, None, None), "Not yet aired");
-        let failed = EpisodeDownload::Failed(1);
+        let failed = EpisodeDownload::Failed {
+            job: 1,
+            reason: None,
+        };
         assert_eq!(card_hint(false, false, None, Some(&failed)), "Retry");
     }
 

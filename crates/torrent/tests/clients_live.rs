@@ -347,12 +347,14 @@ async fn check_client(live: Live) {
     let (smart, smart_hash) = make_torrent(&smart_name, &files, 3000);
     let smart_link = format!("https://torrents.invalid/{smart_hash}.torrent");
     host.0.lock().unwrap().insert(smart_link.clone(), smart);
-    svc.download_results(
+    svc.download_results_checked(
         &[item(&smart_name, &smart_link, &smart_hash)],
         None,
         Some(save.clone()),
         Some(FileSelection::Episodes(vec![2])),
+        None,
         false,
+        true,
     );
     assert_eq!(run_jobs(&svc).await, [None]);
     assert_eq!(wanted_files(&live, &smart_hash).await, [1]);
@@ -369,12 +371,14 @@ async fn check_client(live: Live) {
         .filter(|f| f.path.ends_with("01.mkv") || f.path.ends_with("readme.txt"))
         .map(|f| f.index)
         .collect();
-    svc.download_results(
+    svc.download_results_checked(
         &[item(&pick_name, &pick_link, &pick_hash)],
         None,
         Some(save.clone()),
         Some(FileSelection::Deselect(deselect)),
+        None,
         false,
+        true,
     );
     assert_eq!(run_jobs(&svc).await, [None, None]);
     let names: Vec<String> = {
@@ -398,12 +402,14 @@ async fn check_client(live: Live) {
         .digest()
         .to_string();
     let magnet = format!("magnet:?xt=urn:btih:{magnet_hash}&dn=Seiton%20Live%20Magnet");
-    svc.download_results(
+    svc.download_results_checked(
         &[item("Seiton Live Magnet", &magnet, &magnet_hash)],
         None,
         Some(save.clone()),
         None,
+        None,
         false,
+        true,
     );
     assert_eq!(run_jobs(&svc).await, [None, None, None]);
 

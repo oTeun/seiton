@@ -658,12 +658,231 @@ impl AppState {
     /// The user changed stored files: show them now. A scan that is running read the files
     /// before the change (the store keeps it, but the scan's index will not have it), so it is
     /// followed by another one.
-    fn library_rows_changed(&mut self) {
+    pub(crate) fn library_rows_changed(&mut self) {
         self.reload_library_index();
         self.recognition_cache = None;
         if self.library_busy {
             self.library_rescan = true;
         }
+    }
+
+    /// Put completed video files of a Seiton download straight into the library when their anime
+    /// and episode are certain (no scan wait, even when folder watching is off). Files that are
+    /// inside a library folder but ambiguous/mismatched fall back to an immediate scan; files
+    /// outside the library are left alone.
+    pub(crate) fn register_completed_download(
+        &mut self,
+        media_id: AnimeId,
+        download_episodes: Vec<u32>,
+        files: Vec<PathBuf>,
+        destination: Option<PathBuf>,
+        single_file_download: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let roots = self.settings.library.folders.clone();
+        if roots.is_empty() {
+            return;
+        }
+        let store = self.services.store.clone();
+        let torrents = self.services.torrents.clone();
+        let rec = self.recognition();
+        let now = Self::now();
+
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            tokio::task::spawn_blocking(move || {
+                let unfinished: std::collections::HashSet<String> = torrents
+                    .unfinished_files()
+                    .into_iter()
+                    .map(|p| seiton_matching::normalize_path(&p))
+                    .collect();
+                let mut completed = Vec::new();
+                for path in files {
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let norm = seiton_matching::normalize_path(&path.to_string_lossy());
+                    if unfinished.contains(&norm) {
+                        continue;
+                    }
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if !seiton_matching::is_video_file(name) {
+                        continue;
+                    }
+                    let Ok(meta) = std::fs::metadata(&path) else {
+                        continue;
+                    };
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs() as i64);
+                    completed.push(seiton_library::direct::CompletedFile {
+                        path,
+                        size: meta.len(),
+                        mtime,
+                    });
+                }
+
+                if completed.is_empty() {
+                    let in_or_at_root = |d: &Path| {
+                        seiton_library::is_inside_library(d, &roots)
+                            || roots.iter().any(|r| {
+                                seiton_matching::normalize_path(&d.to_string_lossy())
+                                    .trim_end_matches('/')
+                                    == seiton_matching::normalize_path(&r.to_string_lossy())
+                                        .trim_end_matches('/')
+                            })
+                    };
+                    let scan_remote = destination.as_deref().is_some_and(in_or_at_root);
+                    return (Vec::new(), scan_remote);
+                }
+
+                let anime = rec
+                    .container
+                    .media()
+                    .iter()
+                    .find(|m| m.id == media_id)
+                    .cloned()
+                    .or_else(|| {
+                        let a = store.get_anime(media_id).ok()??;
+                        let user = store.get_anime_user(media_id).ok().flatten();
+                        Some(MatchMedia::from_anime(&a, user.as_ref(), now))
+                    });
+                let Some(anime) = anime else {
+                    let any_inside = completed
+                        .iter()
+                        .any(|f| seiton_library::is_inside_library(&f.path, &roots));
+                    return (Vec::new(), any_inside);
+                };
+
+                let outcomes = seiton_library::direct::plan_direct_files(
+                    &completed,
+                    single_file_download,
+                    media_id,
+                    &download_episodes,
+                    &anime,
+                    &rec.container,
+                    &*rec.data,
+                    &roots,
+                );
+                seiton_library::direct::apply_direct_outcomes(&store, &completed, outcomes)
+            })
+            .await
+            .unwrap_or_default()
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok((eps, needs_scan)) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                if !eps.is_empty() {
+                    s.thumbs.forget_episodes(media_id, &eps);
+                    s.library_rows_changed();
+                    cx.notify();
+                }
+                if needs_scan {
+                    s.scan_library(false, false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Resolve completed files of a qBittorrent or Transmission transfer off the UI thread and
+    /// register them directly in the library (or scan immediately if remote inside library).
+    pub(crate) fn on_transfer_completed(
+        &mut self,
+        client: seiton_torrent::ClientKind,
+        job: seiton_torrent::download::DownloadRequest,
+        transfer: seiton_torrent::clients::ClientTorrent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(media_id) = job.media_id else {
+            return;
+        };
+        let roots = self.settings.library.folders.clone();
+        if roots.is_empty() {
+            return;
+        }
+        let svc = self.services.torrents.clone();
+        let download_episodes = job.episodes_list();
+        let destination = (!transfer.content_path.is_empty())
+            .then(|| PathBuf::from(&transfer.content_path))
+            .or_else(|| job.destination.clone());
+        let content = PathBuf::from(&transfer.content_path);
+        let hash = transfer.hash.clone();
+
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            let client_files = if content.is_dir() {
+                svc.client_files(client, hash).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            tokio::task::spawn_blocking(move || {
+                if content.is_file() {
+                    return (vec![content], true);
+                }
+                if content.is_dir() {
+                    let mut paths = Vec::new();
+                    let parent = content.parent();
+                    let dir_name = content.file_name();
+                    for cf in &client_files {
+                        let rel = Path::new(&cf.path);
+                        let p_in = content.join(rel);
+                        let candidate = if p_in.is_file() {
+                            Some(p_in)
+                        } else if let (Some(parent), Some(dir_name)) = (parent, dir_name)
+                            && rel
+                                .components()
+                                .next()
+                                .is_some_and(|c| c.as_os_str() == dir_name)
+                        {
+                            let p_up = parent.join(rel);
+                            p_up.is_file().then_some(p_up)
+                        } else {
+                            None
+                        };
+                        if let Some(p) = candidate
+                            && p.file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(seiton_matching::is_video_file)
+                        {
+                            paths.push(p);
+                        }
+                    }
+                    // Never walk `content` when the client named no files: without a root folder,
+                    // qBittorrent reports the download folder itself as `content_path`. Returning
+                    // empty falls back to a normal library scan when inside the library.
+                    paths.sort();
+                    paths.dedup();
+                    let single = paths.len() == 1;
+                    return (paths, single);
+                }
+                (Vec::new(), false)
+            })
+            .await
+            .unwrap_or_default()
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok((files, single)) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.register_completed_download(
+                    media_id,
+                    download_episodes,
+                    files,
+                    destination,
+                    single,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// LIBR-08 rename (F2). Returns the new path.

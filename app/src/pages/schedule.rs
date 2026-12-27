@@ -710,7 +710,9 @@ impl SlotEpisode {
     /// The dot before the episode number: it needs the user.
     fn dot(&self, theme: &Theme) -> Option<gpui::Hsla> {
         match self.download {
-            Some(EpisodeDownload::Failed(_)) => Some(theme.danger),
+            Some(EpisodeDownload::Failed { .. } | EpisodeDownload::TransferFailed { .. }) => {
+                Some(theme.danger)
+            }
             _ => self.choose.then_some(theme.warning),
         }
     }
@@ -2544,10 +2546,11 @@ impl SchedulePage {
         let file = library.is_some_and(|l| l.episodes(id).contains(&slot.play()));
         let away = library.is_some_and(|l| l.away(id).contains(&slot.play()));
         let download = (!file)
-            .then(|| state.episode_download(id, slot.episode))
+            .then(|| state.episode_download_range(id, slot.episode, slot.end()))
             .flatten();
-        let choose =
-            !file && download.is_none() && state.torrent.choices.contains(&(id, slot.episode));
+        let choose = !file
+            && !download.as_ref().is_some_and(EpisodeDownload::is_download)
+            && state.torrent.choices.contains(&(id, slot.episode));
         let to_watch = slot
             .entry
             .is_some_and(|(progress, _)| progress < slot.end());
@@ -3095,7 +3098,10 @@ mod tests {
         );
         assert_eq!(slot_action(true, None, true), Some(EpisodeAction::Play));
         // Also of an episode that was out before its air time.
-        let failed = EpisodeDownload::Failed(1);
+        let failed = EpisodeDownload::Failed {
+            job: 1,
+            reason: None,
+        };
         assert_eq!(
             slot_action(false, Some(&failed), false),
             Some(EpisodeAction::Retry)

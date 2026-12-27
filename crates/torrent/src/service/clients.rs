@@ -55,16 +55,33 @@ impl TorrentService {
         let Some(client) = self.client_for(kind) else {
             return Ok(None);
         };
-        let list = client.list().await?;
+        let mut list = client.list().await?;
         // It answers: downloads that wait for it can go on (#285).
         self.client_reachable(kind);
+        self.apply_pending_removals_with_list(kind, client.as_ref(), &mut list)
+            .await;
+        self.state().last_transfers.insert(kind, list.clone());
         let hashes: Vec<&str> = list.iter().map(|t| t.hash.as_str()).collect();
         self.report(
             self.inner
                 .db
                 .prune_client_downloads(kind, &hashes, self.now()),
         );
+        self.resolve_unknown_episodes(kind, client.as_ref(), &list)
+            .await;
         Ok(Some(list))
+    }
+
+    /// Files of a torrent already in `kind`.
+    pub async fn client_files(
+        &self,
+        kind: ClientKind,
+        hash: String,
+    ) -> Result<Vec<crate::clients::ClientFile>, String> {
+        let client = self
+            .client_for(kind)
+            .ok_or("Not supported by this torrent client.")?;
+        client.files(hash).await.map_err(|e| e.to_string())
     }
 
     /// Torrents of the built-in client, whichever client is selected: they go on after a switch.

@@ -10,7 +10,7 @@ use gpui::{
     px,
 };
 use seiton_ui::badge::notice_chip;
-use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::button::{btn_ghost, icon_button_inline};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::Icon;
 use seiton_ui::palette::key_combo;
@@ -182,7 +182,7 @@ impl SettingsView {
             .gap(px(4.0))
             .when(overridden && !recording, |el| {
                 el.child(
-                    icon_button(theme, Icon::Sync, true)
+                    icon_button_inline(theme, Icon::Sync, true)
                         .id(id("reset"))
                         .tooltip(text_tooltip("Reset to default"))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -197,7 +197,7 @@ impl SettingsView {
                 el.child(
                     // Only on hover or keyboard focus: a cross on every row would be noise.
                     // (This focus style replaces `focus::control`'s, so it repeats the ring.)
-                    icon_button(theme, Icon::Close, true)
+                    icon_button_inline(theme, Icon::Close, true)
                         .opacity(0.0)
                         .group_hover("sc-row", |s| s.opacity(1.0))
                         .focus_visible(move |s| s.opacity(1.0).shadow(ring.clone()))

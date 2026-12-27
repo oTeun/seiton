@@ -18,7 +18,7 @@ use seiton_core::{Anime, AnimeId, MediaFormat};
 use seiton_torrent::follow::{MAX_OFFSET_HOURS, Show};
 use seiton_torrent::pick::Want;
 use seiton_torrent::search::{ProviderTorrent, TorrentPreview};
-use seiton_ui::button::icon_button;
+use seiton_ui::button::{icon_button, icon_button_inline};
 use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::frost::frosted;
@@ -132,7 +132,7 @@ pub(super) fn star_button(theme: &Theme, on: bool) -> Div {
 
 /// The button that opens the card. The card comes beside the element that [`track`]s `place`.
 pub(super) fn releases_button(theme: &Theme, id: impl Into<gpui::ElementId>) -> Stateful<Div> {
-    icon_button(theme, Icon::Magnet, true)
+    icon_button_inline(theme, Icon::Magnet, true)
         .id(id)
         .tooltip(text_tooltip("Releases"))
 }

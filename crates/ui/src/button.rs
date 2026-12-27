@@ -103,6 +103,14 @@ pub fn btn_danger(theme: &Theme, label: impl Into<SharedString>) -> Div {
 /// Square icon button (24 px by default) with a hover wash; `enabled = false`
 /// dims it to 35% and ignores the pointer, like Zeron's history buttons.
 pub fn icon_button(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
+    // Occlude so clicks never fall through to the titlebar drag strip.
+    icon_button_inline(theme, glyph, enabled).occlude()
+}
+
+/// Like [`icon_button`], without `.occlude()`: for icon buttons inside a hovered card or
+/// row, so hovering the button keeps the parent hovered instead of hiding controls shown on
+/// hover. Callers stop click propagation when the parent also handles clicks.
+pub fn icon_button_inline(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
     let (muted, text) = (theme.text_muted, theme.text);
     div()
         .size(px(24.0))
@@ -111,8 +119,6 @@ pub fn icon_button(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
         .items_center()
         .justify_center()
         .rounded(px(layout::CONTROL_RADIUS))
-        // Occlude so clicks never fall through to the titlebar drag strip.
-        .occlude()
         // The glyph takes the text colour from here, so the hover below brightens it (#348).
         .text_color(muted)
         .child(icon(glyph))

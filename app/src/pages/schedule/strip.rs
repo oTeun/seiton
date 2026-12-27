@@ -15,10 +15,7 @@ const FOLLOW: f32 = 0.045;
 /// The same for the coarse steps of a mouse wheel.
 const WHEEL: f32 = 0.09;
 /// How long a glide lasts after letting go: its speed drops to a third in this many seconds.
-const COAST: f32 = 0.85;
-/// A glide starts a little faster than the pointer was, because a hand slows down before it
-/// lets go.
-const COAST_BOOST: f32 = 1.5;
+const COAST: f32 = 0.48;
 /// The pointer's speed is measured over this much time before letting go.
 const SPEED_WINDOW: Duration = Duration::from_millis(110);
 /// Holding still this long before letting go leaves no glide.
@@ -416,7 +413,7 @@ fn speed(trail: &VecDeque<(Instant, f32, f32)>, now: Instant, frame: Duration) -
     // The first move may be from before a pause; then the pointer left it when the window began.
     let window = (SPEED_WINDOW + frame * 2).as_secs_f32();
     let dt = b.0.duration_since(a.0).as_secs_f32().clamp(0.008, window);
-    let of = |d: f32| (d / dt * keep * COAST_BOOST).clamp(-MAX_SPEED, MAX_SPEED);
+    let of = |d: f32| (d / dt * keep).clamp(-MAX_SPEED, MAX_SPEED);
     (of(b.1 - a.1), of(b.2 - a.2))
 }
 
@@ -491,8 +488,8 @@ mod tests {
         assert!(early > released, "it goes on right away");
         let took = settle(&mut s, &mut t);
         let glide = (s.at() - released) * DAY;
-        assert!(glide > 800.0, "clearly noticeable: {glide} px");
-        assert!((1.5..6.0).contains(&took), "{took} s");
+        assert!((300.0..800.0).contains(&glide), "{glide} px");
+        assert!((1.0..3.0).contains(&took), "{took} s");
     }
 
     #[test]
@@ -506,7 +503,7 @@ mod tests {
         }
         s.release(t, false);
         settle(&mut s, &mut t);
-        assert!((3.0..12.0).contains(&s.at()), "{}", s.at());
+        assert!((1.2..5.0).contains(&s.at()), "{}", s.at());
     }
 
     #[test]
@@ -522,7 +519,8 @@ mod tests {
         let from = s.at();
         s.release(t, false);
         settle(&mut s, &mut t);
-        assert!((s.at() - from) * DAY > 800.0);
+        let glide = (s.at() - from) * DAY;
+        assert!((300.0..800.0).contains(&glide), "{glide} px");
     }
 
     #[test]

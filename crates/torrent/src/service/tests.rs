@@ -428,6 +428,10 @@ fn only_an_existing_folder_becomes_the_animes() {
     std::fs::create_dir_all(&folder).unwrap();
     svc.on_handed_off(&job);
     assert_eq!(saved(), folder.to_string_lossy());
+    assert_eq!(drain(&rx), [TorrentEvent::AnimeFolderSet(FRIEREN)]);
+    // Already set: nothing written or emitted again.
+    svc.on_handed_off(&job);
+    assert!(drain(&rx).is_empty());
 }
 
 /// #438: off, or not on the Schedule: nothing is searched for. Coming on it starts now, not

@@ -97,6 +97,8 @@ pub enum TorrentEvent {
     Transfers(Vec<ClientTorrent>),
     /// The built-in client has files completely: they are ready for the library.
     FilesCompleted,
+    /// A download saved a new folder for this anime (D-37); re-read its user settings.
+    AnimeFolderSet(MediaId),
     Error(String),
 }
 

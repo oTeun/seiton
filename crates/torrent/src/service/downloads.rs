@@ -370,7 +370,9 @@ impl TorrentService {
             let mut u = store.get_anime_user(id).ok().flatten().unwrap_or_default();
             if u.folder.trim().is_empty() {
                 u.folder = dest.to_string_lossy().into_owned();
-                self.report(store.set_anime_user(id, &u));
+                if self.report(store.set_anime_user(id, &u)).is_some() {
+                    self.emit(TorrentEvent::AnimeFolderSet(id));
+                }
             }
         }
     }

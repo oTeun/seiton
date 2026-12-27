@@ -795,21 +795,17 @@ impl AppState {
 
     /// Folder of an anime: the user setting, else where its files are.
     pub fn anime_folder(&self, id: AnimeId) -> Option<PathBuf> {
-        self.user
-            .get(&id)
-            .map(|u| u.folder.trim())
-            .filter(|f| !f.is_empty())
-            .map(PathBuf::from)
-            .filter(|p| p.exists())
-            .or_else(|| self.library().and_then(|l| l.folder_of(id)))
+        resolve_anime_folder(self.user.get(&id), self.library().map(Arc::as_ref), id)
+    }
+
+    /// Folder of an anime from state alone, without touching the disk (placeholders, #303).
+    pub fn known_anime_folder(&self, id: AnimeId) -> Option<PathBuf> {
+        resolve_known_anime_folder(self.user.get(&id), self.library().map(Arc::as_ref), id)
     }
 
     /// Whether "Open folder" has somewhere to go, without disk access (#303).
     pub fn has_anime_folder(&self, id: AnimeId) -> bool {
-        self.user
-            .get(&id)
-            .is_some_and(|u| !u.folder.trim().is_empty())
-            || self.library().is_some_and(|l| l.has_folder(id))
+        self.known_anime_folder(id).is_some()
     }
 
     pub fn open_folder(&mut self, id: AnimeId, cx: &mut Context<Self>) {
@@ -901,9 +897,91 @@ pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
     .detach();
 }
 
+/// Folder of an anime: an existing directory set by the user, else where its files are.
+fn resolve_anime_folder(
+    user: Option<&seiton_core::AnimeUserSettings>,
+    library: Option<&seiton_library::LibraryIndex>,
+    id: AnimeId,
+) -> Option<PathBuf> {
+    user.map(|u| u.folder.trim())
+        .filter(|f| !f.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(|| library.and_then(|l| l.folder_of(id)))
+}
+
+/// Same order as [`resolve_anime_folder`], from memory only (no disk access while drawing).
+fn resolve_known_anime_folder(
+    user: Option<&seiton_core::AnimeUserSettings>,
+    library: Option<&seiton_library::LibraryIndex>,
+    id: AnimeId,
+) -> Option<PathBuf> {
+    user.map(|u| u.folder.trim())
+        .filter(|f| !f.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| library.and_then(|l| l.known_folder(id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anime_folder_requires_an_existing_directory_and_falls_back_to_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib_dir = dir.path().join("LibShow");
+        let user_dir = dir.path().join("UserShow");
+        let file = dir.path().join("not-a-dir.mkv");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+
+        let lib = seiton_library::LibraryIndex::from_rows(
+            vec![seiton_store::LocalFileRow {
+                path: lib_dir.join("Ep 01.mkv").to_string_lossy().into_owned(),
+                media_id: Some(AnimeId(1)),
+                episode: Some(1),
+                kind: "main".into(),
+                ..Default::default()
+            }],
+            vec![],
+        );
+        let user = |p: &std::path::Path| seiton_core::AnimeUserSettings {
+            folder: p.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_anime_folder(Some(&user(&user_dir)), Some(&lib), AnimeId(1)),
+            Some(user_dir.clone())
+        );
+        // A regular file is not a folder: fall back to the library folder, as download_path does.
+        assert_eq!(
+            resolve_anime_folder(Some(&user(&file)), Some(&lib), AnimeId(1)),
+            Some(lib_dir.clone())
+        );
+        assert_eq!(
+            resolve_anime_folder(
+                Some(&user(&dir.path().join("gone"))),
+                Some(&lib),
+                AnimeId(1)
+            ),
+            Some(lib_dir.clone())
+        );
+        assert_eq!(
+            resolve_anime_folder(None, Some(&lib), AnimeId(1)),
+            Some(lib_dir.clone())
+        );
+        // Without touching disk, known_anime_folder still picks user setting then library.
+        let fake = std::path::PathBuf::from("nonexistent/folder");
+        assert_eq!(
+            resolve_known_anime_folder(Some(&user(&fake)), Some(&lib), AnimeId(1)),
+            Some(fake)
+        );
+        assert_eq!(
+            resolve_known_anime_folder(None, Some(&lib), AnimeId(1)),
+            Some(lib_dir)
+        );
+    }
 
     /// #251: a list edit that changes neither the cached metadata nor the candidates keeps
     /// the recognition data; only what changed is rebuilt.

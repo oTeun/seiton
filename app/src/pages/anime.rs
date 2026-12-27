@@ -431,14 +431,23 @@ impl AnimePage {
         let typed = self.recognition_dirty.map(|(_, t)| t).unwrap_or_default();
         let notes_typed = self.notes_dirty.is_some();
         self.form_version = self.state.read(cx).list_version();
-        let (user, notes): (AnimeUserSettings, String) = {
+        let (user, notes, folder_placeholder): (AnimeUserSettings, String, String) = {
             let s = self.state.read(cx);
+            let placeholder = s
+                .library()
+                .and_then(|l| l.known_folder(id))
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Folder path".into());
             (
                 s.user.get(&id).cloned().unwrap_or_default(),
                 s.row(id).map(|r| r.entry.notes.clone()).unwrap_or_default(),
+                placeholder,
             )
         };
         let f = &self.form;
+        f.folder.update(cx, |i, cx| {
+            i.set_placeholder(folder_placeholder, window, cx)
+        });
         let set = |e: &Entity<InputState>,
                    typed: bool,
                    v: String,
@@ -2323,6 +2332,68 @@ mod tests {
         assert_eq!(saved.display_title, "typed");
         assert_eq!(saved.synonyms, ["old"]);
         assert_eq!(saved.folder, "/new");
+    }
+
+    /// A download saves a folder in the store and notifies the app; reloading the row brings
+    /// that folder into `AppState.user`, so a later title edit on the open anime page keeps it.
+    #[test]
+    fn title_edit_after_download_keeps_saved_folder() {
+        use crate::list_rows::{ListSnapshot, index, patch};
+        use seiton_core::{Anime, ListEntry, TitleLanguage};
+        use seiton_store::Store;
+
+        let store = Store::open_in_memory().unwrap();
+        let listed = AnimeId(1);
+        let unlisted = AnimeId(2);
+        let mut a1 = Anime::new(listed);
+        a1.titles.romaji = "Frieren".into();
+        store.upsert_anime(&a1, 1).unwrap();
+        store
+            .replace_list_from_server(&[ListEntry::new(listed)])
+            .unwrap();
+
+        let (mut user, mut rows) = ListSnapshot::read(&store)
+            .unwrap()
+            .build(TitleLanguage::Romaji);
+        let mut row_index = index(&rows);
+        assert!(!user.contains_key(&listed));
+
+        // Service saves a new folder for both a listed and an unlisted anime.
+        for (id, path) in [(listed, "/anime/Frieren"), (unlisted, "/anime/Other")] {
+            let assigned = AnimeUserSettings {
+                folder: path.into(),
+                ..Default::default()
+            };
+            store.set_anime_user(id, &assigned).unwrap();
+            let fresh = ListSnapshot::read_some(&store, &[id]).unwrap();
+            patch(
+                &mut user,
+                &mut rows,
+                &mut row_index,
+                &[id],
+                fresh,
+                TitleLanguage::Romaji,
+            );
+            assert_eq!(user.get(&id).map(|u| u.folder.as_str()), Some(path));
+        }
+
+        // User edits only the display title on the open anime page (form still had empty folder).
+        let current = user.get(&listed).cloned().unwrap_or_default();
+        let typed = TypedFields {
+            title: true,
+            ..Default::default()
+        };
+        let form = AnimeUserSettings {
+            display_title: "My Frieren".into(),
+            synonyms: Vec::new(),
+            folder: String::new(),
+        };
+        let merged = typed.over(&current, form);
+        store.set_anime_user(listed, &merged).unwrap();
+
+        let stored = store.get_anime_user(listed).unwrap().unwrap();
+        assert_eq!(stored.display_title, "My Frieren");
+        assert_eq!(stored.folder, "/anime/Frieren");
     }
 
     #[test]

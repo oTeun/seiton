@@ -342,6 +342,9 @@ impl AppState {
                     self.scan_library(false, false, cx);
                 }
             }
+            TorrentEvent::AnimeFolderSet(id) => {
+                self.reload_rows(&[id]);
+            }
             TorrentEvent::Error(e) => {
                 tracing::warn!("torrents: {e}");
                 self.flash(e, true);

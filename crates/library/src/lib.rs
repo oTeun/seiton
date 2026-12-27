@@ -565,10 +565,20 @@ impl LibraryIndex {
             || self.dirs.iter().any(|d| d.media_id == anime)
     }
 
+    /// Folder of `anime` from the index alone, without touching the disk (placeholders, #303).
+    pub fn known_folder(&self, anime: AnimeId) -> Option<PathBuf> {
+        self.files_folder(anime).or_else(|| {
+            self.dirs
+                .iter()
+                .find(|d| d.media_id == anime)
+                .map(|d| PathBuf::from(&d.path))
+        })
+    }
+
     /// Folder of `anime` (for "open folder", LIBR-03 findFolder): the folder its files are
     /// mostly in, else a folder identified by name (LIBR-10).
     pub fn folder_of(&self, anime: AnimeId) -> Option<PathBuf> {
-        self.files_folder(anime).or_else(|| {
+        self.files_folder(anime).filter(|p| p.is_dir()).or_else(|| {
             self.dirs
                 .iter()
                 .filter(|d| d.media_id == anime)
@@ -741,6 +751,35 @@ mod tests {
         assert!(idx.has_folder(AnimeId(1)), "from its files");
         assert!(idx.has_folder(AnimeId(2)), "a named folder without files");
         assert!(!idx.has_folder(AnimeId(3)));
+        assert_eq!(idx.known_folder(AnimeId(1)), Some(PathBuf::from("A")));
+        assert_eq!(idx.known_folder(AnimeId(2)), Some(PathBuf::from("A/Other")));
+        assert_eq!(idx.known_folder(AnimeId(3)), None);
+    }
+
+    #[test]
+    fn folder_of_skips_deleted_file_folders_while_folders_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("Gone");
+        let named = dir.path().join("Named");
+        std::fs::create_dir_all(&named).unwrap();
+        let file = LocalFileRow {
+            path: gone.join("Show - 01.mkv").to_string_lossy().into_owned(),
+            media_id: Some(AnimeId(1)),
+            episode: Some(1),
+            kind: "main".into(),
+            ..Default::default()
+        };
+        let named_row = LocalDirRow {
+            path: named.to_string_lossy().into_owned(),
+            media_id: AnimeId(1),
+            root: dir.path().to_string_lossy().into_owned(),
+        };
+        let idx = LibraryIndex::from_rows(vec![file], vec![named_row]);
+        // Open folder skips folders that are not on disk; `folders()` keeps them so
+        // `download_path` can still see a disconnected library drive and wait for it.
+        assert_eq!(idx.folder_of(AnimeId(1)), Some(named));
+        assert_eq!(idx.folders().get(&AnimeId(1)), Some(&gone));
+        assert_eq!(idx.known_folder(AnimeId(1)), Some(gone));
     }
 
     #[test]

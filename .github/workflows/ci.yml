@@ -20,20 +20,29 @@ jobs:
   linux:
     name: Linux (fmt, clippy, test)
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@v4
       # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install gpui system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            clang mold \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
             libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --exclude seiton-torrent
+      # Timer-heavy torrent tests scale well past the 4-core runner default (#439).
+      - run: cargo test -p seiton-torrent -- --test-threads=16
       # Advisories, licences and sources of the dependencies (deny.toml). Runs even when a step
       # above failed: a new advisory and a broken test are unrelated. To update, change the
       # version and the sha256 of the x86_64-unknown-linux-musl archive together.
@@ -55,6 +64,9 @@ jobs:
     name: Windows (fmt, clippy, test)
     # Same image as the Release workflow: MSVC build tools and the Windows SDK (gpui's fxc.exe).
     runs-on: windows-2025
+    env:
+      # Preinstalled LLVM linker; keeps .cargo/config.toml's +crt-static rustflag intact (#439).
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
     steps:
       # Hosted Windows images default to autocrlf=true; check the same LF sources as Linux.
       - run: git config --global core.autocrlf false
@@ -62,6 +74,10 @@ jobs:
       # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --exclude seiton-torrent
+      - run: cargo test -p seiton-torrent -- --test-threads=16

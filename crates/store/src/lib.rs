@@ -20,6 +20,7 @@ pub mod settings;
 pub use cache::{CacheKind, CacheTtls, is_stale};
 pub use caches::{
     AiringRow, CachedMapping, CachedSearch, FileAction, ImageMeta, LocalDirRow, LocalFileRow,
+    PastAiring,
 };
 pub use db::{Store, backup_path, backup_path_for};
 pub use error::{Result, StoreError};

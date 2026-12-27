@@ -57,9 +57,9 @@ const STATUSES: [(ListStatus, &str); 3] = [
 
 /// How far ahead the header's "Next" looks; the cache holds three weeks.
 const UP_NEXT_SECS: i64 = 14 * 86_400;
-/// Days before today and after it in My list: what the schedule cache holds
-/// (`SCHEDULE_PAST_SECS`, `SCHEDULE_FUTURE_SECS`).
-const LIST_DAYS: (i32, i32) = (-7, 21);
+/// Days before today and after it in My list: back as far as All airing, ahead what the schedule
+/// cache holds (`SCHEDULE_FUTURE_SECS`).
+const LIST_DAYS: (i32, i32) = (-364, 21);
 /// The same for All airing, which AniList answers for any week.
 const ALL_DAYS: (i32, i32) = (-364, 364);
 /// Height of a day's header, and the space under it.
@@ -248,6 +248,26 @@ struct CachedDay {
     count: usize,
     on_list_count: usize,
     groups: Rc<[CachedTimeGroup]>,
+}
+
+/// A day as it is drawn.
+#[derive(Clone)]
+enum DayContent {
+    Loading,
+    /// It could not be loaded, now or offline: what is saved of it, if anything. Never "No
+    /// episodes".
+    Unknown(Rc<CachedDay>),
+    Loaded(Rc<CachedDay>),
+}
+
+impl DayContent {
+    fn new(day: Rc<CachedDay>, loaded: bool, loading: bool) -> Self {
+        match (loaded, loading && day.count == 0) {
+            (true, _) => Self::Loaded(day),
+            (false, true) => Self::Loading,
+            (false, false) => Self::Unknown(day),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -499,8 +519,8 @@ fn week_of(day: i32) -> i32 {
     day.div_euclid(7)
 }
 
-/// AIR-02: whether the All airing week starting at `start` should be fetched now. Not while a
-/// fetch runs, not when it is already loaded, and not after it failed: render calls this, so a
+/// AIR-02: whether an All airing week, or older days of the list, should be fetched now. Not
+/// while a fetch runs, not when it is already loaded, and not after it failed: render calls this, so a
 /// failed week would otherwise be requested again on every frame (#250).
 fn all_airing_due(loaded: bool, failed: bool, busy: bool) -> bool {
     !busy && !loaded && !failed
@@ -565,8 +585,13 @@ fn days_title(first: chrono::NaiveDate, last: chrono::NaiveDate) -> String {
     format!("{} \u{2013} {}", first.format("%b %-d"), last.format(end))
 }
 
-/// Whether a list entry with `status` passes the status filter.
-fn status_shown(hidden: &[bool; 3], status: ListStatus) -> bool {
+/// Whether an episode of a list entry with `status` passes the status filter. On the days before
+/// today a finished show is one that was watched: it stays where it aired.
+fn status_shown(hidden: &[bool; 3], status: ListStatus, past: bool) -> bool {
+    let status = match status {
+        ListStatus::Completed if past => ListStatus::Current,
+        s => s,
+    };
     STATUSES
         .iter()
         .position(|(s, _)| *s == status)
@@ -654,6 +679,13 @@ pub struct SchedulePage {
     /// The reason stays with its week, so nothing else can clear the notice and leave the failed
     /// week looking empty (UX.md C4).
     all_airing_failed: HashMap<i64, Option<String>>,
+    /// Older days of the list are loading (#435), and the stretches
+    /// ([`seiton_sync::past_block`]) that failed, as `all_airing_failed`.
+    past_busy: bool,
+    past_failed: HashMap<i64, Option<String>>,
+    /// The stretches of the past looked at so far, and whether they are loaded; cleared with
+    /// `days`.
+    past_loaded: HashMap<i64, bool>,
     /// Why the schedule of the list could not load; the page says so (UX.md C4).
     error: Option<String>,
     /// Statuses switched off: Watching, Planning, Rewatching (AIR-01).
@@ -724,6 +756,9 @@ impl SchedulePage {
             all_airing_gen: 0,
             all_airing_busy: false,
             all_airing_failed: HashMap::new(),
+            past_busy: false,
+            past_failed: HashMap::new(),
+            past_loaded: HashMap::new(),
             error: None,
             hidden: [false; 3],
             days: HashMap::new(),
@@ -856,7 +891,7 @@ impl SchedulePage {
             s.reload_airing();
             cx.notify();
         });
-        // Opening the page tries a failed All airing week once more (#250).
+        // Opening the page tries failed days once more (#250).
         self.all_airing_failed.clear();
         self.refresh(false, cx);
     }
@@ -867,6 +902,7 @@ impl SchedulePage {
         let sync = self.state.read(cx).services.sync.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move { sync.refresh_schedule(force).await });
         self.error = None;
+        self.past_failed.clear();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -942,6 +978,62 @@ impl SchedulePage {
         .detach();
     }
 
+    /// The stretch of the list's past that `day` needs and that is not loaded.
+    fn missing_past(&mut self, now: i64, day: i32, cx: &App) -> Option<i64> {
+        let state = self.state.read(cx);
+        let until = seiton_sync::past_until(state.airing_fetched_at, now);
+        let (from, to) = (day_start(now, day), day_start(now, day + 1).min(until));
+        if from >= to {
+            return None;
+        }
+        (seiton_sync::past_block(from)..=seiton_sync::past_block(to - 1)).find(|block| {
+            !*self.past_loaded.entry(*block).or_insert_with(|| {
+                let list = state
+                    .rows
+                    .iter()
+                    .map(|r| (r.anime.id, r.entry.status, Some(&r.anime)));
+                seiton_sync::past_missing(&state.airing_past, *block, until, list).is_empty()
+            })
+        })
+    }
+
+    /// Load the older days of the list among `days`, one stretch at a time (#435).
+    fn load_past(&mut self, now: i64, days: std::ops::RangeInclusive<i32>, cx: &mut Context<Self>) {
+        // The nearest first: what was just left behind matters more than what comes next.
+        let Some(block) = days.rev().find_map(|day| {
+            self.missing_past(now, day, cx)
+                .filter(|b| all_airing_due(false, self.past_failed.contains_key(b), self.past_busy))
+        }) else {
+            return;
+        };
+        let sync = self.state.read(cx).services.sync.clone();
+        self.past_busy = true;
+        let task =
+            gpui_tokio::Tokio::spawn(cx, async move { sync.load_past_schedule(block).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.past_busy = false;
+                match result {
+                    Ok(Ok(())) => this.state.update(cx, |s, cx| {
+                        s.reload_airing();
+                        s.data_version += 1;
+                        cx.notify();
+                    }),
+                    Ok(Err(e)) => {
+                        let why = (!e.is_offline()).then(|| e.to_string());
+                        this.past_failed.insert(block, why);
+                    }
+                    Err(e) => {
+                        this.past_failed.insert(block, Some(e.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Episodes airing on the day `day` days from today, soonest first: every airing anime when `all`,
     /// otherwise the cached schedule of list entries passing the status filter.
     fn schedule_slots(&self, now: i64, day: i32, all: bool, cx: &App) -> Vec<Slot> {
@@ -981,14 +1073,16 @@ impl SchedulePage {
                 .iter()
                 .filter_map(|a| {
                     let r = state.row(a.anime_id)?;
-                    (status_shown(&hidden, r.entry.status) && matches(&r.title)).then(|| Slot {
-                        id: a.anime_id,
-                        title: r.title.clone(),
-                        episode: a.episode,
-                        at: a.airing_at,
-                        entry: Some((r.entry.progress, r.entry.status)),
-                        cover: r.anime.cover_url.clone(),
-                    })
+                    (status_shown(&hidden, r.entry.status, day < 0) && matches(&r.title)).then(
+                        || Slot {
+                            id: a.anime_id,
+                            title: r.title.clone(),
+                            episode: a.episode,
+                            at: a.airing_at,
+                            entry: Some((r.entry.progress, r.entry.status)),
+                            cover: r.anime.cover_url.clone(),
+                        },
+                    )
                 })
                 .collect()
         };
@@ -1013,6 +1107,7 @@ impl SchedulePage {
         };
         if self.days_key.as_ref() != Some(&key) {
             self.days.clear();
+            self.past_loaded.clear();
             self.days_key = Some(key);
         }
     }
@@ -1189,7 +1284,7 @@ impl SchedulePage {
             .iter()
             .find_map(|a| {
                 let r = state.row(a.anime_id)?;
-                if !status_shown(&hidden, r.entry.status) {
+                if !status_shown(&hidden, r.entry.status, false) {
                     return None;
                 }
                 if !filter.is_empty() && !r.title.to_lowercase().contains(filter) {
@@ -1242,6 +1337,7 @@ impl SchedulePage {
         if offline {
             // Back online, the shown weeks load once more (#250).
             self.all_airing_failed.clear();
+            self.past_failed.clear();
         }
         let content = f32::from(window.viewport_size().width)
             - Shell::sidebar_width_at_rest(self.state.read(cx), window)
@@ -1254,17 +1350,30 @@ impl SchedulePage {
         let first = self.strip.day();
         let shown = first..=first + in_view - 1;
         let drawn = drawn_days(self.strip.at(), in_view, range);
-        if all && !self.strip.is_rushing() {
-            self.load_all_airing(now, drawn.clone(), cx);
-        }
         self.check_days(now, all, cx);
-        let days: Vec<(i32, Option<Rc<CachedDay>>)> = drawn
+        if !self.strip.is_rushing() && !offline {
+            if all {
+                self.load_all_airing(now, drawn.clone(), cx);
+            } else {
+                self.load_past(now, drawn.clone(), cx);
+            }
+        }
+        let days: Vec<(i32, DayContent)> = drawn
             .map(|day| {
-                let start = Self::week_start(now, day);
-                let loading = all
-                    && !self.all_airing.contains_key(&start)
-                    && !self.all_airing_failed.contains_key(&start);
-                (day, (!loading).then(|| self.day(now, day, all, cx)))
+                let (loaded, failed) = if all {
+                    let start = Self::week_start(now, day);
+                    (
+                        self.all_airing.contains_key(&start),
+                        self.all_airing_failed.contains_key(&start),
+                    )
+                } else {
+                    match self.missing_past(now, day, cx) {
+                        None => (true, false),
+                        Some(block) => (false, self.past_failed.contains_key(&block)),
+                    }
+                };
+                let built = self.day(now, day, all, cx);
+                (day, DayContent::new(built, loaded, !failed && !offline))
             })
             .collect();
         let next = self.next_up(now, cx);
@@ -1279,7 +1388,11 @@ impl SchedulePage {
                 })
                 .flatten()
         } else {
-            self.error.clone()
+            let past = shown.clone().find_map(|day| {
+                let block = self.missing_past(now, day, cx)?;
+                self.past_failed.get(&block).cloned()
+            });
+            self.error.clone().or_else(|| past.flatten())
         };
 
         let header = self.schedule_header(theme, now, shown, &days, next.as_ref(), all, cx);
@@ -1338,7 +1451,8 @@ impl SchedulePage {
                 ),
             );
         }
-        if !all && next.is_none() && !self.strip.is_dragging() && self.nothing_at_all(cx) {
+        // Only on today: the way back in time stays open.
+        if !all && next.is_none() && self.strip.is_on(0) && self.nothing_at_all(now, cx) {
             if error.is_none() {
                 page = page.child(self.empty_schedule(theme, cx));
             }
@@ -1354,16 +1468,19 @@ impl SchedulePage {
         seiton_ui::scroll::scroll_column(PAGE_SCROLL, &self.scroll, page)
     }
 
-    /// Whether My list has no airing episode left under the filters, on any day.
-    fn nothing_at_all(&self, cx: &App) -> bool {
+    /// Whether My list has no airing episode left under the filters, on any day from last week on.
+    fn nothing_at_all(&self, now: i64, cx: &App) -> bool {
         let state = self.state.read(cx);
-        !state.airing.iter().any(|a| {
-            state.row(a.anime_id).is_some_and(|r| {
-                status_shown(&self.hidden, r.entry.status)
-                    && (self.filter.is_empty()
-                        || r.title.to_lowercase().contains(self.filter.as_ref()))
+        let (last_week, today) = (day_start(now, -7), day_start(now, 0));
+        !airing_between(&state.airing, last_week, i64::MAX)
+            .iter()
+            .any(|a| {
+                state.row(a.anime_id).is_some_and(|r| {
+                    status_shown(&self.hidden, r.entry.status, a.airing_at < today)
+                        && (self.filter.is_empty()
+                            || r.title.to_lowercase().contains(self.filter.as_ref()))
+                })
             })
-        })
     }
 
     /// AIR-01: the days in view (the picker), a summary line, then the toolbar.
@@ -1373,7 +1490,7 @@ impl SchedulePage {
         theme: &Theme,
         now: i64,
         shown: std::ops::RangeInclusive<i32>,
-        days: &[(i32, Option<Rc<CachedDay>>)],
+        days: &[(i32, DayContent)],
         next: Option<&(SharedString, i64)>,
         all: bool,
         cx: &mut Context<Self>,
@@ -1383,11 +1500,16 @@ impl SchedulePage {
 
         let mut summary: Vec<AnyElement> = Vec::new();
         let in_view = || days.iter().filter(|(day, _)| shown.contains(day));
-        if in_view().any(|(_, d)| d.is_none()) {
+        if in_view().any(|(_, d)| matches!(d, DayContent::Loading)) {
             summary.push(div().child("Loading schedule\u{2026}").into_any_element());
-        } else {
+        } else if in_view().all(|(_, d)| matches!(d, DayContent::Loaded(_))) {
             let sum = |of: fn(&CachedDay) -> usize| -> usize {
-                in_view().filter_map(|(_, d)| d.as_deref()).map(of).sum()
+                in_view()
+                    .map(|(_, d)| match d {
+                        DayContent::Loaded(d) => of(d),
+                        _ => 0,
+                    })
+                    .sum()
             };
             let total = sum(|d| d.count);
             let mut count = format!("{total} episode{}", if total == 1 { "" } else { "s" });
@@ -1552,7 +1674,7 @@ impl SchedulePage {
         let state = self.state.read(cx);
         let offline = state.connectivity == Connectivity::Offline;
         let fetched = state.airing_fetched_at;
-        let busy = self.all_airing_busy;
+        let busy = self.all_airing_busy || self.past_busy;
         let refresh = cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _, cx| {
             this.refresh(true, cx);
             // All airing reloads the shown week as well.
@@ -1736,7 +1858,7 @@ impl SchedulePage {
         &self,
         theme: &Theme,
         now: i64,
-        days: Vec<(i32, Option<Rc<CachedDay>>)>,
+        days: Vec<(i32, DayContent)>,
         all: bool,
         sizes: DayLayout,
         window: &Window,
@@ -1843,14 +1965,14 @@ impl SchedulePage {
     }
 
     /// One day: its header and its timeline on a rail, with its height; today carries the accent
-    /// and a line at the current time. `None` is a day still loading.
+    /// and a line at the current time.
     #[allow(clippy::too_many_arguments)]
     fn day_column(
         &self,
         theme: &Theme,
         now: i64,
         ix: i32,
-        day: Option<Rc<CachedDay>>,
+        day: DayContent,
         all: bool,
         sizes: DayLayout,
         rem: Pixels,
@@ -1863,6 +1985,11 @@ impl SchedulePage {
             .flex()
             .flex_col()
             .gap(px(HEAD_GAP));
+        let (day, loaded) = match day {
+            DayContent::Loading => (None, false),
+            DayContent::Unknown(day) => (Some(day), false),
+            DayContent::Loaded(day) => (Some(day), true),
+        };
         let Some(day) = day else {
             let blocks = 1 + (ix.unsigned_abs() as usize * 5) % 3;
             let track = rail(theme).children((0..blocks).map(|_| {
@@ -1910,13 +2037,17 @@ impl SchedulePage {
         if day.groups.is_empty() {
             let line = f32::from(ui_size(20.0).to_pixels(rem));
             height += line + RAIL_GROUP_GAP;
-            track = track.child(
-                div()
-                    .h(px(line))
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child("No episodes"),
-            );
+            let empty = div()
+                .h(px(line))
+                .flex()
+                .items_center()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(theme.text_faint);
+            track = track.child(if loaded {
+                empty.child("No episodes")
+            } else {
+                empty.child(icon(Icon::Offline).size(px(14.0)))
+            });
         }
         let (rows, total_h) = layout_day_rows(&day.groups, is_today, now, sizes);
         height += total_h;
@@ -2245,11 +2376,36 @@ fn airing_between(
 #[cfg(test)]
 mod tests {
     use super::{
-        ALL_DAYS, COLUMN_GAP, COLUMN_GAP_WIDE, CachedTimeGroup, CardFit, DayRowKind, LIST_DAYS,
-        STATUSES, Slot, airing_anime, airing_between, all_airing_due, behind, card_fit, day_layout,
-        day_offset, day_start, days_title, drawn_days, is_quiet, layout_day_rows, local_date,
-        local_midnight, relative_airing, status_shown, visible_day_rows, week_of,
+        ALL_DAYS, COLUMN_GAP, COLUMN_GAP_WIDE, CachedDay, CachedTimeGroup, CardFit, DayContent,
+        DayRowKind, LIST_DAYS, STATUSES, Slot, airing_anime, airing_between, all_airing_due,
+        behind, card_fit, day_layout, day_offset, day_start, days_title, drawn_days, is_quiet,
+        layout_day_rows, local_date, local_midnight, relative_airing, status_shown,
+        visible_day_rows, week_of,
     };
+
+    use std::rc::Rc;
+
+    /// #435: a day that was not loaded is never drawn as one without episodes.
+    #[test]
+    fn days_not_loaded_do_not_look_empty() {
+        let day = |count| {
+            Rc::new(CachedDay {
+                end: 0,
+                is_today: false,
+                day_num: "1".into(),
+                head_label: "Mon".into(),
+                count,
+                on_list_count: count,
+                groups: Rc::new([]),
+            })
+        };
+        let of = |count, loaded, loading| DayContent::new(day(count), loaded, loading);
+        assert!(matches!(of(0, true, false), DayContent::Loaded(_)));
+        assert!(matches!(of(0, false, true), DayContent::Loading));
+        // Offline or failed, and what is saved of a day while the rest loads.
+        assert!(matches!(of(0, false, false), DayContent::Unknown(_)));
+        assert!(matches!(of(2, false, true), DayContent::Unknown(_)));
+    }
 
     #[test]
     fn day_column_culls_offscreen_cards() {
@@ -2373,7 +2529,7 @@ mod tests {
         assert_eq!(drawn_days(-0.4, 3, LIST_DAYS), -1..=2);
         assert_eq!(drawn_days(1.0 - 1e-4, 7, LIST_DAYS), 1..=7);
         // Past an end there is nothing to draw.
-        assert_eq!(drawn_days(-7.6, 3, LIST_DAYS), -7..=-5);
+        assert_eq!(drawn_days(-364.6, 3, LIST_DAYS), -364..=-362);
         assert_eq!(drawn_days(19.5, 3, LIST_DAYS), 19..=21);
         assert_eq!(drawn_days(100.0, 3, ALL_DAYS), 100..=102);
     }
@@ -2425,14 +2581,18 @@ mod tests {
     #[test]
     fn status_filter() {
         let mut hidden = [false; 3];
-        assert!(status_shown(&hidden, ListStatus::Current));
-        assert!(status_shown(&hidden, ListStatus::Repeating));
+        assert!(status_shown(&hidden, ListStatus::Current, false));
+        assert!(status_shown(&hidden, ListStatus::Repeating, false));
         // Not in the schedule cache, so never shown.
-        assert!(!status_shown(&hidden, ListStatus::Paused));
+        assert!(!status_shown(&hidden, ListStatus::Paused, false));
+        // #435: what was finished stays on the days it aired, and only there.
+        assert!(status_shown(&hidden, ListStatus::Completed, true));
+        assert!(!status_shown(&hidden, ListStatus::Completed, false));
+        assert!(!status_shown(&hidden, ListStatus::Dropped, true));
         hidden[1] = true;
         assert_eq!(STATUSES[1].0, ListStatus::Planning);
-        assert!(!status_shown(&hidden, ListStatus::Planning));
-        assert!(status_shown(&hidden, ListStatus::Current));
+        assert!(!status_shown(&hidden, ListStatus::Planning, false));
+        assert!(status_shown(&hidden, ListStatus::Current, false));
     }
 
     #[test]
